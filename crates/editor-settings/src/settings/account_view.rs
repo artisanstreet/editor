@@ -565,6 +565,47 @@ fn stacked_pair(theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element 
     ui::overlap(38.0, 64.0, vec![(26.0, bottom), (0.0, top)])
 }
 
+fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+    let upgrade = button(
+        theme,
+        "local-upgrade",
+        "Upgrade to Artisan Cloud",
+        ButtonTone::Primary,
+        false,
+        ViewAction::Upgrade,
+        Rc::clone(emit),
+    );
+    let marketplace = Rc::clone(emit);
+    let toggle = editor_ui::switch::Switch::new(
+        "local-marketplace",
+        *theme,
+        core.account().marketplace_allowed(),
+        "Marketplace",
+    )
+    .on_change(move |allow| marketplace(ViewAction::MarketplaceAccess(allow)))
+    .build();
+    let mut rows = vec![
+        ui::row(
+            theme,
+            "Local account",
+            "Your workspace stays on this computer. Upgrade to keep your work and connect more computers.",
+            Some(upgrade),
+        ),
+        ui::row(
+            theme,
+            "Marketplace",
+            "Allow online searches and downloads without an Artisan account.",
+            Some(toggle),
+        ),
+    ];
+    if let Some(problem) = core.account().last_error() {
+        rows.push(ui::block(
+            ui::problem(theme, "local-account-error", problem).build(),
+        ));
+    }
+    ui::section(theme, "Account", None, ui::card(theme, rows))
+}
+
 pub(crate) fn page(
     controller: &SettingsController,
     core: &Core,
@@ -572,6 +613,9 @@ pub(crate) fn page(
     account: Option<&editor_ui::chrome::account::Account>,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
+    if core.account().is_local() {
+        return local(core, theme, emit);
+    }
     let Some(profile) = core.account().profile() else {
         return ui::section(
             theme,
@@ -649,9 +693,29 @@ pub(crate) fn page(
         .children(super::management::sections(controller, core, theme, emit))
         .child(ui::section(
             theme,
-            "Policies",
+            "Privacy and policies",
             None,
-            ui::card(theme, vec![ui::row(theme, "Legal", "", Some(policies))]),
+            ui::card(
+                theme,
+                vec![
+                    telemetry_row(core, theme, emit),
+                    ui::row(theme, "Legal", "", Some(policies)),
+                ],
+            ),
         ))
         .build()
+}
+
+fn telemetry_row(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+    let telemetry = artisan_api::switch_decl("telemetry");
+    let change = Rc::clone(emit);
+    let share = editor_ui::switch::Switch::new(
+        "account-telemetry",
+        *theme,
+        telemetry.switch(core.settings().get(telemetry.key)).on(),
+        telemetry.label,
+    )
+    .on_change(move |allow| change(ViewAction::SetTelemetry(allow)))
+    .build();
+    ui::row(theme, telemetry.label, telemetry.description, Some(share))
 }

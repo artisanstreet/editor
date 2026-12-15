@@ -1,7 +1,8 @@
-import { Effect, Match, Option, Schema, pipe } from "effect";
+import { Effect, Either, Match, Option, Schema, pipe } from "effect";
 import { message_of } from "../cdp/send.ts";
 import { Pair, Reply, SetAddress, Unpair } from "../connection/messages.ts";
-import { default_browser_name, load_settings } from "../connection/settings.ts";
+import { load_settings, socket_url } from "../connection/settings.ts";
+import { mount_code } from "./otp.ts";
 import { Connecting, Status, Unpaired, read_status, status_from_change, status_key } from "../connection/status.ts";
 
 const element = <T extends HTMLElement>(id: string) =>
@@ -10,65 +11,59 @@ const element = <T extends HTMLElement>(id: string) =>
     Option.getOrThrowWith(() => new Error(`invariant: the options page has #${id}`)),
   );
 
-const dot = element<HTMLSpanElement>("status-dot");
+const title = element<HTMLHeadingElement>("title");
 const status_text = element<HTMLSpanElement>("status-text");
 const status_detail = element<HTMLParagraphElement>("status-detail");
 const unpair_button = element<HTMLButtonElement>("unpair");
-const pair_section = element<HTMLElement>("pair-section");
 const pair_form = element<HTMLFormElement>("pair-form");
 const code_input = element<HTMLInputElement>("code");
-const name_input = element<HTMLInputElement>("name");
-const pair_problem = element<HTMLParagraphElement>("pair-problem");
+const connect = element<HTMLButtonElement>("connect");
+const set_code = mount_code(element("otp"), code_input, connect, element("code-hint"));
+const problem_text = element<HTMLParagraphElement>("problem");
+const forge = element<HTMLDetailsElement>("forge");
+const address_detail = element<HTMLParagraphElement>("address-detail");
 const address_form = element<HTMLFormElement>("address-form");
 const address_input = element<HTMLInputElement>("address");
 
-type Look = { readonly tone: string; readonly text: string; readonly detail: string; readonly wants_pairing: boolean };
+const instructions = "Enter the code from Settings → Browser → Add new in Artisan.";
 
-const look_of = (status: Status): Look =>
-  Match.value(status).pipe(
+const show = (status: Status, paired: boolean) => {
+  const view = Match.value(status).pipe(
     Match.tagsExhaustive({
-      Unpaired: () => ({ tone: "", text: "Not paired", detail: "Pair this browser to let agents use it.", wants_pairing: true }),
-      Connecting: ({ address }) => ({ tone: "warn", text: "Connecting…", detail: `Reaching Forge at ${address}.`, wants_pairing: false }),
-      Connected: ({ address, forge_version }) => ({
-        tone: "good",
-        text: "Connected",
-        detail: `Agents can use this browser through Forge ${forge_version} at ${address}.`,
-        wants_pairing: false,
+      Unpaired: () => ({ state: "Not paired", title: "Pair this browser", detail: instructions }),
+      Connecting: ({ address }) => ({ state: "Connecting…", title: "Connecting to Forge", detail: address }),
+      Connected: () => ({
+        state: "Connected",
+        title: "This browser is paired",
+        detail: "Click the toolbar icon to share the current tab or take it back.",
       }),
       Offline: ({ problem, retry_at }) => ({
-        tone: "warn",
-        text: "Offline",
+        state: "Offline",
+        title: "Can’t reach Forge",
         detail: retry_at > 0 ? `${problem}. Trying again shortly.` : problem,
-        wants_pairing: false,
       }),
-      Refused: ({ message }) => ({ tone: "bad", text: "Not connected", detail: message, wants_pairing: true }),
+      Refused: ({ message }) => ({ state: "Not connected", title: "Pair this browser", detail: message }),
     }),
   );
-
-const shown = { status: Unpaired.make({}) as Status, has_key: false };
-
-const render = () => {
-  const look = look_of(shown.status);
-  dot.className = `dot ${look.tone}`;
-  status_text.textContent = look.text;
-  status_detail.textContent = look.detail;
-  unpair_button.hidden = !shown.has_key && shown.status._tag === "Unpaired";
-  unpair_button.textContent = shown.has_key ? "Unpair this browser" : "Cancel pairing";
-  pair_section.hidden = shown.has_key && !look.wants_pairing;
+  const refused = status._tag === "Refused";
+  status_text.textContent = view.state;
+  status_text.classList.toggle("success", status._tag === "Connected");
+  status_detail.textContent = view.detail;
+  status_detail.classList.toggle("danger", refused);
+  title.textContent = view.title;
+  address_detail.textContent = paired
+    ? "Changing the address unpairs this browser."
+    : "Use the address shown with the code if it differs from the default.";
+  unpair_button.hidden = !paired && status._tag !== "Connecting" && status._tag !== "Offline";
+  unpair_button.textContent = paired ? "Unpair" : "Cancel";
+  pair_form.hidden = !refused && status._tag !== "Unpaired";
+  status_text.hidden = status._tag === "Unpaired" || status._tag === "Connecting";
+  if (status._tag === "Connected") set_code("");
+  if (refused && (status.reason === "bad_code" || status.reason === "expired_code")) {
+    code_input.focus();
+    code_input.select();
+  }
 };
-
-const show = (status: Status) => {
-  shown.status = status;
-  render();
-};
-
-const learn_key = load_settings.pipe(
-  Effect.map((settings) => {
-    shown.has_key = Option.isSome(settings.pairing);
-    render();
-  }),
-  Effect.mapError((error) => `The extension couldn't read its settings: ${error.message}`),
-);
 
 const ask = (request: unknown) =>
   Effect.tryPromise({ try: () => chrome.runtime.sendMessage(request), catch: message_of }).pipe(
@@ -86,48 +81,52 @@ const ask = (request: unknown) =>
     ),
   );
 
-const problem = (message: Option.Option<string>) => {
-  pair_problem.hidden = Option.isNone(message);
-  pair_problem.textContent = Option.getOrElse(message, () => "");
+const problem = (message: string) => {
+  problem_text.hidden = message.length === 0;
+  problem_text.textContent = message;
 };
 
 const run = (effect: Effect.Effect<void, string>) =>
-  void Effect.runPromise(
-    effect.pipe(Effect.catchAll((message) => Effect.sync(() => problem(Option.some(message))))),
-  );
+  Effect.runFork(effect.pipe(Effect.catchAll((message) => Effect.sync(() => problem(message)))));
 
-pair_form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  problem(Option.none());
-  run(ask(Pair.make({ code: code_input.value, name: name_input.value.trim(), address: address_input.value.trim() })));
-});
+const submit = (form: HTMLFormElement, request: () => Effect.Effect<void, string>) =>
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    problem("");
+    run(Either.match(socket_url(address_input.value), { onLeft: Effect.fail, onRight: request }));
+  });
 
-address_form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  run(ask(SetAddress.make({ address: address_input.value.trim() })));
-});
-
-unpair_button.addEventListener("click", () => run(ask(Unpair.make({}))));
-
-chrome.storage.session.onChanged.addListener((changes) =>
-  Option.match(
-    Option.flatMap(Option.fromNullable(changes[status_key]), (change) => status_from_change(change.newValue)),
-    { onNone: () => undefined, onSome: show },
+submit(pair_form, () => ask(Pair.make({ code: code_input.value, address: address_input.value.trim() })));
+submit(address_form, () =>
+  ask(SetAddress.make({ address: address_input.value.trim() })).pipe(
+    Effect.tap(() => Effect.sync(() => {
+      forge.open = false;
+      if (!pair_form.hidden) code_input.focus();
+    })),
   ),
 );
 
-chrome.storage.local.onChanged.addListener(() => run(learn_key));
+unpair_button.addEventListener("click", () => {
+  problem("");
+  run(ask(Unpair.make({})));
+});
 
-run(
-  Effect.gen(function* () {
-    const settings = yield* load_settings.pipe(
-      Effect.mapError((error) => `The extension couldn't read its settings: ${error.message}`),
-    );
-    shown.has_key = Option.isSome(settings.pairing);
-    address_input.value ||= settings.address;
-    name_input.value ||= Option.getOrElse(settings.name, default_browser_name);
-    const status = yield* read_status;
-    show(Option.getOrElse(status, () => (Option.isSome(settings.pairing) ? Connecting.make({ address: settings.address }) : Unpaired.make({}))));
-    code_input.value ||= new URLSearchParams(location.hash.slice(1)).get("code") ?? "";
-  }),
+const settings = load_settings.pipe(
+  Effect.mapError((error) => `The extension couldn't read its settings. ${error.message}`),
 );
+
+const render = (status: Option.Option<Status>) =>
+  Effect.gen(function* () {
+    const current = yield* settings;
+    const paired = Option.isSome(current.pairing);
+    address_input.value ||= current.address;
+    show(Option.getOrElse(status, () => paired ? Connecting.make({ address: current.address }) : Unpaired.make({})), paired);
+  });
+
+chrome.storage.session.onChanged.addListener((changes) => {
+  const change = changes[status_key];
+  if (change) run(render(status_from_change(change.newValue)));
+});
+
+run(Effect.flatMap(read_status, render));
+set_code(new URLSearchParams(location.hash.slice(1)).get("code") ?? "");

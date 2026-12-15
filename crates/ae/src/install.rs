@@ -221,6 +221,9 @@ pub(crate) enum InstallHereError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum InstallAppError {
+    #[cfg(target_os = "macos")]
+    #[error(transparent)]
+    SignEditor(#[from] platform::SignEditorError),
     #[error("Forge is still handling requests")]
     Busy,
     #[error(transparent)]
@@ -1841,6 +1844,10 @@ fn install_app(
     clear_leftovers(&dir)?;
     let incoming = staging_in(&dir, ".incoming-")?;
     release.unpack(app, os(), incoming.path())?;
+    #[cfg(target_os = "macos")]
+    if app == App::Editor && matches!(release, Release::Bundled(_)) {
+        platform::sign_editor(&incoming.path().join(app.binary_name()))?;
+    }
 
     let progress = ui::Progress::spinner(format!("Installing {} {version}", app.display_name()));
     if matches!(mode, Mode::Manual(_))

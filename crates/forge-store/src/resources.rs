@@ -6,10 +6,8 @@ use rusqlite::OptionalExtension as _;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write as _;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-
-pub const MAX_RESOURCE_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 
 type Result<T, E = ResourceFailure> = std::result::Result<T, E>;
 
@@ -66,24 +64,46 @@ fn snapshot_path(
     })
 }
 
+#[derive(Debug)]
+pub struct PendingSnapshot<'a> {
+    target: &'a Path,
+    temporary: tempfile::NamedTempFile,
+    bytes: u64,
+}
+
+impl<'a> PendingSnapshot<'a> {
+    pub fn copy(target: &'a Path, mut source: impl Read) -> Result<Self> {
+        let folder = target
+            .parent()
+            .expect("invariant: a snapshot target sits in its item folder");
+        fs::create_dir_all(folder).map_err(io("create", folder))?;
+        let mut temporary = tempfile::NamedTempFile::new_in(folder)
+            .map_err(io("create a snapshot file in", folder))?;
+        let bytes = std::io::copy(&mut source, temporary.as_file_mut())
+            .map_err(io("copy resource into", target))?;
+        Ok(Self {
+            target,
+            temporary,
+            bytes,
+        })
+    }
+
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn commit(self) -> Result<bool> {
+        match self.temporary.persist_noclobber(self.target) {
+            Ok(_) => Ok(true),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(io("publish resource snapshot", self.target)(error.error)),
+        }
+    }
+}
+
 pub fn keep(target: &Path, bytes: &[u8]) -> Result<bool> {
-    if bytes.len() > MAX_RESOURCE_SNAPSHOT_BYTES {
-        return Ok(false);
-    }
-    let folder = target
-        .parent()
-        .expect("invariant: a snapshot target sits in its item folder");
-    fs::create_dir_all(folder).map_err(io("create", folder))?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(folder).map_err(io("create a snapshot file in", folder))?;
-    temporary
-        .write_all(bytes)
-        .map_err(io("write resource snapshot", target))?;
-    match temporary.persist_noclobber(target) {
-        Ok(_) => Ok(true),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(io("write resource snapshot", target)(error.error)),
-    }
+    PendingSnapshot::copy(target, bytes)?.commit()
 }
 
 fn gc(dir: &Path, threads: &HashSet<String>) -> Result<usize> {

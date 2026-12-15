@@ -159,6 +159,7 @@ pub(crate) struct StoredLeafServices<'a> {
 }
 
 pub(crate) struct StoredLeafLease {
+    resident_bytes: usize,
     leaf: Rc<editor_ui::markdown::stored::StoredLeaf>,
     batch: Arc<SelectionSourceBatch>,
     cleanup: Rc<RefCell<Vec<PendingRelease>>>,
@@ -287,6 +288,8 @@ impl StoredConversation {
         let Some(body) = self.bodies.get_mut(key) else {
             return;
         };
+        self.owner.retire_outside(&body.owner, window);
+        self.literal.retire_outside(&body.owner, window);
         let retired = retired_leaves(
             window,
             body.leases
@@ -314,6 +317,7 @@ impl StoredConversation {
     }
 
     pub fn drain_cleanup(&mut self, app: &mut aqua::UiApp) {
+        self.trim_projections();
         self.live.retain(|lease| lease.strong_count() > 0);
         let current: std::collections::HashSet<_> = self
             .live
@@ -498,6 +502,7 @@ impl StoredConversation {
             }
             _ => {
                 let lease = Rc::new(StoredLeafLease {
+                    resident_bytes: rendered.resident_bytes,
                     leaf,
                     batch: Arc::clone(&rendered.selection_batch),
                     cleanup: Rc::clone(&self.cleanup),
@@ -513,26 +518,34 @@ impl StoredConversation {
             .insert(ordinal, Arc::clone(&rendered.selection_batch));
         self.order
             .retain(|(other, row)| other != key || *row != ordinal);
-        self.order.push_back((key.clone(), ordinal));
-        while self.order.len() > 128 {
-            if let Some((old_key, old_ordinal)) = self.order.pop_front()
-                && let Some(old) = self.bodies.get_mut(&old_key)
-            {
-                if old
-                    .leases
-                    .get(&old_ordinal)
-                    .is_none_or(|lease| Rc::strong_count(lease) == 1)
-                {
-                    old.presenter.release_stored_leaf(&old.owner, old_ordinal);
-                    old.presenter
-                        .set_projected_reveal(&old.owner, old_ordinal, None);
-                }
-                old.ids.remove(&old_ordinal);
-                old.batches.remove(&old_ordinal);
-                old.leases.remove(&old_ordinal);
-            }
-        }
+        self.order.push_front((key.clone(), ordinal));
         Ok((rendered, lease))
+    }
+
+    fn trim_projections(&mut self) {
+        let mut remaining = 2 * 1024 * 1024_usize;
+        self.order.retain(|(key, ordinal)| {
+            let Some(body) = self.bodies.get_mut(key) else {
+                return false;
+            };
+            let Some(lease) = body.leases.get(ordinal) else {
+                return false;
+            };
+            if Rc::strong_count(lease) > 1 {
+                return true;
+            }
+            if let Some(bytes) = remaining.checked_sub(lease.resident_bytes) {
+                remaining = bytes;
+                return true;
+            }
+            body.presenter.release_stored_leaf(&body.owner, *ordinal);
+            body.presenter
+                .set_projected_reveal(&body.owner, *ordinal, None);
+            body.ids.remove(ordinal);
+            body.batches.remove(ordinal);
+            body.leases.remove(ordinal);
+            false
+        });
     }
 
     pub fn leaf(

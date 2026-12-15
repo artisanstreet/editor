@@ -35,12 +35,6 @@ fn bounds(app: &UiApp, key: &str) -> Rect {
 
 #[test]
 fn segments_join_and_resize_to_the_available_width() {
-    for outgoing in [false, true] {
-        assert_segments_join_and_resize(outgoing);
-    }
-}
-
-fn assert_segments_join_and_resize(outgoing: bool) {
     let theme = ArtisanTheme::resolved();
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
@@ -52,7 +46,6 @@ fn assert_segments_join_and_resize(outgoing: bool) {
             let content = Container::new().height(20.0).build();
             let bubble =
                 ChatBubbleSegment::new(theme, SegmentPosition::for_index(index, 3), content);
-            let bubble = if outgoing { bubble.message() } else { bubble };
             let segment = bubble.build().with_key(format!("segment-{index}"));
             root = root.child(segment);
         }
@@ -73,10 +66,8 @@ fn assert_segments_join_and_resize(outgoing: bool) {
         head.h > body.h && tail.h > body.h,
         "the ends carry the bubble padding"
     );
-    if outgoing {
-        let painted_tail = painted_bubble(&mut app);
-        test_support::assert_near!(painted_tail.bottom(), tail.bottom());
-    }
+    let painted_tail = painted_bubble(&mut app);
+    test_support::assert_near!(painted_tail.bottom(), tail.bottom());
     app.set_viewport(360.0, 240.0, 1.0);
     app.build_frame().unwrap();
     for key in ["segment-0", "segment-1", "segment-2"] {
@@ -115,6 +106,33 @@ fn painted_bubble(app: &mut UiApp) -> Rect {
 }
 
 #[test]
+fn answered_questions_keep_the_message_tail_when_the_column_narrows() {
+    let theme = ArtisanTheme::resolved();
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        let content = Container::column().height(72.0).build();
+        let answer = ChatBubbleSegment::new(theme, SegmentPosition::Single, content)
+            .answer()
+            .build()
+            .with_key("answer");
+        Container::column()
+            .width(Length::Pct(100.0))
+            .style(Style::new().align(AlignItems::END))
+            .child(answer)
+            .build()
+    })
+    .unwrap();
+    for width in [720.0, 360.0] {
+        app.set_viewport(width, 240.0, 1.0);
+        app.build_frame().unwrap();
+        let answer = bounds(&app, "answer");
+        let painted = painted_bubble(&mut app);
+        test_support::assert_near!(painted.right(), width);
+        test_support::assert_near!(painted.bottom(), answer.bottom());
+    }
+}
+
+#[test]
 fn taller_draft_messages_keep_their_text_visible_through_the_bounce() {
     let theme = ArtisanTheme::resolved();
     let fonts = SharedFonts::new();
@@ -142,7 +160,6 @@ fn taller_draft_messages_keep_their_text_visible_through_the_bounce() {
                         )
                         .build(),
                 )
-                .message()
                 .arrival(arrival)
                 .build()
                 .style(Style::new().width(Length::Px(280.0)))
@@ -226,36 +243,33 @@ fn visible_text_runs(app: &mut UiApp) -> usize {
 
 #[test]
 fn stacked_segments_carry_one_outline_across_their_joins() {
-    for outgoing in [false, true] {
-        let theme = ArtisanTheme::resolved();
-        let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-        app.mount(|_| {
-            let mut root = Container::new()
-                .width(Length::Pct(100.0))
-                .height(240.0)
-                .style(Style::new().axis(Axis::Column).align(AlignItems::END));
-            for (index, height) in [20.0, 33.3, 46.6].into_iter().enumerate() {
-                let content = Container::new().height(height).build();
-                let bubble =
-                    ChatBubbleSegment::new(theme, SegmentPosition::for_index(index, 3), content);
-                let bubble = if outgoing { bubble.message() } else { bubble };
-                root = root.child(bubble.build().with_key(format!("segment-{index}")));
-            }
-            root.build()
-        })
-        .unwrap();
-        app.set_viewport(720.0, 240.0, 1.0);
-        app.build_frame().unwrap();
-        let segments = ["segment-0", "segment-1", "segment-2"].map(|key| bounds(&app, key));
-        let outlines = segment_outlines(&mut app, &segments);
-        for (upper, lower) in outlines.iter().zip(&outlines[1..]) {
-            assert_eq!(upper.len(), lower.len(), "outgoing {outgoing}");
-            for ((_, upper_bottom), (lower_top, _)) in upper.iter().zip(lower) {
-                assert_eq!(
-                    upper_bottom, lower_top,
-                    "outgoing {outgoing}: the outline changes colour where two segments meet"
-                );
-            }
+    let theme = ArtisanTheme::resolved();
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        let mut root = Container::new()
+            .width(Length::Pct(100.0))
+            .height(240.0)
+            .style(Style::new().axis(Axis::Column).align(AlignItems::END));
+        for (index, height) in [20.0, 33.3, 46.6].into_iter().enumerate() {
+            let content = Container::new().height(height).build();
+            let bubble =
+                ChatBubbleSegment::new(theme, SegmentPosition::for_index(index, 3), content);
+            root = root.child(bubble.build().with_key(format!("segment-{index}")));
+        }
+        root.build()
+    })
+    .unwrap();
+    app.set_viewport(720.0, 240.0, 1.0);
+    app.build_frame().unwrap();
+    let segments = ["segment-0", "segment-1", "segment-2"].map(|key| bounds(&app, key));
+    let outlines = segment_outlines(&mut app, &segments);
+    for (upper, lower) in outlines.iter().zip(&outlines[1..]) {
+        assert_eq!(upper.len(), lower.len());
+        for ((_, upper_bottom), (lower_top, _)) in upper.iter().zip(lower) {
+            assert_eq!(
+                upper_bottom, lower_top,
+                "the outline changes colour where two segments meet"
+            );
         }
     }
 }

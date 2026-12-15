@@ -659,41 +659,63 @@ pub(crate) fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef
         });
     }
     let source = ContentRef::from_text(value);
+    if let Some(mut chunks) = begin_source(conn, &source)? {
+        let mut remaining = value;
+        while !remaining.is_empty() {
+            let end = remaining.floor_char_boundary(CHUNK_BYTES);
+            let (chunk, rest) = remaining.split_at(end);
+            chunks.append(chunk)?;
+            remaining = rest;
+        }
+    }
+    Ok(source)
+}
+
+pub(crate) struct SourceChunks<'a> {
+    id: &'a ContentId,
+    insert: rusqlite::CachedStatement<'a>,
+    offset: u64,
+}
+
+impl SourceChunks<'_> {
+    pub(crate) fn append(&mut self, text: &str) -> Result<(), StorageError> {
+        self.insert
+            .execute(params![self.id.as_str(), self.offset, text.as_bytes()])
+            .at("content/insert_chunk.sql")?;
+        self.offset += text.len() as u64;
+        Ok(())
+    }
+}
+
+pub(crate) fn begin_source<'a>(
+    conn: &'a Stamped<'_>,
+    source: &'a ContentRef,
+) -> Result<Option<SourceChunks<'a>>, StorageError> {
     let exists: bool = conn
         .prepare_cached(include_str!("sql/content/exists.sql"))
         .at("content/exists.sql")?
         .query_row([source.id.as_str()], |row| row.get(0))
         .at("content/exists.sql")?;
-    if !exists {
-        conn.prepare_cached(include_str!("sql/content/insert.sql"))
-            .at("content/insert.sql")?
-            .execute(params![
-                source.id.as_str(),
-                source.bytes,
-                source.lines,
-                conn.now
-            ])
-            .at("content/insert.sql")?;
-        let mut insert = conn
-            .prepare_cached(include_str!("sql/content/insert_chunk.sql"))
-            .at("content/insert_chunk.sql")?;
-        let mut start = 0;
-        while start < value.len() {
-            let mut end = (start + CHUNK_BYTES).min(value.len());
-            while !value.is_char_boundary(end) {
-                end -= 1;
-            }
-            insert
-                .execute(params![
-                    source.id.as_str(),
-                    start as u64,
-                    &value.as_bytes()[start..end]
-                ])
-                .at("content/insert_chunk.sql")?;
-            start = end;
-        }
+    if exists {
+        return Ok(None);
     }
-    Ok(source)
+    conn.prepare_cached(include_str!("sql/content/insert.sql"))
+        .at("content/insert.sql")?
+        .execute(params![
+            source.id.as_str(),
+            source.bytes,
+            source.lines,
+            conn.now
+        ])
+        .at("content/insert.sql")?;
+    let insert = conn
+        .prepare_cached(include_str!("sql/content/insert_chunk.sql"))
+        .at("content/insert_chunk.sql")?;
+    Ok(Some(SourceChunks {
+        id: &source.id,
+        insert,
+        offset: 0,
+    }))
 }
 
 #[cfg(test)]

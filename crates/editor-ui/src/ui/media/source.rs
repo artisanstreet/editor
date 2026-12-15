@@ -42,6 +42,16 @@ pub struct ServerStatus {
     status: u16,
 }
 
+pub(super) fn received(status: u16) -> Result<(), MediaLoadError> {
+    match status {
+        200..=299 => Ok(()),
+        404 | 410 => Err(MediaLoadError::Fetch(MediaFailure::Missing)),
+        status => Err(MediaLoadError::Fetch(MediaFailure::Unreadable(Arc::new(
+            ServerStatus { status },
+        )))),
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum MediaLoadError {
     #[error("the path is not valid")]
@@ -57,6 +67,14 @@ impl From<editor_core::client::CallError> for MediaLoadError {
         use artisan_api::{ErrorCode, Failure, ResourceFailure, ThreadFailure};
         if error.too_large() {
             return Self::TooLarge;
+        }
+        if matches!(
+            error.failure.as_ref(),
+            editor_core::client::CallFailure::WriteResource { .. }
+                | editor_core::client::CallFailure::Preview(_)
+                | editor_core::client::CallFailure::Inconsistent { .. }
+        ) {
+            return Self::Fetch(MediaFailure::Unreadable(Arc::new(error)));
         }
         Self::Fetch(match error.refused() {
             Some(
@@ -90,12 +108,26 @@ pub struct MediaBytes {
     pub permit: tokio::sync::OwnedSemaphorePermit,
 }
 
-impl MediaBytes {
+#[derive(Debug)]
+pub struct PreviewInput {
+    pub(super) data: editor_core::media::MediaData,
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl PreviewInput {
     pub fn decode(
         self,
         images: &aqua::ImageAssets,
     ) -> Result<aqua::ImageHandle, aqua::ImageAssetError> {
-        images.decode_preview_with_guard(self.bytes, self.permit)
+        match self.data {
+            editor_core::media::MediaData::Bytes(bytes) => {
+                images.decode_preview_with_guard(bytes, self.permit)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            editor_core::media::MediaData::File(file) => {
+                images.decode_preview_file_with_guard(file, self.permit)
+            }
+        }
     }
 }
 
@@ -118,13 +150,46 @@ impl RemoteConsent {
     }
 }
 
+enum Loader {
+    Forge {
+        client: editor_core::client::ForgeClient,
+        thread: artisan_api::ThreadId,
+    },
+    Bytes(Box<dyn Fn(MediaRequest) -> MediaFetch + Send + Sync>),
+}
+
+impl Loader {
+    fn fetch(&self, request: MediaRequest) -> MediaFetch {
+        match self {
+            Self::Bytes(fetch) => fetch(request),
+            Self::Forge { client, thread } => {
+                let client = client.clone();
+                let thread = thread.clone();
+                Box::pin(async move {
+                    client
+                        .resource(
+                            &thread,
+                            &request.path,
+                            request.from_home,
+                            request.item.as_deref(),
+                            request.size,
+                        )
+                        .await
+                        .map(Arc::<[u8]>::from)
+                        .map_err(MediaLoadError::from)
+                })
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct MediaFetcher {
     scope: String,
     item: Option<Arc<str>>,
     owner: Arc<[u64]>,
     revision: u64,
-    fetch: Arc<dyn Fn(MediaRequest) -> MediaFetch + Send + Sync>,
+    loader: Arc<Loader>,
     resources: Arc<ResourceCache>,
     remote: Arc<RemoteConsent>,
 }
@@ -140,12 +205,25 @@ impl MediaFetcher {
         scope: impl Into<String>,
         fetch: impl Fn(MediaRequest) -> MediaFetch + Send + Sync + 'static,
     ) -> Self {
+        Self::with_loader(scope.into(), Loader::Bytes(Box::new(fetch)))
+    }
+
+    #[must_use]
+    pub fn forge(
+        scope: String,
+        client: editor_core::client::ForgeClient,
+        thread: artisan_api::ThreadId,
+    ) -> Self {
+        Self::with_loader(scope, Loader::Forge { client, thread })
+    }
+
+    fn with_loader(scope: String, loader: Loader) -> Self {
         Self {
-            scope: scope.into(),
+            scope,
             item: None,
             owner: Arc::from([]),
             revision: 0,
-            fetch: Arc::new(fetch),
+            loader: Arc::new(loader),
             resources: ResourceCache::new(),
             remote: Arc::default(),
         }
@@ -163,10 +241,6 @@ impl MediaFetcher {
         if let Some(item) = &self.item {
             self.remote.allow(Arc::clone(item));
         }
-    }
-
-    fn fetch(&self, request: MediaRequest) -> MediaFetch {
-        (self.fetch)(request)
     }
 
     #[must_use]
@@ -218,16 +292,11 @@ impl MediaFetcher {
     }
 
     pub fn provider(&self) -> MediaProvider {
-        let (item, fetch) = (self.item.clone(), Arc::clone(&self.fetch));
         MediaProvider {
             scope: self.scope.clone(),
             owner: self.resources.id(),
-            fetch: Arc::new(move |request| {
-                fetch(MediaRequest {
-                    item: request.item.or_else(|| item.clone()),
-                    ..request
-                })
-            }),
+            loader: Arc::clone(&self.loader),
+            item: self.item.clone(),
         }
     }
 }
@@ -251,7 +320,8 @@ impl Hash for MediaFetcher {
 pub struct MediaProvider {
     scope: String,
     owner: u64,
-    fetch: Arc<dyn Fn(MediaRequest) -> MediaFetch + Send + Sync>,
+    loader: Arc<Loader>,
+    item: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for MediaProvider {
@@ -260,12 +330,68 @@ impl std::fmt::Debug for MediaProvider {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) enum Download<'a> {
+    Url(&'a str),
+    File {
+        client: &'a editor_core::client::ForgeClient,
+        thread: &'a artisan_api::ThreadId,
+        path: &'a str,
+        from_home: bool,
+        item: Option<&'a str>,
+    },
+    Buffered,
+}
+
 impl MediaProvider {
+    async fn preview(
+        &self,
+        request: MediaRequest,
+    ) -> Result<editor_core::media::MediaData, MediaLoadError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Loader::Forge { client, thread } = self.loader.as_ref() {
+            return client
+                .resource_preview(
+                    thread,
+                    &request.path,
+                    request.from_home,
+                    request.item.as_deref().or(self.item.as_deref()),
+                    request.size,
+                )
+                .await
+                .map_err(MediaLoadError::from);
+        }
+        self.fetch(request)
+            .await
+            .map(editor_core::media::MediaData::Bytes)
+    }
+
     pub(crate) fn scope(&self) -> &str {
         &self.scope
     }
     pub fn fetch(&self, request: MediaRequest) -> MediaFetch {
-        (self.fetch)(request)
+        self.loader.fetch(MediaRequest {
+            item: request.item.or_else(|| self.item.clone()),
+            ..request
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn download<'a>(&'a self, source: &'a MediaSource) -> Download<'a> {
+        match source.parsed() {
+            Parsed::Url(url) => Download::Url(url),
+            Parsed::File { path, from_home } => match self.loader.as_ref() {
+                Loader::Forge { client, thread } => Download::File {
+                    client,
+                    thread,
+                    path,
+                    from_home: *from_home,
+                    item: self.item.as_deref(),
+                },
+                Loader::Bytes(_) => Download::Buffered,
+            },
+            Parsed::Data(_) | Parsed::Invalid => Download::Buffered,
+        }
     }
 }
 
@@ -324,14 +450,17 @@ impl Hash for Payload {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(from = "String")]
 pub struct MediaSource {
-    raw: String,
+    raw: Arc<str>,
     parsed: Parsed,
 }
 
 impl From<String> for MediaSource {
     fn from(raw: String) -> Self {
         let parsed = parse(&raw);
-        Self { raw, parsed }
+        Self {
+            raw: raw.into(),
+            parsed,
+        }
     }
 }
 
@@ -355,7 +484,7 @@ impl MediaSource {
     }
 
     pub(crate) fn resident_bytes(&self) -> usize {
-        self.raw.capacity()
+        self.raw.len()
             + match &self.parsed {
                 Parsed::Url(url) => url.capacity(),
                 Parsed::Data(payload) => payload.bytes.len(),
@@ -382,19 +511,31 @@ pub fn parse(src: &str) -> Parsed {
         return Parsed::Invalid;
     }
     if has_scheme(src, "http://") || has_scheme(src, "https://") {
-        return url::Url::parse(src)
-            .ok()
-            .filter(|url| url.host().is_some())
-            .map_or(Parsed::Invalid, |_| Parsed::Url(src.to_owned()));
+        return match url::Url::parse(src) {
+            Ok(url) if url.host().is_some() => Parsed::Url(src.to_owned()),
+            Ok(_) | Err(_) => Parsed::Invalid,
+        };
     }
     if has_scheme(src, "data:") {
-        return data_url(src).map_or(Parsed::Invalid, |bytes| {
-            let mut hasher = std::hash::DefaultHasher::new();
-            bytes.hash(&mut hasher);
-            Parsed::Data(Payload {
-                id: hasher.finish(),
-                bytes: bytes.into(),
-            })
+        let url = match data_url::DataUrl::process(src) {
+            Ok(url) => url,
+            Err(error) => {
+                tracing::debug!(bytes = src.len(), ?error, "parse embedded media URL");
+                return Parsed::Invalid;
+            }
+        };
+        let (bytes, _) = match url.decode_to_vec() {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                tracing::debug!(bytes = src.len(), ?error, "decode embedded media");
+                return Parsed::Invalid;
+            }
+        };
+        let mut hasher = std::hash::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        return Parsed::Data(Payload {
+            id: hasher.finish(),
+            bytes: bytes.into(),
         });
     }
     if has_scheme(src, "file://") {
@@ -421,51 +562,44 @@ fn has_scheme(source: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-fn data_url(source: &str) -> Option<Vec<u8>> {
-    const MAX_ENCODED: usize = 44 * 1024 * 1024;
-    const MAX_DECODED: usize = 32 * 1024 * 1024;
-    if source.len() > MAX_ENCODED {
-        return None;
-    }
-    let url = data_url::DataUrl::process(source).ok()?;
-    let mut body = Vec::new();
-    url.decode(|bytes| {
-        if body.len().saturating_add(bytes.len()) > MAX_DECODED {
-            return Err(());
-        }
-        body.extend_from_slice(bytes);
-        Ok(())
-    })
-    .ok()?;
-    Some(body)
-}
-
 pub async fn load_image_bytes(
     source: &MediaSource,
     fetcher: Option<&MediaFetcher>,
     http: &editor_core::media_http::MediaHttpClient,
     size: artisan_api::ImageSize,
 ) -> Result<MediaBytes, MediaLoadError> {
+    let provider = fetcher.map(MediaFetcher::provider);
+    let PreviewInput { data, permit } = load_preview(source, provider.as_ref(), http, size).await?;
+    let bytes = data
+        .into_bytes()
+        .await
+        .map_err(|error| MediaLoadError::Fetch(MediaFailure::Unreadable(Arc::new(error))))?;
+    Ok(MediaBytes { bytes, permit })
+}
+
+pub async fn load_preview(
+    source: &MediaSource,
+    fetcher: Option<&MediaProvider>,
+    http: &editor_core::media_http::MediaHttpClient,
+    size: artisan_api::ImageSize,
+) -> Result<PreviewInput, MediaLoadError> {
     let permit = media_permit().await;
-    let bytes = match &source.parsed() {
+    let data = match &source.parsed() {
         Parsed::Url(url) => {
             let response = http.get(url, true).await.map_err(|error| {
                 tracing::warn!(error = %::diagnostics::chain(&error), "fetch image");
                 MediaLoadError::Fetch(MediaFailure::ServerUnreachable(Arc::new(error)))
             })?;
-            match response.status.as_u16() {
-                200..=299 => Ok(response.body.into()),
-                404 | 410 => Err(MediaLoadError::Fetch(MediaFailure::Missing)),
-                status => Err(MediaLoadError::Fetch(MediaFailure::Unreadable(Arc::new(
-                    ServerStatus { status },
-                )))),
-            }
+            received(response.status.as_u16())?;
+            Ok(response.body)
         }
-        Parsed::Data(payload) => Ok(Arc::clone(&payload.bytes)),
+        Parsed::Data(payload) => Ok(editor_core::media::MediaData::Bytes(Arc::clone(
+            &payload.bytes,
+        ))),
         Parsed::File { path, from_home } => {
             let fetcher = fetcher.ok_or(MediaLoadError::Invalid)?;
             fetcher
-                .fetch(MediaRequest {
+                .preview(MediaRequest {
                     scope: fetcher.scope.clone(),
                     path: path.clone(),
                     from_home: *from_home,
@@ -483,7 +617,7 @@ pub async fn load_image_bytes(
         }
         Parsed::Invalid => Err(MediaLoadError::Invalid),
     }?;
-    Ok(MediaBytes { bytes, permit })
+    Ok(PreviewInput { data, permit })
 }
 
 #[cfg(test)]

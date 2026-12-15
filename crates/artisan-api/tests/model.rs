@@ -143,7 +143,7 @@ fn unknown_native_variants_remain_variants_and_unknown_images_stay_unknown() {
 }
 
 #[test]
-fn visibility_never_changes_execution_and_keeps_a_hidden_selection() {
+fn curation_filters_selected_efforts_without_changing_engine_resolution() {
     let model = model(
         "claude-opus-5-5",
         &["low", "medium", "high", "xhigh", "max", "ultra"],
@@ -158,14 +158,22 @@ fn visibility_never_changes_execution_and_keeps_a_hidden_selection() {
             .collect::<Vec<_>>(),
         ["default", "medium", "high"]
     );
-    config.effort = Some("max".into());
-    let visible = spec.visible_choices(ModelAxis::Thinking, &config, true);
-    assert!(
-        visible
-            .iter()
-            .any(|choice| choice.id == "max" && choice.hidden && choice.binding.selected(&config))
-    );
-    assert_eq!(spec.resolve(&config).effective, config);
+    for (selected, expected) in [
+        ("max", "high"),
+        ("ultra", "high"),
+        ("xhigh", "high"),
+        ("low", "medium"),
+    ] {
+        config.effort = Some(selected.into());
+        assert_eq!(
+            spec.visible_choices(ModelAxis::Thinking, &config, true),
+            visible
+        );
+        assert_eq!(spec.resolve(&config).effective, config);
+        model.curate_reasoning(&mut config, &[]);
+        assert_eq!(config.effort.as_deref(), Some(expected));
+        assert_eq!(config.options["thinking_level"], expected);
+    }
     assert_eq!(
         spec.visible_choices(ModelAxis::Thinking, &config, false)
             .len(),
@@ -284,6 +292,20 @@ fn model_customizations_override_harness_rules_without_creating_native_choices()
     let choices = spec.visible_choices(ModelAxis::Thinking, &config, true);
     assert!(choices.iter().any(|choice| choice.id == "max"));
     assert!(!choices.iter().any(|choice| choice.id == "imaginary"));
+}
+
+#[test]
+fn hidden_default_effort_uses_the_best_visible_level_and_respects_explicit_overrides() {
+    let mut model = model("gpt-test", &["medium", "high", "max"]);
+    model.default_effort = Some("max".into());
+    let mut config = config(EngineId::Codex, &model.id);
+    let hide_high = rule(CustomizationScope::default(), "high", true);
+    model.curate_reasoning(&mut config, &[hide_high]);
+    assert_eq!(config.effort.as_deref(), Some("medium"));
+    config.effort = Some("max".into());
+    let show_max = rule(CustomizationScope::default(), "max", false);
+    model.curate_reasoning(&mut config, &[show_max]);
+    assert_eq!(config.effort.as_deref(), Some("max"));
 }
 
 #[test]

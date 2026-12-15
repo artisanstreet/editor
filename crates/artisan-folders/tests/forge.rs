@@ -5,7 +5,7 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
-fn listing(source: &mut Folders, folder: FolderId) -> Vec<Folder> {
+fn listing(source: &Folders, folder: FolderId) -> Vec<Folder> {
     source.list(folder).expect("folder should be readable")
 }
 
@@ -21,8 +21,8 @@ fn browser_labels_never_replace_the_original_project_path() {
     fs::write(root.path().join("notes.txt"), "private").unwrap();
     symlink(&parent, root.path().join("alias")).unwrap();
 
-    let mut source = Folders::new(root.path()).unwrap();
-    let folders = listing(&mut source, FolderId::ROOT);
+    let source = Folders::new(root.path()).unwrap();
+    let folders = listing(&source, FolderId::ROOT);
     assert_eq!(
         folders.iter().map(|f| &*f.name).collect::<Vec<_>>(),
         ["a:b", "a_b"]
@@ -32,14 +32,14 @@ fn browser_labels_never_replace_the_original_project_path() {
         local[0].name, local[1].name,
         "both names must be selectable"
     );
-    let children = names::windows(listing(&mut source, local[0].id)).unwrap();
+    let children = names::windows(listing(&source, local[0].id)).unwrap();
     assert_ne!(
         children[0].name, "NUL.txt",
         "Windows reserves NUL even with an extension"
     );
     let folder = children[0].id;
     assert_eq!(
-        listing(&mut source, local[0].id)[0].id,
+        listing(&source, local[0].id)[0].id,
         folder,
         "reopening the parent keeps its child selectable"
     );
@@ -57,9 +57,9 @@ fn replacing_a_folder_or_an_ancestor_cannot_redirect_an_open_picker() {
     let parent = root.path().join("projects");
     let project = parent.join("editor");
     fs::create_dir_all(&project).unwrap();
-    let mut source = Folders::new(root.path()).unwrap();
-    let parent_id = listing(&mut source, FolderId::ROOT)[0].id;
-    let folder = listing(&mut source, parent_id)[0].id;
+    let source = Folders::new(root.path()).unwrap();
+    let parent_id = listing(&source, FolderId::ROOT)[0].id;
+    let folder = listing(&source, parent_id)[0].id;
     let moved = root.path().join("moved");
     fs::rename(&parent, &moved).unwrap();
     symlink(&moved, &parent).unwrap();
@@ -74,12 +74,12 @@ fn replacing_a_folder_or_an_ancestor_cannot_redirect_an_open_picker() {
         source.resolve(folder).is_err(),
         "a new directory with the old name must not become the selection"
     );
-    let replacement = listing(&mut source, FolderId::ROOT)
+    let replacement = listing(&source, FolderId::ROOT)
         .into_iter()
         .find(|f| f.name == "projects")
         .unwrap();
     assert_ne!(
-        listing(&mut source, replacement.id)[0].id,
+        listing(&source, replacement.id)[0].id,
         folder,
         "a new folder receives a new identity"
     );
@@ -113,9 +113,9 @@ fn finder_can_resolve_a_nested_windows_path_and_reject_a_replaced_folder() {
         .output()
         .unwrap();
     assert!(link.status.success(), "create the junction: {link:?}");
-    let mut source = Folders::new(&root).unwrap();
-    let parent = listing(&mut source, FolderId::ROOT)[0].id;
-    let children = listing(&mut source, parent);
+    let source = Folders::new(&root).unwrap();
+    let parent = listing(&source, FolderId::ROOT)[0].id;
+    let children = listing(&source, parent);
     assert_eq!(
         children.len(),
         1,
@@ -131,7 +131,7 @@ fn finder_can_resolve_a_nested_windows_path_and_reject_a_replaced_folder() {
         matches!(source.resolve(folder),Err(BrowseError::Gone(id)) if id==folder),
         "a folder replacement cannot redirect the user's selection"
     );
-    let replacement = listing(&mut source, parent)
+    let replacement = listing(&source, parent)
         .into_iter()
         .find(|f| f.name == "Ångström")
         .unwrap();
@@ -144,7 +144,7 @@ fn opening_at_home_starts_at_the_correct_folder_and_allows_visiting_its_parent()
     let home = root.path().join("home").join("Account");
     fs::create_dir_all(home.join("Projects")).unwrap();
     fs::create_dir(home.with_file_name("Other")).unwrap();
-    let (mut folders, opened) = Folders::computer(&home).unwrap();
+    let (folders, opened) = Folders::computer(&home).unwrap();
     let account = opened.home.last().unwrap().id;
     let parent = opened.home[opened.home.len() - 2].id;
     let resolved = folders.resolve(account).unwrap();

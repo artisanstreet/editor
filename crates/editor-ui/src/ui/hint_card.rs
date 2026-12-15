@@ -15,7 +15,7 @@ pub enum Phrase {
 }
 
 #[must_use]
-pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element {
+pub fn phrase_text(theme: &ArtisanTheme, role: TextRole, body: &[Phrase]) -> Element {
     let channels = |color: Oklch| {
         let color = color.to_reference_text_color();
         [
@@ -32,7 +32,7 @@ pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element 
                 Phrase::Muted(words) => (words, theme.colors.text_muted),
                 Phrase::Strong(words) => (words, theme.colors.text),
             };
-            StyledSpan::new(words, TextRole::Caption.style(theme)).hsl_color(channels(color))
+            StyledSpan::new(words, role.style(theme)).hsl_color(channels(color))
         })
         .collect::<Vec<_>>();
     let sentence = body
@@ -41,15 +41,21 @@ pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element 
             Phrase::Muted(words) | Phrase::Strong(words) => words.as_str(),
         })
         .collect::<String>();
+    Text::new(sentence).spans(spans).wrap(true).build()
+}
+
+#[must_use]
+pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element {
     let content = Container::column()
         .gap(Space::S4.px())
         .child(
             Text::new(title.to_owned())
                 .text_style(TextRole::Title.style(theme))
+                .wrap(true)
                 .hsl_color(theme.colors.text.to_reference_text_color())
                 .build(),
         )
-        .child(Text::new(sentence).spans(spans).wrap(true).build())
+        .child(phrase_text(theme, TextRole::Caption, body))
         .build();
     Surface::Tooltip(Tooltip::Card)
         .build(theme, vec![content])

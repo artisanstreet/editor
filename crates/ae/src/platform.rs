@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{SignEditorError, sign_editor};
 
 const DESKTOP_FILE: &str = "artisan-editor.desktop";
 const EDITOR_ICON: &str = include_str!("../../editor-assets/app/artisan-editor.svg");

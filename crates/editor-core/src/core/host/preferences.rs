@@ -26,11 +26,16 @@ enum Writer {
 #[derive(Default)]
 pub(super) struct Preferences {
     pending: VecDeque<(Choice, Preference)>,
+    saved: Vec<Preference>,
     writer: Writer,
     generation: u64,
 }
 
 impl HostData {
+    pub(in crate::core) fn take_choices(&mut self) -> Vec<Preference> {
+        std::mem::take(&mut self.preferences.saved)
+    }
+
     pub fn remember_model_config(&mut self, config: EngineConfig) {
         let Some(model) = config.model.clone() else {
             return;
@@ -129,6 +134,7 @@ impl HostData {
             return true;
         }
         self.preferences.writer = Writer::Idle;
+        self.preferences.saved.push(preference.clone());
         if self.preferences.pending.front() == Some(&(choice, preference)) {
             self.preferences.pending.pop_front();
         }

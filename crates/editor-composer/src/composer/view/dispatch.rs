@@ -18,6 +18,11 @@ impl ComposerOwner {
         if !valid {
             return (Vec::new(), false);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if action == ComposerAction::Voice {
+            self.toggle_voice(core);
+            return (Vec::new(), true);
+        }
         let before = ComposerVisible::capture(&self.controller.borrow());
         let tooltip_before = self.tooltip.borrow().revision();
         let typed = matches!(
@@ -61,6 +66,10 @@ impl ComposerOwner {
         }
         composer.picker.refresh_settings(core, host);
         match action {
+            #[cfg(not(target_arch = "wasm32"))]
+            ComposerAction::Voice => {
+                unreachable!("invariant: dictation actions are handled before editing")
+            }
             ComposerAction::TooltipHover {
                 instance,
                 generation,
@@ -142,6 +151,10 @@ impl ComposerOwner {
                 composer.add_paths(paths);
             }
             ComposerAction::Editor(EditorEvent::Submitted) | ComposerAction::Send => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.voice.borrow().active() {
+                    return effects;
+                }
                 if composer.questionnaire.writing_answer() {
                     let mut text = composer.editor.borrow().text().to_owned();
                     let answer_text = text.trim().to_owned();

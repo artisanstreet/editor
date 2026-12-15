@@ -51,7 +51,7 @@ impl std::fmt::Debug for Job {
 
 impl Job {
     fn missing(&self) -> bool {
-        self.unverified || self.screen.cleared_earlier() || self.screen.truncated_line_count() > 0
+        self.unverified || self.screen.cleared_earlier()
     }
 
     pub(crate) fn copy_output(&self) -> String {
@@ -353,7 +353,6 @@ pub struct Layout {
     pub commands: usize,
     pub lead: usize,
     pub lines: usize,
-    pub truncated: u64,
     pub cleared: u64,
 }
 
@@ -371,7 +370,6 @@ impl Layout {
             commands: job.commands.len(),
             lead: job.commands.len() + usize::from(job.missing()),
             lines: job.screen.line_count(),
-            truncated: job.screen.truncated_line_count(),
             cleared: job.screen.cleared_line_count(),
         }
     }
@@ -411,13 +409,9 @@ pub fn list_changes(
     item_count: usize,
     dirty: &[usize],
 ) -> Vec<ListChange> {
-    let dropped =
-        usize::try_from(next.truncated.saturating_sub(shown.truncated)).unwrap_or(usize::MAX);
     if next.lead != shown.lead
         || next.cleared != shown.cleared
-        || next.truncated < shown.truncated
-        || dropped > shown.lines
-        || next.lines < shown.lines.saturating_sub(dropped)
+        || next.lines < shown.lines
         || shown.total() != item_count
     {
         return vec![ListChange::Reset(next.total())];
@@ -426,25 +420,18 @@ pub fn list_changes(
         range: shown.output().end..shown.total(),
         count: 0,
     }];
-    if dropped > 0 {
-        changes.push(ListChange::Splice {
-            range: next.lead..next.lead + dropped,
-            count: 0,
-        });
-    }
-    let kept = shown.lines - dropped;
     changes.extend(
         dirty
             .iter()
-            .filter(|line| **line < kept)
+            .filter(|line| **line < shown.lines)
             .map(|line| ListChange::Splice {
                 range: next.lead + line..next.lead + line + 1,
                 count: 1,
             }),
     );
     changes.push(ListChange::Splice {
-        range: next.lead + kept..next.lead + kept,
-        count: next.lines - kept + 1,
+        range: next.lead + shown.lines..next.lead + shown.lines,
+        count: next.lines - shown.lines + 1,
     });
     changes
 }

@@ -30,6 +30,7 @@ tokio-util.workspace = true
 diagnostics.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 editor-core.workspace = true
+editor-speech.workspace = true
 editor-ui.workspace = true
 sha2.workspace = true
 hex.workspace = true

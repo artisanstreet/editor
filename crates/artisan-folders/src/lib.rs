@@ -73,13 +73,15 @@ pub mod forge;
 #[cfg(any(feature = "desktop", feature = "host"))]
 pub mod names;
 #[cfg(feature = "desktop")]
-pub use desktop::{Dialog, PickError, Source, SourceError, pick_local, pick_remote};
+pub use desktop::{Dialog, PickError, SourceError, pick_local, pick_remote};
 #[cfg(all(feature = "desktop", windows))]
 #[expect(
     unsafe_code,
-    reason = "Cloud Files passes requests and directory metadata across its native callback ABI"
+    reason = "Windows projects directory metadata and removes directories by handle"
 )]
 mod explorer;
+#[cfg(all(feature = "desktop", windows))]
+pub use explorer::{DialogEvent, FolderUpdate, Listing};
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod finder;
 #[cfg(all(feature = "desktop", target_os = "linux"))]

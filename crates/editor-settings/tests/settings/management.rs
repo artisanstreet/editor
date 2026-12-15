@@ -1,5 +1,9 @@
 use editor_settings::management::{phone, username};
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "management/picture.rs"]
+mod picture;
+
 #[test]
 fn profile_edits_accept_formatted_input_and_distinguish_removing_a_phone_from_an_invalid_number() {
     assert_eq!(username(" @Artist_01 ").unwrap(), "artist_01");

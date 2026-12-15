@@ -2,7 +2,7 @@ use super::{Format, Mesh, Up, parse};
 use crate::ui::media::{
     loads::Loads,
     resource_cache::{Load, ResourceLoader},
-    source::{self, MediaFetcher, MediaLoadError, MediaSource, Owned, Parsed},
+    source::{self, MediaFetcher, MediaSource, Owned, Parsed},
 };
 use aqua_core::triangle_mesh::{MeshVertex, TriangleMesh};
 use editor_core::media_http;
@@ -32,21 +32,12 @@ pub enum Geometry {
 #[derive(Debug)]
 pub struct LoadedModel {
     pub(crate) geometry: Geometry,
-    resident_bytes: usize,
 }
 
 impl LoadedModel {
     pub(crate) fn from_mesh(mesh: Mesh, renderer: RendererCapability) -> Self {
-        let (geometry, resident_bytes) = match renderer {
-            RendererCapability::Software => {
-                let bytes = mesh.positions.capacity() * size_of::<glam::Vec3>()
-                    + mesh.normals.capacity() * size_of::<glam::Vec3>()
-                    + mesh
-                        .colors
-                        .as_ref()
-                        .map_or(0, |colors| colors.capacity() * size_of::<glam::Vec3>());
-                (Geometry::Software(mesh), bytes)
-            }
+        let geometry = match renderer {
+            RendererCapability::Software => Geometry::Software(mesh),
             RendererCapability::Mesh => {
                 let vertices: Vec<_> = mesh
                     .positions
@@ -61,14 +52,10 @@ impl LoadedModel {
                         )
                     })
                     .collect();
-                let bytes = vertices.capacity() * size_of::<MeshVertex>();
-                (Geometry::Mesh(Arc::new(TriangleMesh::new(vertices))), bytes)
+                Geometry::Mesh(Arc::new(TriangleMesh::new(vertices)))
             }
         };
-        Self {
-            geometry,
-            resident_bytes,
-        }
+        Self { geometry }
     }
 }
 
@@ -95,6 +82,14 @@ impl Default for ModelAssets {
     }
 }
 impl ModelAssets {
+    pub(crate) fn lease(
+        &self,
+        fetcher: Option<&MediaFetcher>,
+        waiter: u64,
+    ) -> crate::ui::media::resource_cache::ViewLease {
+        self.loads.cache(fetcher).lease::<Loader>(waiter)
+    }
+
     pub fn new() -> Self {
         Self {
             loads: Loads::new(),
@@ -144,14 +139,9 @@ impl ModelAssets {
         );
         let cache = self.loads.cache(fetcher);
         let membership = fetcher.map_or_else(|| Arc::<[u64]>::from([]), |f| Arc::clone(f.owner()));
-        let source_bytes = match source.parsed() {
-            Parsed::Data(data) => data.bytes.len(),
-            Parsed::Url(_) | Parsed::File { .. } | Parsed::Invalid => source.raw().len(),
-        } + key.owner.len();
-        match cache.load::<Loader>(&membership, &key, source_bytes, waiter, wake) {
+        match cache.load::<Loader>(&membership, &key, waiter, wake) {
             Load::Ready(result) => Some(result),
             Load::Pending => None,
-            Load::TooLarge => Some(Err(MediaLoadError::TooLarge.to_string())),
             Load::Start(ticket) => {
                 let source = source.clone();
                 let transport = fetcher.map(MediaFetcher::provider);
@@ -183,10 +173,7 @@ impl ModelAssets {
         }
     }
     pub fn drain(&self) -> bool {
-        self.loads.drain(|result| {
-            let size = result.as_ref().map_or(0, |model| model.resident_bytes);
-            (result, size)
-        })
+        self.loads.drain(std::convert::identity)
     }
 }
 #[cfg(test)]

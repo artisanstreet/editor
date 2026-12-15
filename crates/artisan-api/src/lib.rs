@@ -14,6 +14,7 @@ pub mod media;
 mod model;
 mod reassembly;
 mod request;
+mod resource;
 mod search;
 mod secret;
 mod settings;
@@ -25,7 +26,8 @@ mod tunnel;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
 pub use browser::{
-    BrowserConnection, BrowserId, BrowserPairCode, Browsers, ListenProblem, PairedBrowser,
+    BrowserConnection, BrowserIcon, BrowserId, BrowserPairCode, Browsers, ListenProblem,
+    PairedBrowser,
 };
 pub use clock::WallClock;
 pub use content::{
@@ -53,7 +55,7 @@ pub use failure::{
     SettingFailure, ThreadFailure,
 };
 pub use ids::{BlobHash, DeviceId, ItemId, ProjectId, RunId, Seq, ThreadId};
-pub use image::{Edge, ImageSize};
+pub use image::{Edge, ImageSize, MAX_MESSAGE_IMAGES};
 pub use item::{
     AgentAction, Approval, ApprovalRequest, Decision, ErrorKind, FileChange, FileOp, Item,
     ItemKind, MessageDirection, ModelSwitch, NamedModel, NoticeKind, Output, Phase, PlanStep,
@@ -77,6 +79,7 @@ pub use request::{
     Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
     ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, WorkSpan, WriteDraft,
 };
+pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{

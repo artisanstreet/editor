@@ -10,6 +10,7 @@ use std::{
 use web_time::Instant;
 
 const ICON_EDGE: Edge = Edge::SMALLEST;
+const PARALLEL_READS: usize = 4;
 
 struct Entry {
     hash: Option<BlobHash>,
@@ -34,14 +35,14 @@ impl Entry {
 pub(super) struct ProjectIcons {
     entries: HashMap<ProjectId, Entry>,
     reading: HashMap<ProjectId, (u64, AbortOnDropHandle<()>)>,
-    order: VecDeque<ProjectId>,
+    waiting: VecDeque<ProjectId>,
     generation: u64,
 }
 impl ProjectIcons {
     pub(super) fn forget(&mut self, project: &ProjectId) {
         self.reading.remove(project);
         self.entries.remove(project);
-        self.order.retain(|id| id != project);
+        self.waiting.retain(|id| id != project);
     }
     pub(super) fn refresh(&mut self, project: &ProjectId) {
         self.reading.remove(project);
@@ -52,7 +53,7 @@ impl ProjectIcons {
     pub(super) fn reset(&mut self, kept: impl Fn(&ProjectId) -> bool) {
         self.reading.clear();
         self.entries.retain(|id, _| kept(id));
-        self.order.retain(|id| self.entries.contains_key(id));
+        self.waiting.clear();
         self.entries.values_mut().for_each(Entry::expire);
     }
 }
@@ -102,23 +103,32 @@ impl HostData {
         if let Some(hash) = hash {
             self.load_image(hash, ICON_EDGE, false);
         }
-        if let Some(entry) = self.project_icons.entries.get(project) {
-            let fresh = entry.fresh(now);
-            self.project_icons.order.retain(|id| id != project);
-            self.project_icons.order.push_back(project.clone());
-            if fresh {
-                return;
-            }
-        }
-        if self.project_icons.reading.contains_key(project) || self.project_icons.reading.len() >= 4
+        if self
+            .project_icons
+            .entries
+            .get(project)
+            .is_some_and(|entry| entry.fresh(now))
+            || self.project_icons.reading.contains_key(project)
+            || self.project_icons.waiting.contains(project)
         {
             return;
         }
+        self.project_icons.waiting.push_back(project.clone());
+        self.start_icon_reads();
+    }
+    pub(super) fn start_icon_reads(&mut self) {
+        while self.project_icons.reading.len() < PARALLEL_READS && self.is_live() {
+            let Some(project) = self.project_icons.waiting.pop_front() else {
+                break;
+            };
+            self.read_icon(project);
+        }
+    }
+    fn read_icon(&mut self, project: ProjectId) {
         self.project_icons.generation = self.project_icons.generation.wrapping_add(1);
         let generation = self.project_icons.generation;
         let client = self.client.clone();
         let sender = self.delivery.sender().map(HostMessage::completion);
-        let project = project.clone();
         let key = project.clone();
         let task_project = project.clone();
         let task = crate::core::runtime::runtime().spawn(async move {
@@ -164,6 +174,7 @@ impl HostData {
             return false;
         }
         self.project_icons.reading.remove(&project);
+        self.start_icon_reads();
         let failed = result.is_err();
         let last = self.project_icons.entries.remove(&project);
         let hash = match result {
@@ -177,20 +188,13 @@ impl HostData {
             .as_ref()
             .is_none_or(|entry| entry.hash != hash || entry.failed != failed);
         self.project_icons.entries.insert(
-            project.clone(),
+            project,
             Entry {
                 hash: hash.clone(),
                 checked: Some(self.clock.now()),
                 failed,
             },
         );
-        self.project_icons.order.retain(|id| id != &project);
-        self.project_icons.order.push_back(project);
-        while self.project_icons.entries.len() > 128 {
-            if let Some(oldest) = self.project_icons.order.pop_front() {
-                self.project_icons.entries.remove(&oldest);
-            }
-        }
         if let Some(hash) = hash {
             self.load_image(hash, ICON_EDGE, false);
         }

@@ -1,5 +1,6 @@
 use super::super::{menu_anchor, opens_context_menu};
 use super::{ModelBlock, Shading};
+use crate::ui::media::demand::{ActivePreview, Visibility};
 use crate::ui::media::{
     model::{
         Camera, Cancelled, Look,
@@ -91,7 +92,7 @@ struct Completion {
 }
 struct State {
     entries: HashMap<String, Entry>,
-    waiters: HashMap<String, u64>,
+    waiters: HashMap<String, (u64, Rc<ActivePreview>)>,
     delivery: Delivery<Completion>,
     mailbox: aqua::mailbox::Mailbox<()>,
     next_generation: u64,
@@ -126,13 +127,18 @@ impl ModelState {
         let removed = self.0.borrow_mut().entries.remove(id);
         drop(removed);
     }
-    fn waiter(&self, id: &str) -> u64 {
-        *self
-            .0
+    fn waiter(&self, id: &str) -> (u64, Rc<ActivePreview>) {
+        self.0
             .borrow_mut()
             .waiters
             .entry(id.to_owned())
-            .or_insert_with(|| NEXT_WAITER.fetch_add(1, Ordering::Relaxed))
+            .or_insert_with(|| {
+                (
+                    NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
+                    Rc::new(ActivePreview::default()),
+                )
+            })
+            .clone()
     }
     pub(crate) fn drain(&self, images: &ImageAssets) -> bool {
         let mut state = self.0.borrow_mut();
@@ -512,11 +518,44 @@ impl ModelBlock {
             height: width / aspect,
             scale,
         };
-        let model = match self.load(id, fetcher, state, services) {
+        let (waiter, active) = state.waiter(id);
+        let observe = |element| {
+            ui::Container::new()
+                .width(width)
+                .height(size.height)
+                .child(element)
+                .child(active.demand.probe(&state.0.borrow().mailbox))
+                .build()
+        };
+        let loaded = match active.poll(|| services.assets.lease(fetcher, waiter)) {
+            Visibility::Visible => self.load(id, fetcher, state, services, waiter),
+            Visibility::Hidden => {
+                return observe((services.frame)(
+                    (services.placeholder)(None),
+                    width,
+                    aspect,
+                    None,
+                ));
+            }
+            Visibility::Leaving => {
+                if let Some(entry) = state.0.borrow_mut().entries.get_mut(id) {
+                    entry.shown = None;
+                    entry.rendering = None;
+                    entry.model = None;
+                }
+
+                return observe((services.frame)(
+                    (services.placeholder)(None),
+                    width,
+                    aspect,
+                    None,
+                ));
+            }
+        };
+        let model = match loaded {
             Loaded::Ready(model) => model,
             Loaded::Placeholder(placeholder) => {
-                state.suspend(id);
-                return (services.frame)(placeholder, width, aspect, None);
+                return observe((services.frame)(placeholder, width, aspect, None));
             }
         };
         let initial = Camera::new(
@@ -546,7 +585,7 @@ impl ModelBlock {
                 reset(());
             })
         });
-        (services.frame)(canvas, width, aspect, reset)
+        observe((services.frame)(canvas, width, aspect, reset))
     }
 
     fn load(
@@ -555,8 +594,8 @@ impl ModelBlock {
         fetcher: Option<&MediaFetcher>,
         state: &ModelState,
         services: &ModelServices,
+        waiter: u64,
     ) -> Loaded {
-        let waiter = state.waiter(id);
         let wake = crate::ui::media::wake_on(&state.0.borrow().mailbox);
         let loaded = (services.capability)().and_then(|capability| {
             services.assets.request(

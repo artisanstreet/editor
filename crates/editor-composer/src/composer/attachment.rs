@@ -1,7 +1,6 @@
-use artisan_api::BlobHash;
+use artisan_api::{BlobHash, MAX_MESSAGE_IMAGES};
 use web_time::Instant;
 
-const MAX_IMAGES: usize = 8;
 enum Input {
     Encoded,
     Uploaded(BlobHash),
@@ -57,7 +56,7 @@ use std::{
     hash::{Hash, Hasher},
     num::NonZeroUsize,
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 #[derive(Debug)]
@@ -69,8 +68,14 @@ pub enum Source {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadImageError {
-    #[error("Images must be at most 32 MiB")]
-    TooLarge,
+    #[error("{} is not a regular image file", path.display())]
+    NotRegular { path: PathBuf },
+    #[error("convert {}", path.display())]
+    Convert {
+        path: PathBuf,
+        #[source]
+        source: super::encode::EncodeError,
+    },
     #[error("the pasted {width}×{height} image is too large to encode")]
     ClipboardExtent {
         width: usize,
@@ -100,11 +105,14 @@ pub enum UploadImageError {
 
 impl Source {
     fn read(&self) -> Result<Vec<u8>, ReadImageError> {
+        use image::ImageEncoder as _;
         use std::io::Read as _;
         let bytes = match self {
             Self::Bytes(bytes) => bytes.clone(),
             Self::Clipboard(image) => {
-                use image::ImageEncoder as _;
+                if let Some(bytes) = image.encoded() {
+                    return Ok(bytes.to_vec());
+                }
                 let extent = |source| ReadImageError::ClipboardExtent {
                     width: image.width(),
                     height: image.height(),
@@ -126,20 +134,31 @@ impl Source {
                     path: path.clone(),
                     source,
                 };
+                if !path.metadata().map_err(failed)?.is_file() {
+                    return Err(ReadImageError::NotRegular { path: path.clone() });
+                }
                 let file = std::fs::File::open(path).map_err(failed)?;
-                if file.metadata().map_err(failed)?.len() > super::encode::MAX_INPUT_BYTES as u64 {
-                    return Err(ReadImageError::TooLarge);
+                let size = file.metadata().map_err(failed)?.len();
+                let mut reader = std::io::BufReader::new(file);
+                if size > artisan_api::TUNNEL_BODY_MAX_BYTES as u64
+                    && let Some(webp) =
+                        super::encode::large_file(&mut reader).map_err(|source| {
+                            ReadImageError::Convert {
+                                path: path.clone(),
+                                source,
+                            }
+                        })?
+                {
+                    return Ok(webp);
                 }
                 let mut bytes = Vec::new();
-                file.take((super::encode::MAX_INPUT_BYTES + 1) as u64)
-                    .read_to_end(&mut bytes)
-                    .map_err(failed)?;
+                reader.take(size).read_to_end(&mut bytes).map_err(failed)?;
+                if bytes.len() as u64 != size {
+                    return Err(failed(std::io::ErrorKind::UnexpectedEof.into()));
+                }
                 bytes
             }
         };
-        if bytes.len() > super::encode::MAX_INPUT_BYTES {
-            return Err(ReadImageError::TooLarge);
-        }
         Ok(bytes)
     }
 }
@@ -245,8 +264,6 @@ enum LoadAttachmentError {
 
 #[derive(Debug, thiserror::Error)]
 enum ConvertAttachmentError {
-    #[error("the image conversion queue closed")]
-    Queue(#[source] tokio::sync::AcquireError),
     #[error("the image conversion task stopped")]
     Task(#[source] editor_core::runtime::JoinError),
     #[error(transparent)]
@@ -267,14 +284,46 @@ enum QuickPreviewError {
     Insert(#[source] aqua::images::ImageAssetError),
 }
 
+struct SourceImage {
+    bytes: Vec<u8>,
+    placeholder: Option<image::RgbaImage>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl SourceImage {
+    fn read(
+        key: u64,
+        source: &Source,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<Self, ReadImageError> {
+        let bytes = source.read()?;
+        let placeholder = match super::encode::placeholder(&bytes) {
+            Ok(placeholder) => Some(placeholder),
+            Err(error) => {
+                tracing::debug!(
+                    key,
+                    error = %diagnostics::chain(&error),
+                    "no quick preview for the attachment; it shows once converted"
+                );
+                None
+            }
+        };
+        Ok(Self {
+            bytes,
+            placeholder,
+            permit,
+        })
+    }
+}
+
 enum Completion {
-    Read(
-        u64,
-        Result<(Vec<u8>, Option<image::RgbaImage>), LoadAttachmentError>,
-    ),
+    Read(u64, Result<SourceImage, LoadAttachmentError>),
     Converted(u64, Result<Vec<u8>, ConvertAttachmentError>),
     Uploaded(u64, Result<BlobHash, UploadAttachmentError>),
-    Restored(u64, Result<Vec<u8>, editor_core::client::CallError>),
+    Restored(
+        u64,
+        Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit), editor_core::client::CallError>,
+    ),
 }
 
 #[derive(Debug)]
@@ -284,6 +333,8 @@ pub struct Attachments {
     pub(crate) notice: Option<editor_core::Problem>,
     next: u64,
     client: ForgeClient,
+    conversions: Arc<tokio::sync::Semaphore>,
+    previews: Arc<tokio::sync::Semaphore>,
     delivery: Delivery<Completion>,
 }
 
@@ -295,6 +346,8 @@ impl Attachments {
             notice: None,
             next: 0,
             client,
+            conversions: Arc::new(tokio::sync::Semaphore::new(2)),
+            previews: Arc::new(tokio::sync::Semaphore::new(2)),
             delivery: Delivery::new(
                 NonZeroUsize::new(32)
                     .expect("invariant: the attachment delivery capacity is non-zero"),
@@ -312,13 +365,9 @@ impl Attachments {
     }
     pub fn add(&mut self, source: Source, name: String) -> bool {
         if !self.has_room_for(1) {
-            self.notice = Some(editor_core::Problem::new(
-                "A message can contain at most 8 images.",
-            ));
-            return false;
-        }
-        if matches!(&source, Source::Bytes(bytes) if bytes.len() > super::encode::MAX_INPUT_BYTES) {
-            self.notice = Some(editor_core::Problem::new("Images must be at most 32 MiB."));
+            self.notice = Some(editor_core::Problem::new(format!(
+                "A message can contain at most {MAX_MESSAGE_IMAGES} images."
+            )));
             return false;
         }
         let source = Arc::new(source);
@@ -339,22 +388,14 @@ impl Attachments {
             task: None,
         });
         let sender = self.delivery.sender();
+        let conversions = Arc::clone(&self.conversions);
         let task = runtime().spawn(async move {
+            let permit = conversions
+                .acquire_owned()
+                .await
+                .expect("invariant: the draft conversion pool stays open");
             let result = editor_core::runtime::spawn_blocking(move || {
-                source.read().map(|bytes| {
-                    let placeholder = match super::encode::placeholder(&bytes) {
-                        Ok(placeholder) => Some(placeholder),
-                        Err(error) => {
-                            tracing::debug!(
-                                key,
-                                error = %diagnostics::chain(&error),
-                                "no quick preview for the attachment; it shows once converted"
-                            );
-                            None
-                        }
-                    };
-                    (bytes, placeholder)
-                })
+                SourceImage::read(key, &source, permit)
             })
             .await
             .map_err(LoadAttachmentError::Task)
@@ -367,14 +408,14 @@ impl Attachments {
         true
     }
     pub(crate) fn has_room_for(&self, count: usize) -> bool {
-        count <= MAX_IMAGES.saturating_sub(self.items.len())
+        count <= MAX_MESSAGE_IMAGES.saturating_sub(self.items.len())
     }
 
     pub(crate) fn restore(&mut self, hash: BlobHash) {
         if !self.has_room_for(1) {
-            self.notice = Some(editor_core::Problem::new(
-                "This draft has more than 8 images, the most a message can contain.",
-            ));
+            self.notice = Some(editor_core::Problem::new(format!(
+                "This draft has more than {MAX_MESSAGE_IMAGES} images, the most a message can contain."
+            )));
             return;
         }
         let key = self.next;
@@ -395,13 +436,29 @@ impl Attachments {
         });
         self.load_preview(key, hash);
     }
-    fn load_preview(&self, key: u64, hash: BlobHash) {
+    fn load_preview(&mut self, key: u64, hash: BlobHash) {
         let client = self.client.clone();
         let sender = self.delivery.sender();
-        runtime().spawn(async move {
-            let result = client.blob(&hash, artisan_api::ImageSize::Original).await;
+        let previews = Arc::clone(&self.previews);
+        let task = runtime().spawn(async move {
+            let permit = previews
+                .acquire_owned()
+                .await
+                .expect("invariant: the draft preview pool stays open");
+            let result = client
+                .blob(&hash, artisan_api::ImageSize::Original)
+                .await
+                .map(|bytes| (bytes, permit));
             sender.offer(Completion::Restored(key, result)).await;
         });
+        let item = self
+            .items
+            .iter_mut()
+            .find(|item| item.key == key)
+            .expect("invariant: a restored image belongs to the current draft");
+        if let Some(previous) = item.task.replace(task.abort_handle()) {
+            previous.abort();
+        }
     }
     pub(crate) fn retry_preview(&mut self, key: u64) {
         let Some(item) = self.items.iter_mut().find(|item| item.key == key) else {
@@ -496,7 +553,11 @@ impl Attachments {
                             fail(item, &error);
                         }
                     }
-                    Ok((bytes, placeholder)) => {
+                    Ok(SourceImage {
+                        bytes,
+                        placeholder,
+                        permit,
+                    }) => {
                         let mut hasher = std::hash::DefaultHasher::new();
                         bytes.hash(&mut hasher);
                         let source = (hasher.finish(), bytes.len());
@@ -538,23 +599,13 @@ impl Attachments {
                         item.shown = true;
                         let sender = self.delivery.sender();
                         let task = runtime().spawn(async move {
-                            static CONVERSION: OnceLock<Arc<tokio::sync::Semaphore>> =
-                                OnceLock::new();
-                            let permit = Arc::clone(
-                                CONVERSION.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(1))),
-                            )
-                            .acquire_owned()
-                            .await;
-                            let result = match permit {
-                                Ok(permit) => editor_core::runtime::spawn_blocking(move || {
-                                    let _permit = permit;
-                                    super::encode::to_webp(&bytes)
-                                })
-                                .await
-                                .map_err(ConvertAttachmentError::Task)
-                                .and_then(|result| result.map_err(ConvertAttachmentError::Encode)),
-                                Err(error) => Err(ConvertAttachmentError::Queue(error)),
-                            };
+                            let result = editor_core::runtime::spawn_blocking(move || {
+                                let _permit = permit;
+                                super::encode::to_webp(&bytes)
+                            })
+                            .await
+                            .map_err(ConvertAttachmentError::Task)
+                            .and_then(|result| result.map_err(ConvertAttachmentError::Encode));
                             sender.offer(Completion::Converted(key, result)).await;
                         });
                         item.task = Some(task.abort_handle());
@@ -564,7 +615,7 @@ impl Attachments {
                     if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
                         match result {
                             Ok(bytes) => {
-                                match assets.decode(bytes.clone()) {
+                                match assets.decode_preview(bytes.clone()) {
                                     Ok(preview) => item.pending_preview = Some(preview),
                                     Err(error) => {
                                         item.preview_error = Some(diagnostics::chain(&error));
@@ -606,12 +657,14 @@ impl Attachments {
                 Completion::Restored(key, result) => {
                     if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
                         match result {
-                            Ok(bytes) => match assets.decode(bytes) {
-                                Ok(preview) => item.pending_preview = Some(preview),
-                                Err(error) => {
-                                    item.preview_error = Some(diagnostics::chain(&error));
+                            Ok((bytes, permit)) => {
+                                match assets.decode_preview_with_guard(bytes, permit) {
+                                    Ok(preview) => item.pending_preview = Some(preview),
+                                    Err(error) => {
+                                        item.preview_error = Some(diagnostics::chain(&error));
+                                    }
                                 }
-                            },
+                            }
                             Err(error) => item.preview_error = Some(diagnostics::chain(&error)),
                         }
                     }

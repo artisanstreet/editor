@@ -12,8 +12,12 @@ use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::ShadowLayer;
 use aqua_text::{FontWeight, TextStyle};
 
-pub const RADIUS_SM: f32 = 6.0;
-pub const RADIUS_MD: f32 = 9.0;
+pub mod tokens {
+    use super::{Oklch, Type};
+    include!(concat!(env!("OUT_DIR"), "/carved.rs"));
+}
+
+pub use tokens::{RADIUS_MD, RADIUS_SM};
 pub const RADIUS_CARD: f32 = 16.0;
 pub const RADIUS_SHELL: f32 = 20.0;
 
@@ -24,15 +28,11 @@ const GRAY_100: Oklch = Oklch::new(0.967, 0.003, 264.542);
 const GRAY_200: Oklch = Oklch::new(0.928, 0.006, 264.531);
 const GRAY_300: Oklch = Oklch::new(0.872, 0.01, 258.338);
 const GRAY_600: Oklch = Oklch::new(0.446, 0.03, 256.802);
-const GRAY_900: Oklch = Oklch::new(0.21, 0.034, 264.665);
-const POLAR_300: Oklch = Oklch::new(0.709, 0.0, 0.0);
 const POLAR_400: Oklch = Oklch::new(0.6154, 0.0, 0.0);
 const POLAR_600: Oklch = Oklch::new(0.2801, 0.0, 0.0);
 const POLAR_700: Oklch = Oklch::new(0.2484, 0.0, 0.0);
 const POLAR_800: Oklch = Oklch::new(0.21, 0.0, 0.0);
-const POLAR_900: Oklch = Oklch::new(0.1757, 0.0, 0.0);
 const POLAR_950: Oklch = Oklch::new(0.1394, 0.0, 0.0);
-const NIGHT_TINT: Oklch = Oklch::new(0.1, 0.03, 265.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Carve {
@@ -59,48 +59,31 @@ pub struct Carve {
 impl Carve {
     #[must_use]
     pub fn of(theme: &ArtisanTheme) -> Self {
-        if theme.colors.mode.is_dark() {
-            Self {
-                outline: face::Outline::of(theme),
-                dark: true,
-                ink: WHITE,
-                ink_dim: POLAR_300,
-                ink_faint: POLAR_400,
-                frame: POLAR_950,
-                bg: POLAR_900,
-                bg_raised: POLAR_800,
-                line: POLAR_700,
-                line_soft: POLAR_600,
-                card: mix(POLAR_800, WHITE, 0.06),
-                well: POLAR_900,
-                tint: NIGHT_TINT,
-                rule_shade: BLACK.with_alpha(0.55),
-                rule_light: WHITE.with_alpha(0.07),
-                ok: Oklch::new(0.696, 0.17, 162.48),
-                warn: Oklch::new(0.769, 0.188, 70.08),
-                err: Oklch::new(0.704, 0.191, 22.216),
-            }
-        } else {
-            Self {
-                outline: face::Outline::of(theme),
-                dark: false,
-                ink: BLACK,
-                ink_dim: GRAY_600,
-                ink_faint: GRAY_600,
-                frame: GRAY_100,
-                bg: WHITE,
-                bg_raised: GRAY_50,
-                line: GRAY_200,
-                line_soft: GRAY_300,
-                card: GRAY_100,
-                well: GRAY_200,
-                tint: GRAY_900,
-                rule_shade: GRAY_900.with_alpha(0.08),
-                rule_light: WHITE.with_alpha(0.9),
-                ok: Oklch::new(0.45, 0.13, 163.0),
-                warn: Oklch::new(0.48, 0.14, 58.0),
-                err: Oklch::new(0.505, 0.213, 27.518),
-            }
+        let dark = theme.colors.mode.is_dark();
+        let index = usize::from(dark);
+        Self {
+            outline: face::Outline::of(theme),
+            dark,
+            ink: tokens::INK[index],
+            ink_dim: tokens::INK_DIM[index],
+            ink_faint: if dark { POLAR_400 } else { GRAY_600 },
+            frame: if dark { POLAR_950 } else { GRAY_100 },
+            bg: tokens::BG[index],
+            bg_raised: if dark { POLAR_800 } else { GRAY_50 },
+            line: if dark { POLAR_700 } else { GRAY_200 },
+            line_soft: if dark { POLAR_600 } else { GRAY_300 },
+            card: tokens::CARD[index],
+            well: tokens::WELL[index],
+            tint: tokens::TINT[index],
+            rule_shade: tokens::RULE_SHADE[index],
+            rule_light: tokens::RULE_LIGHT[index],
+            ok: tokens::OK[index],
+            warn: if dark {
+                Oklch::new(0.769, 0.188, 70.08)
+            } else {
+                Oklch::new(0.48, 0.14, 58.0)
+            },
+            err: tokens::ERR[index],
         }
     }
 
@@ -109,32 +92,24 @@ impl Carve {
         self.outline
     }
 
-    #[must_use]
-    pub fn rest(&self) -> Vec<ShadowLayer> {
-        let alphas = if self.dark {
-            [0.12, 0.10, 0.08, 0.06, 0.04]
-        } else {
-            [0.06, 0.05, 0.04, 0.03, 0.02]
-        };
-        [(0.5, 1.0), (1.0, 2.0), (2.0, 4.0), (4.0, 8.0), (8.0, 16.0)]
-            .into_iter()
-            .zip(alphas)
-            .map(|((dy, blur), alpha)| drop_shadow(dy, blur, 0.0, self.tint.with_alpha(alpha)))
+    fn shadows(&self, layers: &[[f32; 5]], inset: bool) -> Vec<ShadowLayer> {
+        layers
+            .iter()
+            .map(|&[dy, blur, spread, light, dark]| {
+                let alpha = if self.dark { dark } else { light };
+                layer(0.0, dy, blur, spread, inset, self.tint.with_alpha(alpha))
+            })
             .collect()
     }
 
     #[must_use]
+    pub fn rest(&self) -> Vec<ShadowLayer> {
+        self.shadows(tokens::REST, false)
+    }
+
+    #[must_use]
     fn press(&self) -> Vec<ShadowLayer> {
-        let alphas = if self.dark {
-            [0.16, 0.10]
-        } else {
-            [0.08, 0.05]
-        };
-        [(0.5, 1.0), (1.0, 2.0)]
-            .into_iter()
-            .zip(alphas)
-            .map(|((dy, blur), alpha)| drop_shadow(dy, blur, 0.0, self.tint.with_alpha(alpha)))
-            .collect()
+        self.shadows(tokens::PRESS, false)
     }
 
     #[must_use]
@@ -162,16 +137,7 @@ impl Carve {
 
     #[must_use]
     pub fn inset(&self) -> Vec<ShadowLayer> {
-        let deep = if self.dark {
-            [0.18, 0.12, 0.08]
-        } else {
-            [0.08, 0.06, 0.04]
-        };
-        vec![
-            inner_shadow(0.0, 1.0, 1.0, -0.5, self.tint.with_alpha(deep[0])),
-            inner_shadow(0.0, 3.0, 3.0, -1.5, self.tint.with_alpha(deep[1])),
-            inner_shadow(0.0, 6.0, 6.0, -3.0, self.tint.with_alpha(deep[2])),
-        ]
+        self.shadows(tokens::INSET, true)
     }
 
     #[must_use]

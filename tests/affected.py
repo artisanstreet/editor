@@ -81,6 +81,11 @@ class Affected(unittest.TestCase):
         self.assertFalse(plan("crates/forge/src/main.rs")["extension"])
         self.assertTrue(plan("Cargo.lock")["extension"])
 
+    def test_the_extension_builds_when_shared_editor_design_inputs_change(self):
+        self.assertTrue(plan("crates/editor-ui/src/ui/carved/tokens.json")["extension"])
+        self.assertTrue(plan("crates/editor-ui/src/ui/carved/web.css")["extension"])
+        self.assertFalse(plan("crates/editor-ui/src/ui/carved/tabs.rs")["extension"])
+
     def test_both_sides_of_the_browser_wire_run_when_either_changes(self):
         contract = plan("extension/tests/protocol/wire.json")
         self.assertTrue(contract["extension"])

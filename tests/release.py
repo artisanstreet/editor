@@ -79,6 +79,8 @@ class Release(unittest.TestCase):
     def fixture(self, root, anchor=release.ANCHOR, version="1.2.3"):
         (root / "scripts").mkdir(parents=True)
         (root / "bin").mkdir()
+        (root / "input").mkdir()
+        (root / "input" / release.DISK_IMAGE).write_bytes(b"mac installer")
         installer = INSTALLER.read_text()
         installer = installer.replace(release.allowed_signer(release.ANCHOR), release.allowed_signer(anchor))
         installer = installer.replace(release.pem_public(release.ANCHOR), release.pem_public(anchor))
@@ -168,7 +170,8 @@ class Release(unittest.TestCase):
             listed = dict(line.rsplit("#", 1) for line in release.assets(root / "dist"))
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-x86_64.exe")], "Artisan Editor for Windows (x86_64)")
             self.assertEqual(listed[str(root / "dist/ae-macos-aarch64")], "ae CLI for macOS (Apple Silicon)")
-            self.assertEqual(listed[str(root / "dist/Artisan-Editor-macos-aarch64.tar.gz")], "Artisan Editor for macOS (Apple Silicon)")
+            self.assertEqual(listed[str(root / "dist/Artisan-Editor-macos-aarch64.dmg")], "Artisan Editor for macOS (Apple Silicon)")
+            self.assertEqual(listed[str(root / "dist/Artisan-Editor-macos-aarch64.tar.gz")], "Artisan Editor update archive for macOS (Apple Silicon)")
             self.assertEqual(listed[str(root / "dist/ae-linux-x86_64")], "ae CLI for Linux (x86_64)")
             self.assertEqual(listed[str(root / "dist/editor-aqua.cdx.json")], "Software bill of materials for Artisan Editor (CycloneDX)")
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-linux-x86_64")], "Artisan Editor for Linux (x86_64)")
@@ -199,6 +202,17 @@ class Release(unittest.TestCase):
             release.verify(root / "dist", public, "a" * 40)
             (root / "dist/editor-aqua.cdx.json").write_text("{}")
             with self.assertRaisesRegex(ValueError, "SBOM changed"):
+                release.verify(root / "dist", public, "a" * 40)
+
+    def test_the_mac_installer_is_required_and_signed_separately_from_the_update(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            (root / "input" / release.DISK_IMAGE).unlink()
+            with self.assertRaisesRegex(ValueError, "one macOS disk image"):
+                release.assemble(root, root / "input", root / "missing", "1.2.3", "a" * 40, public)
+            (root / "dist" / release.DISK_IMAGE).write_bytes(b"changed installer")
+            with self.assertRaisesRegex(ValueError, "disk image changed"):
                 release.verify(root / "dist", public, "a" * 40)
 
     def test_the_linux_editor_is_required_and_covered_by_the_release_signature(self):
@@ -240,6 +254,7 @@ class Release(unittest.TestCase):
                 self.assertEqual(program.mode & 0o777, 0o755)
                 self.assertEqual(tar.extractfile(program).read(), b"mac fixture editor")
                 info = release.plistlib.loads(tar.extractfile("Artisan Editor.app/Contents/Info.plist").read())
+            self.assertTrue(info["NSMicrophoneUsageDescription"].strip())
             self.assertEqual(info["CFBundleExecutable"], "artisan-editor")
             self.assertEqual(info["CFBundleIdentifier"], "com.artisanstreet.editor")
             self.assertEqual(info["CFBundleShortVersionString"], "1.2.4")

@@ -1,0 +1,124 @@
+.artisan {
+  color-scheme: light dark;
+  --sans: "Artisan Spline Sans", "Spline Sans", system-ui, sans-serif;
+  --mono: "Spline Sans Mono", ui-monospace, monospace;
+  --selection: light-dark(oklch(.932 .032 255.585), oklch(.379 .146 265.522));
+  --focus: 0 0 0 4px var(--ring);
+  color: var(--ink);
+  font: var(--label);
+  letter-spacing: -.04em;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.artisan, .artisan *, .artisan ::before, .artisan ::after { box-sizing: border-box; }
+.artisan [hidden] { display: none; }
+.artisan :is(h1, h2, p) { margin: 0; font: inherit; }
+.artisan ::selection { background: var(--selection); }
+
+.outlined {
+  position: relative;
+  isolation: isolate;
+}
+
+.outlined::before,
+.outlined::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 1px solid transparent;
+  border-radius: inherit;
+  pointer-events: none;
+  mask: linear-gradient(black 0 0) padding-box, linear-gradient(black 0 0) border-box;
+  mask-composite: exclude;
+}
+
+.outlined::before {
+  background: linear-gradient(var(--rim-top), var(--rim-bottom)) border-box;
+}
+
+.outlined::after {
+  inset: 1px;
+  border-radius: calc(var(--radius) - 1px);
+  background: linear-gradient(var(--glint-top), var(--glint-bottom)) border-box;
+}
+
+.card, .well {
+  --radius: var(--radius-md);
+  border-radius: var(--radius);
+}
+
+.card {
+  background: linear-gradient(in oklab, light-dark(color-mix(in oklab, var(--card), black 3%), color-mix(in oklab, var(--card), white 4%)), var(--card) 38%);
+  box-shadow: var(--rest);
+}
+
+.well {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--button-height);
+  color: var(--ink);
+  background: var(--well);
+  box-shadow: var(--inset);
+}
+
+.well input {
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: none;
+  padding: 0 6px;
+  font: inherit;
+  letter-spacing: inherit;
+  background: transparent;
+  color: inherit;
+}
+
+.artisan button {
+  --radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: var(--button-height);
+  flex: none;
+  border: 0;
+  border-radius: var(--radius);
+  padding: 0 var(--button-pad-x) 1px;
+  font: var(--button-label);
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.horizon {
+  color: white;
+  background: radial-gradient(130% 140% at 50% 125% in srgb, var(--horizon));
+  box-shadow: var(--rest), var(--press);
+}
+
+.secondary {
+  color: var(--ink);
+  background: radial-gradient(70% 110% at 50% 115% in srgb, color-mix(in oklch, var(--bg), var(--ink) 7%), var(--bg) 70%);
+  box-shadow: inset 0 2px 4px oklch(from var(--tint) l c h / .1), var(--rest);
+}
+
+.horizon:hover:enabled { opacity: .96; }
+.artisan button:disabled { opacity: .5; cursor: default; }
+.artisan button:focus-visible, .artisan summary:focus-visible, .well:focus-within { outline: none; box-shadow: var(--focus); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .artisan button:active:enabled { transform: translateY(var(--button-press)); }
+}
+
+@media (prefers-contrast: more) {
+  .card { background: var(--card); }
+  .outlined::before { border-color: var(--ink); }
+}
+
+@media (forced-colors: active) {
+  .artisan button, .well { border: 1px solid ButtonText; }
+  .artisan :focus-visible, .well:focus-within { outline: 2px solid Highlight; }
+}

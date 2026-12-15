@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct DialogHosts {
+    pub(super) browser_pairing: crate::settings::view::PairingDialog,
     pub(super) settings: Option<crate::ui::dialog::DialogHost>,
     pub(super) settings_panel: Option<Element>,
     pub(super) settings_dismissed: Rc<Cell<bool>>,
@@ -124,6 +125,7 @@ impl DialogHosts {
     }
 
     pub(super) fn dispose(&mut self, ui: &mut UiApp) {
+        self.browser_pairing.dispose(ui);
         if let Some(dialog) = self.settings.take() {
             dialog.dispose(ui);
         }

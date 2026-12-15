@@ -1,4 +1,4 @@
-use super::super::mesh::{Corner, MAX_TRIANGLES, MeshBuilder, Vec3};
+use super::super::mesh::{Corner, MeshBuilder, Vec3};
 use std::io::Cursor;
 
 pub(in super::super) fn is_binary(bytes: &[u8]) -> bool {
@@ -17,10 +17,7 @@ pub(in super::super) fn is_ascii(bytes: &[u8]) -> bool {
 pub(in super::super) fn parse(bytes: &[u8], mesh: &mut MeshBuilder) -> Result<(), String> {
     let mut input = Cursor::new(bytes);
     let reader = stl_io::create_stl_reader(&mut input).map_err(|error| error.to_string())?;
-    for (index, triangle) in reader.enumerate() {
-        if index >= MAX_TRIANGLES {
-            return Err(format!("the model has more than {MAX_TRIANGLES} triangles"));
-        }
+    for triangle in reader {
         let triangle = triangle.map_err(|error| error.to_string())?;
         mesh.triangle(
             triangle

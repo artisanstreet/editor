@@ -41,7 +41,13 @@ impl SettingsPlatformEffect {
             ViewAction::OpenUrl(url) => Some(Self::OpenUrl(url.clone())),
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
+            #[cfg(not(target_arch = "wasm32"))]
+            ViewAction::MicrophoneMenu(_)
+            | ViewAction::TestMicrophone
+            | ViewAction::ChooseMicrophone(_) => None,
             ViewAction::Navigate(_)
+            | ViewAction::SetVoice(_)
+            | ViewAction::SetTelemetry(_)
             | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
             | ViewAction::ToggleLicence(_)
@@ -65,6 +71,8 @@ impl SettingsPlatformEffect {
             | ViewAction::AccountFinish
             | ViewAction::AccountDismiss
             | ViewAction::AccountRefresh
+            | ViewAction::Upgrade
+            | ViewAction::MarketplaceAccess(_)
             | ViewAction::AccountSignOut
             | ViewAction::AccountSignOutEverywhere
             | ViewAction::ForgeOpen(_)
@@ -94,6 +102,7 @@ impl SettingsPlatformEffect {
             | ViewAction::McpCancelSignIn(_)
             | ViewAction::McpSignOut(_)
             | ViewAction::PairBrowser(_)
+            | ViewAction::DismissBrowserPairing(_)
             | ViewAction::RemoveBrowser(..)
             | ViewAction::PromptChanged
             | ViewAction::PromptPresentationChanged
@@ -939,29 +948,44 @@ impl Workspace {
         })
     }
 
+    fn inspector_callback(&self) -> Rc<dyn Fn(crate::inspector::OwnerAction)> {
+        let actions = Rc::clone(&self.inspector_actions);
+        Rc::new(move |action| actions.borrow_mut().push_back(action))
+    }
+
     pub(crate) fn inspector_panel(
-        &mut self,
+        &self,
         core: &Core,
         ui: &mut aqua::UiApp,
         theme: &crate::ui::theme::ArtisanTheme,
         viewport_height: f32,
         reduced_motion: bool,
-        now: aqua::Instant,
     ) -> Result<aqua_ui::element::Element, crate::inspector::BuildInspectorError> {
-        let actions = Rc::clone(&self.inspector_actions);
-        let on_action: Rc<dyn Fn(crate::inspector::OwnerAction)> =
-            Rc::new(move |action| actions.borrow_mut().push_back(action));
-        let elements = self.inspector.build(
+        self.inspector.build_panel(
             core,
             ui,
             theme,
             viewport_height,
             reduced_motion,
+            &self.inspector_callback(),
+        )
+    }
+
+    pub(crate) fn prepare_terminal_dialog(
+        &mut self,
+        ui: &mut aqua::UiApp,
+        theme: &crate::ui::theme::ArtisanTheme,
+        viewport_height: f32,
+        now: aqua::Instant,
+    ) -> Result<(), crate::inspector::BuildInspectorError> {
+        self.terminal_content = self.inspector.build_terminal(
+            ui,
+            theme,
+            viewport_height,
             now,
-            &on_action,
+            &self.inspector_callback(),
         )?;
-        self.terminal_content = elements.terminal;
-        Ok(elements.panel)
+        Ok(())
     }
 
     pub(crate) fn sync_terminal_dialog(

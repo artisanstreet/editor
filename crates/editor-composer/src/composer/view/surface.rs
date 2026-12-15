@@ -29,7 +29,12 @@ const SHELL_RADIUS: f32 = FACE_RADIUS + TAB_CARD_PADDING_PX;
     clippy::disallowed_methods,
     reason = "clip button feedback to the same radius as the action card faces"
 )]
-pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> Element {
+pub(super) fn action_card(
+    theme: &ArtisanTheme,
+    send: Element,
+    solar: f32,
+    voice: Option<Element>,
+) -> Element {
     let faces = Faces::at(solar);
     let background = |paint: fn(aqua_core::Rect, f32, f32) -> aqua_core::DisplayItem,
                       opacity: f32,
@@ -46,11 +51,13 @@ pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> El
             .with_key(key)
     };
     let buttons = Container::row()
+        .spaced(Space::S4)
         .style(
             Style::new()
                 .radius(Length::Px(ACTION_CARD_RADIUS))
                 .clip(true),
         )
+        .children(voice)
         .child(send)
         .build();
     Container::new()
@@ -328,10 +335,23 @@ impl ComposerOwner {
                     .find(|model| Some(&model.id) == config.model.as_ref())
             })
         });
+        let fallback = match &controller.target {
+            super::super::controller::ComposerTarget::NewThread { .. } => host
+                .settings
+                .default_engine_config()
+                .filter(|selected| {
+                    config
+                        .as_ref()
+                        .is_some_and(|config| config.engine == selected.engine)
+                })
+                .map_or("No model", |selected| selected.engine.display_name()),
+            super::super::controller::ComposerTarget::Thread { .. } => "No model",
+        };
         model_trigger(
             theme,
             config.as_ref(),
             model,
+            fallback,
             Some(Rc::clone(&self.dispatch)),
         )
     }
@@ -354,6 +374,10 @@ impl ComposerOwner {
     ) -> Element {
         let controller = self.controller.borrow();
         let (face, disabled) = controller.primary(host);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (voice, dictation, disabled) = self.voice_controls(theme, &controller, face, disabled);
+        #[cfg(target_arch = "wasm32")]
+        let (voice, dictation) = (None, None);
         let now = web_time::Instant::now();
         let mut swap = self.primary_swap.get();
         let face = swap.observe(face, now, self.reduced_motion);
@@ -439,7 +463,16 @@ impl ComposerOwner {
                 prompt,
                 edges,
                 prompt_alignment: AlignSelf::CENTER,
-                primary: primary(theme, face, swap, now, disabled, Rc::clone(&self.dispatch)),
+                primary: primary(
+                    theme,
+                    face,
+                    swap,
+                    now,
+                    disabled,
+                    Rc::clone(&self.dispatch),
+                    voice,
+                ),
+                dictation,
                 questionnaires,
                 attachments,
                 mention_overlay,

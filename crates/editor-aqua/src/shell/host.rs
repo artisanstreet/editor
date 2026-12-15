@@ -34,7 +34,6 @@ pub struct Shell {
     pub core: Core,
     pub entry: Entry,
     pub preferences: Preferences,
-    pub(crate) audio: editor_audio::Player,
     pub(crate) audio_assets: crate::ui::media::audio::AudioAssets,
     pub(crate) models: crate::ui::media::model::load::ModelAssets,
     pub(crate) meshes_supported: std::rc::Rc<std::cell::Cell<Option<bool>>>,
@@ -168,7 +167,6 @@ impl Shell {
                 core,
                 entry,
                 preferences,
-                audio: editor_audio::Player::new(),
                 audio_assets: crate::ui::media::audio::AudioAssets::new(),
                 models: crate::ui::media::model::load::ModelAssets::new(),
                 meshes_supported: std::rc::Rc::default(),
@@ -404,7 +402,12 @@ impl Shell {
         ShellUpdates {
             notifications,
             preferences_changed,
-            theme_transition,
+            theme_transition: theme_transition.or_else(|| {
+                self.entry
+                    .setup
+                    .take_reveal()
+                    .then(|| self.preferences.theme.is_dark())
+            }),
             settings_platform_effects,
             causes,
         }
@@ -521,7 +524,7 @@ impl ShellResources {
         if !ui.tree_mut().set_layout_pixel_scale(Some(scale)) {
             return None;
         }
-        let images = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+        let images = ImageAssets::adaptive(preview_targets());
         Some(Self { ui, images })
     }
 
@@ -535,6 +538,28 @@ impl ShellResources {
     pub(crate) fn into_managed(self) -> aqua::images::ManagedUiApp {
         aqua::images::ManagedUiApp::new(self.ui, self.images)
     }
+}
+
+fn preview_targets() -> aqua::images::ImageAssetBudget {
+    let defaults = aqua::images::ImageAssetBudget::default();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
+        let available = system.available_memory();
+        if available > 0 {
+            let decoded_bytes =
+                (available / 32).clamp(defaults.decoded_bytes / 4, defaults.decoded_bytes * 2);
+            return aqua::images::ImageAssetBudget {
+                decoded_bytes,
+                pending_bytes: usize::try_from(decoded_bytes / 2)
+                    .expect("invariant: bounded preview queue fits usize"),
+                gpu_bytes: decoded_bytes,
+                ..defaults
+            };
+        }
+    }
+    defaults
 }
 
 pub(crate) fn set_window_scale(ui: &mut aqua::UiApp, scale: f32) -> bool {

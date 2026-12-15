@@ -36,6 +36,20 @@ pub enum CallFailure {
     Answer(#[source] ResponseError),
     #[error("read Forge's answer")]
     Read(#[source] ReadBodyError),
+    #[error("store the preview file")]
+    Preview(#[source] crate::core::media::CollectError),
+    #[error("reserve memory for the resource at byte {offset}")]
+    ReserveResource {
+        offset: u64,
+        #[source]
+        source: std::collections::TryReserveError,
+    },
+    #[error("write the downloaded resource at byte {offset}")]
+    WriteResource {
+        offset: u64,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("decode Forge's answer")]
     Decode(#[source] serde_json::Error),
     #[error("Forge's answer is inconsistent: {check}")]
@@ -105,12 +119,12 @@ pub enum RangeError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CopyContentError {
-    #[error(
-        "source {source_id} has {bytes} bytes, too large for the clipboard; export it to a file instead"
-    )]
-    TooLarge {
+    #[error("allocate space to copy source {source_id} at byte {offset}")]
+    Allocate {
         source_id: artisan_api::ContentId,
-        bytes: u64,
+        offset: u64,
+        #[source]
+        source: std::collections::TryReserveError,
     },
     #[error("read source {source_id}")]
     Range {
@@ -316,11 +330,17 @@ impl CallFailure {
                 ForgeFault::Unresponsive
             }
             Self::Reach(_) | Self::Task(_) => ForgeFault::Unreachable,
-            Self::Read(ReadBodyError::TooLarge { .. }) => ForgeFault::TooLarge,
+            Self::Read(ReadBodyError::TooLarge { .. }) | Self::ReserveResource { .. } => {
+                ForgeFault::TooLarge
+            }
             Self::Read(ReadBodyError::Chunk(_)) | Self::Decode(_) | Self::Inconsistent { .. } => {
                 ForgeFault::Unreadable
             }
-            Self::Build(_) | Self::StreamingBody | Self::EncodeBody(_) => ForgeFault::Failed,
+            Self::Build(_)
+            | Self::StreamingBody
+            | Self::EncodeBody(_)
+            | Self::Preview(_)
+            | Self::WriteResource { .. } => ForgeFault::Failed,
         }
     }
 
@@ -342,6 +362,9 @@ impl CallFailure {
             Self::Build(_)
             | Self::Reach(_)
             | Self::Read(_)
+            | Self::Preview(_)
+            | Self::ReserveResource { .. }
+            | Self::WriteResource { .. }
             | Self::Decode(_)
             | Self::Inconsistent { .. }
             | Self::Incompatible { .. }

@@ -648,7 +648,7 @@ pub(crate) enum IconFileError {
 pub(crate) async fn icon_file(
     root: &Path,
     relative: &str,
-) -> Result<Option<Vec<u8>>, IconFileError> {
+) -> Result<Option<std::fs::File>, IconFileError> {
     let root = root.to_path_buf();
     let relative = relative.to_owned();
     let joined = root.join(&relative);
@@ -660,8 +660,7 @@ pub(crate) async fn icon_file(
         })?
 }
 
-fn read_icon_beneath(root: &Path, relative: &str) -> Result<Option<Vec<u8>>, IconFileError> {
-    use std::io::Read as _;
+fn read_icon_beneath(root: &Path, relative: &str) -> Result<Option<std::fs::File>, IconFileError> {
     let path = root.join(relative);
     let Some(file) = open_icon_beneath(root, relative, &path)? else {
         return Ok(None);
@@ -670,17 +669,7 @@ fn read_icon_beneath(root: &Path, relative: &str) -> Result<Option<Vec<u8>>, Ico
         path: path.clone(),
         source,
     })?;
-    if !metadata.is_file() || metadata.len() > forge_store::MAX_BLOB_BYTES as u64 {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.take(forge_store::MAX_BLOB_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|source| IconFileError::Read {
-            path: path.clone(),
-            source,
-        })?;
-    Ok((bytes.len() <= forge_store::MAX_BLOB_BYTES).then_some(bytes))
+    Ok(metadata.is_file().then_some(file))
 }
 
 #[cfg(unix)]

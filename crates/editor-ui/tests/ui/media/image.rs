@@ -166,7 +166,7 @@ fn discarded_generation_cannot_replace_new_cached_result() {
     let Load::Start(old) =
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 1, Arc::clone(&wake))
+            .load::<ImageLoader>(fetcher.owner(), &key, 1, Arc::clone(&wake))
     else {
         panic!("first ticket")
     };
@@ -174,16 +174,16 @@ fn discarded_generation_cannot_replace_new_cached_result() {
     let Load::Start(new) =
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 2, Arc::clone(&wake))
+            .load::<ImageLoader>(fetcher.owner(), &key, 2, Arc::clone(&wake))
     else {
         panic!("new ticket")
     };
-    assert!(!old.publish(Err(ImageError::Decode), 0, drop));
-    assert!(new.publish(Err(ImageError::Load(MediaLoadError::Invalid)), 0, drop));
+    assert!(!old.publish(Err(ImageError::Cancelled), drop));
+    assert!(new.publish(Err(ImageError::Load(MediaLoadError::Invalid)), drop));
     assert!(matches!(
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 3, wake),
+            .load::<ImageLoader>(fetcher.owner(), &key, 3, wake),
         Load::Ready(Err(ImageError::Load(MediaLoadError::Invalid)))
     ));
 }
@@ -211,7 +211,7 @@ fn dropping_last_loader_cancels_its_pending_entry() {
     assert!(matches!(
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 2, wake),
+            .load::<ImageLoader>(fetcher.owner(), &key, 2, wake),
         Load::Start(_)
     ));
 }
@@ -252,7 +252,7 @@ fn stale_job_cleanup_does_not_cancel_replacement_generation() {
     assert!(matches!(
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 3, wake),
+            .load::<ImageLoader>(fetcher.owner(), &key, 3, wake),
         Load::Pending
     ));
     assert_eq!(replacement.state.borrow().jobs.len(), 1);
@@ -269,27 +269,27 @@ fn url_cache_entries_are_scoped_to_item_revision() {
     let wake: aqua::mailbox::Wake = Arc::new(|| {});
     let Load::Start(first_ticket) =
         base.resources()
-            .load::<ImageLoader>(first.owner(), &first_key, 1, 1, Arc::clone(&wake))
+            .load::<ImageLoader>(first.owner(), &first_key, 1, Arc::clone(&wake))
     else {
         panic!("first revision")
     };
-    assert!(first_ticket.publish(Err(ImageError::Load(MediaLoadError::Invalid)), 0, drop));
+    assert!(first_ticket.publish(Err(ImageError::Load(MediaLoadError::Invalid)), drop));
     let Load::Start(second_ticket) =
         base.resources()
-            .load::<ImageLoader>(second.owner(), &second_key, 1, 2, Arc::clone(&wake))
+            .load::<ImageLoader>(second.owner(), &second_key, 2, Arc::clone(&wake))
     else {
         panic!("second revision must load")
     };
-    assert!(second_ticket.publish(Err(ImageError::Decode), 0, drop));
+    assert!(second_ticket.publish(Err(ImageError::Cancelled), drop));
     assert!(matches!(
         base.resources()
-            .load::<ImageLoader>(first.owner(), &first_key, 1, 3, Arc::clone(&wake)),
+            .load::<ImageLoader>(first.owner(), &first_key, 3, Arc::clone(&wake)),
         Load::Ready(Err(ImageError::Load(MediaLoadError::Invalid)))
     ));
     assert!(matches!(
         base.resources()
-            .load::<ImageLoader>(second.owner(), &second_key, 1, 4, wake),
-        Load::Ready(Err(ImageError::Decode))
+            .load::<ImageLoader>(second.owner(), &second_key, 4, wake),
+        Load::Ready(Err(ImageError::Cancelled))
     ));
 }
 
@@ -404,5 +404,153 @@ fn animation_larger_than_the_resource_cache_plays_until_its_message_is_released(
     assert!(image.is_animated());
     drop(image);
     fetcher.retain_resources(&[]);
+    assert_eq!(assets.stats().decoded_bytes, 0);
+}
+
+#[test]
+fn scrolling_away_cancels_a_fetch_only_after_the_last_view_leaves() {
+    let loader = Images::new();
+    let fetcher = fetcher().owned_by(&[1], 1);
+    let source = image_source();
+    for waiter in [1, 2] {
+        assert!(
+            loader
+                .request(
+                    &fetcher,
+                    &source,
+                    "image",
+                    ImageSize::Original,
+                    waiter,
+                    Arc::new(|| {})
+                )
+                .is_none()
+        );
+    }
+    loader.release(&fetcher, &source, "image", ImageSize::Original, 1);
+    assert_eq!(loader.state.borrow().jobs.len(), 1);
+    loader.release(&fetcher, &source, "image", ImageSize::Original, 2);
+    assert!(loader.state.borrow().jobs.is_empty());
+}
+
+#[test]
+fn a_second_visible_still_uses_less_detail_when_the_pair_would_overflow() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(768, 512)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes: Arc<[u8]> = png.into_inner().into();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&requests);
+    let fetcher = MediaFetcher::new("test", move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let budget = aqua::ImageAssetBudget {
+        decoded_bytes: 5 * 512 * 1024,
+        ..aqua::ImageAssetBudget::editor()
+    };
+    let assets = ImageAssets::new(budget);
+    let loader = Images::new();
+    let load = |path: &str, waiter| {
+        let source = MediaSource::from(path.to_owned());
+        test_support::wait::wait_for("visible image to fit", test_support::wait::LIVENESS, || {
+            loader.drain(&assets);
+            loader.preview(
+                &fetcher,
+                &source,
+                path,
+                ImageSize::Fit(artisan_api::Edge::fit(768)),
+                waiter,
+                Arc::new(|| {}),
+            )
+        })
+        .unwrap()
+    };
+    let first = load("before.png", 1);
+    let second = load("after.png", 2);
+    assert!(matches!(
+        first.handle.status(),
+        ImageStatus::Ready {
+            width: 768,
+            height: 512
+        }
+    ));
+    assert!(
+        matches!(second.handle.status(), ImageStatus::Ready { width, height } if width < 768 && height < 512)
+    );
+    assert_eq!(first.dimensions, second.dimensions);
+    assert!(assets.stats().decoded_bytes <= budget.decoded_bytes);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn every_visible_animation_survives_cache_pressure_and_releases_with_its_last_view() {
+    let mut gif = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for i in 0..520 {
+            let shade = if i % 2 == 0 { 255 } else { 0 };
+            encoder
+                .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                    1,
+                    1,
+                    image::Rgba([shade, 0, 0, 255]),
+                )))
+                .unwrap();
+        }
+    }
+    gif[6..8].copy_from_slice(&1048_u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&392_u16.to_le_bytes());
+    let bytes: Arc<[u8]> = gif.into();
+    let count = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::clone(&count);
+    let fetcher = MediaFetcher::new("test", move |_| {
+        requests.fetch_add(1, Ordering::SeqCst);
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let loader = Images::new();
+    let assets = ImageAssets::adaptive(aqua::ImageAssetBudget {
+        images: 2,
+        decoded_bytes: 1024 * 1024,
+        pending_bytes: 512,
+        ..aqua::ImageAssetBudget::editor()
+    });
+    let sources: Vec<_> = (0..19)
+        .map(|index| MediaSource::from(format!("demo-{index}.gif")))
+        .collect();
+    let load = |index: usize| {
+        test_support::wait::wait_for(
+            "the visible animation",
+            test_support::wait::LIVENESS,
+            || {
+                loader.drain(&assets);
+                loader.request(
+                    &fetcher,
+                    &sources[index],
+                    "image",
+                    ImageSize::Original,
+                    index as u64,
+                    Arc::new(|| {}),
+                )
+            },
+        )
+        .unwrap()
+    };
+    let ids: Vec<_> = (0..sources.len())
+        .map(|index| {
+            let image = load(index);
+            assert!(image.is_animated());
+            image.id()
+        })
+        .collect();
+    for (index, source) in sources.iter().enumerate() {
+        assert_eq!(load(index).id(), ids[index]);
+        loader.release(&fetcher, source, "image", ImageSize::Original, index as u64);
+    }
+    assert_eq!(count.load(Ordering::SeqCst), sources.len());
     assert_eq!(assets.stats().decoded_bytes, 0);
 }

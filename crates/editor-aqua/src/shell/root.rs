@@ -70,6 +70,7 @@ enum ConversationAction {
 }
 
 struct ConversationMedia {
+    player: editor_audio::Player,
     host: crate::core::HostId,
     instance: crate::core::HostInstance,
     thread: artisan_api::ThreadId,
@@ -88,6 +89,7 @@ struct MediaIndex {
 
 impl Drop for ConversationMedia {
     fn drop(&mut self) {
+        self.player.pause();
         self.fetcher.close_resources();
         self.models.drain();
         self.audio.drain();
@@ -95,7 +97,6 @@ impl Drop for ConversationMedia {
 }
 
 struct AppMedia {
-    player: editor_audio::Player,
     audio_assets: crate::ui::media::audio::AudioAssets,
     model_assets: crate::ui::media::model::load::ModelAssets,
     image_assets: aqua::images::ImageAssets,
@@ -296,7 +297,13 @@ impl SectionViews for RootViews {
                     &self.tree_emit(workspace),
                 )
             });
-        let (search, tree, overlay) = self.search_parts(workspace, &theme, tree, now);
+        let (search, tree, overlay) = self.search_parts(
+            workspace,
+            &theme,
+            tree,
+            shell.core.account().is_local(),
+            now,
+        );
         let account = self.account_snapshot(shell);
         let element = crate::frame::view::sidebar_view(
             &theme,
@@ -379,7 +386,9 @@ impl SectionViews for RootViews {
     }
 
     fn glide_active(&self) -> bool {
-        self.scroll.wheel.active() || self.scroll.smooth_scroll.active()
+        self.sidebar_views.sidebar.resizing()
+            || self.scroll.wheel.active()
+            || self.scroll.smooth_scroll.active()
     }
 
     fn open_composer_images(&mut self, shell: &mut Shell, ui: &mut UiApp) -> bool {
@@ -518,3 +527,7 @@ mod tests;
 #[cfg(all(test, feature = "test-support"))]
 #[path = "../../tests/shell/blob_images.rs"]
 mod blob_tests;
+
+#[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]
+#[path = "../../tests/shell/root/audio.rs"]
+mod audio_tests;

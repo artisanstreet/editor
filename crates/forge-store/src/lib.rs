@@ -45,9 +45,9 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use writer::{Job, Tx, Writer};
 
 pub use blobs::{
-    BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError, InputImagesError,
-    MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES, PutBlobError,
-    PutImageError,
+    BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError, ImageTarget,
+    InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,
+    MAX_MESSAGE_IMAGES, PutBlobError, PutImageError, PutImageFileError,
 };
 pub use collection::{AnswerRefused, MAX_COLLECTION_BYTES};
 pub use content::{
@@ -82,7 +82,7 @@ pub use recall::{
     RecallTouchingError, RetryPace, SearchCursor, SearchHit, SearchPage, Touch,
 };
 pub use resources::{
-    CollectSnapshotsError, KeptAtViewError, MAX_RESOURCE_SNAPSHOT_BYTES, ResourceFailure,
+    CollectSnapshotsError, KeptAtViewError, PendingSnapshot, ResourceFailure,
     keep as keep_resource_snapshot,
 };
 pub use retained::RetainedError;
@@ -95,10 +95,11 @@ pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptVersionError,
     ReadDraftError, ReadSecretError, ReadSettingError, SavePromptError, SecretUpdate,
-    SetDefaultModelError, SetDraftError, SetMcpSecretError, SetModelConfigError,
-    SetModelGroupError, SetSecretError, SetSettingError, SetSkillEnabledError, SettingFailure,
+    SetDefaultAccessError, SetDefaultModelError, SetDraftError, SetMcpSecretError,
+    SetModelConfigError, SetModelGroupError, SetSecretError, SetSettingError, SetSkillEnabledError,
+    SettingFailure,
 };
-pub use source_index::{MAX_INDEX_BYTES, SourceIndexError};
+pub use source_index::SourceIndexError;
 pub use sources::{
     CollectContentError, CollectionRangeError, ContentRangeError, ResolveTextError,
     SourceIndexPageError,

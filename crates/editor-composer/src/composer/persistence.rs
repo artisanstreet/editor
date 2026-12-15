@@ -81,12 +81,15 @@ struct HeldBy {
     wake: aqua::mailbox::Sender<()>,
 }
 
-pub const MAX_OPEN_DRAFTS: usize = 64;
-
 struct Snapshot {
     scope: String,
     draft: KeptDraft,
     images: Vec<(String, AdoptedImage)>,
+}
+
+struct PreparedDraft {
+    draft: KeptDraft,
+    images: Vec<Arc<[u8]>>,
 }
 
 impl Snapshot {
@@ -165,15 +168,6 @@ pub struct UnkeptDrafts {
     pub count: usize,
     pub generation: u64,
     pub problem: editor_core::Problem,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "There are {MAX_OPEN_DRAFTS} open or unsaved drafts. Finish saving a draft, then reopen this thread."
-)]
-pub struct DraftsFull {
-    pub host: HostId,
-    pub scope: String,
 }
 
 impl Inner {
@@ -658,26 +652,12 @@ impl DraftSessions {
         instance: HostInstance,
         scope: String,
         client: ForgeClient,
-    ) -> Result<DraftLease, DraftsFull> {
+    ) -> DraftLease {
         let key = (host.clone(), instance, scope.clone());
         if let Some(session) = self.sessions.get(&key) {
-            return Ok(DraftLease::new(session.clone()));
+            return DraftLease::new(session.clone());
         }
-        if self.sessions.len() >= MAX_OPEN_DRAFTS {
-            let removable = self
-                .sessions
-                .iter()
-                .find(|(_, session)| {
-                    Arc::strong_count(&session.0) == 1 && session.0.shared().state.evictable()
-                })
-                .map(|(key, _)| key.clone());
-            if let Some(key) = removable {
-                self.sessions.remove(&key);
-            }
-        }
-        if self.sessions.len() >= MAX_OPEN_DRAFTS {
-            return Err(DraftsFull { host, scope });
-        }
+        self.sessions.retain(|_, session| session.in_use());
         let turn = self.spool.turn(&host, &scope);
         let (changed, _) = watch::channel(0);
         let session = DraftHandle(Arc::new(Inner {
@@ -705,7 +685,7 @@ impl DraftSessions {
         let lease = DraftLease::new(session.clone());
         let holdings = Arc::clone(&self.holdings);
         runtime().spawn_blocking(move || session.recover(turn, &holdings));
-        Ok(lease)
+        lease
     }
 
     pub fn retire(&mut self) {
@@ -719,7 +699,7 @@ impl DraftSessions {
         let mut retired = Vec::new();
         self.sessions.retain(|(id, instance, _), session| {
             if core.host_if_instance(id, *instance).is_some() {
-                return true;
+                return session.in_use();
             }
             retired.push(session.clone());
             false
@@ -894,7 +874,7 @@ fn recover_spooled(
     }
 }
 
-fn read_images(host: &HostId, snapshot: Snapshot) -> (KeptDraft, Vec<Arc<[u8]>>) {
+fn read_images(host: &HostId, snapshot: Snapshot) -> PreparedDraft {
     let Snapshot {
         scope,
         mut draft,
@@ -924,7 +904,7 @@ fn read_images(host: &HostId, snapshot: Snapshot) -> (KeptDraft, Vec<Arc<[u8]>>)
             },
         })
         .collect();
-    (draft, images)
+    PreparedDraft { draft, images }
 }
 
 fn unspool(
@@ -955,6 +935,10 @@ fn unspool(
 }
 
 impl DraftHandle {
+    fn in_use(&self) -> bool {
+        Arc::strong_count(&self.0) > 1 || !self.0.shared().state.evictable()
+    }
+
     fn deadline_outcome(&self) -> ShutdownOutcome {
         self.read(|state| match (state.pending(), state.stuck()) {
             (false, _) => ShutdownOutcome::Saved,
@@ -979,7 +963,7 @@ impl DraftHandle {
     fn commit(
         &self,
         serving: &Serving,
-        (draft, images): (KeptDraft, Vec<Arc<[u8]>>),
+        PreparedDraft { draft, images }: PreparedDraft,
     ) -> Result<(), KeepLocallyError> {
         let kept = *self.0.kept();
         let scope = &self.0.scope;
@@ -1030,9 +1014,9 @@ impl DraftHandle {
         };
         let Keeping { turn, snapshot } = keeping;
         let kept = self.on_device(move |session| {
-            let images = read_images(&session.0.host, snapshot);
+            let prepared = read_images(&session.0.host, snapshot);
             let serving = turn.wait();
-            (session.commit(&serving, images), serving)
+            (session.commit(&serving, prepared), serving)
         });
         let Some(holdings) = self.0.held_by.holdings.upgrade() else {
             tracing::warn!(
@@ -1211,14 +1195,18 @@ impl DraftHandle {
         let turn = self.retiring();
         self.on_device(move |session| {
             let serving = turn.wait();
-            (session.retire_within(&serving), serving)
+            (session.retire_within(&serving, read_images), serving)
         })
     }
 
-    fn retire_within(&self, serving: &Serving) -> Result<(), KeepLocallyError> {
+    fn retire_within(
+        &self,
+        serving: &Serving,
+        mut prepare: impl FnMut(&HostId, Snapshot) -> PreparedDraft,
+    ) -> Result<(), KeepLocallyError> {
         loop {
             let version = self.0.shared().version;
-            self.settle_within(serving)?;
+            self.settle_within(serving, &mut prepare)?;
             let shared = self.0.shared();
             if shared.version == version {
                 self.publish(shared, |shared| shared.state.remove());
@@ -1234,10 +1222,14 @@ impl DraftHandle {
     fn settle_on_device(&self) -> editor_core::runtime::JoinHandle<Result<bool, KeepLocallyError>> {
         let turn = self.0.spool.turn(&self.0.host, &self.0.scope);
         let session = self.clone();
-        runtime().spawn_blocking(move || session.settle_within(&turn.wait()))
+        runtime().spawn_blocking(move || session.settle_within(&turn.wait(), read_images))
     }
 
-    fn settle_within(&self, serving: &Serving) -> Result<bool, KeepLocallyError> {
+    fn settle_within(
+        &self,
+        serving: &Serving,
+        prepare: impl FnOnce(&HostId, Snapshot) -> PreparedDraft,
+    ) -> Result<bool, KeepLocallyError> {
         let (snapshot, settled) = {
             let shared = self.0.shared();
             (
@@ -1251,7 +1243,7 @@ impl DraftHandle {
             }
             return Ok(false);
         };
-        self.commit(serving, read_images(&self.0.host, snapshot))
+        self.commit(serving, prepare(&self.0.host, snapshot))
             .map(|()| true)
     }
 
@@ -1414,10 +1406,10 @@ impl DraftHandle {
         };
         let session = self.clone();
         runtime().spawn_blocking(move || {
-            let images = snapshot.map(|snapshot| read_images(&session.0.host, snapshot));
+            let prepared = snapshot.map(|snapshot| read_images(&session.0.host, snapshot));
             let serving = turn.wait();
             let rejected = session.choose(choice);
-            let kept = images.map(|images| session.commit(&serving, images));
+            let kept = prepared.map(|draft| session.commit(&serving, draft));
             match (kept, rejected) {
                 (Some(Err(error)), _) => tracing::error!(
                     host = %session.0.host,

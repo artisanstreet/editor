@@ -11,6 +11,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 mod accounts;
+pub mod credentials;
 mod pooled;
 mod seats;
 mod updates;

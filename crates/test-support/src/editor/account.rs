@@ -1,4 +1,5 @@
 use super::forge::HeldRequest;
+use artisan_account::network::fleet::{Fleet, Preferences, Update};
 use artisan_account::network::{
     AccountProfile, CoreSessionClient, Jwk, MachineEntry, SessionToken,
 };
@@ -18,6 +19,8 @@ struct Session {
     clients: HashMap<String, ForgeClient>,
     refused_dials: HashMap<String, u32>,
     sync: SyncReply,
+    pairing: Pairing,
+    fleet: Fleet,
 }
 
 #[derive(Clone)]
@@ -46,6 +49,8 @@ static ACCOUNTS: LazyLock<Accounts> = LazyLock::new(|| {
     );
     let router = axum::Router::new()
         .route("/v1/me", get(me))
+        .route("/v1/machines/enrollments/claim", post(claim_computer))
+        .route("/v1/config/fleet", get(read_fleet).post(write_fleet))
         .route("/v1/relay/quota", get(relay_quota))
         .route("/v1/relay/ticket", post(relay_ticket))
         .route("/v1/auth/magic/request", post(magic_request))
@@ -80,6 +85,93 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
         .ok()?
         .strip_prefix("Bearer ")
         .map(str::to_owned)
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Pairing {
+    #[default]
+    Idle,
+    Requested,
+    Claimed,
+    Confirmed,
+}
+
+async fn claim_computer(
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let mut accounts = sessions();
+    let Some(session) = accounts.get_mut(&token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if session.pairing != Pairing::Requested || body["code"] != "STUDIO22" {
+        return StatusCode::CONFLICT.into_response();
+    }
+    session.pairing = Pairing::Claimed;
+    axum::Json(serde_json::json!({"enrollment_id":"studio"})).into_response()
+}
+
+pub(super) fn upgrade_account(machine_id: &str) -> (String, &'static str, editor_core::Ae) {
+    let account = open_account(Vec::new());
+    let machine_id = machine_id.to_owned();
+    let enrolled = enrolled_ae(account.account_id.clone(), machine_id.clone());
+    let account_id = account.account_id;
+    let ae = editor_core::Ae::new(ScriptedAe::new(move |args| {
+        let phase = session(&account_id, |s| s.pairing);
+        match args {
+            ["pair", "--local", "--standalone=verify"] if phase == Pairing::Idle => Ok(String::new()),
+            ["account", .., "status", "--json"] => match phase {
+                Pairing::Idle => unenrolled_ae(args),
+                Pairing::Requested => Ok(r#"{"enrolled":false,"status":"pending"}"#.to_owned()),
+                Pairing::Claimed => Ok(serde_json::json!({"enrolled":false,"status":"claimed","account_id":account_id}).to_string()),
+                Pairing::Confirmed => enrolled(args),
+            },
+            ["account", "--core", _, "enroll", "--json", ..] if phase == Pairing::Idle => {
+                session(&account_id, |s| s.pairing = Pairing::Requested);
+                Ok(r#"{"code":"Studio-22"}"#.to_owned())
+            }
+            ["account", .., "confirm", "--yes", "--account-id", id] if phase == Pairing::Claimed && *id == account_id => {
+                session(&account_id, |s| {
+                    s.pairing = Pairing::Confirmed;
+                    s.profile.machines.push(machine(&machine_id, "Studio"));
+                });
+                Ok(String::new())
+            }
+            _ => Err(AeError::Failed {
+                command: args.join(" "),
+                detail: "unexpected step while upgrading a Local account".to_owned(),
+            })
+        }
+    }));
+    (account.email, account_url(), ae)
+}
+
+async fn read_fleet(headers: HeaderMap) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match sessions().get(&token) {
+        Some(session) => axum::Json(&session.fleet).into_response(),
+        None => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+async fn write_fleet(headers: HeaderMap, axum::Json(update): axum::Json<Update>) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let mut sessions = sessions();
+    let Some(session) = sessions.get_mut(&token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !update.initialize || session.fleet.revision == 0 {
+        session.fleet.preferences.extend(update.preferences);
+        session.fleet.revision += 1;
+    }
+    axum::Json(&session.fleet).into_response()
 }
 
 async fn me(headers: HeaderMap) -> Response {
@@ -275,6 +367,11 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
             clients: HashMap::new(),
             refused_dials: HashMap::new(),
             sync: SyncReply::Answer,
+            pairing: Pairing::default(),
+            fleet: Fleet {
+                revision: 0,
+                preferences: Preferences::default(),
+            },
         },
     );
     profile

@@ -3,21 +3,16 @@ use std::{
     any::{Any, TypeId},
     collections::VecDeque,
     marker::PhantomData,
-    mem::size_of,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-const MAX_ENTRIES: usize = 16;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PENDING: usize = 8;
 static NEXT_CACHE: AtomicU64 = AtomicU64::new(1);
 
 type Output = Box<dyn Any + Send>;
 type Release = Box<dyn FnOnce(Output) + Send>;
-type Rejected = Box<dyn FnOnce() + Send>;
 
 struct Waiter {
     id: u64,
@@ -25,7 +20,9 @@ struct Waiter {
 }
 
 fn enlist(waiters: &mut Vec<Waiter>, id: u64, wake: aqua::mailbox::Wake) {
-    if !waiters.iter().any(|known| known.id == id) {
+    if let Some(previous) = waiters.iter_mut().find(|known| known.id == id) {
+        previous.wake = wake;
+    } else {
         waiters.push(Waiter { id, wake });
     }
 }
@@ -36,37 +33,35 @@ enum Slot {
         cancel: Option<AbortHandle>,
     },
     Ready {
+        consumers: Vec<u64>,
         output: Output,
         release: Option<Release>,
     },
-    TooLarge,
+}
+
+pub(crate) struct ViewLease {
+    cache: Weak<ResourceCache>,
+    waiter: u64,
+    release: fn(&ResourceCache, u64),
+}
+
+impl Drop for ViewLease {
+    fn drop(&mut self) {
+        if let Some(cache) = self.cache.upgrade() {
+            (self.release)(&cache, self.waiter);
+        }
+    }
 }
 
 struct Entry {
     loader: TypeId,
     owners: Vec<Arc<[u64]>>,
     source: Box<dyn Any + Send>,
-    bytes: usize,
     generation: u64,
     slot: Slot,
 }
 
 impl Entry {
-    fn resident_bytes(&self) -> usize {
-        let waiters = match &self.slot {
-            Slot::Pending { waiters, .. } => waiters.capacity(),
-            Slot::Ready { .. } | Slot::TooLarge => 0,
-        };
-        self.bytes
-            .saturating_add(
-                self.owners
-                    .capacity()
-                    .saturating_mul(size_of::<Arc<[u64]>>()),
-            )
-            .saturating_add(waiters.saturating_mul(size_of::<Waiter>()))
-            .saturating_add(self.owners.iter().map(|owner| membership(owner)).sum())
-    }
-
     fn pending(&self) -> bool {
         matches!(self.slot, Slot::Pending { .. })
     }
@@ -91,95 +86,21 @@ impl Drop for Entry {
                     (waiter.wake)();
                 }
             }
-            Slot::Ready { output, release } => {
+            Slot::Ready {
+                output, release, ..
+            } => {
                 if let Some(release) = release.take() {
                     release(std::mem::replace(output, Box::new(())));
                 }
             }
-            Slot::TooLarge => {}
         }
     }
-}
-
-fn membership(owner: &[u64]) -> usize {
-    owner
-        .len()
-        .saturating_mul(size_of::<u64>())
-        .saturating_add(2 * size_of::<usize>())
 }
 
 struct State {
     closed: bool,
     generation: u64,
     entries: VecDeque<Entry>,
-    admission: Vec<Waiter>,
-}
-
-impl State {
-    fn resident_bytes(&self) -> usize {
-        self.entries.iter().map(Entry::resident_bytes).sum()
-    }
-
-    fn pending(&self) -> usize {
-        self.entries.iter().filter(|entry| entry.pending()).count()
-    }
-
-    fn pending_bytes(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| entry.pending())
-            .map(Entry::resident_bytes)
-            .sum()
-    }
-
-    fn evict_until(
-        &mut self,
-        kept: Option<u64>,
-        fits: impl Fn(&Self) -> bool,
-    ) -> (Vec<Entry>, bool) {
-        let mut removed = Vec::new();
-        while !fits(self) {
-            let Some(position) = self
-                .entries
-                .iter()
-                .position(|entry| !entry.pending() && Some(entry.generation) != kept)
-            else {
-                return (removed, false);
-            };
-            removed.push(
-                self.entries
-                    .remove(position)
-                    .expect("invariant: an evictable position is inside the entries"),
-            );
-        }
-        (removed, true)
-    }
-
-    fn admitted(&mut self, freed: bool) -> Vec<Waiter> {
-        if freed {
-            std::mem::take(&mut self.admission)
-        } else {
-            Vec::new()
-        }
-    }
-}
-
-struct Settled {
-    removed: Vec<Entry>,
-    wake: Vec<Waiter>,
-    release: Option<Rejected>,
-}
-
-impl Settled {
-    fn run(self) {
-        drop(self.removed);
-        if let Some(release) = self.release {
-            release();
-        }
-        for waiter in self.wake {
-            (waiter.wake)();
-        }
-    }
 }
 
 pub struct ResourceCache {
@@ -202,7 +123,6 @@ pub(crate) enum Load<L: ResourceLoader> {
     Ready(L::Output),
     Pending,
     Start(LoadTicket<L>),
-    TooLarge,
 }
 
 #[derive(Debug)]
@@ -210,7 +130,6 @@ pub struct LoadTicket<L: ResourceLoader> {
     cache: Weak<ResourceCache>,
     source: L::Source,
     generation: u64,
-    source_bytes: usize,
     marker: PhantomData<fn() -> L>,
 }
 
@@ -222,7 +141,6 @@ impl Default for ResourceCache {
                 closed: false,
                 generation: 0,
                 entries: VecDeque::new(),
-                admission: Vec::new(),
             }),
         }
     }
@@ -247,7 +165,6 @@ impl ResourceCache {
         self: &Arc<Self>,
         owner: &Arc<[u64]>,
         source: &L::Source,
-        source_bytes: usize,
         waiter: u64,
         wake: aqua::mailbox::Wake,
     ) -> Load<L> {
@@ -255,75 +172,40 @@ impl ResourceCache {
         if state.closed {
             return Load::Pending;
         }
-        if let Some(position) = state
+        if let Some(entry) = state
             .entries
-            .iter()
-            .position(|entry| entry.matches::<L>(source))
+            .iter_mut()
+            .find(|entry| entry.matches::<L>(source))
         {
-            let mut entry = state
-                .entries
-                .remove(position)
-                .expect("invariant: a found position is inside the entries");
             if !entry.owners.iter().any(|known| known == owner) {
                 entry.owners.push(Arc::clone(owner));
             }
-            let load = match &mut entry.slot {
+            return match &mut entry.slot {
                 Slot::Pending { waiters, .. } => {
                     enlist(waiters, waiter, wake);
                     Load::Pending
                 }
-                Slot::Ready { output, .. } => Load::Ready(
-                    output
-                        .downcast_ref::<L::Output>()
-                        .expect("invariant: an entry's output has its loader's type")
-                        .clone(),
-                ),
-                Slot::TooLarge => Load::TooLarge,
+                Slot::Ready {
+                    consumers, output, ..
+                } => {
+                    if !consumers.contains(&waiter) {
+                        consumers.push(waiter);
+                    }
+                    Load::Ready(
+                        output
+                            .downcast_ref::<L::Output>()
+                            .expect("invariant: an entry's output has its loader's type")
+                            .clone(),
+                    )
+                }
             };
-            let generation = entry.generation;
-            state.entries.push_back(entry);
-            let (removed, _) = state.evict_until(Some(generation), |state| {
-                state.resident_bytes() <= MAX_BYTES
-            });
-            let wake = state.admitted(!removed.is_empty());
-            drop(state);
-            Settled {
-                removed,
-                wake,
-                release: None,
-            }
-            .run();
-            return load;
         }
-        let admission = membership(owner)
-            .saturating_add(size_of::<Arc<[u64]>>())
-            .saturating_add(size_of::<Waiter>());
-        let needed = source_bytes.saturating_add(admission);
-        if needed > MAX_BYTES {
-            return Load::TooLarge;
-        }
-        if state.pending() >= MAX_PENDING
-            || state.pending_bytes().saturating_add(needed) > MAX_BYTES
-        {
-            enlist(&mut state.admission, waiter, wake);
-            return Load::Pending;
-        }
-        let (removed, fits) = state.evict_until(None, |state| {
-            state.entries.len() < MAX_ENTRIES
-                && state.resident_bytes().saturating_add(needed) <= MAX_BYTES
-        });
-        assert!(
-            fits,
-            "invariant: pending entries leave room for {needed} bytes in cache {}",
-            self.id
-        );
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
         state.entries.push_back(Entry {
             loader: TypeId::of::<L>(),
             owners: vec![Arc::clone(owner)],
             source: Box::new(source.clone()),
-            bytes: source_bytes,
             generation,
             slot: Slot::Pending {
                 waiters: vec![Waiter { id: waiter, wake }],
@@ -331,12 +213,10 @@ impl ResourceCache {
             },
         });
         drop(state);
-        drop(removed);
         Load::Start(LoadTicket {
             cache: Arc::downgrade(self),
             source: source.clone(),
             generation,
-            source_bytes,
             marker: PhantomData,
         })
     }
@@ -354,15 +234,43 @@ impl ResourceCache {
         }
         state.entries = kept;
         let any = !gone.is_empty();
-        let wake = state.admitted(any);
         drop(state);
-        Settled {
-            removed: gone,
-            wake,
-            release: None,
-        }
-        .run();
+        drop(gone);
         any
+    }
+
+    pub(crate) fn withdraw<L: ResourceLoader>(&self, source: &L::Source, waiter: u64) {
+        self.withdraw_matching(waiter, |entry| entry.matches::<L>(source));
+    }
+
+    pub(crate) fn lease<L: ResourceLoader>(self: &Arc<Self>, waiter: u64) -> ViewLease {
+        ViewLease {
+            cache: Arc::downgrade(self),
+            waiter,
+            release: Self::release_view::<L>,
+        }
+    }
+
+    fn release_view<L: ResourceLoader>(&self, waiter: u64) {
+        self.withdraw_matching(waiter, |entry| entry.loader == TypeId::of::<L>());
+    }
+
+    fn withdraw_matching(&self, waiter: u64, matches: impl Fn(&Entry) -> bool) {
+        self.remove(|entry| {
+            if !matches(entry) {
+                return false;
+            }
+            match &mut entry.slot {
+                Slot::Pending { waiters, .. } => {
+                    waiters.retain(|entry| entry.id != waiter);
+                    waiters.is_empty()
+                }
+                Slot::Ready { consumers, .. } => {
+                    consumers.retain(|id| *id != waiter);
+                    consumers.is_empty()
+                }
+            }
+        });
     }
 
     pub(crate) fn forget<L: ResourceLoader>(&self, source: &L::Source) {
@@ -382,14 +290,8 @@ impl ResourceCache {
         let mut state = self.state();
         state.closed = true;
         let entries = std::mem::take(&mut state.entries);
-        let wake = std::mem::take(&mut state.admission);
         drop(state);
-        Settled {
-            removed: entries.into(),
-            wake,
-            release: None,
-        }
-        .run();
+        drop(entries);
     }
 }
 
@@ -444,7 +346,6 @@ impl<L: ResourceLoader> LoadTicket<L> {
     pub(crate) fn publish(
         self,
         output: L::Output,
-        output_bytes: usize,
         release: impl FnOnce(L::Output) + Send + 'static,
     ) -> bool {
         let Some(cache) = self.cache.upgrade() else {
@@ -452,59 +353,38 @@ impl<L: ResourceLoader> LoadTicket<L> {
             return false;
         };
         let mut state = cache.state();
-        let Some(position) = state
+        let Some(entry) = state
             .entries
-            .iter()
-            .position(|entry| entry.is_pending_ticket(&self))
+            .iter_mut()
+            .find(|entry| entry.is_pending_ticket(&self))
         else {
             drop(state);
             release(output);
             return false;
         };
-        let mut entry = state
-            .entries
-            .remove(position)
-            .expect("invariant: a found position is inside the entries");
-        let Slot::Pending { waiters, .. } = std::mem::replace(&mut entry.slot, Slot::TooLarge)
-        else {
+        let Slot::Pending { waiters, .. } = &entry.slot else {
             unreachable!(
                 "invariant: generation {} matched a pending entry",
                 self.generation
             );
         };
-        entry.bytes = self.source_bytes.saturating_add(output_bytes);
-        let retained = entry.resident_bytes() <= MAX_BYTES;
-        let rejected = if retained {
-            let generation = self.generation;
-            entry.slot = Slot::Ready {
-                output: Box::new(output),
-                release: Some(Box::new(move |output: Output| {
-                    release(*output.downcast::<L::Output>().unwrap_or_else(|_| {
-                        unreachable!(
-                            "invariant: entry {generation} stores its loader's output type"
-                        )
-                    }));
-                })),
-            };
-            None
-        } else {
-            entry.bytes = self.source_bytes;
-            let rejected: Rejected = Box::new(move || release(output));
-            Some(rejected)
+        let generation = self.generation;
+        let ready = Slot::Ready {
+            consumers: waiters.iter().map(|waiter| waiter.id).collect(),
+            output: Box::new(output),
+            release: Some(Box::new(move |output: Output| {
+                release(*output.downcast::<L::Output>().unwrap_or_else(|_| {
+                    unreachable!("invariant: entry {generation} stores its loader's output type")
+                }));
+            })),
         };
-        state.entries.push_back(entry);
-        let (removed, _) = state.evict_until(Some(self.generation), |state| {
-            state.entries.len() <= MAX_ENTRIES && state.resident_bytes() <= MAX_BYTES
-        });
-        let mut wake = waiters;
-        wake.extend(state.admitted(true));
+        let Slot::Pending { waiters, .. } = std::mem::replace(&mut entry.slot, ready) else {
+            unreachable!("invariant: generation {generation} matched a pending entry");
+        };
         drop(state);
-        Settled {
-            removed,
-            wake,
-            release: rejected,
+        for waiter in waiters {
+            (waiter.wake)();
         }
-        .run();
         true
     }
 }

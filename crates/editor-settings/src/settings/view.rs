@@ -1,3 +1,8 @@
+pub use super::browser_view::PairingDialog;
+#[cfg(not(target_arch = "wasm32"))]
+pub use super::microphone::VoiceSetup;
+#[cfg(not(target_arch = "wasm32"))]
+pub use super::speech_view::microphone_menu;
 pub use super::speech_view::speech_menu;
 use std::rc::Rc;
 
@@ -56,6 +61,8 @@ pub enum ViewAction {
     AccountFinish,
     AccountDismiss,
     AccountRefresh,
+    Upgrade,
+    MarketplaceAccess(bool),
     AccountSignOut,
     AccountSignOutEverywhere,
     ForgeOpen(String),
@@ -89,6 +96,7 @@ pub enum ViewAction {
     McpCancelSignIn(String),
     McpSignOut(String),
     PairBrowser(editor_core::HostInstance),
+    DismissBrowserPairing(editor_core::HostInstance),
     RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
     DownloadSpeech(editor_speech::ModelId),
     OpenUrl(String),
@@ -104,6 +112,14 @@ pub enum ViewAction {
     ResolvePrompt(artisan_api::ResolvePrompt),
     FontMenu(bool),
     SpeechMenu(bool),
+    #[cfg(not(target_arch = "wasm32"))]
+    MicrophoneMenu(bool),
+    #[cfg(not(target_arch = "wasm32"))]
+    ChooseMicrophone(editor_speech::input::Input),
+    #[cfg(not(target_arch = "wasm32"))]
+    TestMicrophone,
+    SetVoice(bool),
+    SetTelemetry(bool),
     Speak(editor_speech::Language),
     SetFont(&'static str),
     SetDarkMode(bool),
@@ -178,7 +194,10 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
     match action {
         ViewAction::DownloadSpeech(id) => {
             #[cfg(not(target_arch = "wasm32"))]
-            return controller.downloads.start(id);
+            {
+                controller.use_model(core, id);
+                return true;
+            }
             #[cfg(target_arch = "wasm32")]
             unreachable!("native model download {id:?} dispatched in a browser");
         }
@@ -254,13 +273,16 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.engine_action(core, engine, command);
         }
         ViewAction::Manage(action) => {
-            controller.management.act(core, action);
+            let wake = controller.wake_mailbox().sender();
+            controller.management.act(core, action, wake);
             return true;
         }
         ViewAction::AccountRequestLink => controller.sign_in.request_link(core),
         ViewAction::AccountFinish => controller.sign_in.finish_sign_in(core),
         ViewAction::AccountDismiss => core.account_mut().dismiss_error(),
         ViewAction::AccountRefresh => core.account_mut().refresh(),
+        ViewAction::Upgrade => core.account_mut().upgrade(),
+        ViewAction::MarketplaceAccess(allowed) => core.account_mut().allow_marketplace(allowed),
         ViewAction::AccountSignOut => core.account_mut().sign_out(),
         ViewAction::AccountSignOutEverywhere => core.account_mut().sign_out_everywhere(),
         ViewAction::ForgeOpen(machine) => core.navigate(Screen::NewThread {
@@ -343,6 +365,13 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 host.pair_browser();
             }
         }
+        ViewAction::DismissBrowserPairing(instance) => {
+            if let Some(id) = core.active_host().map(|host| host.id.clone())
+                && let Some(host) = core.host_mut_if_instance(&id, instance)
+            {
+                host.dismiss_browser_pairing();
+            }
+        }
         ViewAction::RemoveBrowser(instance, browser) => {
             if let Some(id) = core.active_host().map(|host| host.id.clone())
                 && let Some(host) = core.host_mut_if_instance(&id, instance)
@@ -360,6 +389,28 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             }
         }
         ViewAction::FontMenu(open) => controller.reported_menus.report(Menu::Font, open),
+        #[cfg(not(target_arch = "wasm32"))]
+        ViewAction::MicrophoneMenu(open) => controller.microphone_menu(open),
+        #[cfg(not(target_arch = "wasm32"))]
+        ViewAction::ChooseMicrophone(input) => {
+            controller.choose_input(core, &input);
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ViewAction::TestMicrophone => {
+            controller.toggle_preview(core);
+            return true;
+        }
+        ViewAction::SetVoice(enabled) => {
+            controller.set_editor_setting(core, "voice_enabled", enabled.into());
+            return true;
+        }
+        ViewAction::SetTelemetry(enabled) => {
+            if !core.account().is_local() {
+                controller.set_editor_setting(core, "telemetry", enabled.into());
+            }
+            return true;
+        }
         ViewAction::SpeechMenu(open) => controller.reported_menus.report(Menu::Speech, open),
         ViewAction::Speak(language) => {
             let preference = if controller.speech.predicted(core) == Some(language) {
@@ -368,6 +419,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 language.code()
             };
             controller.set_editor_setting(core, "speech_language", preference.into());
+            #[cfg(not(target_arch = "wasm32"))]
+            controller.refresh_preview(core);
             return true;
         }
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
@@ -624,6 +677,7 @@ pub fn build_with_account(
                 content = content
                     .child(skills_section(controller, host, theme, &emit))
                     .child(super::browser_view::section(
+                        controller,
                         host,
                         theme,
                         core.clock().timestamp(),
@@ -640,7 +694,7 @@ pub fn build_with_account(
         (SettingsPage::Extensions, Some(host))
             if page == SettingsPage::Section(SettingsSection::Browser) =>
         {
-            super::browser_view::section(host, theme, core.clock().timestamp(), &emit)
+            super::browser_view::section(controller, host, theme, core.clock().timestamp(), &emit)
         }
         (SettingsPage::Engine(engine), Some(host)) => {
             super::engine_view::page(controller, host, engine, page, theme, &emit)
@@ -706,6 +760,25 @@ enum Fit {
     Viewport,
 }
 
+pub fn scroll_page(key: String, page: Element) -> Element {
+    let scroll = Scroll::new()
+        .preserve_offset(true)
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .style(Style::new().column())
+        .child(page)
+        .build()
+        .with_key("settings-main-scroll")
+        .debug_selector("settings-main-scroll");
+    Container::new()
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .style(Style::new().min_height(Length::Px(0.0)))
+        .child(scroll)
+        .build()
+        .with_key(key)
+}
+
 fn frame(
     controller: &SettingsController,
     theme: &ArtisanTheme,
@@ -717,38 +790,21 @@ fn frame(
         Fit::Content => Style::new(),
         Fit::Viewport => Style::new().min_height(Length::Pct(100.0)),
     };
-    let scroll = Scroll::new()
-        .preserve_offset(true)
+    let page = Container::new()
         .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
-        .style(Style::new().column())
-        .child(
-            Container::new()
-                .width(Length::Pct(100.0))
-                .style(
-                    Style::new()
-                        .justify(JustifyContent::CENTER)
-                        .flex_shrink(0.0),
-                )
-                .style(page_height)
-                .child(ui::page_body().child(content).build())
-                .build(),
+        .style(
+            Style::new()
+                .justify(JustifyContent::CENTER)
+                .flex_shrink(0.0),
         )
-        .build()
-        .with_key("settings-main-scroll")
-        .debug_selector("settings-main-scroll");
+        .style(page_height)
+        .child(ui::page_body().child(content).build())
+        .build();
     let edges = &controller.scroll_edges;
     Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
-        .child(
-            Container::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .child(scroll)
-                .build()
-                .with_key(key),
-        )
+        .child(scroll_page(key, page))
         .child(edges.band(
             "settings-edge-top",
             editor_ui::scroll_edge::Edge::Top,
@@ -849,7 +905,7 @@ fn settings_search(
             SettingsPage::About,
         ),
     ] {
-        if matches(terms) {
+        if matches(terms) && !(core.account().is_local() && target == SettingsPage::Hosts) {
             let send = Rc::clone(emit);
             links.push(ui::row(
                 theme,
@@ -2633,4 +2689,32 @@ pub fn engine_version_menu(
     Some(super::engine_view::version_menu(
         controller, status, theme, emit,
     ))
+}
+
+pub fn setup_speech(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    super::speech_view::body(controller, core, theme, emit)
+}
+
+pub fn setup_appearance(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let [(_, theme_row), (_, font), (_, scale), _] = appearance_rows(controller, theme, core, emit);
+    ui::card(theme, vec![theme_row, font, scale])
+}
+
+pub fn setup_account(
+    controller: &SettingsController,
+    status: &artisan_api::EngineStatus,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    super::engine_view::setup(controller, status, theme, emit)
 }

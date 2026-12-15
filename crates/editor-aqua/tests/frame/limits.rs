@@ -1,12 +1,9 @@
-use artisan_api::{
-    EngineId, ForecastBasis, ForecastLatest, UsageCadence, UsageForecast, UsageLimits, UsageWindow,
-};
-use editor_aqua::frame::limits::{Limit, Outlook, essentials, explanation, outlook};
+use artisan_api::{EngineId, ForecastBasis, UsageCadence, UsageForecast, UsageLimits, UsageWindow};
+use editor_aqua::frame::limits::{Gauge, essentials, explanation, quick_view};
 use editor_aqua::ui::hint_card::Phrase;
 
 #[test]
 fn account_quota_uses_one_relevant_subscription_window_per_engine() {
-    use editor_aqua::ui::chrome::limits::{Gauge, quick_view};
     let claude = usage(vec![
         window(UsageCadence::Session, None, 40.0),
         window(UsageCadence::Week, Some("Fable"), 80.0),
@@ -64,30 +61,6 @@ fn shown(engine: EngineId, usage: &UsageLimits) -> Vec<(String, f64)> {
         .collect()
 }
 
-const HOUR: i64 = 3_600_000;
-const DAY: i64 = 24 * HOUR;
-
-fn weekly(used_percent: f64, resets_at: Option<i64>) -> Limit {
-    Limit {
-        label: "Weekly".to_owned(),
-        cadence: UsageCadence::Week,
-        scope: None,
-        used_percent,
-        resets_at,
-        forecast: None,
-        accounts: editor_aqua::frame::limits::Accounts::One,
-    }
-}
-
-fn sentence(limit: &Limit, outlook: Outlook) -> String {
-    explanation(limit, outlook, |at| format!("at {at}"))
-        .into_iter()
-        .map(|phrase| match phrase {
-            Phrase::Muted(words) | Phrase::Strong(words) => words,
-        })
-        .collect()
-}
-
 #[test]
 fn claude_shows_its_session_and_model_limits_but_not_the_all_models_week() {
     let limits = usage(vec![
@@ -137,151 +110,33 @@ fn opencode_shows_its_session_and_unreadable_windows_are_skipped() {
     );
 }
 
-fn forecast(limit: Limit, forecast: UsageForecast) -> Limit {
-    Limit {
-        forecast: Some(forecast),
-        ..limit
+#[test]
+fn account_usage_shows_the_actual_reset_even_with_a_forecast() {
+    for (cadence, word) in [
+        (UsageCadence::Week, "weekly"),
+        (UsageCadence::Month, "monthly"),
+        (UsageCadence::Session, "session"),
+    ] {
+        let mut report = window(cadence, None, 97.9);
+        report.forecast = Some(UsageForecast::Lasts {
+            basis: ForecastBasis::Pattern,
+        });
+        report.resets_at = Some(2000);
+        let limits = quick_view([(EngineId::Claude, &usage(vec![report]))]);
+        let Gauge::Meters(meters) = &limits[0].gauge else {
+            panic!("missing usage meter")
+        };
+        let describe =
+            |now| explanation(&meters[0], EngineId::Claude, now, |at| format!("at {at}"));
+        let expected = [
+            Phrase::Muted("You have used ".into()),
+            Phrase::Strong("98%".into()),
+            Phrase::Muted(format!(" of your {word} usage for Claude Code.")),
+            Phrase::Muted(" It resets ".into()),
+            Phrase::Strong("at 2000".into()),
+            Phrase::Muted(".".into()),
+        ];
+        assert_eq!(describe(1000), expected);
+        assert_eq!(describe(2000), expected[..3]);
     }
-}
-
-#[test]
-fn a_pattern_forecast_names_the_likely_time_and_its_range() {
-    let now = 10 * DAY;
-    let limit = forecast(
-        weekly(29.0, Some(now + 5 * DAY)),
-        UsageForecast::RunsOut {
-            basis: ForecastBasis::Pattern,
-            likely: now + 31 * HOUR,
-            earliest: now + 27 * HOUR,
-            latest: ForecastLatest::RunsOut(now + 47 * HOUR),
-        },
-    );
-    let outlook = outlook(&limit, now);
-    assert_eq!(
-        sentence(&limit, outlook),
-        format!(
-            "You have used up 29% of your weekly usage. Going by how you usually work, you'll likely run out at {} (earliest at {}, latest at {}).",
-            now + 31 * HOUR,
-            now + 27 * HOUR,
-            now + 47 * HOUR
-        )
-    );
-}
-
-#[test]
-fn a_forecast_that_may_last_says_a_lighter_week_could_reach_the_reset() {
-    let now = 10 * DAY;
-    let limit = forecast(
-        weekly(29.0, Some(now + 5 * DAY)),
-        UsageForecast::RunsOut {
-            basis: ForecastBasis::Pattern,
-            likely: now + 31 * HOUR,
-            earliest: now + 31 * HOUR,
-            latest: ForecastLatest::RunsOut(now + 6 * DAY),
-        },
-    );
-    assert_eq!(
-        sentence(&limit, outlook(&limit, now)),
-        format!(
-            "You have used up 29% of your weekly usage. Going by how you usually work, you'll likely run out at {}. A lighter week could last until it resets.",
-            now + 31 * HOUR
-        ),
-        "a latest time past the reset means the limit may last"
-    );
-}
-
-#[test]
-fn a_pace_forecast_says_it_follows_the_current_pace() {
-    let now = 10 * DAY;
-    let reset = now + 2 * DAY;
-    let runs_out = forecast(
-        weekly(50.0, Some(reset)),
-        UsageForecast::RunsOut {
-            basis: ForecastBasis::Pace,
-            likely: now + DAY,
-            earliest: now + DAY,
-            latest: ForecastLatest::RunsOut(now + DAY),
-        },
-    );
-    assert_eq!(
-        sentence(&runs_out, outlook(&runs_out, now)),
-        format!(
-            "You have used up 50% of your weekly usage. At your current pace you'll run out at {}.",
-            now + DAY
-        )
-    );
-    let lasts = forecast(
-        weekly(10.0, Some(reset)),
-        UsageForecast::Lasts {
-            basis: ForecastBasis::Pace,
-        },
-    );
-    assert_eq!(
-        sentence(&lasts, outlook(&lasts, now)),
-        format!(
-            "You have used up 10% of your weekly usage. At your current pace it will last until it resets at {reset}."
-        )
-    );
-}
-
-#[test]
-fn without_a_forecast_the_card_only_says_when_it_resets() {
-    let now = 10 * DAY;
-    let reset = now + 2 * DAY;
-    let limit = weekly(30.0, Some(reset));
-    assert_eq!(outlook(&limit, now), Outlook::Resets(reset));
-    assert_eq!(
-        sentence(&limit, outlook(&limit, now)),
-        format!("You have used up 30% of your weekly usage. It resets at {reset}.")
-    );
-}
-
-#[test]
-fn a_spent_or_unscheduled_limit_says_no_projection() {
-    let now = 10 * DAY;
-    let spent = forecast(
-        weekly(100.0, Some(now + DAY)),
-        UsageForecast::Lasts {
-            basis: ForecastBasis::Pattern,
-        },
-    );
-    assert_eq!(outlook(&spent, now), Outlook::Resets(now + DAY));
-    assert_eq!(outlook(&weekly(40.0, None), now), Outlook::Unknown);
-    assert_eq!(
-        outlook(&weekly(40.0, Some(now - HOUR)), now),
-        Outlook::Unknown
-    );
-}
-
-#[test]
-fn a_limit_shown_as_full_is_spent_rather_than_running_out_now() {
-    let now = 10 * DAY;
-    let reset = now + DAY;
-    let limit = forecast(
-        weekly(99.8, Some(reset)),
-        UsageForecast::RunsOut {
-            basis: ForecastBasis::Pace,
-            likely: now,
-            earliest: now,
-            latest: ForecastLatest::RunsOut(now),
-        },
-    );
-    assert_eq!(outlook(&limit, now), Outlook::Resets(reset));
-    assert_eq!(
-        sentence(&limit, outlook(&limit, now)),
-        format!("You have used up 100% of your weekly usage. It resets at {reset}.")
-    );
-}
-
-#[test]
-fn model_limits_name_their_scope() {
-    let fable = Limit {
-        label: "Fable".to_owned(),
-        scope: Some("Fable".to_owned()),
-        ..weekly(49.4, None)
-    };
-    assert_eq!(
-        sentence(&fable, Outlook::Unknown),
-        "You have used up 49% of your weekly Fable usage."
-    );
 }

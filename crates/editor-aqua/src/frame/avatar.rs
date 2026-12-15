@@ -1,5 +1,5 @@
 use crate::core::{delivery::Delivery, media_http, runtime};
-use crate::ui::media::source::{self, MediaBytes, MediaLoadError, MediaSource};
+use crate::ui::media::source::{self, MediaLoadError, MediaSource, PreviewInput};
 use aqua::images::{ImageAssets, ImageHandle, ImageStatus, ImageSubscription};
 use aqua::mailbox::Mailbox;
 use editor_core::runtime::AbortOnDropHandle;
@@ -8,7 +8,7 @@ use web_time::Instant;
 
 struct Fetched {
     url: String,
-    result: Result<MediaBytes, MediaLoadError>,
+    result: Result<PreviewInput, MediaLoadError>,
 }
 
 enum Phase {
@@ -118,7 +118,7 @@ impl Avatar {
             let source = MediaSource::from(url.to_owned());
             let owned = url.to_owned();
             let task = runtime::runtime().spawn(async move {
-                let result = source::load_image_bytes(
+                let result = source::load_preview(
                     &source,
                     None,
                     &media_http::client(),

@@ -1,3 +1,6 @@
+mod shown;
+
+use self::shown::Shown;
 use crate::Hub;
 use crate::beneath::{self, Directory, OpenBeneathError, OpenRootError, Placed, Relative};
 use crate::scratch::ThreadFolderError;
@@ -10,7 +13,6 @@ use std::sync::{Arc, LazyLock};
 
 const MAX_RESOURCE_BYTES: u64 = artisan_api::TUNNEL_BODY_MAX_BYTES as u64;
 
-const SNAPSHOTS_PER_ITEM: usize = 32;
 const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
 const WSL_CONFIG: &str = "/etc/wsl.conf";
 const WSL_DRIVES: &str = "/mnt";
@@ -34,8 +36,10 @@ pub enum ResourceError {
     NoHome,
     #[error("{} is not a regular file", path.display())]
     NotRegular { path: PathBuf },
-    #[error("{} is {bytes} bytes, more than the {MAX_RESOURCE_BYTES} an Editor can carry", path.display())]
+    #[error("{} is {bytes} bytes, more than one response can carry ({MAX_RESOURCE_BYTES})", path.display())]
     TooLarge { path: PathBuf, bytes: u64 },
+    #[error("{} changed while reading from byte {start}", path.display())]
+    Changed { path: PathBuf, start: u64 },
     #[error("{} is outside the thread's folder", path.display())]
     Outside { path: PathBuf },
     #[error("{} isn't a supported image or video, and only those files are shown from outside the thread's folder", path.display())]
@@ -73,6 +77,13 @@ pub enum ResourceError {
     Folder(#[source] ThreadFolderError),
     #[error("find out whether the reply keeps its files when first viewed")]
     KeptAtView(#[source] forge_store::KeptAtViewError),
+    #[error("save {} as {}", path.display(), target.display())]
+    Snapshot {
+        path: PathBuf,
+        target: PathBuf,
+        #[source]
+        source: forge_store::ResourceFailure,
+    },
     #[error("run the resource read task of thread {thread}")]
     Task {
         thread: ThreadId,
@@ -206,13 +217,12 @@ pub(crate) fn written_sources(markdown: &str) -> Vec<Written> {
             _ => {}
         }
     }
-    let mut written: Vec<Written> = Vec::new();
-    for source in found.iter().filter_map(|source| Written::parse(source)) {
-        if !written.contains(&source) {
-            written.push(source);
-        }
-    }
-    written
+    let mut seen = std::collections::HashSet::new();
+    found
+        .into_iter()
+        .filter_map(|source| Written::parse(&source))
+        .filter(|source| seen.insert(source.clone()))
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -461,7 +471,7 @@ impl Access {
             reason = "only Windows checks the rules again against the opened handle's final path"
         )
     )]
-    fn open(&self, located: &Located<'_>) -> Result<std::fs::File, ResourceError> {
+    pub(crate) fn open(&self, located: &Located<'_>) -> Result<std::fs::File, ResourceError> {
         let object = &located.object;
         let file =
             beneath::open_file(&located.root.directory, &located.relative).map_err(|failure| {
@@ -501,24 +511,20 @@ impl Access {
             })
     }
 
-    pub(crate) fn read_located(&self, located: &Located<'_>) -> Result<Vec<u8>, ResourceError> {
-        read_regular(self.open(located)?, &located.object)
-    }
-
-    pub(crate) fn read(&self, live: &Path) -> Result<Vec<u8>, ResourceError> {
-        self.read_located(&self.locate(live)?)
-    }
-
-    fn read_shown(&self, live: &Path) -> Result<Vec<u8>, ResourceError> {
-        match self.read(live) {
+    fn open_shown(&self, live: &Path) -> Result<Shown, ResourceError> {
+        let scoped = self.locate(live).and_then(|located| {
+            self.open(&located)
+                .map(|file| Shown::scoped(file, located.object))
+        });
+        match scoped {
             Err(ResourceError::Outside { .. } | ResourceError::Linked { .. }) => {
-                self.read_loose_media(live)
+                self.open_loose_media(live)
             }
-            read => read,
+            result => result,
         }
     }
 
-    fn read_loose_media(&self, live: &Path) -> Result<Vec<u8>, ResourceError> {
+    fn open_loose_media(&self, live: &Path) -> Result<Shown, ResourceError> {
         let resolved = std::fs::canonicalize(live)
             .map(|resolved| without_verbatim_prefix(&resolved))
             .map_err(|error| io_failure(live, error))?;
@@ -542,12 +548,7 @@ impl Access {
             })?;
             self.may_read(&without_verbatim_prefix(&opened))?;
         }
-        let bytes = read_regular(file, &resolved)?;
-        if is_image(&bytes) || is_video(&resolved, &bytes) {
-            Ok(bytes)
-        } else {
-            Err(ResourceError::NotAnImage { path: resolved })
-        }
+        Ok(Shown::media(file, resolved))
     }
 }
 
@@ -691,11 +692,6 @@ fn open_kept(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-fn read_kept(path: &Path) -> Result<Vec<u8>, ResourceError> {
-    let file = open_kept(path).map_err(|error| io_failure(path, error))?;
-    read_regular(file, path)
-}
-
 pub(crate) fn read_regular(file: std::fs::File, path: &Path) -> Result<Vec<u8>, ResourceError> {
     let too_large = |bytes| ResourceError::TooLarge {
         path: path.to_path_buf(),
@@ -732,18 +728,6 @@ pub(crate) fn without_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
-fn keep(target: &Path, bytes: &[u8]) {
-    if let Err(error) = forge_store::keep_resource_snapshot(target, bytes) {
-        tracing::warn!(path = %target.display(), "keep resource snapshot: {}", diagnostics::chain(&error));
-    }
-}
-
-fn snapshot(live: &Path, access: &Access, target: &Path) -> Result<(), ResourceError> {
-    let bytes = access.read_shown(live)?;
-    keep(target, &bytes);
-    Ok(())
-}
-
 impl Hub {
     fn resource_access(&self, folder: &Path) -> Access {
         Access::load(&self.engines().home(EngineId::Claude), folder)
@@ -755,6 +739,27 @@ impl Hub {
         item: Option<&ItemId>,
         written: &Written,
     ) -> Result<Vec<u8>, ResourceError> {
+        self.with_resource(thread, item, written, Shown::read).await
+    }
+
+    pub async fn resource_range(
+        &self,
+        thread: &Thread,
+        item: Option<&ItemId>,
+        written: &Written,
+        start: u64,
+    ) -> Result<artisan_api::ResourceRange, ResourceError> {
+        self.with_resource(thread, item, written, move |opened| opened.range(start))
+            .await
+    }
+
+    async fn with_resource<T: Send + 'static>(
+        &self,
+        thread: &Thread,
+        item: Option<&ItemId>,
+        written: &Written,
+        read: impl FnOnce(Shown) -> Result<T, ResourceError> + Send + 'static,
+    ) -> Result<T, ResourceError> {
         let snapshot = item.and_then(|item| {
             self.store().resource_snapshot_target(
                 &thread.id,
@@ -778,14 +783,18 @@ impl Hub {
         let live = host_path(written, &folder, &HOST);
         let hub = self.clone();
         tokio::task::spawn_blocking(move || {
-            if let Some(kept) = snapshot.as_deref().filter(|kept| kept.is_file()) {
-                return read_kept(kept);
+            if let Some(kept) = snapshot.as_deref() {
+                match Shown::kept(kept) {
+                    Ok(opened) => return read(opened),
+                    Err(ResourceError::Missing) => {}
+                    Err(error) => return Err(error),
+                }
             }
-            let bytes = hub.resource_access(&folder).read_shown(&live?)?;
-            if let Some(target) = snapshot.as_deref().filter(|_| keep_at_view) {
-                keep(target, &bytes);
+            let opened = hub.resource_access(&folder).open_shown(&live?)?;
+            match snapshot.as_deref().filter(|_| keep_at_view) {
+                Some(target) => read(opened.keep_at_view(target)?),
+                None => read(opened),
             }
-            Ok(bytes)
         })
         .await
         .map_err(|source| ResourceError::Task {
@@ -821,20 +830,19 @@ impl Hub {
                 return;
             }
         };
-        let targets: Vec<_> = shown
-            .into_iter()
-            .take(SNAPSHOTS_PER_ITEM)
-            .filter_map(|written| {
-                self.store()
-                    .resource_snapshot_target(thread_id, item_id, &written.path, written.from_home)
-                    .map(|target| (host_path(&written, &folder, &HOST), target))
-            })
-            .collect();
         let (hub, thread, item) = (self.clone(), thread_id.clone(), item_id.clone());
         let kept = tokio::task::spawn_blocking(move || {
             let access = hub.resource_access(&folder);
+            let targets = shown.into_iter().filter_map(|written| {
+                hub.store()
+                    .resource_snapshot_target(&thread, &item, &written.path, written.from_home)
+                    .map(|target| (host_path(&written, &folder, &HOST), target))
+            });
             for (live, target) in targets {
-                if let Err(error) = live.and_then(|live| snapshot(&live, &access, &target)) {
+                if target.is_file() {
+                    continue;
+                }
+                if let Err(error) = live.and_then(|live| access.open_shown(&live)?.capture(&target)) {
                     tracing::debug!(%thread, %item, "resource not kept: {}", diagnostics::chain(&error));
                 }
             }

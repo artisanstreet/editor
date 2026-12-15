@@ -319,6 +319,14 @@ impl Palette {
                 screen: Screen::Settings(page),
             });
         }
+        if active.is_some_and(|id| *id == HostId::local()) {
+            commands.retain(|entry| {
+                !matches!(
+                    entry.screen,
+                    Screen::Computers | Screen::Settings(SettingsPage::Hosts)
+                )
+            });
+        }
         commands.retain(|entry| {
             query.is_empty()
                 || entry.label.to_lowercase().contains(&query)

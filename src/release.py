@@ -23,6 +23,7 @@ SUPPORT = {"install.sh": "Install script for Linux and macOS", "release.json.sig
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 LATEST = "releases/latest/download/release.json"
 NOTES_LIMIT = 125000
+DISK_IMAGE = "Artisan-Editor-macos-aarch64.dmg"
 BUNDLE = "Artisan Editor.app"
 EXECUTABLE = "artisan-editor"
 IDENTIFIER = "com.artisanstreet.editor"
@@ -42,6 +43,8 @@ def filename(app, system, arch):
 
 
 def label(app, system, arch):
+    if app == "editor" and system == "macos":
+        return "Artisan Editor update archive for macOS (Apple Silicon)"
     product = "Artisan Editor" if app == "editor" else "ae CLI"
     return f"{product} for {SYSTEMS[system]} ({CHIPS.get((system, arch), arch)})"
 
@@ -193,6 +196,7 @@ def info_plist(version):
         "LSApplicationCategoryType": "public.app-category.developer-tools",
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,
+        "NSMicrophoneUsageDescription": "Artisan Editor transcribes speech on this Mac when you test your microphone or dictate a message.",
         "NSSupportsAutomaticGraphicsSwitching": True,
     })
 
@@ -277,10 +281,15 @@ def assemble(root, source, output, version, sha, anchor):
         entries.append(entry)
     if not EXPECTED <= seen:
         raise ValueError("release is missing platform artifacts")
+    images = list(source.rglob(DISK_IMAGE))
+    if len(images) != 1:
+        raise ValueError("expected one macOS disk image")
+    shutil.copyfile(images[0], output / DISK_IMAGE)
+    installer_image = json.dumps({"file": DISK_IMAGE, "sha256": digest(output / DISK_IMAGE)}, separators=(",", ":"))
     bills = [bill(root, output, crate, version) for crate in SBOMS]
     lines = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in entries)
     sboms = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in bills)
-    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
+    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","macos_installer":{installer_image},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
     installer = (root / "scripts/install.sh").read_text(encoding="utf-8")
     if LATEST not in installer:
         raise ValueError("install.sh does not name the release feed")
@@ -312,6 +321,7 @@ def web(root, bundle, output, version):
 def assets(output):
     manifest_data = json.loads((output / "release.json").read_text(encoding="utf-8"))
     labelled = [(entry["file"], label(entry["app"], entry["os"], entry["arch"])) for entry in manifest_data["artifacts"]]
+    labelled.insert(0, (DISK_IMAGE, "Artisan Editor for macOS (Apple Silicon)"))
     labelled += [(entry["file"], f"Software bill of materials for {SBOMS[entry['sbom']]} (CycloneDX)") for entry in manifest_data["sboms"]]
     return [f"{output / name}#{text}" for name, text in labelled + list(SUPPORT.items())]
 
@@ -328,6 +338,8 @@ def validate(output, sha=None):
         seen.add(identity)
     if not EXPECTED <= seen:
         raise ValueError("signed release is incomplete")
+    if manifest_data.get("macos_installer") != {"file": DISK_IMAGE, "sha256": digest(output / DISK_IMAGE)}:
+        raise ValueError("macOS disk image changed before signing")
     bills = manifest_data.get("sboms", [])
     if sorted(entry["sbom"] for entry in bills) != sorted(SBOMS) or any(entry["file"] != f"{entry['sbom']}.cdx.json" for entry in bills):
         raise ValueError("signed release does not carry one SBOM per shipped binary")

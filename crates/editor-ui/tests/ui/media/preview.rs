@@ -589,3 +589,177 @@ fn preview_png(width: u32) -> std::sync::Arc<[u8]> {
         .expect("the PNG encodes");
     bytes.into_inner().into()
 }
+
+fn comparison_fixture() -> (tempfile::TempDir, Core, Preview, aqua::ImageAssets, Instant) {
+    let (directory, core, config) = connected();
+    let instance = core
+        .host(&config.id)
+        .expect("connected preview host")
+        .instance();
+    let model: Rc<ImageCompare> = Rc::new(
+        serde_json::from_str(r#"{"before":{"src":"before.png"},"after":{"src":"after.png"}}"#)
+            .expect("valid comparison model"),
+    );
+    let loader = Images::new();
+    let assets = aqua::ImageAssets::default();
+    let fetcher =
+        MediaFetcher::new("preview", |_| Box::pin(async { Ok(preview_png(2)) })).owned_by(&[42], 1);
+    let state =
+        CompareState::new(&model, fetcher, loader.clone(), ImageSize::Original).expanded(&model);
+    let now = Instant::now();
+    let mut preview = Preview::opened(
+        7,
+        None,
+        config.id,
+        instance,
+        Content::Local,
+        Picture::Comparison(Box::new(FullComparison {
+            model,
+            state,
+            invalidate: Rc::new(|| {}),
+        })),
+        now,
+    );
+    test_support::wait::wait_until(
+        "both comparison images to load",
+        test_support::wait::LIVENESS,
+        || {
+            loader.drain(&assets);
+            preview.refresh(&core);
+            assets.stats().images == 2 && assets.stats().pending_bytes == 0
+        },
+    );
+    preview.refresh(&core);
+    (directory, core, preview, assets, now)
+}
+
+fn comparison_split(app: &aqua::UiApp) -> f64 {
+    app.tree()
+        .emit_semantics()
+        .into_iter()
+        .find(|node| node.role == aqua_core::Role::Slider)
+        .expect("comparison slider")
+        .numeric_range
+        .expect("slider range")
+        .value
+        .round()
+}
+
+fn image_bounds(app: &mut aqua::UiApp) -> Vec<aqua_core::Rect> {
+    app.tree_mut()
+        .emit_scene()
+        .iter()
+        .filter_map(|(_, item)| {
+            if let aqua_core::DisplayItem::Image { bounds, .. } = item {
+                Some(*bounds)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn pointer(x: f32, buttons: u8) -> aqua_core::PointerEvent {
+    aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: aqua_core::Point::new(x, 300.0),
+        buttons,
+    }
+}
+
+#[test]
+fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
+    use aqua_core::{Point, ScrollDelta};
+    use std::cell::RefCell;
+    let (_directory, core, mut preview, _assets, now) = comparison_fixture();
+    let viewport = Size::new(800.0, 600.0);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let render = |preview: &Preview| {
+        let sink = Rc::clone(&actions);
+        preview.view(
+            &ArtisanTheme::resolved(),
+            viewport,
+            now,
+            true,
+            Rc::new(move |generation, action| {
+                sink.borrow_mut().push((generation, action));
+            }),
+        )
+    };
+    let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
+    app.mount(|_| render(&preview)).unwrap();
+    app.set_viewport(viewport.w, viewport.h, 1.0);
+    app.build_frame().unwrap();
+    let gestures = RefCell::new(Vec::new());
+    let input = |app: &mut aqua::UiApp, preview: &mut Preview, event| {
+        app.handle_input(&event);
+        for (generation, action) in actions.take() {
+            gestures.borrow_mut().push(action);
+            preview.dispatch(generation, action, &core, now, true);
+        }
+        app.refresh(vec![render(preview)]).unwrap();
+        app.build_frame().unwrap();
+    };
+    let wheel = |y| InputEvent::Scroll {
+        at: Point::new(300.0, 300.0),
+        delta: ScrollDelta { x: 0.0, y },
+    };
+    let drag = |app: &mut aqua::UiApp, preview: &mut Preview, from: f32, to: f32| {
+        input(
+            app,
+            preview,
+            InputEvent::PointerDown(pointer(from, 1), PointerButton::Primary),
+        );
+        for fraction in [0.25, 0.5, 1.0] {
+            let x = (to - from).mul_add(fraction, from);
+            input(app, preview, InputEvent::PointerMove(pointer(x, 1)));
+        }
+        input(
+            app,
+            preview,
+            InputEvent::PointerUp(pointer(to, 0), PointerButton::Primary),
+        );
+    };
+    input(&mut app, &mut preview, wheel(-64.0));
+    let enlarged = image_bounds(&mut app);
+    assert_eq!(enlarged.len(), 2);
+    assert_eq!(enlarged[0], enlarged[1]);
+    assert!(enlarged[0].w > viewport.w && preview.pan.x > 0.0);
+    drag(&mut app, &mut preview, 600.0, 500.0);
+    let shifted = image_bounds(&mut app);
+    assert_eq!(shifted[0], shifted[1]);
+    assert!(
+        (shifted[0].x - enlarged[0].x + 100.0).abs() < 1.0,
+        "pan from {enlarged:?} to {shifted:?} with {gestures:?}"
+    );
+    assert_eq!(comparison_split(&app), 50.0);
+    input(
+        &mut app,
+        &mut preview,
+        InputEvent::PointerMove(pointer(400.0, 0)),
+    );
+    assert_eq!(image_bounds(&mut app), shifted);
+    drag(&mut app, &mut preview, 400.0, 200.0);
+    assert_eq!(comparison_split(&app), 25.0);
+    assert_eq!(image_bounds(&mut app), shifted);
+    input(
+        &mut app,
+        &mut preview,
+        InputEvent::PointerDown(pointer(600.0, 1), PointerButton::Primary),
+    );
+    input(
+        &mut app,
+        &mut preview,
+        InputEvent::PointerCancel { contact: 0 },
+    );
+    input(
+        &mut app,
+        &mut preview,
+        InputEvent::PointerMove(pointer(700.0, 1)),
+    );
+    assert_eq!(image_bounds(&mut app), shifted);
+    input(&mut app, &mut preview, wheel(128.0));
+    assert_eq!(preview.pan, Point::new(0.0, 0.0));
+    assert_eq!(comparison_split(&app), 25.0);
+}

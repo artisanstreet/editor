@@ -2,7 +2,7 @@ use crate::resources::{ResourceError, read_regular};
 use artisan_api::{Failure, Limited, ResourceFailure, TUNNEL_BODY_MAX_BYTES};
 
 #[test]
-fn a_file_larger_than_an_editor_can_carry_is_refused_as_too_large() {
+fn a_file_larger_than_one_response_reports_its_size_for_range_reads() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("huge.png");
     let file = std::fs::File::create(&path).unwrap();
@@ -23,6 +23,6 @@ fn a_file_larger_than_an_editor_can_carry_is_refused_as_too_large() {
             actual: Some(bytes),
             limit: TUNNEL_BODY_MAX_BYTES as u64,
         }),
-        "Forge refuses what no Editor transport can carry instead of sending it"
+        "the Editor needs the file length to request the original in parts"
     );
 }

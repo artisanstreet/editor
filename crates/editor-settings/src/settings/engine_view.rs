@@ -757,3 +757,28 @@ pub(crate) fn add_account_command(status: Option<&EngineStatus>) -> EngineComman
         Some(_) | None => EngineCommand::Login {},
     }
 }
+
+pub(super) fn setup(
+    controller: &SettingsController,
+    status: &EngineStatus,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let engine = status.engine;
+    let mut forms = Vec::new();
+    for (state, target) in std::iter::once((&status.sign_in, LoginTarget::Primary)).chain(
+        status
+            .accounts
+            .iter()
+            .map(|a| (&a.sign_in, LoginTarget::Pooled(a.id.clone()))),
+    ) {
+        forms.extend(logging_in(controller, engine, state, &target, theme, emit));
+        if let SignInState::Failed { message } = state {
+            forms.push(ui::note(theme, message));
+        }
+    }
+    if engine == EngineId::Codex {
+        forms.extend(api_key_form(controller, theme, emit));
+    }
+    ui::stack(editor_ui::kit::Space::S8).children(forms).build()
+}

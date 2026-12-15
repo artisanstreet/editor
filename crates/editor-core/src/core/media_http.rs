@@ -1,3 +1,4 @@
+use crate::core::media::{CollectError, MediaData};
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::runtime::runtime;
 use futures::future::BoxFuture;
@@ -8,13 +9,12 @@ use std::{
     time::Duration,
 };
 
-const MAX_BODY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug)]
 pub struct MediaResponse {
     pub status: reqwest::StatusCode,
-    pub body: Vec<u8>,
+    pub body: MediaData,
 }
 
 pub trait AddressPolicy: Send + Sync + std::fmt::Debug {
@@ -129,7 +129,21 @@ pub enum MediaFetchError {
     Read {
         url: UrlIdentity,
         #[source]
-        source: crate::core::client::ReadBodyError,
+        source: reqwest::Error,
+    },
+    #[error("store the download from {url}")]
+    Collect {
+        url: UrlIdentity,
+        #[source]
+        source: CollectError,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("save the download from {url} at byte {offset}")]
+    Write {
+        url: UrlIdentity,
+        offset: u64,
+        #[source]
+        source: std::io::Error,
     },
     #[error("follow a redirect")]
     Redirect(#[source] RedirectError),
@@ -177,7 +191,7 @@ fn builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .pool_idle_timeout(Duration::from_secs(90))
-        .timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(30))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -212,6 +226,87 @@ impl MediaHttpClient {
         url: &str,
         follow_redirects: bool,
     ) -> BoxFuture<'static, Result<MediaResponse, MediaFetchError>> {
+        self.receive(url, follow_redirects, |mut response, url| async move {
+            let status = response.status();
+            let mut buffer = crate::core::media::Collector::new();
+            let collect = |source| MediaFetchError::Collect {
+                url: url.clone(),
+                source,
+            };
+            if status.is_success() {
+                let mut offset = 0;
+                while let Some(chunk) =
+                    response
+                        .chunk()
+                        .await
+                        .map_err(|source| MediaFetchError::Read {
+                            url: url.clone(),
+                            source: source.without_url(),
+                        })?
+                {
+                    buffer.append(offset, &chunk).await.map_err(collect)?;
+                    offset += chunk.len() as u64;
+                }
+            }
+            let body = buffer.finish().await.map_err(collect)?;
+            Ok(MediaResponse { status, body })
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn download(
+        &self,
+        url: &str,
+        mut destination: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
+    ) -> BoxFuture<'static, Result<reqwest::StatusCode, MediaFetchError>> {
+        use tokio::io::AsyncWriteExt as _;
+        self.receive(url, true, move |mut response, url| async move {
+            let status = response.status();
+            if !status.is_success() {
+                return Ok(status);
+            }
+            let mut offset = 0;
+            while let Some(chunk) =
+                response
+                    .chunk()
+                    .await
+                    .map_err(|source| MediaFetchError::Read {
+                        url: url.clone(),
+                        source: source.without_url(),
+                    })?
+            {
+                destination
+                    .write_all(&chunk)
+                    .await
+                    .map_err(|source| MediaFetchError::Write {
+                        url: url.clone(),
+                        offset,
+                        source,
+                    })?;
+                offset += chunk.len() as u64;
+            }
+            destination
+                .flush()
+                .await
+                .map_err(|source| MediaFetchError::Write {
+                    url,
+                    offset,
+                    source,
+                })?;
+            Ok(status)
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn receive<
+        T: Send + 'static,
+        F: Future<Output = Result<T, MediaFetchError>> + Send + 'static,
+    >(
+        &self,
+        url: &str,
+        follow_redirects: bool,
+        read: impl FnOnce(reqwest::Response, UrlIdentity) -> F + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, MediaFetchError>> {
         let client = self.http.clone();
         let policy = Arc::clone(&self.policy);
         let parsed = url::Url::parse(url).map_err(|source| MediaFetchError::Url {
@@ -238,13 +333,7 @@ impl MediaHttpClient {
                     })?;
                     let status = response.status();
                     if !follow_redirects || !follows(status) {
-                        let body = crate::core::client::read_body(response, MAX_BODY_BYTES)
-                            .await
-                            .map_err(|source| MediaFetchError::Read {
-                                url: UrlIdentity::of(&url),
-                                source: without_url(source),
-                            })?;
-                        return Ok(MediaResponse { status, body });
+                        return read(response, UrlIdentity::of(&url)).await;
                     }
                     url = next_hop(&url, response.headers(), policy.as_ref())
                         .map_err(MediaFetchError::Redirect)?;
@@ -284,16 +373,6 @@ impl MediaHttpClient {
             }
             Err(MediaFetchError::BrowserProxyUnavailable)
         })
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn without_url(error: crate::core::client::ReadBodyError) -> crate::core::client::ReadBodyError {
-    match error {
-        crate::core::client::ReadBodyError::Chunk(source) => {
-            crate::core::client::ReadBodyError::Chunk(source.without_url())
-        }
-        too_large @ crate::core::client::ReadBodyError::TooLarge { .. } => too_large,
     }
 }
 
@@ -405,3 +484,7 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
         || (first & 0xffc0) == 0xfec0
         || (first == 0x2001 && second == 0x0db8))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../tests/core/media_http/timeout.rs"]
+mod timeout;

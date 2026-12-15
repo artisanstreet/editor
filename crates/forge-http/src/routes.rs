@@ -170,6 +170,7 @@ pub(crate) fn router(app: App) -> Router {
         )
         .route("/mcp/sign-out", post(crate::extensions::mcp_sign_out))
         .route("/engines/{engine}/default-model", put(set_default_model))
+        .route("/engines/{engine}/default-access", put(set_default_access))
         .route("/engines/{engine}/model-config", put(set_model_config))
         .route("/engines/{engine}/model-groups", put(set_model_group))
         .route("/drafts/{scope}", get(draft).put(set_draft))
@@ -334,8 +335,6 @@ pub(crate) enum Rejected {
     ConfigEngine { engine: EngineId, sent: EngineId },
     #[error("the {engine} config names no model")]
     ConfigWithoutModel { engine: EngineId },
-    #[error("{engine} does not support API key sign-in")]
-    ApiKeyUnsupported { engine: EngineId },
     #[error("invalid API key input for {engine}")]
     ApiKeyInvalid { engine: EngineId },
     #[error("host home directory unavailable; provide a path")]
@@ -388,9 +387,6 @@ impl Rejected {
             }),
             Self::ConfigWithoutModel { engine } => {
                 Failure::Setting(SettingFailure::ConfigWithoutModel { engine: *engine })
-            }
-            Self::ApiKeyUnsupported { engine } => {
-                Failure::Engine(EngineFailure::ApiKeyUnsupported { engine: *engine })
             }
             Self::ApiKeyInvalid { engine } => {
                 Failure::Engine(EngineFailure::ApiKeyInvalid { engine: *engine })
@@ -598,7 +594,7 @@ fn remove_account_failure(error: &forge_engines::RemoveAccountError) -> artisan_
     use forge_engines::RemoveAccountError as Remove;
     match error {
         Remove::Unknown(unknown) => unknown_account(unknown),
-        Remove::Retire(_) => artisan_api::Failure::Internal,
+        Remove::Retire(_) | Remove::Key(_) => artisan_api::Failure::Internal,
     }
 }
 
@@ -676,6 +672,7 @@ route_errors! {
     ReadProject(forge_store::ReadProjectError) => internal,
     ReadThread(forge_store::ReadThreadError) => internal,
     RemoveProject(forge_store::RemoveProjectError) => internal,
+    SetDefaultAccess(forge_store::SetDefaultAccessError) => |error| wire::setting(&error.cause),
     SetDefaultModel(forge_store::SetDefaultModelError) => |error| wire::setting(&error.cause),
     SetDraft(forge_store::SetDraftError) => |error| wire::draft(&error.scope, &error.cause),
     SetModelConfig(forge_store::SetModelConfigError) => |error| wire::setting(&error.cause),
@@ -1048,15 +1045,18 @@ async fn project_icon(
             Some(Icon::Unusable) => continue,
             None => {}
         }
-        let bytes = match crate::repository::icon_file(root, candidate).await {
-            Ok(Some(bytes)) => bytes,
+        let file = match crate::repository::icon_file(root, candidate).await {
+            Ok(Some(file)) => file,
             Ok(None) => continue,
             Err(error) => {
                 tracing::info!(project = %id, error = diagnostics::chain(&error), "unreadable project icon");
                 continue;
             }
         };
-        let icon = match store.put_image(bytes).await {
+        let icon = match store
+            .put_image_file(&path, file, forge_store::ImageTarget::ProjectIcon)
+            .await
+        {
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, path = %path.display(), error = diagnostics::chain(&error), "unusable project icon");
@@ -1357,6 +1357,7 @@ struct ResourceQuery {
     from_home: bool,
     item: Option<ItemId>,
     edge: Option<u32>,
+    offset: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1380,6 +1381,17 @@ async fn resource(
         path: query.path,
         from_home: query.from_home,
     };
+    if let Some(offset) = query.offset {
+        let page = app
+            .hub
+            .resource_range(&thread, query.item.as_ref(), &written, offset)
+            .await
+            .map_err(|source| ReadResourceError {
+                path: written.path,
+                source,
+            })?;
+        return Ok(Json(page).into_response());
+    }
     let bytes = match app
         .hub
         .read_resource(&thread, query.item.as_ref(), &written)
@@ -1534,6 +1546,19 @@ async fn mutate_mcp(
     let hub = app.hub.clone();
     app.tasks.spawn(async move { hub.mcp().check_auth().await });
     Ok(Json(servers))
+}
+
+async fn set_default_access(
+    AppState(app): AppState<App>,
+    Path(engine): Path<EngineId>,
+    Json(permissions): Json<artisan_api::Permissions>,
+) -> Result<Json<artisan_api::EngineConfig>> {
+    Ok(Json(
+        app.hub
+            .store()
+            .set_default_access(engine, permissions)
+            .await?,
+    ))
 }
 
 async fn set_default_model(
@@ -1737,9 +1762,6 @@ async fn engine_action(
         }
         Command::Login {} => engines.login(engine)?,
         Command::LoginApiKey { key } => {
-            if engine != EngineId::Codex {
-                return Err(Rejected::ApiKeyUnsupported { engine }.into());
-            }
             let value = key.expose();
             if value.is_empty()
                 || value.len() > 4096
@@ -1747,11 +1769,17 @@ async fn engine_action(
             {
                 return Err(Rejected::ApiKeyInvalid { engine }.into());
             }
-            engines.login_codex_api_key(key)?;
+            engines.login_api_key(engine, key)?;
         }
         Command::LoginCode { code } => engines.submit_login_code(engine, &code).await?,
         Command::CancelLogin {} => engines.cancel_login(engine),
-        Command::Logout {} => engines.logout(engine)?,
+        Command::Logout {} => {
+            let slot = forge_engines::credentials::Slot::primary(engine);
+            if let Err(error) = crate::credentials::removing(app.hub.data_dir(), &slot).await {
+                tracing::warn!(%engine, %error, "cannot record engine account removal");
+            }
+            engines.logout(engine)?;
+        }
         Command::AddAccount {} => {
             engines.add_account(engine)?;
         }
@@ -1759,7 +1787,19 @@ async fn engine_action(
             engines.pooled_login_code(engine, &account, &code).await?;
         }
         Command::CancelAccountLogin { account } => engines.cancel_pooled_login(engine, &account)?,
-        Command::RemoveAccount { account } => engines.remove_account(engine, &account)?,
+        Command::RemoveAccount { account } => {
+            match forge_engines::credentials::Slot::pooled(engine, account.clone()) {
+                Ok(slot) => {
+                    if let Err(error) =
+                        crate::credentials::removing(app.hub.data_dir(), &slot).await
+                    {
+                        tracing::warn!(%engine, %error, "cannot record engine account removal");
+                    }
+                }
+                Err(error) => tracing::debug!(%engine, %error, "local account only"),
+            }
+            engines.remove_account(engine, &account)?;
+        }
         Command::SetPooling { seat, pooling } => engines.set_pooling(engine, &seat, pooling)?,
         Command::Refresh {} => engines.refresh(engine).await,
         Command::Versions {} => {

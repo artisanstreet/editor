@@ -4,7 +4,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 version.workspace = true
-description = "Browser use: agents drive the user's own Chromium browser through the Artisan extension, served to every engine through Forge's gateway."
+description = "Browser use: agents drive the user's own Chromium browser through Artisan Editor for Browsers, served to every engine through Forge's gateway."
 
 [lib]
 doctest = false
@@ -19,15 +19,20 @@ forge-runs.workspace = true
 forge-store.workspace = true
 futures.workspace = true
 getrandom.workspace = true
+gethostname.workspace = true
+image = { workspace = true, features = ["png"] }
 num-bigint.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "process", "rt", "sync", "time"] }
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true

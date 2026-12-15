@@ -72,6 +72,7 @@ tokio-util.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
 artisan-updates.workspace = true
 artisan-folders = { workspace = true, features = ["desktop"] }
 workspace-hack = { version = "0.0.1", path = "../workspace-hack" }
@@ -95,6 +96,7 @@ objc2-foundation = { workspace = true, features = ["NSString", "NSURL"] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Com",
+    "Win32_System_Ole",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

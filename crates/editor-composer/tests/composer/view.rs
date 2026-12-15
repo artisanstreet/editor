@@ -984,6 +984,7 @@ fn card_with(attachments: Option<Element>) -> Element {
             },
             prompt_alignment: aqua_ui::AlignSelf::END,
             primary: block("send"),
+            dictation: None,
             questionnaires: None,
             attachments,
             mention_overlay: None,
@@ -1019,6 +1020,81 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
     );
 }
 
+#[test]
+fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
+    use crate::composer::picker::Axis;
+    use artisan_api::{EngineConfig, EngineId, Model};
+    let mut projects = ProjectsHost::with_projects(0);
+    projects
+        .core
+        .set_setting("curated_models", false.into())
+        .unwrap();
+    let host = projects.core.host_mut(&projects.id).unwrap();
+    let mut status = antigravity_with_two_models();
+    status.engine = EngineId::Codex;
+    status.models = ["gpt-5-astra", "gpt-6-astra"]
+        .map(|id| Model {
+            id: id.into(),
+            efforts: ["low", "high", "xhigh", "persistent", "ultra", "max"]
+                .map(str::to_owned)
+                .into(),
+            ..Model::default()
+        })
+        .into();
+    status.default_model = Some("gpt-6-astra".into());
+    host.engines.insert(status.engine, status);
+    let saved = EngineConfig {
+        model: Some("gpt-5-astra".into()),
+        effort: Some("max".into()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    host.settings.replace(
+        serde_json::Map::from_iter([
+            ("default_engine_config".into(), serde_json::json!(saved)),
+            (
+                artisan_api::MODEL_CONFIGS_KEY.into(),
+                serde_json::json!({"codex/gpt-5-astra":saved}),
+            ),
+        ]),
+        1,
+    );
+    let owner = draft_owner(&projects);
+    assert_eq!(owner.effective_config(projects.host()).unwrap(), saved);
+    let options =
+        super::axis_options(&owner.controller.borrow(), projects.host(), Axis::Thinking).unwrap();
+    let ultra = options
+        .into_iter()
+        .find(|option| option.apply.effort.as_deref() == Some("ultra"))
+        .unwrap();
+    owner.controller.borrow_mut().config = Some(ultra.apply);
+    projects
+        .core
+        .set_setting("curated_models", true.into())
+        .unwrap();
+    owner.controller.borrow_mut().sync(&projects.core);
+    for draft in [&owner, &draft_owner(&projects)] {
+        let config = draft.effective_config(projects.host()).unwrap();
+        assert_eq!(config.model.as_deref(), Some("gpt-6-astra"));
+        assert_eq!(config.effort.as_deref(), Some("xhigh"));
+        assert_eq!(config.options["thinking_level"], "extra_high");
+        let options =
+            super::axis_options(&draft.controller.borrow(), projects.host(), Axis::Thinking)
+                .unwrap();
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| (option.apply.effort.as_deref().unwrap(), option.selected))
+                .collect::<Vec<_>>(),
+            [
+                ("low", false),
+                ("high", false),
+                ("xhigh", true),
+                ("persistent", false)
+            ]
+        );
+    }
+}
+
 fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
     use crate::composer::{
         controller::ComposerTarget,
@@ -1039,6 +1115,47 @@ fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
         },
         Rc::new(|_| {}),
     )
+}
+
+#[test]
+fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setup() {
+    let mut projects = ProjectsHost::with_projects(0);
+    let mut status = antigravity_with_two_models();
+    status.default_model = Some("gemini-4-argon".into());
+    let mut config = artisan_api::EngineConfig::new(status.engine);
+    config.permissions = artisan_api::Permissions::Full;
+    let host = projects.core.host_mut(&projects.id).unwrap();
+    host.engines.insert(status.engine, status);
+    host.settings.replace(
+        std::iter::once((
+            "default_engine_config".to_owned(),
+            serde_json::to_value(config).unwrap(),
+        ))
+        .collect(),
+        1,
+    );
+    let owner = draft_owner(&projects);
+    let host = projects.core.host(&projects.id).unwrap();
+    let selected = owner.controller.borrow().effective_config(host).unwrap();
+    assert_eq!(selected.model.as_deref(), Some("gemini-4-argon"));
+    assert_eq!(selected.permissions, artisan_api::Permissions::Full);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dictation_replaces_selected_words_and_keeps_the_rest_of_the_draft() {
+    use editor_ui::text::editor::{Editor, Mode};
+    let text = "Gjør (dette) nå.";
+    let mut editor = Editor::new(text, Mode::Prompt);
+    assert!(editor.set_selection("Gjør (".len().."Gjør (dette".len(), true));
+    assert!(super::voice::insert(&mut editor, "   ").is_err());
+    assert_eq!(editor.text(), text);
+    super::voice::insert(&mut editor, "  det sånn  ").unwrap();
+    assert_eq!(editor.text(), "Gjør (det sånn) nå.");
+    let at = "Gjør (det".len();
+    assert!(editor.set_selection(at..at, false));
+    super::voice::insert(&mut editor, "akkurat").unwrap();
+    assert_eq!(editor.text(), "Gjør (det akkurat sånn) nå.");
 }
 
 #[test]
@@ -1392,4 +1509,64 @@ fn choosing_another_host_moves_the_new_thread_there() {
         "the new thread is now composed on the chosen host"
     );
     assert_eq!(owner.controller.borrow().picker.menu, None);
+}
+
+#[test]
+fn a_new_thread_ignores_cached_models_until_the_engine_can_offer_them() {
+    use crate::composer::{
+        controller::{Composer, ComposerTarget},
+        persistence::DraftSessions,
+        picker::PickerState,
+        spool::{DraftSpool, LocalDisk},
+    };
+    use artisan_api::{EngineId, SignInState};
+
+    let mut fixture = ProjectsHost::with_projects(0);
+    let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+        fixture.directory.path(),
+        LocalDisk::shared(),
+    ));
+    let mut composer = Composer::new(
+        &fixture.core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: fixture.id.clone(),
+            project: None,
+        },
+    );
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    let mut status = engine(
+        r#"{"state":"signed_out"}"#,
+        r#"{"state":"fresh","observed_at":0}"#,
+    );
+    status.models = std::sync::Arc::from([artisan_api::Model {
+        id: "astra".into(),
+        name: "Astra".into(),
+        ..artisan_api::Model::default()
+    }]);
+    host.engines.insert(EngineId::Codex, status.clone());
+    assert!(composer.effective_config(host).is_none());
+    status.sign_in = SignInState::SignedIn {
+        account: None,
+        plan: None,
+    };
+    host.engines.insert(EngineId::Codex, status.clone());
+    let chosen = composer.effective_config(host).unwrap();
+    assert_eq!(chosen.model.as_deref(), Some("astra"));
+    composer.config = Some(chosen.clone());
+    status.sign_in = SignInState::SignedOut;
+    host.engines.insert(EngineId::Codex, status.clone());
+    assert!(composer.effective_config(host).is_none());
+    assert!(
+        PickerState::default()
+            .pane_config(host, Some(chosen))
+            .is_none()
+    );
+    composer.config = None;
+    status.engine = EngineId::OpenCode;
+    host.engines.insert(EngineId::OpenCode, status);
+    assert_eq!(
+        composer.effective_config(host).unwrap().engine,
+        EngineId::OpenCode
+    );
 }

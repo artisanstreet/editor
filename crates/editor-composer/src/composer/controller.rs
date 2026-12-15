@@ -5,7 +5,7 @@ use super::{
     mentions::Mentions,
     model_switch::{Compaction, SwitchChoice, SwitchPrompt},
     persistence::{DraftLease, DraftSessions, SessionEvent},
-    picker::{Menu, PickerState},
+    picker::{self, Menu, PickerState},
     questionnaire::QuestionnairePanel,
 };
 use artisan_api::{
@@ -129,22 +129,14 @@ fn open_draft(
     core: &Core,
     sessions: &mut DraftSessions,
     target: &ComposerTarget,
-) -> (Option<DraftLease>, Option<editor_core::Problem>) {
-    let Some(host) = core.host(target.host()) else {
-        return (None, None);
-    };
-    match sessions.open(
+) -> Option<DraftLease> {
+    let host = core.host(target.host())?;
+    Some(sessions.open(
         host.id.clone(),
         host.instance(),
         target.scope(),
         host.client.clone(),
-    ) {
-        Ok(lease) => (Some(lease), None),
-        Err(full) => {
-            tracing::warn!(host = %full.host, scope = %full.scope, "draft capacity reached; composer disabled");
-            (None, Some(editor_core::Problem::new(full.to_string())))
-        }
-    }
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +204,7 @@ impl Drop for Composer {
 
 impl Composer {
     pub fn new(core: &Core, sessions: &mut DraftSessions, target: ComposerTarget) -> Self {
-        let (session, notice) = open_draft(core, sessions, &target);
+        let session = open_draft(core, sessions, &target);
         let mut editor = Editor::new("", Mode::Prompt);
         editor.set_disabled(
             session
@@ -242,7 +234,7 @@ impl Composer {
             next_file_key: 0,
             file_shake: None,
             parked: Vec::new(),
-            notice,
+            notice: None,
             switch_prompt: None,
             refused: None,
             send_state: SendState::Idle,
@@ -310,20 +302,17 @@ impl Composer {
         self.attachments = core
             .host(self.target.host())
             .map(|host| Attachments::new(host.client.clone()));
-        let (session, notice) = open_draft(core, sessions, &self.target);
-        if notice.is_some()
-            || session
+        let session = open_draft(core, sessions, &self.target);
+        self.editor.borrow_mut().set_disabled(
+            session
                 .as_ref()
-                .is_some_and(|session| session.read(DraftSession::recovering))
-        {
-            self.editor.borrow_mut().set_disabled(true);
-        }
+                .is_none_or(|session| session.read(DraftSession::recovering)),
+        );
         self.shown_epoch = session
             .as_ref()
             .map_or(0, |session| session.read(DraftSession::epoch));
         self.lost_chips.clear();
         self.session = session;
-        self.notice = notice;
     }
 
     fn hand_off_attachments(&mut self) {
@@ -638,7 +627,9 @@ impl Composer {
         if !self.matches_host(host) || !self.metadata_ready(host) || !self.draft_editable() {
             return None;
         }
-        let config = PickerState::model_config(host, self.effective_config(host), engine, id)?;
+        let config = self
+            .picker
+            .model_config(host, self.effective_config(host), engine, id)?;
         let prompt = match &self.target {
             ComposerTarget::Thread { thread, .. } => host.runs.get(thread).and_then(|run| {
                 super::model_switch::prompt(run, host.engines.get(&run.engine), config.clone())
@@ -961,7 +952,7 @@ impl Composer {
                 let client = host.client.clone();
                 let delivery = self.turn_completions.sender();
                 runtime().spawn(async move {
-                    let text = client.copy_content(&source, MAX_MESSAGE_TEXT_BYTES).await;
+                    let text = client.copy_content(&source).await;
                     delivery
                         .offer(TurnUpdate::Draft {
                             instance,
@@ -1133,6 +1124,9 @@ impl Composer {
     pub fn sync(&mut self, core: &Core) -> Vec<SessionEvent> {
         if self.release_if_host_gone(core) {
             return Vec::new();
+        }
+        if let Some(host) = core.host(self.target.host()) {
+            self.picker.refresh_settings(core, host);
         }
         let Some(session) = &mut self.session else {
             return Vec::new();
@@ -1348,14 +1342,18 @@ impl Composer {
     }
 
     pub(crate) fn effective_config(&self, host: &HostData) -> Option<EngineConfig> {
-        self.config.clone().or_else(|| match &self.target {
-            ComposerTarget::Thread { thread, .. } => {
-                host.threads.get(thread).map(|thread| thread.config.clone())
-            }
-            ComposerTarget::NewThread { .. } => {
-                remembered_config(host).or_else(|| default_config(host))
-            }
-        })
+        match &self.target {
+            ComposerTarget::Thread { thread, .. } => self
+                .config
+                .clone()
+                .or_else(|| host.threads.get(thread).map(|thread| thread.config.clone())),
+            ComposerTarget::NewThread { .. } => match self.config.clone() {
+                Some(config) if config.model.is_none() => Some(config),
+                Some(config) => available_config(host, config),
+                None => remembered_config(host).or_else(|| default_config(host)),
+            },
+        }
+        .map(|config| self.picker.curated_config(host, config))
     }
 
     pub fn placeholder(
@@ -1752,22 +1750,15 @@ fn remembered_config(host: &HostData) -> Option<EngineConfig> {
     {
         config = saved.clone();
     }
-    fitted_remembered_config(host, config)
+    available_config(host, config)
 }
 
-fn fitted_remembered_config(host: &HostData, mut config: EngineConfig) -> Option<EngineConfig> {
-    let status = host.engines.get(&config.engine)?;
-    if !matches!(status.install, artisan_api::InstallState::Installed { .. })
-        || matches!(
-            status.sign_in,
-            SignInState::SignedOut | SignInState::LoggingIn { .. } | SignInState::Failed { .. }
-        )
-    {
-        return None;
+fn available_config(host: &HostData, mut config: EngineConfig) -> Option<EngineConfig> {
+    let status = picker::available_engine(host, config.engine)?;
+    if config.model.is_none() {
+        config.model = recommended_model(status);
     }
-    if let Some(id) = &config.model
-        && !status.models.is_empty()
-    {
+    if let Some(id) = &config.model {
         status
             .models
             .iter()
@@ -1778,26 +1769,24 @@ fn fitted_remembered_config(host: &HostData, mut config: EngineConfig) -> Option
 }
 
 fn default_config(host: &HostData) -> Option<EngineConfig> {
-    let engines = || host.engines.values();
-    let Some(status) = engines()
-        .find(|status| {
-            matches!(status.sign_in, SignInState::SignedIn { .. }) && !status.models.is_empty()
-        })
-        .or_else(|| engines().find(|status| !status.models.is_empty()))
-    else {
-        let status = engines()
-            .find(|status| matches!(status.install, artisan_api::InstallState::Installed { .. }))?;
-        return Some(EngineConfig::new(status.engine));
-    };
-    let model = status
+    let status = host
+        .engines
+        .keys()
+        .filter_map(|engine| picker::available_engine(host, *engine))
+        .min_by_key(|status| !matches!(status.sign_in, SignInState::SignedIn { .. }))?;
+    let mut config = EngineConfig::new(status.engine);
+    config.model = recommended_model(status);
+    config.effort = None;
+    Some(config)
+}
+
+fn recommended_model(status: &artisan_api::EngineStatus) -> Option<String> {
+    status
         .default_model
         .as_ref()
         .and_then(|id| status.models.iter().find(|model| &model.id == id))
-        .or_else(|| status.models.first());
-    let mut config = EngineConfig::new(status.engine);
-    config.model = model.map(|model| model.id.clone());
-    config.effort = None;
-    Some(config)
+        .or_else(|| status.models.first())
+        .map(|model| model.id.clone())
 }
 
 fn turn_problem(

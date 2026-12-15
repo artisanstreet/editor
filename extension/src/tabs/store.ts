@@ -9,10 +9,10 @@ const registry = Ref.unsafeMake(empty_registry);
 const saving = Effect.unsafeMakeSemaphore(1);
 
 const badge_look = Badge.$match({
-  Clear: () => ({ text: "", color: "#5b6170", title: "Artisan · Click to let agents use this tab" }),
-  On: () => ({ text: "ON", color: "#3f6fd8", title: "Artisan · Agents may use this tab · Click to take it back" }),
-  Run: () => ({ text: "RUN", color: "#2f8f5b", title: "Artisan · An agent is using this tab · Click to take it back" }),
-  Wait: () => ({ text: "WAIT", color: "#c7781f", title: "Artisan · An agent is waiting for you in this tab · Click to take it back" }),
+  Clear: () => ({ text: "", color: "#5b6170", title: "Click to let agents use this tab" }),
+  On: () => ({ text: "ON", color: "#3f6fd8", title: "Agents may use this tab · Click to take it back" }),
+  Run: () => ({ text: "RUN", color: "#2f8f5b", title: "An agent is using this tab · Click to take it back" }),
+  Wait: () => ({ text: "WAIT", color: "#c7781f", title: "An agent is waiting for you in this tab · Click to take it back" }),
 });
 
 const quietly = (step: string) => (effect: Effect.Effect<unknown, string>) =>
@@ -30,7 +30,7 @@ export const apply_badge = (tab: number, badge: Badge) =>
           Promise.all([
             chrome.action.setBadgeText({ tabId: tab, text: look.text }),
             chrome.action.setBadgeBackgroundColor({ tabId: tab, color: look.color }),
-            chrome.action.setTitle({ tabId: tab, title: look.title }),
+            chrome.action.setTitle({ tabId: tab, title: `${chrome.runtime.getManifest().name} · ${look.title}` }),
           ]),
         catch: message_of,
       }),
@@ -43,7 +43,7 @@ export const show_refusal = (tab: number, reason: string) =>
       Promise.all([
         chrome.action.setBadgeText({ tabId: tab, text: "NO" }),
         chrome.action.setBadgeBackgroundColor({ tabId: tab, color: "#9b3b3b" }),
-        chrome.action.setTitle({ tabId: tab, title: `Artisan can't use this page: ${reason}` }),
+        chrome.action.setTitle({ tabId: tab, title: `${chrome.runtime.getManifest().name} can't use this page: ${reason}` }),
       ]),
     catch: message_of,
   }).pipe(quietly(`refusal badge t${tab}`));

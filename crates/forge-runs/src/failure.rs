@@ -433,12 +433,11 @@ pub fn source_index(error: &SourceIndexError) -> Failure {
                 detail: diagnostics::chain(source),
             })
         }
-        SourceIndexError::MetadataTooLarge { .. } => {
-            over_limit(Limited::SourceIndex, wide(forge_store::MAX_INDEX_BYTES))
-        }
         SourceIndexError::Content(content) => self::content(content),
         SourceIndexError::IdentityMismatch { .. }
-        | SourceIndexError::MissingRecord { .. }
+        | SourceIndexError::ReadIndex { .. }
+        | SourceIndexError::WriteIndex { .. }
+        | SourceIndexError::ReadMetadata { .. }
         | SourceIndexError::SelfOwned { .. }
         | SourceIndexError::TopologyGap { .. }
         | SourceIndexError::TopologyOrdinals { .. }
@@ -683,6 +682,9 @@ impl ResourceError {
             Self::NotRegular { path: file } => {
                 Failure::Resource(ResourceFailure::NotAFile { path: path(file) })
             }
+            Self::Changed { path: file, .. } => {
+                Failure::Resource(ResourceFailure::FileChanged { path: path(file) })
+            }
             Self::TooLarge { bytes, .. } => too_large(
                 Limited::File,
                 *bytes,
@@ -715,9 +717,11 @@ impl ResourceError {
                 }
                 | RootError::Resolve { .. } => Failure::Internal,
             },
-            Self::Read { .. } | Self::Open { .. } | Self::Task { .. } | Self::KeptAtView(_) => {
-                Failure::Internal
-            }
+            Self::Read { .. }
+            | Self::Open { .. }
+            | Self::Task { .. }
+            | Self::KeptAtView(_)
+            | Self::Snapshot { .. } => Failure::Internal,
         }
     }
 }

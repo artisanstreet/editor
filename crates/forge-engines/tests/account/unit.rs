@@ -3,6 +3,23 @@ use super::*;
 use test_support::wait::{LIVENESS, eventually, within};
 
 #[test]
+fn codex_configured_key_is_labeled_without_echoing_the_preview_or_looking_for_chatgpt_claims() {
+    for message in [
+        "Logged in using an API key - test-preview",
+        "API key configured - test-preview\nAuthentication is checked when you send a request.",
+    ] {
+        let status = parse_status(EngineId::Codex, true, "", message, None);
+        assert_eq!(
+            status,
+            SignInState::SignedIn {
+                account: Some("API Key".into()),
+                plan: None
+            }
+        );
+    }
+}
+
+#[test]
 fn status_probes_classify_recorded_output() {
     let claude_in = r#"{
   "loggedIn": true,

@@ -33,6 +33,7 @@ editor-speech.workspace = true
 editor-ui.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aqua-media.workspace = true
 workspace-hack = { version = "0.0.1", path = "../workspace-hack" }
 
 [lints]

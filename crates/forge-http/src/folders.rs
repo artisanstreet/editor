@@ -26,7 +26,7 @@ static READS: Semaphore = Semaphore::const_new(4);
 struct Session {
     owner: DeviceId,
     used: Instant,
-    tree: Arc<Mutex<Folders>>,
+    tree: Arc<Folders>,
 }
 
 #[derive(Default)]
@@ -71,14 +71,14 @@ impl Sessions {
                 Session {
                     owner,
                     used: now,
-                    tree: Arc::new(Mutex::new(tree)),
+                    tree: Arc::new(tree),
                 },
             );
             Ok(())
         })
     }
 
-    fn get(&self, owner: &DeviceId, session: SessionId) -> Result<Arc<Mutex<Folders>>, Failure> {
+    fn get(&self, owner: &DeviceId, session: SessionId) -> Result<Arc<Folders>, Failure> {
         self.with(|sessions, now| {
             let session = sessions
                 .get_mut(&session)
@@ -104,14 +104,10 @@ impl Sessions {
         &self,
         owner: &DeviceId,
         selection: Selection,
-        operation: impl FnOnce(&mut Folders, FolderId) -> Result<T, BrowseError> + Send + 'static,
+        operation: impl FnOnce(&Folders, FolderId) -> Result<T, BrowseError> + Send + 'static,
     ) -> Result<T, Failure> {
         let tree = self.get(owner, selection.session)?;
-        read(owner, move || {
-            let mut tree = tree.lock().expect("invariant: folder registry is intact");
-            operation(&mut tree, selection.folder)
-        })
-        .await
+        read(owner, move || operation(&tree, selection.folder)).await
     }
 }
 
@@ -185,11 +181,7 @@ async fn create(
     Path(id): Path<String>,
     Json(selection): Json<Selection>,
 ) -> crate::routes::Result<Json<Result<Project, Failure>>> {
-    let path = match app
-        .folders
-        .visit(&owner, selection, |tree, folder| tree.resolve(folder))
-        .await
-    {
+    let path = match app.folders.visit(&owner, selection, Folders::resolve).await {
         Ok(path) => path,
         Err(error) => return Ok(Json(Err(error))),
     };

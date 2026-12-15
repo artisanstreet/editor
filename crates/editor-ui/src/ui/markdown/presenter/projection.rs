@@ -105,14 +105,13 @@ impl MarkdownPresenter {
             .range(row)
             .ok_or(PresenterError::Unavailable("projected row"))?;
         let rich = |index: usize, fence: &CodeFence| {
-            if fence.diagram.is_some() {
+            if let Some(diagram) = &fence.diagram {
                 return Ok(self.render_diagram(
                     id,
                     index,
-                    fence,
+                    diagram,
                     body.theme,
                     services.invalidate,
-                    services.code,
                 ));
             }
             let entry = self

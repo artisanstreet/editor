@@ -109,9 +109,7 @@ pub(super) fn user_bubble(
         root = root.child(header);
     }
     let position = SegmentPosition::for_index(index, count);
-    let bubble = ChatBubbleSegment::new(*theme, position, content)
-        .message()
-        .arrival(arrival);
+    let bubble = ChatBubbleSegment::new(*theme, position, content).arrival(arrival);
     root.child(bubble.build()).build()
 }
 

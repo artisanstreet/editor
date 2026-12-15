@@ -9,7 +9,7 @@ use web_time::Instant;
 
 use crate::ui::rich::media::image_compare::{
     ImageCompare,
-    view::{Action as CompareAction, CompareState},
+    view::{Action as CompareAction, CompareState, ComparisonLayout},
 };
 use aqua::images::ImageHandle;
 use aqua_core::{InputEvent, Key, NamedKey, PointerButton, Size};
@@ -109,7 +109,6 @@ struct FullComparison {
 
 impl Drop for FullComparison {
     fn drop(&mut self) {
-        self.state.release_originals();
         (self.invalidate)();
     }
 }
@@ -137,6 +136,7 @@ pub enum Action {
     Release {
         at: aqua_core::Point,
     },
+    Cancel,
     Zoom {
         at: aqua_core::Point,
         delta: f32,
@@ -234,24 +234,25 @@ impl std::fmt::Debug for Preview {
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Picture::Video(video) = &self.picture {
+            video.collapse();
+        }
         match &self.content {
             Content::Local => {}
             Content::Blob { hash, images } => images.release_original(hash),
             Content::Gallery {
-                fetcher, sources, ..
-            } => {
-                for (index, source) in sources.iter().enumerate() {
-                    if sized_by_forge(source) {
-                        let key = cache_key(
-                            fetcher,
-                            source,
-                            &format!("image-{index}"),
-                            ImageSize::Original,
-                        );
-                        fetcher.resources().forget::<ImageLoader>(&key);
-                    }
-                }
-            }
+                fetcher,
+                loader,
+                sources,
+                index,
+            } => loader.release(
+                fetcher,
+                &sources[*index],
+                &format!("image-{index}"),
+                ImageSize::Original,
+                self.waiter,
+            ),
         }
     }
 }
@@ -399,7 +400,7 @@ impl Preview {
                 host,
                 instance,
                 Content::Local,
-                Picture::Video(video),
+                Picture::Video(video.expand()),
                 now,
             ),
             Subject::Gallery {
@@ -536,7 +537,12 @@ impl Preview {
             Action::Compare(event) => match &mut self.picture {
                 #[cfg(not(target_arch = "wasm32"))]
                 Picture::Video(_) => false,
-                Picture::Comparison(full) => full.state.dispatch(event),
+                Picture::Comparison(full) => {
+                    if matches!(event, CompareAction::Press(_)) {
+                        self.press = None;
+                    }
+                    full.state.dispatch(event)
+                }
                 Picture::Loading
                 | Picture::Settled(_)
                 | Picture::Upgrading(_)
@@ -547,6 +553,10 @@ impl Preview {
                 true
             }
             Action::Navigate(forward) => self.navigate(forward, now, reduced_motion),
+            Action::Cancel => {
+                self.press = None;
+                std::mem::replace(&mut self.swipe_offset, 0.0).to_bits() != 0.0_f32.to_bits()
+            }
             Action::Press { at, picture } => {
                 self.press = Some(if picture {
                     Press::Picture { at, pan: self.pan }
@@ -597,34 +607,35 @@ impl Preview {
             },
             #[cfg(not(target_arch = "wasm32"))]
             Action::Zoom { .. } if matches!(self.picture, Picture::Video(_)) => false,
-            Action::Zoom { .. } if matches!(self.picture, Picture::Comparison(_)) => false,
             Action::Zoom {
                 at,
                 delta,
                 viewport,
-            } => {
-                let zoom = (self.zoom * ZOOM_PER_NOTCH.powf(-delta / NOTCH)).clamp(1.0, MAX_ZOOM);
-                if zoom.to_bits() == self.zoom.to_bits() {
-                    return false;
-                }
-                let ratio = zoom / self.zoom;
-                let centre = aqua_core::Point {
-                    x: viewport.w / 2.0 + self.pan.x,
-                    y: viewport.h / 2.0 + self.pan.y,
-                };
-                self.zoom = zoom;
-                self.pan = self.clamped(
-                    aqua_core::Point {
-                        x: (at.x - centre.x).mul_add(1.0 - ratio, self.pan.x),
-                        y: (at.y - centre.y).mul_add(1.0 - ratio, self.pan.y),
-                    },
-                    viewport,
-                );
-                true
-            }
+            } => self.zoom_at(at, delta, viewport),
             Action::CycleFocus(_) => false,
             Action::Retry => self.retry(core),
         }
+    }
+
+    fn zoom_at(&mut self, at: aqua_core::Point, delta: f32, viewport: Size) -> bool {
+        let zoom = (self.zoom * ZOOM_PER_NOTCH.powf(-delta / NOTCH)).clamp(1.0, MAX_ZOOM);
+        if zoom.to_bits() == self.zoom.to_bits() {
+            return false;
+        }
+        let ratio = zoom / self.zoom;
+        let centre = aqua_core::Point {
+            x: viewport.w / 2.0 + self.pan.x,
+            y: viewport.h / 2.0 + self.pan.y,
+        };
+        self.zoom = zoom;
+        self.pan = self.clamped(
+            aqua_core::Point {
+                x: (at.x - centre.x).mul_add(1.0 - ratio, self.pan.x),
+                y: (at.y - centre.y).mul_add(1.0 - ratio, self.pan.y),
+            },
+            viewport,
+        );
+        true
     }
 
     fn retry(&mut self, core: &Core) -> bool {
@@ -663,7 +674,13 @@ impl Preview {
     }
 
     fn navigate(&mut self, forward: bool, now: Instant, reduced_motion: bool) -> bool {
-        let Content::Gallery { sources, index, .. } = &mut self.content else {
+        let Content::Gallery {
+            fetcher,
+            loader,
+            sources,
+            index,
+        } = &mut self.content
+        else {
             return false;
         };
         let next = if forward {
@@ -674,6 +691,13 @@ impl Preview {
         if next == *index {
             return false;
         }
+        loader.release(
+            fetcher,
+            &sources[*index],
+            &format!("image-{index}"),
+            ImageSize::Original,
+            self.waiter,
+        );
         *index = next;
         self.forward = forward;
         self.zoom = 1.0;
@@ -767,8 +791,9 @@ impl Preview {
         let emit: Rc<dyn Fn(Action)> = Rc::new(move |action| emit(generation, action));
         let (fitted_width, fitted_height) = self.picture_size(viewport);
         let (width, height) = (fitted_width * self.zoom, fitted_height * self.zoom);
-        let left = (viewport.w - width) / 2.0 + self.pan.x + self.swipe_offset;
-        let top = (viewport.h - height) / 2.0 + self.pan.y;
+        let pan = self.clamped(self.pan, viewport);
+        let left = (viewport.w - width) / 2.0 + pan.x + self.swipe_offset;
+        let top = (viewport.h - height) / 2.0 + pan.y;
         let duration = 0.25;
         let progress = |since: Instant| {
             MotionCurve::SmoothOut.sample_f32(f64::from(
@@ -796,12 +821,25 @@ impl Preview {
             .slide_started
             .filter(|_| !reduced_motion)
             .map_or(1.0, progress);
-        let mut stage = Container::new().width(width).height(height).style(
-            Style::new()
-                .absolute_at(Some(left), Some(top), None, None)
-                .transform(transform),
-        );
         let comparing = matches!(self.picture, Picture::Comparison(_));
+        let (stage_width, stage_height, stage_left, stage_top) = if comparing {
+            (
+                width.min(viewport.w),
+                height.min(viewport.h),
+                left.max(0.0),
+                top.max(0.0),
+            )
+        } else {
+            (width, height, left, top)
+        };
+        let mut stage = Container::new()
+            .width(stage_width)
+            .height(stage_height)
+            .style(
+                Style::new()
+                    .absolute_at(Some(stage_left), Some(stage_top), None, None)
+                    .transform(transform),
+            );
         stage = stage.child(match &self.picture {
             #[cfg(not(target_arch = "wasm32"))]
             Picture::Video(video) => {
@@ -816,10 +854,19 @@ impl Preview {
             Picture::Comparison(full) => {
                 let comparison = Rc::clone(&emit);
                 full.state.slider(
-                    &full.model,
                     theme,
                     "image-preview-compare",
-                    width,
+                    ComparisonLayout {
+                        frame: Size::new(stage_width, stage_height),
+                        image: aqua_core::Rect {
+                            x: left - stage_left,
+                            y: top - stage_top,
+                            w: width,
+                            h: height,
+                        },
+                        zoomed: self.zoom > 1.0,
+                    },
+                    &full.model,
                     Rc::new(move |event| comparison(Action::Compare(event))),
                 )
             }
@@ -892,9 +939,10 @@ impl Preview {
         #[cfg(target_arch = "wasm32")]
         let video = false;
         let stage = track(
-            stage
-                .build()
-                .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+            stage.build().with_key("image-preview-stage").on_input(
+                InputKind::PointerDown,
+                EventPhase::Bubble,
+                move |event| {
                     if video {
                         return InputResponse {
                             stop_propagation: true,
@@ -923,7 +971,8 @@ impl Preview {
                         },
                         ..InputResponse::default()
                     }
-                }),
+                },
+            ),
             &emit,
             viewport,
         );
@@ -1104,7 +1153,15 @@ impl Preview {
 fn track(element: Element, emit: &Rc<dyn Fn(Action)>, viewport: Size) -> Element {
     let dragging = Rc::clone(emit);
     let releasing = Rc::clone(emit);
+    let cancel = Rc::clone(emit);
     element
+        .on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
+            cancel(Action::Cancel);
+            InputResponse {
+                stop_propagation: true,
+                ..InputResponse::default()
+            }
+        })
         .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
             if let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input {
                 dragging(Action::Drag {

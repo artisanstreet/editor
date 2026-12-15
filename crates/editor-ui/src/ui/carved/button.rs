@@ -6,16 +6,14 @@ use aqua_ui::{AlignItems, JustifyContent};
 
 use super::face::{Face, outline_layer};
 use super::glyph::{Icon, glyph};
-use super::{Carve, RADIUS_SM, Type, inner_shadow};
+use super::{Carve, RADIUS_SM, inner_shadow, tokens};
 use crate::ui::kit::control::{Activation, activatable, pressable};
 use crate::ui::kit::hover::{Hover, live};
 use crate::ui::theme::{ArtisanTheme, Oklch};
+pub(crate) use tokens::BUTTON_HEIGHT as HEIGHT;
+use tokens::{BUTTON_LABEL as LABEL, BUTTON_PAD_X as PAD_X, BUTTON_PRESS as PRESS};
 
-pub(crate) const HEIGHT: f32 = 36.0;
-const PAD_X: f32 = 14.0;
 const QUIET_PAD_X: f32 = 12.0;
-const PRESS: f32 = 1.5;
-const LABEL: Type = Type::sans(14.0, 14.0, 500);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Tone {
@@ -255,12 +253,7 @@ impl CarvedButton {
 
 #[must_use]
 pub fn focus(theme: &ArtisanTheme) -> Style {
-    let ring = Oklch::new(0.707, 0.165, 254.624);
-    let ring = if theme.colors.mode.is_dark() {
-        ring
-    } else {
-        Oklch::new(0.623, 0.214, 259.815)
-    };
+    let ring = tokens::RING[usize::from(theme.colors.mode.is_dark())];
     Style::new().shadows(vec![
         super::drop_shadow(0.0, 0.0, 2.0, super::white(0.0)),
         super::drop_shadow(0.0, 0.0, 4.0, ring),

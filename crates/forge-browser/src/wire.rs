@@ -38,7 +38,6 @@ pub(crate) struct PairRequest {
     pub(crate) share: String,
     pub(crate) identity: String,
     pub(crate) code_proof: String,
-    pub(crate) name: String,
     pub(crate) product: String,
     #[serde(default)]
     pub(crate) replaces: Option<BrowserId>,

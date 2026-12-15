@@ -6,7 +6,7 @@ use editor_aqua::core::{BrowserPairing, Screen, SettingsPage, SettingsSection};
 use editor_aqua::settings::{
     about::BuildInfo,
     controller::SettingsController,
-    view::{ViewAction, build, dispatch, gear_menu},
+    view::{PairingDialog, ViewAction, build, dispatch, gear_menu},
 };
 use editor_aqua::ui::theme::ArtisanTheme;
 use std::{cell::RefCell, rc::Rc};
@@ -22,6 +22,7 @@ fn browser(id: &str, name: &str, connection: BrowserConnection) -> PairedBrowser
     PairedBrowser {
         id: BrowserId::from(id),
         name: name.into(),
+        icon: None,
         paired_at: START,
         connection,
     }
@@ -86,7 +87,8 @@ impl Page {
 
     fn render(&self) -> aqua::UiApp {
         let sink = Rc::clone(&self.actions);
-        mounted(
+        let emit: Rc<dyn Fn(ViewAction)> = Rc::new(move |action| sink.borrow_mut().push(action));
+        let mut app = mounted(
             900.0,
             2400.0,
             build(
@@ -96,9 +98,17 @@ impl Page {
                 &BuildInfo::default(),
                 aqua_core::Size::new(900.0, 2400.0),
                 true,
-                Rc::new(move |action| sink.borrow_mut().push(action)),
+                Rc::clone(&emit),
             ),
-        )
+        );
+        PairingDialog::default().mount(
+            &mut app,
+            &self.stubbed.core,
+            &ArtisanTheme::resolved(),
+            &emit,
+        );
+        app.layout().expect("lay out the browser pairing dialog");
+        app
     }
 
     fn texts(&self) -> Vec<String> {
@@ -131,8 +141,10 @@ fn pairing_a_browser_shows_a_copyable_code_until_the_browser_appears_in_the_list
 
     page.click("settings-browser-pair");
     assert!(
-        page.texts().iter().any(|text| text == "Pairing…"),
-        "the button says it is waiting for Forge"
+        page.texts()
+            .iter()
+            .any(|text| text == "Getting a pairing code…"),
+        "the dialog says it is waiting for Forge"
     );
     page.stubbed
         .take("POST", "/browsers/pair")
@@ -150,14 +162,23 @@ fn pairing_a_browser_shows_a_copyable_code_until_the_browser_appears_in_the_list
         )
     });
     let texts = page.texts();
-    for shown in [
-        CODE,
-        "Enter this code in the Artisan extension. It expires in 10 minutes.",
-        "192.168.1.20:47901",
-    ] {
+    let characters: String = texts
+        .iter()
+        .filter(|text| text.len() == 1)
+        .cloned()
+        .collect();
+    assert_eq!(characters, CODE);
+    assert!(texts.iter().any(|text| {
+        text.starts_with("Enter this code in Artisan Editor for Browsers. It expires at ")
+    }));
+    for shown in ["Add a browser", "192.168.1.20:47901"] {
         assert!(texts.iter().any(|text| text == shown), "{shown}: {texts:?}");
     }
     let mut app = page.render();
+    click(&mut app, "settings-browser-copy-address");
+    assert!(
+        matches!(page.take_action(), ViewAction::CopyText(address) if address == "192.168.1.20:47901")
+    );
     click(&mut app, "settings-browser-copy-code");
     assert!(matches!(page.take_action(), ViewAction::CopyText(code) if code == CODE));
 
@@ -181,15 +202,50 @@ fn pairing_a_browser_shows_a_copyable_code_until_the_browser_appears_in_the_list
     page.stubbed.apply_published();
     let texts = page.texts();
     assert!(
-        !texts.iter().any(|text| text == CODE),
-        "the used code is gone: {texts:?}"
+        !texts.iter().any(|text| text == "Add a browser"),
+        "pairing closes after a new browser connects: {texts:?}"
     );
+    assert!(texts.iter().any(|text| text == "Connected"), "{texts:?}");
     assert!(
-        texts
-            .iter()
-            .any(|text| text == "Connected · Chrome/139.0.0.0"),
+        !texts.iter().any(|text| text.contains("Chrome/139")),
         "{texts:?}"
     );
+}
+
+#[test]
+fn an_expired_code_can_be_replaced_without_reopening_settings() {
+    let clock = ManualClock::starting_at(START);
+    let mut page = Page::open(Vec::new(), &clock);
+    page.click("settings-browser-pair");
+    let issue = |page: &mut Page, code: &str, expires_at| {
+        page.stubbed
+            .take("POST", "/browsers/pair")
+            .respond(BrowserPairCode {
+                code: code.to_owned(),
+                address: "127.0.0.1:47901".into(),
+                expires_at,
+            });
+        page.stubbed
+            .settle("the replacement code to appear", |core, host| {
+                matches!(
+                    core.host(host).unwrap().browser_pairing(),
+                    BrowserPairing::Showing(_)
+                )
+            });
+    };
+    issue(&mut page, CODE, START + 60_000);
+    clock.advance(std::time::Duration::from_secs(60));
+    let expired = page.texts();
+    assert!(expired.iter().any(|text| text.contains("code has expired")));
+    assert!(!expired.iter().any(|text| text == "Copy code"));
+    page.click("settings-browser-new-code");
+    let fresh = "ZYXW-2345";
+    issue(&mut page, fresh, START + 660_000);
+    let mut app = page.render();
+    click(&mut app, "settings-browser-copy-code");
+    assert!(matches!(page.take_action(), ViewAction::CopyText(code) if code == fresh));
+    page.stubbed.core.close_settings();
+    assert_eq!(page.stubbed.host().browser_pairing(), BrowserPairing::Idle);
 }
 
 #[test]

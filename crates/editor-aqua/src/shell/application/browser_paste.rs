@@ -1,45 +1,4 @@
-use aqua_ui::input::PasteImage;
-use std::io::Cursor;
-
-const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_PIXELS: u64 = 32 * 1024 * 1024;
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum DecodeError {
-    #[error("clipboard image exceeds the byte limit")]
-    TooLarge,
-    #[error("detect clipboard image format")]
-    Format(#[source] std::io::Error),
-    #[error("read clipboard image dimensions")]
-    Dimensions(#[source] image::ImageError),
-    #[error("clipboard image dimensions {width}×{height} exceed the pixel limit")]
-    PixelLimit { width: u32, height: u32 },
-    #[error("decode clipboard image")]
-    Pixels(#[source] image::ImageError),
-}
-
-pub(super) fn decode(bytes: &[u8]) -> Result<PasteImage, DecodeError> {
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(DecodeError::TooLarge);
-    }
-    let reader = || image::ImageReader::new(Cursor::new(bytes)).with_guessed_format();
-    let (width, height) = reader()
-        .map_err(DecodeError::Format)?
-        .into_dimensions()
-        .map_err(DecodeError::Dimensions)?;
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(DecodeError::PixelLimit { width, height });
-    }
-    let mut reader = reader().map_err(DecodeError::Format)?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_PIXELS * 4);
-    reader.limits(limits);
-    let pixels = reader.decode().map_err(DecodeError::Pixels)?.into_rgba8();
-    Ok(
-        PasteImage::new(width as usize, height as usize, pixels.into_raw().into())
-            .expect("invariant: decoded clipboard image has its declared RGBA dimensions"),
-    )
-}
+pub(super) use editor_composer::encode::{EncodeError as DecodeError, clipboard as decode};
 
 #[cfg(target_arch = "wasm32")]
 pub(super) use browser::BrowserPaste;
@@ -47,7 +6,7 @@ pub(super) use browser::BrowserPaste;
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use super::super::browser_input::Listener;
-    use super::{MAX_FILE_BYTES, decode};
+    use super::decode;
     use aqua::mailbox::{Mailbox, SendError, Sender};
     use aqua::prelude::NodeId;
     use aqua_ui::input::ClipboardPaste;
@@ -103,9 +62,6 @@ mod browser {
 
         #[wasm_bindgen(method, getter, js_name = type)]
         fn mime(this: &ClipboardFile) -> String;
-
-        #[wasm_bindgen(method, getter)]
-        fn size(this: &ClipboardFile) -> f64;
 
         #[wasm_bindgen(method, catch, js_name = arrayBuffer)]
         fn read(this: &ClipboardFile) -> Result<js_sys::Promise, JsValue>;
@@ -420,8 +376,12 @@ mod browser {
 
     #[derive(Debug, thiserror::Error)]
     enum ReadError {
-        #[error("clipboard image exceeds the byte limit")]
-        TooLarge,
+        #[error("allocate {bytes} bytes for the clipboard image")]
+        Allocate {
+            bytes: usize,
+            #[source]
+            source: std::collections::TryReserveError,
+        },
         #[error("read clipboard image from the browser: {0:?}")]
         Browser(JsValue),
         #[error(transparent)]
@@ -429,17 +389,17 @@ mod browser {
     }
 
     async fn decode_file(file: &ClipboardFile) -> Result<aqua_ui::input::PasteImage, ReadError> {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the 32 MiB limit is exact in an f64"
-        )]
-        let limit = MAX_FILE_BYTES as f64;
-        if file.size() > limit {
-            return Err(ReadError::TooLarge);
-        }
         let buffer = JsFuture::from(file.read().map_err(ReadError::Browser)?)
             .await
             .map_err(ReadError::Browser)?;
-        Ok(decode(&js_sys::Uint8Array::new(&buffer).to_vec())?)
+        let source = js_sys::Uint8Array::new(&buffer);
+        let bytes = source.length() as usize;
+        let mut image = Vec::new();
+        image
+            .try_reserve_exact(bytes)
+            .map_err(|source| ReadError::Allocate { bytes, source })?;
+        image.resize(bytes, 0);
+        source.copy_to(&mut image);
+        Ok(decode(&image)?)
     }
 }

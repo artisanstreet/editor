@@ -1,19 +1,29 @@
-use super::{ArtisanTheme, Element, Video, Volume, view::track};
+use super::volume::{Output, Volume};
 use crate::ui::{
     asset::svg_glyph,
+    carved::{
+        Carve,
+        face::{Face, Outline},
+    },
     kit::{Finish, IconButton, IconButtonSize, Space, Surface},
     motion::MotionDuration,
-    theme::Motion,
+    progress,
+    theme::{ArtisanTheme, Motion, Oklch, Opacity},
 };
 use aqua_core::{
-    CursorIcon, InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Role,
+    BackgroundPaint, BackgroundStop, CornerRadii, CursorIcon, DisplayItem, GradientColorSpace,
+    InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Rect, Role,
 };
 use aqua_ui::{
-    element::Container,
+    element::{Canvas, Container, Element},
     input::{CaptureRequest, EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput},
-    style::{Axis, Length, Style},
+    style::{Length, Style},
 };
 use editor_assets::AssetId;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 fn glyph(theme: &ArtisanTheme, level: u8) -> Element {
     let edge = 22.0;
@@ -54,19 +64,45 @@ fn glyph(theme: &ArtisanTheme, level: u8) -> Element {
     icon.build().exclude_from_hit_testing()
 }
 
-impl Video {
+#[derive(Clone, Default)]
+pub(crate) struct SpeakerState {
+    anchor: Rc<RefCell<Option<String>>>,
+    drag: Rc<Cell<Option<Volume>>>,
+}
+
+impl SpeakerState {
+    pub(crate) fn close(&self) {
+        self.anchor.borrow_mut().take();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Speaker {
+    pub(crate) key: String,
+    pub(crate) name: String,
+    pub(crate) state: SpeakerState,
+    pub(crate) output: Output,
+    pub(crate) invalidate: Rc<dyn Fn()>,
+    pub(crate) adjust: Rc<dyn Fn(u8)>,
+}
+
+impl Speaker {
+    pub(crate) const RAIL: f32 = 88.0;
+
+    fn open(&self) -> bool {
+        self.state.anchor.borrow().as_deref() == Some(&self.key)
+    }
+
     fn show_volume(&self, open: bool) {
-        let mut session = self.session.borrow_mut();
-        if (session.volume_anchor.as_deref() == Some(&self.key)) == open {
+        if self.open() == open {
             return;
         }
-        session.volume_anchor = open.then(|| self.key.clone());
-        drop(session);
+        *self.state.anchor.borrow_mut() = open.then(|| self.key.clone());
         (self.invalidate)();
     }
 
-    pub(super) fn speaker(&self, theme: &ArtisanTheme, height: f32) -> Element {
-        let level = Volume::current().percent();
+    pub(crate) fn view(&self, theme: &ArtisanTheme, rail: f32) -> Element {
+        let level = self.output.current().percent();
         let action = if level == 0 { "Unmute" } else { "Mute" };
         let click = self.clone();
         let button = IconButton::new(
@@ -78,16 +114,14 @@ impl Video {
             Finish::Plain,
         )
         .on_activate(move |_| {
-            let next = Volume::current().toggle();
+            let next = click.output.current().toggle();
             click.set_volume(next);
-            next.save();
+            click.output.save(next);
         })
         .build_with_glyph(glyph(theme, level));
         let edge = IconButtonSize::Lg.edge();
         let mut anchor = Container::new().width(edge).height(edge).child(button);
-        let session = self.session.borrow();
-        if session.volume_anchor.as_deref() == Some(&self.key) || session.volume_drag.is_some() {
-            let rail = (height - 112.0).clamp(24.0, 88.0);
+        if self.open() || self.state.drag.get().is_some() {
             let content = Container::column()
                 .style(
                     Style::new()
@@ -109,7 +143,6 @@ impl Video {
                     .build(),
             );
         }
-        drop(session);
         let hover = self.clone();
         let keyboard = self.clone();
         anchor
@@ -120,16 +153,14 @@ impl Video {
                 let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
                     return InputResponse::default();
                 };
-                if key.key == Key::Named(NamedKey::Escape)
-                    && keyboard.session.borrow().volume_anchor.as_deref() == Some(&keyboard.key)
-                {
+                if key.key == Key::Named(NamedKey::Escape) && keyboard.open() {
                     keyboard.show_volume(false);
                     return InputResponse {
                         stop_propagation: true,
                         ..InputResponse::handled()
                     };
                 }
-                let volume = Volume::current();
+                let volume = keyboard.output.current();
                 let percent = match key.key {
                     Key::Named(NamedKey::Left | NamedKey::Down) => {
                         volume.percent().saturating_sub(5)
@@ -142,7 +173,7 @@ impl Video {
                 let next = volume.at(percent);
                 keyboard.show_volume(true);
                 keyboard.set_volume(next);
-                next.save();
+                keyboard.output.save(next);
                 InputResponse {
                     stop_propagation: true,
                     ..InputResponse::handled()
@@ -151,25 +182,22 @@ impl Video {
     }
 
     fn set_volume(&self, volume: Volume) {
-        volume.apply();
-        let active = self.active.borrow().upgrade();
-        if let Some(session) = active {
-            session.borrow().audio.set_volume(volume.percent());
-        }
+        self.output.apply(volume);
+        (self.adjust)(volume.percent());
         (self.invalidate)();
     }
 
     fn volume(&self, theme: &ArtisanTheme, height: f32) -> Element {
-        let level = Volume::current().percent();
+        let level = self.output.current().percent();
         let reach = Space::S32.px();
-        let mut slider = track(theme, Axis::Column, f32::from(level) / 100.0, reach)
+        let mut slider = volume_track(theme, f32::from(level) / 100.0, reach)
             .width(reach)
             .height(height)
             .build()
             .with_key(format!("{}-volume", self.key))
             .cursor(CursorIcon::Pointer)
             .role(Role::Slider)
-            .aria_label("Video volume")
+            .aria_label(format!("Volume for {}", self.name))
             .aria_range(NumericRangeSemantics {
                 min: 0.0,
                 max: 100.0,
@@ -183,12 +211,12 @@ impl Video {
             InputKind::PointerUp,
             InputKind::PointerCancel,
         ] {
-            let video = self.clone();
+            let speaker = self.clone();
             slider = slider.on_input(kind, EventPhase::Bubble, move |event| {
                 let RoutedInput::Native(input) = &event.input else {
                     return InputResponse::default();
                 };
-                let origin = video.session.borrow().volume_drag;
+                let origin = speaker.state.drag.get();
                 let (y, capture) =
                     if let InputEvent::PointerDown(pointer, PointerButton::Primary) = input {
                         (pointer.position.y, CaptureRequest::Capture)
@@ -203,19 +231,21 @@ impl Video {
                     } else if let InputEvent::PointerCancel { .. } = input
                         && let Some(level) = origin
                     {
-                        video.session.borrow_mut().volume_drag = None;
-                        video.set_volume(level);
+                        speaker.state.drag.set(None);
+                        speaker.set_volume(level);
                         return InputResponse::handled();
                     } else {
                         return InputResponse::default();
                     };
-                let initial = origin.unwrap_or_else(Volume::current);
-                video.session.borrow_mut().volume_drag =
-                    (capture != CaptureRequest::Release).then_some(initial);
+                let initial = origin.unwrap_or_else(|| speaker.output.current());
+                speaker
+                    .state
+                    .drag
+                    .set((capture != CaptureRequest::Release).then_some(initial));
                 let next = initial.at_height(y - event.bounds.y, event.bounds.h);
-                video.set_volume(next);
+                speaker.set_volume(next);
                 if capture == CaptureRequest::Release {
-                    next.save();
+                    speaker.output.save(next);
                 }
                 InputResponse {
                     pointer_capture: capture,
@@ -227,4 +257,79 @@ impl Video {
         }
         slider
     }
+}
+
+pub(super) fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
+    BackgroundPaint::LinearGradient {
+        angle,
+        color_space: GradientColorSpace::Oklab,
+        stops: [
+            BackgroundStop {
+                percentage: 0.0,
+                color: from.to_reference_paint(),
+            },
+            BackgroundStop {
+                percentage: 1.0,
+                color: to.to_reference_paint(),
+            },
+        ],
+    }
+}
+
+const VOLUME_FILL: f32 = 4.0;
+
+fn volume_track(theme: &ArtisanTheme, share: f32, reach: f32) -> Container {
+    let palette = *theme;
+    let thickness = 2.0_f32.mul_add(progress::INSET, VOLUME_FILL);
+    let edge = (reach - thickness) / 2.0;
+    let end = Some(-progress::INSET);
+    let well = progress::track_style(&Carve::of(theme), theme.colors.black, thickness)
+        .absolute_at(Some(edge), end, None, end)
+        .width(Length::Px(thickness));
+    Container::new()
+        .child(
+            Container::new()
+                .style(well)
+                .build()
+                .exclude_from_hit_testing(),
+        )
+        .child(
+            Canvas::new()
+                .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+                .on_paint(move |bounds| paint_volume(&palette, bounds, share))
+                .build()
+                .exclude_from_hit_testing(),
+        )
+}
+
+fn paint_volume(theme: &ArtisanTheme, bounds: Rect, share: f32) -> Vec<DisplayItem> {
+    let x = bounds.center().x;
+    let h = bounds.h * share;
+    let top = bounds.bottom() - h;
+    let thumb = Rect {
+        x: x - 8.0,
+        y: top - 8.0,
+        w: 16.0,
+        h: 16.0,
+    };
+    let radius = 5.0;
+    let mut items = vec![
+        DisplayItem::BackgroundPaint {
+            bounds: Rect {
+                x: x - VOLUME_FILL / 2.0,
+                y: top,
+                w: VOLUME_FILL,
+                h,
+            },
+            corners: CornerRadii::uniform(VOLUME_FILL / 2.0),
+            background: gradient(0.0, theme.colors.link_gradient),
+        },
+        Face::pill(radius).item(thumb),
+    ];
+    items.extend(
+        Outline::of(theme)
+            .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
+            .item(thumb, radius),
+    );
+    items
 }

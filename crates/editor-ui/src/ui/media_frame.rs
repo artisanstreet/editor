@@ -513,7 +513,11 @@ impl MediaFrame {
             ),
         };
         if let Some(visible) = self.visible {
-            children.push(visibility_probe(visible));
+            children.push(visibility_probe(move |shown| {
+                if shown {
+                    visible();
+                }
+            }));
         }
         let clipped = !matches!(self.size, FrameSize::Attachment);
         let mut element = if let Some((label, action)) = self.activation {
@@ -554,15 +558,36 @@ impl MediaFrame {
     }
 }
 
-fn visibility_probe(visible: Rc<dyn Fn()>) -> Element {
+pub(crate) fn preview_probe(observe: impl Fn(bool) + 'static) -> Element {
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_observe(move |tree, node| {
-            if let Some(bounds) = tree.visual_rect(node)
-                && !bounds.intersect(tree.observe_clip(node)).is_empty()
+            let mut viewport = node;
+            while tree.scroll_offset(viewport).is_none()
+                && let Some(parent) = tree.get(viewport).and_then(|record| record.parent)
             {
-                visible();
+                viewport = parent;
             }
+            let mut clip = tree.observe_clip(viewport);
+            clip.y = clip.h.mul_add(-0.5, clip.y);
+            clip.h *= 2.0;
+            observe(
+                tree.visual_rect(node)
+                    .is_some_and(|bounds| !bounds.intersect(clip).is_empty()),
+            );
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
+pub(crate) fn visibility_probe(observe: impl Fn(bool) + 'static) -> Element {
+    Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_observe(move |tree, node| {
+            observe(
+                tree.visual_rect(node)
+                    .is_some_and(|bounds| !bounds.intersect(tree.observe_clip(node)).is_empty()),
+            );
         })
         .build()
         .exclude_from_hit_testing()

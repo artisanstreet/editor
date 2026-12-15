@@ -7,7 +7,7 @@ pub mod schedule;
 
 pub(crate) use overlay::{OverlayError, sync as sync_overlay};
 
-const RETIRED_MARKER: &str = "retired";
+pub(crate) const RETIRED_MARKER: &str = "retired";
 const EXCLUDED_MARKER: &str = "excluded";
 const PRIMARY_EXCLUDED_MARKER: &str = "primary.excluded";
 
@@ -165,7 +165,7 @@ pub enum RetireAccountError {
         engine: EngineId,
         account: AccountId,
         #[source]
-        source: io::Error,
+        source: artisan_paths::private::PrivateFileError,
     },
 }
 
@@ -190,10 +190,20 @@ pub(crate) fn retire(
             }
         }
     }
-    std::fs::write(home.join(RETIRED_MARKER), b"").map_err(|source| RetireAccountError::Marker {
-        engine,
-        account: account.clone(),
-        source,
+    mark_retired(engine, account, home)
+}
+
+pub(crate) fn mark_retired(
+    engine: EngineId,
+    account: &AccountId,
+    home: &Path,
+) -> Result<(), RetireAccountError> {
+    artisan_paths::private::write_file(&home.join(RETIRED_MARKER), b"").map_err(|source| {
+        RetireAccountError::Marker {
+            engine,
+            account: account.clone(),
+            source,
+        }
     })
 }
 

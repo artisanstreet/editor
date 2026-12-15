@@ -1,8 +1,8 @@
 use super::PARSE_OPTIONS;
 use super::{
-    Arc, BlockShape, BuildIndexError, Event, INDEX_BYTES, IndexedEvent, IndexedLeaf, ItemStart,
-    Kind, LeafContext, LeafSpacing, ListLevel, ListMark, ListShape, MarkdownIndex, Marker, Resume,
-    SOURCE_BYTES, TableAlignment, Tag, TagEnd, Text, Token, event_heap_bytes,
+    Arc, BlockShape, BuildIndexError, Event, IndexedEvent, IndexedLeaf, ItemStart, Kind,
+    LeafContext, LeafRecord, LeafSpacing, ListLevel, ListMark, ListShape, MarkdownIndex, Marker,
+    Resume, TableAlignment, Tag, TagEnd, Text, Token,
 };
 use pulldown_cmark::Parser;
 use std::collections::{HashMap, HashSet};
@@ -41,6 +41,54 @@ pub(crate) fn build(source: &str) -> Result<MarkdownIndex, BuildIndexError> {
         .expect("invariant: a build from the start resumes no list"))
 }
 
+pub(crate) fn build_from(
+    source: &str,
+    start: usize,
+    resume: Resume,
+) -> Result<Option<MarkdownIndex>, BuildIndexError> {
+    parse(
+        source,
+        start,
+        resume,
+        Destination::Retain,
+        std::convert::identity,
+    )
+}
+
+pub(crate) fn visit_records<E>(
+    source: &str,
+    write: &mut dyn FnMut(LeafRecord) -> Result<(), E>,
+    invalid: impl FnOnce(BuildIndexError) -> E,
+) -> Result<(), E> {
+    parse(source, 0, Resume::Start, Destination::Write(write), invalid)?;
+    Ok(())
+}
+
+enum Destination<'a, E> {
+    Retain,
+    Write(&'a mut dyn FnMut(LeafRecord) -> Result<(), E>),
+}
+
+impl<E> Destination<'_, E> {
+    fn drain(&mut self, index: &mut MarkdownIndex, keep: usize) -> Result<(), E> {
+        let Self::Write(write) = self else {
+            return Ok(());
+        };
+        while index.leaves.len() > keep {
+            let leaf = index.leaves.remove(0);
+            let context = index.contexts[leaf.context].clone();
+            let table_continues = context.table_source.is_some()
+                && index.context(0).and_then(|next| next.table_source) == context.table_source;
+            write(LeafRecord {
+                leaf,
+                context,
+                table_continues,
+            })?;
+        }
+        Ok(())
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one pass over the parser's events, keeping list, table and leaf state together"
@@ -49,16 +97,13 @@ pub(crate) fn build(source: &str) -> Result<MarkdownIndex, BuildIndexError> {
     clippy::wildcard_enum_match_arm,
     reason = "pulldown-cmark's events and tags: only the ones named here shape the index"
 )]
-pub(crate) fn build_from(
+fn parse<E>(
     source: &str,
     start: usize,
     resume: Resume,
-) -> Result<Option<MarkdownIndex>, BuildIndexError> {
-    if source.len() > SOURCE_BYTES {
-        return Err(BuildIndexError::SourceTooLarge {
-            bytes: source.len(),
-        });
-    }
+    mut destination: Destination<'_, E>,
+    invalid: impl FnOnce(BuildIndexError) -> E,
+) -> Result<Option<MarkdownIndex>, E> {
     let mut result = MarkdownIndex {
         leaves: Vec::new(),
         contexts: Vec::new(),
@@ -83,7 +128,6 @@ pub(crate) fn build_from(
     let mut table_source = None;
     let mut depth = 0usize;
     let mut active: Option<ActiveLeaf> = None;
-    let mut admission_bytes = 0usize;
     let suffix = source
         .get(start..)
         .expect("invariant: an index is rebuilt from a line boundary inside its source");
@@ -98,13 +142,11 @@ pub(crate) fn build_from(
         {
             return Ok(None);
         }
-        if admission_bytes > INDEX_BYTES {
-            return Err(BuildIndexError::IndexTooLarge);
-        }
+        destination.drain(&mut result, 1)?;
         if let Event::Start(_) = &event {
             depth += 1;
             if depth > 96 {
-                return Err(BuildIndexError::NestingTooDeep);
+                return Err(invalid(BuildIndexError::NestingTooDeep));
             }
         } else if let Event::End(_) = &event {
             depth = depth.saturating_sub(1);
@@ -153,7 +195,6 @@ pub(crate) fn build_from(
                 ),
                 &mut result.contexts,
                 &mut contexts,
-                &mut admission_bytes,
             );
             let leaf_range = source_start..range.end;
             result.leaves.push(IndexedLeaf {
@@ -171,7 +212,6 @@ pub(crate) fn build_from(
                     },
                 ],
             });
-            admission_bytes += 2 * (size_of::<IndexedLeaf>() + 2 * size_of::<IndexedEvent>());
             for item in &mut items {
                 item.first = false;
             }
@@ -211,7 +251,8 @@ pub(crate) fn build_from(
                     if lists.last().is_some_and(|list| list.ordinal > 0) {
                         spacing.push(LeafSpacing::Item);
                     }
-                    if let [list] = lists.as_slice()
+                    if matches!(destination, Destination::Retain)
+                        && let [list] = lists.as_slice()
                         && list.top
                         && let Some(line_start) = marker_line(source, range.start)
                         && let Some(marker) = source.get(line_start..).and_then(marker_of)
@@ -239,7 +280,9 @@ pub(crate) fn build_from(
                     continue;
                 }
                 Event::End(TagEnd::List(_)) => {
-                    if let Some(list) = lists.pop().filter(|list| list.top) {
+                    if let Some(list) = lists.pop().filter(|list| list.top)
+                        && matches!(destination, Destination::Retain)
+                    {
                         result.lists.push(ListShape {
                             source_start: list.source_start,
                             loose: list.loose,
@@ -324,7 +367,6 @@ pub(crate) fn build_from(
                 ),
                 &mut result.contexts,
                 &mut contexts,
-                &mut admission_bytes,
             );
             let implicit =
                 kind == Kind::Paragraph && !matches!(&event, Event::Start(Tag::Paragraph));
@@ -348,7 +390,6 @@ pub(crate) fn build_from(
                 });
             }
             active = Some(ActiveLeaf { leaf, implicit });
-            admission_bytes += 2 * size_of::<IndexedLeaf>();
         }
         let Some(current) = active.as_mut() else {
             continue;
@@ -361,12 +402,7 @@ pub(crate) fn build_from(
             if let Some(level) = context.lists.last_mut() {
                 level.task = Some(*checked);
             }
-            current.leaf.context = intern_context(
-                context,
-                &mut result.contexts,
-                &mut contexts,
-                &mut admission_bytes,
-            );
+            current.leaf.context = intern_context(context, &mut result.contexts, &mut contexts);
         }
         current.leaf.range.start = current.leaf.range.start.min(range.start);
         current.leaf.range.end = current.leaf.range.end.max(range.end);
@@ -381,43 +417,15 @@ pub(crate) fn build_from(
             _ => false,
         };
         let token = match event {
-            Event::Text(text) => Token::Text(intern_text(
-                text.as_ref(),
-                source,
-                &mut decoded,
-                &mut admission_bytes,
-            )?),
-            Event::Code(text) => Token::Code(intern_text(
-                text.as_ref(),
-                source,
-                &mut decoded,
-                &mut admission_bytes,
-            )?),
-            Event::Html(text) => Token::Html(intern_text(
-                text.as_ref(),
-                source,
-                &mut decoded,
-                &mut admission_bytes,
-            )?),
-            Event::InlineHtml(text) => Token::InlineHtml(intern_text(
-                text.as_ref(),
-                source,
-                &mut decoded,
-                &mut admission_bytes,
-            )?),
-            other => {
-                admission_bytes += event_heap_bytes(&other);
-                if admission_bytes > INDEX_BYTES {
-                    return Err(BuildIndexError::IndexTooLarge);
-                }
-                Token::Structural(other.into_static())
+            Event::Text(text) => Token::Text(intern_text(text.as_ref(), source, &mut decoded)),
+            Event::Code(text) => Token::Code(intern_text(text.as_ref(), source, &mut decoded)),
+            Event::Html(text) => Token::Html(intern_text(text.as_ref(), source, &mut decoded)),
+            Event::InlineHtml(text) => {
+                Token::InlineHtml(intern_text(text.as_ref(), source, &mut decoded))
             }
+            other => Token::Structural(other.into_static()),
         };
         current.leaf.events.push(IndexedEvent { token, range });
-        admission_bytes += 2 * size_of::<IndexedEvent>();
-        if admission_bytes > INDEX_BYTES {
-            return Err(BuildIndexError::IndexTooLarge);
-        }
         if finishes && let Some(done) = active.take() {
             result.push_paragraph(done.leaf, source);
             for item in &mut items {
@@ -437,9 +445,9 @@ pub(crate) fn build_from(
     if continued.is_some() {
         return Ok(None);
     }
-    result.decoded = decoded.into_iter().collect();
-    if result.resident_bytes() > INDEX_BYTES {
-        return Err(BuildIndexError::IndexTooLarge);
+    destination.drain(&mut result, 0)?;
+    if matches!(destination, Destination::Retain) {
+        result.decoded = decoded.into_iter().collect();
     }
     Ok(Some(result))
 }
@@ -527,43 +535,27 @@ fn intern_context(
     context: LeafContext,
     owned: &mut Vec<LeafContext>,
     pool: &mut HashMap<LeafContext, usize>,
-    bytes: &mut usize,
 ) -> usize {
     if let Some(id) = pool.get(&context) {
         return *id;
     }
-    *bytes += 2
-        * (size_of::<LeafContext>()
-            + context.lists.capacity() * size_of::<ListLevel>()
-            + context.table_alignments.capacity() * size_of::<TableAlignment>()
-            + context.spacing.capacity() * size_of::<LeafSpacing>()
-            + 64);
     let id = owned.len();
     owned.push(context.clone());
     pool.insert(context, id);
     id
 }
 
-fn intern_text(
-    text: &str,
-    source: &str,
-    decoded: &mut HashSet<Arc<str>>,
-    bytes: &mut usize,
-) -> Result<Text, BuildIndexError> {
+fn intern_text(text: &str, source: &str, decoded: &mut HashSet<Arc<str>>) -> Text {
     let start = (text.as_ptr() as usize).checked_sub(source.as_ptr() as usize);
     if let Some(start) = start.filter(|start| *start <= source.len())
         && source.get(start..start.saturating_add(text.len())) == Some(text)
     {
-        return Ok(Text::Range(start..start + text.len()));
+        return Text::Range(start..start + text.len());
     }
     if let Some(known) = decoded.get(text) {
-        return Ok(Text::Decoded(Arc::clone(known)));
-    }
-    if bytes.saturating_add(text.len() + 2 * size_of::<usize>() + 64) > INDEX_BYTES {
-        return Err(BuildIndexError::IndexTooLarge);
+        return Text::Decoded(Arc::clone(known));
     }
     let text: Arc<str> = Arc::from(text);
-    *bytes = bytes.saturating_add(text.len() + 2 * size_of::<usize>() + 64);
     decoded.insert(Arc::clone(&text));
-    Ok(Text::Decoded(text))
+    Text::Decoded(text)
 }

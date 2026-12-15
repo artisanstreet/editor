@@ -33,6 +33,7 @@ pub(crate) const WORDMARK_INK_RISE: f32 =
 pub(crate) struct Sidebar {
     pub width: f32,
     pub open: bool,
+    pub local: bool,
     pub wordmark: Rows,
     pub emit: Rc<dyn Fn(Event)>,
     pub footer: Option<Element>,
@@ -149,7 +150,12 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                 .build(),
         )
         .child(tree_view(sidebar.width, sidebar.search, sidebar.tree))
-        .child(rail_view(theme, sidebar.width, &sidebar.emit))
+        .child(rail_view(
+            theme,
+            sidebar.width,
+            &sidebar.emit,
+            sidebar.local,
+        ))
         .child(
             Container::new()
                 .height(footer_height)
@@ -170,7 +176,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
 }
 
 fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Element {
-    let reveal = reveal(width);
+    let reveal = sidebar_blend(width).max(0.0);
     let column = Container::column()
         .style(grow().opacity(reveal))
         .children((search.is_some() || tree.is_some()).then(|| {
@@ -195,8 +201,8 @@ fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Elem
     }
 }
 
-fn rail_view(theme: &ArtisanTheme, width: f32, emit: &Rc<dyn Fn(Event)>) -> Element {
-    let shown = 1.0 - reveal(width);
+fn rail_view(theme: &ArtisanTheme, width: f32, emit: &Rc<dyn Fn(Event)>, local: bool) -> Element {
+    let shown = (-sidebar_blend(width)).max(0.0);
     let anchor = search_anchor();
     let rail = Container::new().style(
         Style::new()
@@ -204,14 +210,16 @@ fn rail_view(theme: &ArtisanTheme, width: f32, emit: &Rc<dyn Fn(Event)>) -> Elem
             .opacity(shown),
     );
     if shown > 0.0 {
-        rail.child(crate::frame::search::rail(theme, emit)).build()
+        rail.child(crate::frame::search::rail(theme, emit, local))
+            .build()
     } else {
         rail.build().exclude_from_hit_testing()
     }
 }
 
-fn reveal(width: f32) -> f32 {
-    ((width - COLLAPSED_WIDTH) / (OPEN_WIDTH - COLLAPSED_WIDTH)).clamp(0.0, 1.0)
+fn sidebar_blend(width: f32) -> f32 {
+    let progress = (width - COLLAPSED_WIDTH) / (OPEN_WIDTH - COLLAPSED_WIDTH);
+    progress.mul_add(2.0, -1.0).clamp(-1.0, 1.0)
 }
 
 #[must_use]

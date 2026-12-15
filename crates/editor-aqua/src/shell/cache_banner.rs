@@ -1,9 +1,10 @@
-use crate::ui::kit::{IconSize, Space, Spaced, TextRole};
+use crate::ui::hint_card::{Phrase, phrase_text};
+use crate::ui::kit::{IconSize, Space, Spaced, Surface, TextRole};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::LiveRegion;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element};
-use aqua_ui::style::{Length, Style};
+use aqua_ui::style::Style;
 use artisan_api::{Run, RunId, RunState, ThreadId, Timestamp};
 use editor_assets::AssetId;
 use std::time::Duration;
@@ -128,41 +129,39 @@ pub fn token_count(tokens: u64) -> String {
     }
 }
 
-#[must_use]
-fn body(context_tokens: u64) -> String {
-    format!(
-        "Cache expired · Next message may use {} tokens",
-        token_count(context_tokens)
-    )
-}
-
-pub(super) fn banner(theme: &ArtisanTheme, context_tokens: u64) -> Element {
-    let content = Container::row()
+pub(super) fn warning(theme: &ArtisanTheme, run: &Run, now: Timestamp) -> Option<Element> {
+    let CacheState::Cold { context_tokens } = state(run, now) else {
+        return None;
+    };
+    let heading = Container::row()
         .spaced(Space::S8)
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .min_width(Length::Px(0.0)),
-        )
-        .child(IconSize::Md.glyph(
-            AssetId::TABLER_ALERT_TRIANGLE,
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(IconSize::Lg.glyph(
+            AssetId::TABLER_ALERT_CIRCLE,
             theme.colors.amber.text.to_reference_paint(),
         ))
         .child(
-            TextRole::Label
-                .text(theme, body(context_tokens))
-                .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-                .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
+            TextRole::Title
+                .text(theme, "Token cache has expired")
+                .wrap(true)
                 .build(),
         )
         .build();
-    let notice = crate::conversation::view::factory::compact_notice(theme, content)
-        .with_key(BANNER_KEY)
-        .aria_live(LiveRegion::Polite);
-    Container::column()
-        .width(Length::Pct(100.0))
-        .padded(Space::S12)
-        .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
-        .child(notice)
-        .build()
+    let message = phrase_text(theme, TextRole::Label, &[
+        Phrase::Muted("Artisan Editor determined that this chat is no longer cached. Your next message may cost ".into()),
+        Phrase::Strong(token_count(context_tokens)),
+        Phrase::Muted("\u{a0}tokens.".into()),
+    ]);
+    let content = Container::column()
+        .padded(Space::S8)
+        .spaced(Space::S8)
+        .child(heading)
+        .child(message)
+        .build();
+    Some(
+        Surface::Inset
+            .build(theme, vec![content])
+            .with_key(BANNER_KEY)
+            .aria_live(LiveRegion::Polite),
+    )
 }

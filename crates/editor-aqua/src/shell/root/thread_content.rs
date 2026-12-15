@@ -92,28 +92,13 @@ impl RootViews {
                 })?
                 .client
                 .clone();
-            let thread = scope.thread.clone();
-            let fetcher = crate::ui::media::source::MediaFetcher::new(
+            let fetcher = crate::ui::media::source::MediaFetcher::forge(
                 format!("{}/{}", scope.host, scope.thread),
-                move |request| {
-                    let client = client.clone();
-                    let thread = thread.clone();
-                    Box::pin(async move {
-                        client
-                            .resource(
-                                &thread,
-                                &request.path,
-                                request.from_home,
-                                request.item.as_deref(),
-                                request.size,
-                            )
-                            .await
-                            .map(std::sync::Arc::<[u8]>::from)
-                            .map_err(crate::ui::media::source::MediaLoadError::from)
-                    })
-                },
+                client,
+                scope.thread.clone(),
             );
             self.media_views.media = Some(ConversationMedia {
+                player: editor_audio::Player::new(),
                 host: scope.host.clone(),
                 instance: scope.instance,
                 thread: scope.thread.clone(),
@@ -176,6 +161,7 @@ impl RootViews {
         };
         let images = workspace.images.as_ref().clone();
         let media_actions = Rc::clone(&self.transcript.conversation_actions);
+        let player = media.player.clone();
         let media_scope = scope.clone();
         let sender = core.wake_mailbox().sender();
         let wake: aqua::mailbox::Wake = std::sync::Arc::new(move || {
@@ -320,7 +306,7 @@ impl RootViews {
                         ));
                     }),
                     images: images.clone(),
-                    player: media_resources.player.clone(),
+                    player: player.clone(),
                     audio_assets: media_resources.audio_assets.clone(),
                     model_assets: media_resources.model_assets.clone(),
                     image_assets: media_resources.image_assets.clone(),
@@ -582,30 +568,6 @@ impl RootViews {
             )?
         };
         self.transcript.replace_rows(Some(factory));
-        if workspace.conversation.agent.is_none()
-            && unavailable.is_none()
-            && let Some(crate::shell::cache_banner::CacheState::Cold { context_tokens }) = core
-                .host_if_instance(&scope.host, scope.instance)
-                .and_then(|host| host.runs.get(&scope.thread))
-                .map(|run| crate::shell::cache_banner::state(run, core.clock().timestamp()))
-        {
-            use aqua_ui::{
-                element::Container,
-                style::{Length, Style},
-            };
-            return Ok(Container::column()
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .child(crate::shell::cache_banner::banner(theme, context_tokens))
-                .child(
-                    Container::new()
-                        .width(Length::Pct(100.0))
-                        .style(Style::new().flex_grow(1.0).min_height(Length::Px(0.0)))
-                        .child(center)
-                        .build(),
-                )
-                .build());
-        }
         Ok(center)
     }
 
@@ -633,7 +595,6 @@ impl RootViews {
     pub(super) fn app_media(shell: &Shell, window: &ObservedWindowState) -> AppMedia {
         let capability = Rc::clone(&shell.meshes_supported);
         AppMedia {
-            player: shell.audio.clone(),
             audio_assets: shell.audio_assets.clone(),
             model_assets: shell.models.clone(),
             image_assets: shell.images().clone(),

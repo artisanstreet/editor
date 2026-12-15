@@ -1357,7 +1357,7 @@ fn jumping_to_a_reply_keeps_gliding_when_the_first_sample_has_no_damage() {
 }
 
 #[test]
-fn a_wheel_notch_keeps_requesting_frames_even_if_the_first_frame_is_unchanged() {
+fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentation() {
     use aqua::Application;
     use aqua::prelude::InputEvent;
     use aqua_core::{Point, ScrollDelta};
@@ -1397,32 +1397,35 @@ fn a_wheel_notch_keeps_requesting_frames_even_if_the_first_frame_is_unchanged() 
         },
     };
     let frame = aqua::Instant::from_nanos(5_000_000_000);
+    let input = frame + Duration::from_micros(100);
     assert_eq!(
-        app.views.pre_input(&mut app.shell, ui, &notch, frame),
+        app.views.pre_input(&mut app.shell, ui, &notch, input),
         Some(true)
     );
     aqua::run_headless_externals(&mut app, &window, frame);
+    app.build_scene(&window, frame);
+    let first = (offset(app.ui.ui()) - start).abs();
+    assert!(first >= 1.0, "the input frame did not visibly scroll");
+    aqua::run_headless_externals(&mut app, &window, frame);
     let next = app.build_scene(&window, frame);
-    test_support::assert_near!(offset(app.ui.ui()), start);
+    test_support::assert_near!((offset(app.ui.ui()) - start).abs(), first);
     assert!(
         next.is_some_and(|at| at <= frame),
-        "a motionless sample must schedule the next frame"
+        "a repeated sample must schedule the next frame"
     );
     let step = frame + Duration::from_millis(16);
     aqua::run_headless_externals(&mut app, &window, step);
     app.build_scene(&window, step);
-    let first = (offset(app.ui.ui()) - start).abs();
-    let later = frame + Duration::from_secs(1);
-    for at in [later, later + Duration::from_millis(16)] {
-        aqua::run_headless_externals(&mut app, &window, at);
-        app.build_scene(&window, at);
-    }
+    let middle = (offset(app.ui.ui()) - start).abs();
+    let paused = input + Duration::from_millis(150);
+    aqua::run_headless_externals(&mut app, &window, paused);
+    app.build_scene(&window, paused);
     let distance = (offset(app.ui.ui()) - start).abs();
     assert!(
-        first > 0.0 && first < distance,
-        "the wheel must glide through an intermediate position"
+        first < middle && middle < distance,
+        "the wheel must glide through intermediate positions"
     );
-    assert!(!app.views.glide_active());
+    assert!(!app.views.glide_active(), "the page is still catching up");
 }
 
 #[test]
@@ -1430,7 +1433,7 @@ fn a_wheel_notch_keeps_requesting_frames_even_if_the_first_frame_is_unchanged() 
     clippy::too_many_lines,
     reason = "one scenario from warm thread through expiry"
 )]
-fn uncached_banner_appears_on_expiry_without_a_new_thread_action() {
+fn cache_warning_appears_on_expiry_without_a_new_thread_action() {
     use artisan_api::{
         EngineConfig, EngineId, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
     };
@@ -1554,8 +1557,8 @@ fn uncached_banner_appears_on_expiry_without_a_new_thread_action() {
     assert!(
         !painted_texts(&resources.ui)
             .iter()
-            .any(|text| text.contains("Cache expired")),
-        "warm threads must not show the uncached banner"
+            .any(|text| text.contains("Token cache has expired")),
+        "warm threads must not show the cache warning"
     );
 
     let mut runtime = headless(window.clone());
@@ -1580,13 +1583,17 @@ fn uncached_banner_appears_on_expiry_without_a_new_thread_action() {
 
     rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     let texts = painted_texts(&resources.ui);
-    assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("Cache expired") && text.contains("227K")),
-        "{texts:?}"
-    );
+    assert!(texts.iter().any(|text| text == "Token cache has expired"));
+    assert!(texts.iter().any(|text| text.contains("227K")), "{texts:?}");
     assert!(!texts.iter().any(|text| text == "Start new thread"));
+    let mut wide_window = window.clone();
+    wide_window.inner_size.width = 1700.0;
+    resources.ui.set_viewport(1700.0, 700.0, 1.0);
+    rebuild(&mut root, &mut shell, &mut resources.ui, &wide_window);
+    let warning = keyed(&resources.ui, "uncached-thread-banner").unwrap();
+    let overview = keyed(&resources.ui, "artisan-thread-overview").unwrap();
+    assert!(warning.bottom() <= overview.y);
+    assert!(warning.x >= overview.x && warning.right() <= overview.right());
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1638,4 +1645,122 @@ fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
             );
         }
     }
+}
+
+fn watch_build_routes(output: &str) -> axum::Router {
+    use artisan_api::{InspectorSummary, InspectorTerminal, ItemKind, Output, Status, ToolKind};
+    use axum::{Json, Router, routing::get};
+
+    let listing = InspectorSummary {
+        terminals: vec![InspectorTerminal {
+            id: ItemId::from("build"),
+            command: "watch build".into(),
+            cwd: None,
+            status: Status::Running,
+            background: true,
+            watch: true,
+        }],
+        ..InspectorSummary::default()
+    };
+    let result = ItemKind::Tool {
+        tool: ToolKind::Shell {
+            command: "watch build".into(),
+            cwd: None,
+            background: true,
+            watch: true,
+        },
+        title: None,
+        output: Some(Output::from_text(output)),
+        exit_code: Some(0),
+        approval: None,
+    };
+    let job = item("build", "watch", 1, result);
+    Router::new()
+        .route("/threads/watch/inspector", get(async move || Json(listing)))
+        .route("/items/build", get(async move || Json(job)))
+}
+
+#[test]
+fn background_terminal_opens_from_the_overview_and_shows_the_requested_command_output() {
+    use editor_aqua::core::{EditorFiles, runtime::runtime};
+    use editor_aqua::shell::application::ShellApplication;
+    use test_support::editor::forge::{StubForge, empty_state};
+    use test_support::editor::ui::{click, painted_texts};
+    use test_support::wait::{LIVENESS, wait_until};
+
+    let dots = ".".repeat(4500);
+    let routes = watch_build_routes(&format!(
+        "\x1b[32mCompiling\x1b[0m  {dots}\nAll checks passed"
+    ));
+    let forge = runtime().block_on(StubForge::serve(empty_state(), routes));
+    let mut opened = ThreadShell::open_stubbed(&forge, "host", "watch", Motion::Reduced);
+    opened.resources.ui = aqua::UiApp::from_runtime(
+        opened
+            .resources
+            .ui
+            .into_runtime()
+            .with_color_profile(aqua_core::ColorProfile::EncodedSrgb),
+    );
+    opened.workspace().conversation_mut().landing = None;
+    wait_until("the background command to be listed", LIVENESS, || {
+        opened.shell.core.drain_with(|_, _| {});
+        opened
+            .shell
+            .core
+            .host(&opened.host.id)
+            .and_then(|host| host.thread_summary(&opened.thread))
+            .is_some_and(|state| state.value.is_some())
+    });
+    let window = wide(&mut opened, 1800.0);
+    let mut runtime = headless(window.clone());
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.shell = opened.shell;
+    let ui = app.ui.ui_mut();
+    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+    app.mounted = true;
+    click(ui, "artisan-overview-shell-build");
+    wait_until(
+        "the selected terminal's output in Overview",
+        LIVENESS,
+        || {
+            runtime.dispatch_wake(&mut app, window.id);
+            runtime.draw_ready(&mut app, runtime.clock());
+            let ui = app.ui.ui_mut();
+            ui.build_frame().unwrap();
+            painted_texts(ui)
+                .iter()
+                .any(|text| text == "All checks passed")
+        },
+    );
+    let ui = app.ui.ui();
+    let bounds = |words: &str| {
+        ui.tree()
+            .traverse()
+            .into_iter()
+            .find_map(|node| {
+                let aqua_ui::tree::NodeKind::Text(text) = &ui.tree().get(node)?.kind else {
+                    return None;
+                };
+                (text.text() == words).then(|| ui.tree().visual_rect(node).unwrap())
+            })
+            .unwrap()
+    };
+    let long = bounds(&format!("Compiling  {dots}"));
+    let result = bounds("All checks passed");
+    assert!(
+        long.h > result.h,
+        "long output must wrap: {long:?} before {result:?}"
+    );
+    assert!(
+        result.y >= long.bottom() - 1.0,
+        "the result {result:?} overlaps the wrapped output {long:?}"
+    );
 }

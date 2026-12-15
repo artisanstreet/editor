@@ -9,6 +9,7 @@ use std::{
     ffi::OsString,
     io,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
 };
 #[cfg(unix)]
 use {rustix::io::Errno as Source, unix as platform};
@@ -79,7 +80,7 @@ struct Child {
     modified: i64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Location {
     #[cfg(windows)]
     Drives,
@@ -90,13 +91,28 @@ enum Location {
 }
 
 #[derive(Debug)]
-pub struct Folders {
+pub struct Folders(Mutex<Registry>);
+
+#[derive(Debug)]
+struct Registry {
     locations: Vec<Location>,
     ids: HashMap<PathBuf, FolderId>,
     path_bytes: usize,
 }
 
 impl Folders {
+    fn rooted(root: Location) -> Self {
+        Self(Mutex::new(Registry {
+            locations: vec![root],
+            ids: HashMap::new(),
+            path_bytes: 0,
+        }))
+    }
+
+    fn registry(&self) -> MutexGuard<'_, Registry> {
+        self.0.lock().expect("invariant: folder registry is intact")
+    }
+
     pub fn new(root: &Path) -> Result<Self, BrowseError> {
         #[cfg(unix)]
         let canonical = root.canonicalize();
@@ -107,11 +123,7 @@ impl Folders {
             source,
         })?;
         let (_, identity) = platform::open(&path, Path::new(""))?;
-        Ok(Self {
-            locations: vec![Location::Directory { path, identity }],
-            ids: HashMap::new(),
-            path_bytes: 0,
-        })
+        Ok(Self::rooted(Location::Directory { path, identity }))
     }
 
     pub fn computer(home: &Path) -> Result<(Self, Opened), BrowseError> {
@@ -129,14 +141,10 @@ impl Folders {
             .expect("invariant: a path is its own ancestor");
         let mut trail = Vec::new();
         #[cfg(unix)]
-        let (mut source, root) = (Self::new(volume)?, Root::Directory);
+        let (source, root) = (Self::new(volume)?, Root::Directory);
         #[cfg(windows)]
-        let (mut source, root) = {
-            let mut source = Self {
-                locations: vec![Location::Drives],
-                ids: HashMap::new(),
-                path_bytes: 0,
-            };
+        let (source, root) = {
+            let source = Self::rooted(Location::Drives);
             trail.push(source.drive(volume)?);
             (source, Root::Drives)
         };
@@ -145,7 +153,9 @@ impl Folders {
             let parent = trail
                 .last()
                 .map_or(FolderId::ROOT, |folder: &Folder| folder.id);
-            let id = source.register(parent, path.to_owned(), identity)?;
+            let id = source
+                .registry()
+                .register(parent, path.to_owned(), identity)?;
             let name = path
                 .file_name()
                 .expect("invariant: non-root ancestors have a name");
@@ -166,9 +176,11 @@ impl Folders {
     }
 
     #[cfg(windows)]
-    fn drive(&mut self, path: &Path) -> Result<Folder, BrowseError> {
+    fn drive(&self, path: &Path) -> Result<Folder, BrowseError> {
         let (_, identity) = platform::open(path, Path::new(""))?;
-        let id = self.register(FolderId::ROOT, path.to_owned(), identity)?;
+        let id = self
+            .registry()
+            .register(FolderId::ROOT, path.to_owned(), identity)?;
         let name = path
             .to_string_lossy()
             .trim_end_matches([':', '\\'])
@@ -180,6 +192,68 @@ impl Folders {
         })
     }
 
+    fn directory(&self, folder: FolderId) -> Result<(PathBuf, platform::Directory), BrowseError> {
+        let location = self.registry().locations.get(folder.index()).cloned();
+        match location {
+            Some(Location::Directory { path, identity }) => {
+                let (fd, current) = open(&path)?;
+                if current != identity {
+                    return Err(BrowseError::Gone(folder));
+                }
+                Ok((path, fd))
+            }
+            #[cfg(windows)]
+            Some(Location::Drives) => Err(BrowseError::Gone(folder)),
+            None => Err(BrowseError::Gone(folder)),
+        }
+    }
+
+    pub fn resolve(&self, folder: FolderId) -> Result<String, BrowseError> {
+        let (path, _directory) = self.directory(folder)?;
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or(BrowseError::Encoding(folder))
+    }
+
+    pub fn list(&self, folder: FolderId) -> Result<Vec<Folder>, BrowseError> {
+        #[cfg(windows)]
+        if folder == FolderId::ROOT && matches!(self.registry().locations[0], Location::Drives) {
+            let mut drives = Vec::new();
+            for volume in windows::drives()? {
+                match self.drive(&volume) {
+                    Ok(drive) => drives.push(drive),
+                    Err(error @ BrowseError::Open { .. }) => {
+                        tracing::debug!(?error, "Skipping inaccessible volume");
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            return Ok(drives);
+        }
+        let (parent, fd) = self.directory(folder)?;
+        let entries = platform::children(&fd, &parent, folder)?;
+        let mut folders = Vec::with_capacity(entries.len());
+        let mut registry = self.registry();
+        for Child {
+            name,
+            identity,
+            modified,
+        } in entries
+        {
+            let id = registry.register(folder, parent.join(&name), identity)?;
+            folders.push(Folder {
+                id,
+                name: name.to_string_lossy().into_owned(),
+                modified,
+            });
+        }
+        drop(registry);
+        folders.sort_by_cached_key(|folder| (folder.name.to_lowercase(), folder.id.0));
+        Ok(folders)
+    }
+}
+
+impl Registry {
     fn register(
         &mut self,
         parent: FolderId,
@@ -200,64 +274,6 @@ impl Folders {
         self.ids.insert(path.clone(), id);
         self.locations.push(Location::Directory { path, identity });
         Ok(id)
-    }
-
-    fn directory(&self, folder: FolderId) -> Result<(&Path, platform::Directory), BrowseError> {
-        match self.locations.get(folder.index()) {
-            Some(Location::Directory { path, identity }) => {
-                let (fd, current) = open(path)?;
-                if current != *identity {
-                    return Err(BrowseError::Gone(folder));
-                }
-                Ok((path, fd))
-            }
-            #[cfg(windows)]
-            Some(Location::Drives) => Err(BrowseError::Gone(folder)),
-            None => Err(BrowseError::Gone(folder)),
-        }
-    }
-
-    pub fn resolve(&self, folder: FolderId) -> Result<String, BrowseError> {
-        let (path, _directory) = self.directory(folder)?;
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or(BrowseError::Encoding(folder))
-    }
-
-    pub fn list(&mut self, folder: FolderId) -> Result<Vec<Folder>, BrowseError> {
-        #[cfg(windows)]
-        if matches!(self.locations.get(folder.index()), Some(Location::Drives)) {
-            let mut drives = Vec::new();
-            for volume in windows::drives()? {
-                match self.drive(&volume) {
-                    Ok(drive) => drives.push(drive),
-                    Err(error @ BrowseError::Open { .. }) => {
-                        tracing::debug!(?error, "Skipping inaccessible volume");
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            return Ok(drives);
-        }
-        let (path, fd) = self.directory(folder)?;
-        let entries = platform::children(&fd, path, folder)?;
-        let parent = path.to_owned();
-        let mut folders = Vec::with_capacity(entries.len());
-        for Child {
-            name,
-            identity,
-            modified,
-        } in entries
-        {
-            let id = self.register(folder, parent.join(&name), identity)?;
-            folders.push(Folder {
-                id,
-                name: name.to_string_lossy().into_owned(),
-                modified,
-            });
-        }
-        folders.sort_by_cached_key(|folder| (folder.name.to_lowercase(), folder.id.0));
-        Ok(folders)
     }
 }
 

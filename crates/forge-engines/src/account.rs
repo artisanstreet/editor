@@ -31,6 +31,7 @@ pub(crate) fn engine_command(engine: EngineId, binary: &Path, home: &Path) -> Co
     {
         tracing::warn!(home = %home.display(), %error, "couldn't create engine configuration directory");
     }
+    crate::credentials::attach(&mut command, engine, home);
     command
 }
 
@@ -84,6 +85,9 @@ pub(crate) async fn run_short(
 }
 
 async fn check(engine: EngineId, binary: &Path, home: &Path) -> SignInState {
+    if crate::credentials::key(engine, home).is_some() {
+        return crate::credentials::key_status();
+    }
     let args: &[&str] = match engine {
         EngineId::Claude => &["auth", "status"],
         EngineId::Codex => &["login", "status"],
@@ -372,7 +376,12 @@ fn parse_status(
     } else if lower.contains("not logged in") || lower.contains("not authenticated") {
         return SignInState::SignedOut;
     } else if success {
-        if engine == EngineId::Codex && lower.contains("logged in using an api key") {
+        if engine == EngineId::Codex
+            && (lower.contains("logged in using an api key")
+                || lower
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("api key configured")))
+        {
             return SignInState::SignedIn {
                 account: Some("API Key".to_owned()),
                 plan: None,
@@ -618,7 +627,7 @@ async fn opencode_credentials(
 }
 
 #[derive(Debug, thiserror::Error)]
-enum OpenCodeLogoutError {
+pub(crate) enum OpenCodeLogoutError {
     #[error("find OpenCode's logins")]
     Credentials(#[source] OpenCodeListError),
     #[error("sign out of {integration} credential {credential}")]
@@ -1192,6 +1201,14 @@ impl SignIn {
                     if this.context_generation() != generation {
                         return;
                     }
+                    if crate::credentials::key(this.engine, &this.home).is_some() {
+                        if let Err(error) = crate::credentials::remove_key(this.engine, &this.home)
+                        {
+                            tracing::warn!(engine = %this.engine, %error, "API key removal failed");
+                        }
+                        this.probe_snapshot(binary, generation, lease).await;
+                        return;
+                    }
                     if this.engine == EngineId::Antigravity {
                         if let Err(error) = crate::antigravity::logout(&binary, &this.home).await {
                             tracing::warn!(engine = %this.engine, error = diagnostics::chain(&error), "logout failed");
@@ -1268,6 +1285,11 @@ impl SignIn {
         let usage = crate::install::usage_lock(&self.home)
             .map_err(|source| LoginError::UsageLock { engine, source })?;
         fs2::FileExt::lock_shared(&usage).map_err(|source| LoginError::Share { engine, source })?;
+        if engine != EngineId::Codex {
+            return crate::credentials::set_key(engine, binary, &self.home, key)
+                .await
+                .map_err(LoginError::SaveKey);
+        }
         let mut command = engine_command(engine, binary, &self.home);
         command
             .args(["login", "--with-api-key"])
@@ -1438,6 +1460,8 @@ pub enum SubmitCodeError {
 
 #[derive(Debug, thiserror::Error)]
 enum LoginError {
+    #[error("save the engine API key")]
+    SaveKey(#[source] crate::credentials::AccessError),
     #[error("open the usage lock of {}", engine.display_name())]
     UsageLock {
         engine: EngineId,

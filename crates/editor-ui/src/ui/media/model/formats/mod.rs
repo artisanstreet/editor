@@ -103,3 +103,7 @@ fn looks_like_obj(bytes: &[u8]) -> bool {
     };
     text.lines().any(|line| line.trim_start().starts_with("v "))
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/ui/media/model/formats.rs"]
+mod tests;

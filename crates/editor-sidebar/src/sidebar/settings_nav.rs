@@ -170,6 +170,10 @@ pub fn build(
     };
     let tools = TOOLS
         .iter()
+        .filter(|(page, _)| {
+            *page != SettingsPage::Hosts
+                || host.is_none_or(|host| host.id != editor_core::HostId::local())
+        })
         .map(|&(page, icon)| Entry {
             page,
             mark: glyph(icon, 16.0, carve.ink_dim),

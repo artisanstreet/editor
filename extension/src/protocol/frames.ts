@@ -54,7 +54,7 @@ export const Pair = Schema.Struct({
   share: Schema.String,
   identity: Schema.String,
   code_proof: Schema.String,
-  name: Schema.String,
+  name: Schema.tag(""),
   product: Schema.String,
   replaces: Schema.optionalWith(Schema.String, { exact: true }),
 });

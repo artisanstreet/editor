@@ -136,13 +136,13 @@ fn completed_image_invalidates_retained_loading_row() {
     let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
     app.mount(|_| list()).unwrap();
     app.set_viewport(400.0, 300.0, 1.0);
-    app.layout().unwrap();
+    app.build_frame().unwrap();
     assert!(
         loading(&app),
         "the pending image must first mount its loading state"
     );
     app.refresh(vec![list()]).unwrap();
-    app.layout().unwrap();
+    app.build_frame().unwrap();
     assert_eq!(renders.get(), 1, "unchanged settled rows must be retained");
 
     let ready = test_support::wait::wait_for(
@@ -665,7 +665,7 @@ fn projected_reveal_metadata_tracks_keyed_cells_and_streaming_tail() {
 }
 
 #[test]
-fn mermaid_fence_renders_as_a_diagram_with_source_copy_and_no_text_selection() {
+fn only_unrenderable_mermaid_offers_source_copy_and_text_selection() {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let diagram = "flowchart LR\n  A[Start] --> B[End]\n";
@@ -719,12 +719,9 @@ fn mermaid_fence_renders_as_a_diagram_with_source_copy_and_no_text_selection() {
         .map(|source| source.text.as_ref())
         .collect();
     assert_eq!(texts, ["Before", "not a diagram {{", "After"]);
-    assert_eq!(
-        copied.borrow().as_slice(),
-        ["flowchart LR\n  A[Start] --> B[End]"]
-    );
+    assert!(copied.borrow().is_empty());
     render(2);
-    assert_eq!(copied.borrow().len(), 2);
+    assert_eq!(copied.borrow().as_slice(), ["not a diagram {{"]);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use crate::ui::kit::{IconButtonSize, Space, Spaced, Surface};
+use crate::ui::kit::{Space, Spaced, Surface};
 use crate::ui::theme::ArtisanTheme;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Element, ui};
@@ -25,7 +25,6 @@ pub(crate) fn render(
     theme: &ArtisanTheme,
     content: Element,
     copy: Option<(Element, CopyPlacement)>,
-    balanced: bool,
 ) -> Element {
     let body = ui::Container::new()
         .style(
@@ -37,25 +36,14 @@ pub(crate) fn render(
         )
         .child(content)
         .build();
-    let mut row = ui::Container::row()
+    let row = ui::Container::row()
         .spaced(Space::S8)
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Px(0.0)));
-    match copy {
-        Some((action, placement)) => {
-            let slot = copy_slot(action, placement);
-            if balanced {
-                row = row.child(
-                    ui::Container::new()
-                        .width(IconButtonSize::Md.edge())
-                        .style(Style::new().flex_shrink(0.0))
-                        .build(),
-                );
-            }
-            row = row.child(body).child(slot);
-        }
-        None => row = row.child(body),
-    }
+    let row = match copy {
+        Some((action, placement)) => row.child(body).child(copy_slot(action, placement)),
+        None => row.child(body),
+    };
     Surface::Code.build(theme, vec![row.build()]).style(
         Style::new()
             .width(Length::Pct(100.0))

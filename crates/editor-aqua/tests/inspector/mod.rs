@@ -39,20 +39,15 @@ fn shell_command_lines_and_prompts_preserve_platform_conventions() {
 }
 
 #[test]
-fn terminal_list_updates_dirty_rows_and_evicted_head_without_resetting_scroll() {
+fn terminal_preserves_scroll_on_edits_and_appends_until_the_process_clears_output() {
     use editor_aqua::inspector::{Layout, ListChange, list_changes};
     let shown = Layout {
         commands: 1,
         lead: 2,
         lines: 3,
-        truncated: 4,
         cleared: 0,
     };
-    let next = Layout {
-        lines: 4,
-        truncated: 5,
-        ..shown
-    };
+    let next = Layout { lines: 4, ..shown };
     assert_eq!(
         list_changes(shown, next, 6, &[1, 3]),
         vec![
@@ -61,18 +56,18 @@ fn terminal_list_updates_dirty_rows_and_evicted_head_without_resetting_scroll() 
                 count: 0
             },
             ListChange::Splice {
-                range: 2..3,
-                count: 0
-            },
-            ListChange::Splice {
                 range: 3..4,
                 count: 1
             },
             ListChange::Splice {
-                range: 4..4,
-                count: 3
+                range: 5..5,
+                count: 2
             },
         ]
+    );
+    assert_eq!(
+        list_changes(shown, Layout { cleared: 3, ..next }, 6, &[]),
+        vec![ListChange::Reset(7)]
     );
     let changed_lead = Layout { lead: 3, ..next };
     assert_eq!(

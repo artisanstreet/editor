@@ -76,21 +76,23 @@ pub(crate) fn finish_startup(canvas: &HtmlCanvasElement, core: &Core, ui: &aqua:
     let state = match core.entry_gate() {
         EntryGate::Restoring => return false,
         EntryGate::SignedOut => "fallback",
-        EntryGate::Ready { .. } => match core.active_host().map(|host| &host.status) {
-            Some(ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. }) => {
-                return false;
+        EntryGate::Ready { .. } | EntryGate::Local => {
+            match core.active_host().map(|host| &host.status) {
+                Some(ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. }) => {
+                    return false;
+                }
+                Some(ConnectionStatus::Live)
+                    if ui
+                        .find_debug_selector(crate::shell::titlebar::WORDMARK)
+                        .is_some() =>
+                {
+                    "live"
+                }
+                Some(ConnectionStatus::Live) => return false,
+                None if core.opening_forge() => return false,
+                Some(ConnectionStatus::Offline { .. }) | None => "fallback",
             }
-            Some(ConnectionStatus::Live)
-                if ui
-                    .find_debug_selector(crate::shell::titlebar::WORDMARK)
-                    .is_some() =>
-            {
-                "live"
-            }
-            Some(ConnectionStatus::Live) => return false,
-            None if core.opening_forge() => return false,
-            Some(ConnectionStatus::Offline { .. }) | None => "fallback",
-        },
+        }
     };
     if let Err(error) = canvas.set_attribute("data-startup-ready", state) {
         web_sys::console::error_1(&error);

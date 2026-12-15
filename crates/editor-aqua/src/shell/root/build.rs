@@ -36,6 +36,13 @@ impl RootViews {
             width: crate::measure::narrow(window.inner_size.width),
             height: crate::measure::narrow(window.inner_size.height),
         };
+        if shell.entry.setup.speech() {
+            let app_media = Self::app_media(shell, window);
+            shell
+                .entry
+                .controller
+                .prepare_voice_language(&shell.core, &app_media.image_assets);
+        }
         if let Some(entry) = shell
             .entry
             .view(&shell.core, &theme, &shell.titlebar, window)
@@ -67,6 +74,9 @@ impl RootViews {
             workspace
                 .settings
                 .prepare_speech_flag(&shell.core, &app_media.image_assets);
+            workspace
+                .settings
+                .prepare_browser_icons(&shell.core, &app_media.image_assets);
             workspace.load_artwork_thumbnails(&app_media.image_assets, shell.preferences.artwork);
         }
         if self.workspace_key != Some(workspace.selections.key) {
@@ -301,6 +311,17 @@ impl RootViews {
                 )
             })
             .flatten();
+        let warning = titlebar_scope.as_ref().and_then(|scope| {
+            let host = shell.core.host_if_instance(&scope.host, scope.instance)?;
+            if scope.agent.is_some() || host.thread_unavailable(&scope.thread).is_some() {
+                return None;
+            }
+            crate::shell::cache_banner::warning(
+                &theme,
+                host.runs.get(&scope.thread)?,
+                shell.core.clock().timestamp(),
+            )
+        });
         self.context_reading = titlebar_scope.and_then(|scope| {
             let host = shell.core.host_if_instance(&scope.host, scope.instance)?;
             let subject =
@@ -408,7 +429,17 @@ impl RootViews {
             Some((tree, strip)) => (Some(tree), strip),
             None => (None, Vec::new()),
         };
-        let (search, tree, overlay) = self.search_parts(workspace, &theme, tree, now);
+        let (search, tree, overlay) = self.search_parts(
+            workspace,
+            &theme,
+            tree,
+            shell.core.account().is_local(),
+            now,
+        );
+        let panel_height = crate::frame::overview::panel_height(viewport.height, window.zoom);
+        workspace
+            .prepare_terminal_dialog(ui, &theme, panel_height, self.ui_now)
+            .map_err(BuildError::Inspector)?;
         let overview = match (overview_shown(&screen, card_width), workspace.side_panel) {
             (false, _) => None,
             (true, crate::shell::workspace::SidePanel::Overview) => crate::frame::overview::card(
@@ -428,19 +459,16 @@ impl RootViews {
             ),
             (true, crate::shell::workspace::SidePanel::Inspector) => {
                 let panel = workspace
-                    .inspector_panel(
-                        &shell.core,
-                        ui,
-                        &theme,
-                        crate::frame::overview::panel_height(viewport.height, window.zoom),
-                        reduced,
-                        self.ui_now,
-                    )
+                    .inspector_panel(&shell.core, ui, &theme, panel_height, reduced)
                     .map_err(BuildError::Inspector)?;
                 Some(crate::frame::overview::panel(&theme, panel))
             }
         };
         aqua_core::checkpoint::reach();
+        let (center, overview) = match warning {
+            Some(card) => crate::frame::overview::with_warning(center, overview, card),
+            None => (center, overview),
+        };
         let image_preview = self.image_preview_layer(&theme, window, now, reduced);
         let body = {
             {
@@ -547,6 +575,21 @@ impl RootViews {
         })
     }
 
+    fn mount_browser_pairing(&mut self, shell: &Shell, ui: &mut UiApp) {
+        if let Some(workspace) = shell.entry.workspace()
+            && matches!(shell.core.screen(), Screen::Settings(_))
+        {
+            self.dialogs.browser_pairing.mount(
+                ui,
+                &shell.core,
+                &shell.preferences.theme(),
+                &workspace.settings_emit(),
+            );
+        } else {
+            self.dialogs.browser_pairing.dispose(ui);
+        }
+    }
+
     pub(super) fn after_mount(
         &mut self,
         shell: &mut Shell,
@@ -615,6 +658,7 @@ impl RootViews {
                 }
             }
         })();
+        self.mount_browser_pairing(shell, ui);
         self.mount_palette(shell, ui);
         self.mount_resource(shell, ui);
         shell.failures.mount(ui, &shell.preferences.theme());

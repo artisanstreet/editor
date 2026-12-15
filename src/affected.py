@@ -43,7 +43,17 @@ NOTICES = ("notices/", "LICENSE.md")
 NOTICE_PACKAGES = ("ae", "forge", "editor-aqua")
 PACKAGES_OUTSIDE_CRATES = {"skills/": ("forge-engines",), "extension/tests/protocol/wire.json": ("forge-browser",)}
 NIX = ("Cargo.lock", "Cargo.toml", "flake.nix", "flake.lock", "nix/", "vendor/", "notices/", "LICENSE.md")
-EXTENSION = ("extension/",)
+EXTENSION = (
+    "extension/",
+    "crates/editor-ui/src/ui/carved/tokens.json",
+    "crates/editor-ui/src/ui/carved/web.css",
+    "crates/editor-settings/src/settings/ui.css",
+    "crates/editor-assets/svg/artisan/wordmark-stacked.svg",
+    "crates/editor-assets/fonts/spline-sans-variable.ttf",
+    "crates/editor-assets/fonts/spline-sans-mono-variable.ttf",
+    "crates/editor-assets/licenses/spline-sans-OFL.txt",
+    "crates/editor-assets/licenses/spline-sans-mono-OFL.txt",
+)
 AQUA = "editor-aqua"
 ARM = ("forge-engines", "forge-isolation", "forge-runs", "forge", "ae")
 CGROUP = ("forge-isolation", "forge-engines")

@@ -164,8 +164,13 @@ impl MarketplaceController {
 
     pub fn sync(&mut self, core: &mut Core) {
         self.retire_replaced_hosts(core);
-        self.page
-            .set_shown(matches!(core.screen(), Screen::Marketplace));
+        self.page.set_shown(
+            matches!(core.screen(), Screen::Marketplace) && core.account().marketplace_allowed(),
+        );
+        if !core.account().marketplace_allowed() {
+            self.remote_search.cancel();
+            self.page.cancel_search();
+        }
         if !self.page.shown {
             self.prompt_hovered = false;
             return;
@@ -268,6 +273,9 @@ impl MarketplaceController {
     }
 
     fn schedule_search(&mut self, core: &Core) {
+        if !core.account().marketplace_allowed() {
+            return;
+        }
         let Some(deadline) = self.page.search_deadline() else {
             return;
         };
@@ -320,6 +328,9 @@ impl MarketplaceController {
     }
 
     pub(crate) fn operate(&mut self, core: &Core, operation: Operation) {
+        if !core.account().marketplace_allowed() {
+            return;
+        }
         self.retire_replaced_hosts(core);
         let Some(host) = core.active_host() else {
             return;

@@ -27,11 +27,8 @@ use editor_ui::{
 
 pub(crate) const CONTROL_WIDTH: f32 = 148.0;
 const ROW_HEIGHT: f32 = 64.0;
-const PAD_X: f32 = 20.0;
-const SECTION_TITLE: Type = Type::sans(15.2, 19.0, 500);
-pub(crate) const LABEL: Type = Type::sans(15.0, 20.0, 400);
-pub(crate) const DESC: Type = Type::sans(13.44, 19.0, 400);
-const META: Type = Type::sans(13.0, 18.0, 400);
+pub(crate) use editor_ui::carved::tokens::{DESC, LABEL};
+use editor_ui::carved::tokens::{META, PAGE_PAD_X, ROW_PAD_X as PAD_X, SECTION_TITLE};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ink {
@@ -59,12 +56,7 @@ fn styled(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: String, wraps: 
         .build()
 }
 
-pub(crate) fn text(
-    theme: &ArtisanTheme,
-    role: TextRole,
-    ink: Ink,
-    value: impl Into<String>,
-) -> Element {
+pub fn text(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: impl Into<String>) -> Element {
     styled(theme, role, ink, value.into(), true)
 }
 
@@ -99,14 +91,14 @@ pub(crate) fn typed(
         .build()
 }
 
-pub(crate) fn label(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
+pub fn label(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
     LABEL
         .text(theme, ink_color(theme, Ink::Plain), value.into())
         .wrap(false)
         .build()
 }
 
-pub(crate) fn desc(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
+pub fn desc(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
     Container::new()
         .style(Style::new().max_width(Length::Px(560.0)))
         .child(typed(theme, DESC, Ink::Muted, value))
@@ -125,7 +117,6 @@ pub(crate) fn column() -> Container {
         .style(Style::new().gap(28.0))
 }
 
-const PAGE_PAD_X: f32 = 36.0;
 const PAGE_WIDTH: f32 = 2.0f32.mul_add(PAGE_PAD_X, 880.0);
 
 pub const PROMPT_EDGE_TOP: &str = "global-prompt-edge-top";
@@ -170,7 +161,7 @@ pub(crate) fn prompt_body(
         .build()
 }
 
-pub(crate) fn inline(gap: f32) -> Container {
+pub fn inline(gap: f32) -> Container {
     Container::new().style(Style::new().gap(gap).align(AlignItems::CENTER))
 }
 
@@ -187,11 +178,11 @@ pub(crate) fn page_body() -> Container {
     )
 }
 
-pub(crate) fn stack(space: Space) -> Container {
+pub fn stack(space: Space) -> Container {
     Container::column().spaced(space)
 }
 
-pub(crate) fn actions() -> Container {
+pub fn actions() -> Container {
     Container::new().style(
         Style::new()
             .gap(8.0)
@@ -224,7 +215,7 @@ const fn carved_tone(tone: ButtonTone) -> CarvedTone {
     }
 }
 
-pub(crate) fn button(
+pub fn button(
     theme: &ArtisanTheme,
     id: impl Into<String>,
     label: impl Into<String>,
@@ -238,7 +229,7 @@ pub(crate) fn button(
         .build()
 }
 
-pub(crate) fn carved(
+pub fn carved(
     theme: &ArtisanTheme,
     id: impl Into<String>,
     tone: CarvedTone,
@@ -324,7 +315,7 @@ pub(crate) fn bare_section(body: Element) -> Element {
         .build()
 }
 
-pub(crate) fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
+pub fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
     card_box(theme, blocks).build()
 }
 
@@ -364,7 +355,7 @@ fn card_box(theme: &ArtisanTheme, blocks: Vec<Element>) -> Container {
         .children(rows)
 }
 
-pub(crate) fn row(
+pub fn row(
     theme: &ArtisanTheme,
     title: impl Into<String>,
     description: impl Into<String>,
@@ -427,7 +418,7 @@ pub(crate) fn row_of(
     .build()
 }
 
-pub(crate) fn block(content: Element) -> Element {
+pub fn block(content: Element) -> Element {
     Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().padding_insets(aqua_core::Insets {
@@ -444,7 +435,7 @@ pub(crate) fn note(theme: &ArtisanTheme, value: &str) -> Element {
     row_of(theme, desc(theme, value), None, false)
 }
 
-pub(crate) fn problem(
+pub fn problem(
     theme: &ArtisanTheme,
     key: impl Into<aqua_ui::element::Key>,
     problem: &Problem,
@@ -459,6 +450,41 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
         .wrap(true)
         .build();
     Surface::Callout(tone).build(theme, vec![words])
+}
+
+pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
+    const DIGIT: Type = Type::mono(20.0, 24.0, 500);
+    let carve = Carve::of(theme);
+    let cells = code.chars().map(|character| {
+        let text = DIGIT.text(theme, carve.ink, character.to_string()).build();
+        let cell = Container::new().height(44.0);
+        if character == '-' {
+            cell.width(12.0)
+                .style(
+                    Style::new()
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER),
+                )
+                .child(text)
+                .build()
+        } else {
+            cell.width(38.0)
+                .style(
+                    editor_ui::carved::well::sunken(&carve, RADIUS_MD)
+                        .min_width(Length::Px(0.0))
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER),
+                )
+                .child(text)
+                .child(outline_layer(&carve, RADIUS_MD))
+                .build()
+        }
+    });
+    inline(4.0)
+        .style(Style::new().justify(JustifyContent::CENTER))
+        .children(cells)
+        .build()
+        .aria_label(format!("Pairing code {code}"))
 }
 
 pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
@@ -514,7 +540,7 @@ pub(crate) fn field(theme: &ArtisanTheme, name: &str, input: Element) -> Element
         .build()
 }
 
-pub(crate) fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
+pub fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
     let carve = Carve::of(theme);
     Container::new()
         .height(22.0)
@@ -568,7 +594,7 @@ pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
         .build()
 }
 
-pub(crate) fn tile(mark: Element) -> Element {
+pub fn tile(mark: Element) -> Element {
     Container::new()
         .width(24.0)
         .height(24.0)
@@ -776,7 +802,7 @@ pub(crate) fn overlap(width: f32, height: f32, layers: Vec<(f32, Element)>) -> E
         .build()
 }
 
-pub(crate) fn machine_row(
+pub fn machine_row(
     tile: Option<Element>,
     text: Element,
     control: Option<Element>,

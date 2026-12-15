@@ -569,9 +569,10 @@ impl TranscriptObservations {
             let intent = movement.filter(|direction| *direction != ReaderMove::Glide);
             if let Some(first) = requested_work(conversation, viewport, intent) {
                 conversation.load_work(core, first);
-            } else if movement == Some(ReaderMove::Later)
-                && view.viewport.gap.is_some()
+            } else if view.viewport.gap.is_some()
                 && viewport.distance_from_end < OVERSCAN_PIXELS
+                && (movement == Some(ReaderMove::Later)
+                    || (!earlier && should_restore_reply(conversation, view, viewport)))
             {
                 conversation.viewport(core, crate::conversation::viewport::Input::BottomReached);
             } else if (earlier || buffer) && !has_stored_prefix(conversation) {
@@ -993,6 +994,21 @@ fn has_stored_prefix(conversation: &Conversation) -> bool {
                     .and_then(|item| slot.text(item))
                     .is_some_and(|text| matches!(text, artisan_api::TextContent::Stored(_))))
     })
+}
+
+fn should_restore_reply(
+    conversation: &Conversation,
+    view: &ThreadView,
+    viewport: CollectionViewport,
+) -> bool {
+    viewport.visible.start < viewport.visible.end
+        && viewport.visible.end == conversation.rows.len()
+        && matches!(
+            conversation.rows.last().map(|(row, _)| row.semantic()),
+            Some(Row::Work { run: Some(run), .. } | Row::WorkHeader(run))
+                if view.work_open.get(run) == Some(&false)
+                    && conversation.runs.get(run).is_some_and(|turn| turn.phase.answered())
+        )
 }
 
 fn requested_work(

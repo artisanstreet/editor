@@ -1,0 +1,306 @@
+use super::{Action, Destination, Enrollment, Entry, Feature, LocalForge, Page, Setup};
+use crate::core::Clock;
+use test_support::editor::{core::StubbedHost, forge::empty_state};
+use test_support::wait::{LIVENESS, wait_until};
+
+#[test]
+fn the_conditional_steps_follow_the_latest_choices_in_both_directions() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = test_support::editor::core::test_core(directory.path());
+    let mut setup = Setup::default();
+    for (voice, control, path) in [
+        (
+            true,
+            true,
+            vec![
+                Page::Features,
+                Page::Speech,
+                Page::ComputerUse,
+                Page::Defaults,
+            ],
+        ),
+        (
+            true,
+            false,
+            vec![Page::Features, Page::Speech, Page::Defaults],
+        ),
+        (
+            false,
+            true,
+            vec![Page::Features, Page::ComputerUse, Page::Defaults],
+        ),
+        (false, false, vec![Page::Features, Page::Defaults]),
+    ] {
+        setup.features.insert(Feature::Voice, voice);
+        setup.features.insert(Feature::ComputerUse, control);
+        setup.page = Page::Engines;
+        for &page in &path {
+            setup.page = setup.next(&core);
+            assert_eq!(setup.page, page);
+        }
+        setup.page = Page::Project;
+        for &page in path.iter().rev() {
+            setup.page = setup.previous(&core);
+            assert_eq!(setup.page, page);
+        }
+        assert_eq!(setup.previous(&core), Page::Engines);
+    }
+}
+
+#[test]
+fn only_the_request_started_by_this_setup_proceeds_without_another_confirmation() {
+    let claim = LocalForge::Claimed { email: None };
+    assert!(!Enrollment::Waiting.automatic(&claim));
+    assert!(Enrollment::Waiting.automatic(&LocalForge::Unenrolled));
+    assert!(!Enrollment::Claiming.automatic(&LocalForge::OtherAccount));
+    assert!(!Enrollment::Claiming.automatic(&LocalForge::Pending));
+    assert!(!Enrollment::Claiming.automatic(&LocalForge::Unenrolled));
+    assert!(Enrollment::Claiming.automatic(&claim));
+    assert!(!Enrollment::Confirming.automatic(&claim));
+    assert!(!Enrollment::Waiting.automatic(&LocalForge::Revoked {
+        machine_id: "studio".into()
+    }));
+}
+
+#[test]
+fn new_accounts_publish_preferences_only_after_finishing_and_can_decline_computer_use() {
+    use axum::routing::get;
+    let routes = axum::Router::new()
+        .route(
+            "/prompt",
+            get(|| async { axum::Json(artisan_api::GlobalPrompt::default()) }),
+        )
+        .route(
+            "/skills/catalog",
+            get(|| async { axum::Json(Vec::<artisan_api::CatalogSkill>::new()) }),
+        );
+    let mut stub = StubbedHost::start_on_this_computer(empty_state(), routes, Clock::system());
+    let core = &mut stub.core;
+    let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
+    entry.sync(core);
+    entry.setup.page = Page::Computer;
+    wait_until("open engine setup for a new account", LIVENESS, || {
+        core.drain();
+        entry.drain(core);
+        entry.setup.page == Page::Engines
+    });
+    core.set_setting("microphone", "Studio input".into())
+        .unwrap();
+    for action in [
+        Action::Next,
+        Action::Feature(Feature::Notifications, false),
+        Action::Feature(Feature::ComputerUse, true),
+        Action::Next,
+    ] {
+        entry.setup.action.replace(Some(action));
+        entry.dispatch(core);
+    }
+    assert_eq!(entry.setup.page, Page::ComputerUse);
+    entry.setup.action.replace(Some(Action::DeclineComputerUse));
+    entry.dispatch(core);
+    assert_eq!(entry.setup.page, Page::Defaults);
+    assert_eq!(entry.setup.previous(core), Page::Features);
+    assert!(!entry.setup.feature(core, Feature::ComputerUse));
+    assert!(!core.account().fleet().unwrap().preferences.setup_complete());
+    entry.setup.action.replace(Some(Action::Next));
+    entry.dispatch(core);
+    entry
+        .setup
+        .action
+        .replace(Some(Action::Open(Destination::Workspace)));
+    entry.dispatch(core);
+    assert_eq!(entry.setup.page, Page::Saving);
+    wait_until(
+        "publish preferences and open the workspace",
+        LIVENESS,
+        || {
+            core.drain();
+            entry.drain(core);
+            entry.setup.page == Page::Workspace
+        },
+    );
+    assert!(entry.setup.take_reveal());
+    assert!(!entry.setup.take_reveal());
+    let fleet = core.account().fleet().unwrap();
+    assert_eq!(fleet.revision, 1);
+    assert!(fleet.preferences.setup_complete());
+    assert!(fleet.preferences.matches("notifications", &false.into()));
+    assert!(
+        !fleet
+            .preferences
+            .matches("microphone", &"Studio input".into())
+    );
+    assert!(core.account().setup_complete());
+}
+
+#[test]
+fn already_configured_accounts_restore_without_answering_questions_or_republishing() {
+    let mut stub =
+        StubbedHost::start_on_this_computer(empty_state(), axum::Router::new(), Clock::system());
+    let core = &mut stub.core;
+    let mut preferences = artisan_account::network::fleet::Preferences::default();
+    preferences.record("theme", &"light".into());
+    preferences.record("suggestions", &false.into());
+    preferences.complete_setup();
+    core.account_mut().publish_fleet(preferences, true);
+    wait_until("another computer has completed setup", LIVENESS, || {
+        core.drain();
+        !core.account().publishing_fleet()
+    });
+    assert!(!core.account().setup_complete());
+    let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
+    entry.sync(core);
+    entry.setup.page = Page::Computer;
+    assert!(entry.drain(core));
+    assert_eq!(entry.setup.page, Page::Restore);
+    assert_eq!(core.settings().get("theme"), Some(&"light".into()));
+    assert!(entry.drain(core));
+    assert_eq!(entry.setup.page, Page::Workspace);
+    assert!(core.account().setup_complete());
+    assert!(!core.account().publishing_fleet());
+    assert_eq!(core.account().fleet().unwrap().revision, 1);
+    assert!(!stub.forge.asked("GET", "/prompt"));
+    assert!(!stub.forge.asked("GET", "/skills/catalog"));
+}
+
+#[test]
+fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
+    use crate::shell::{host::ShellResources, wheel::keyed_node};
+    use crate::ui::theme::ArtisanTheme;
+    use aqua_core::{InputEvent, Point, ScrollDelta};
+    use aqua_ui::{element::Container, style::Style};
+
+    let directory = tempfile::tempdir().unwrap();
+    let core = test_support::editor::core::test_core(directory.path());
+    let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
+    let theme = ArtisanTheme::resolved();
+    let mut resources = ShellResources::new(1.0).unwrap();
+    let app = &mut resources.ui;
+    app.set_viewport(500.0, 480.0, 1.0);
+    let screen = |entry: &Entry| {
+        let titlebar = Container::new()
+            .height(crate::ui::chrome::TITLEBAR_HEIGHT)
+            .style(Style::new().flex_shrink(0.0))
+            .build();
+        entry
+            .setup_screen(&core, &theme, titlebar, 500.0)
+            .with_key("wizard")
+    };
+    entry.setup.page = Page::Features;
+    app.mount(|_| screen(&entry)).unwrap();
+    for page in [Page::Features, Page::Speech, Page::Defaults] {
+        entry.setup.page = page;
+        app.refresh_subtree("wizard", screen(&entry)).unwrap();
+        app.build_frame().unwrap();
+        let viewport = keyed_node(app, "settings-main-scroll").unwrap();
+        assert_eq!(app.tree().scroll_offset(viewport).unwrap(), Point::ZERO);
+        app.handle_input(&InputEvent::Scroll {
+            at: Point::new(240.0, 252.0),
+            delta: ScrollDelta { x: 0.0, y: 1700.0 },
+        });
+        app.build_frame().unwrap();
+        app.refresh_subtree("wizard", screen(&entry)).unwrap();
+        app.build_frame().unwrap();
+        let back = keyed_node(app, "setup-Back").unwrap();
+        let rect = app.tree().visual_rect(back).unwrap();
+        assert!(
+            rect.y > 0.0 && rect.y + rect.h <= 480.0,
+            "{page:?} {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_questions() {
+    use crate::core::HostId;
+    use axum::routing::get;
+
+    let routes = axum::Router::new()
+        .route(
+            "/prompt",
+            get(|| async {
+                axum::Json(artisan_api::GlobalPrompt {
+                    version: 2,
+                    text: "Talk me through changes".into(),
+                    ..artisan_api::GlobalPrompt::default()
+                })
+            }),
+        )
+        .route(
+            "/skills/catalog",
+            get(|| async { axum::Json(Vec::<artisan_api::CatalogSkill>::new()) }),
+        );
+    let mut state = empty_state();
+    state.settings.insert("suggestions".into(), false.into());
+    let (mut host, email) = StubbedHost::before_upgrade(state, routes);
+    let core = &mut host.core;
+    core.account_mut().use_local();
+    let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
+    wait_until("open the Local Forge", LIVENESS, || {
+        core.drain();
+        entry.sync(core);
+        entry.drain(core);
+        entry.setup.page == Page::Engines
+    });
+    assert_eq!(core.active_host().unwrap().id, HostId::local());
+    for action in [
+        Action::Next,
+        Action::Feature(Feature::Notifications, false),
+        Action::Next,
+        Action::Next,
+        Action::Open(Destination::Workspace),
+    ] {
+        entry.setup.action.replace(Some(action));
+        entry.dispatch(core);
+    }
+    wait_until("save Local preferences", LIVENESS, || {
+        core.drain();
+        entry.drain(core);
+        entry.setup.page == Page::Workspace
+    });
+    assert!(core.account().is_local());
+    assert!(core.account().fleet().is_none());
+
+    core.account_mut().upgrade();
+    core.drain();
+    entry.sync(core);
+    assert_eq!(entry.setup.page, Page::SignIn);
+    core.account_mut().request_link(&email, "Studio".into());
+    wait_until(
+        "publish the existing Local setup to a new Cloud account",
+        LIVENESS,
+        || {
+            core.drain();
+            entry.sync(core);
+            entry.dispatch(core);
+            entry.drain(core);
+            assert!(
+                matches!(
+                    entry.setup.page,
+                    Page::SignIn | Page::Computer | Page::Saving | Page::Workspace
+                ),
+                "{:?}",
+                entry.setup.page
+            );
+            assert!(
+                core.account().last_error().is_none(),
+                "{:?}",
+                core.account().last_error()
+            );
+            entry.setup.page == Page::Workspace
+        },
+    );
+    let fleet = core.account().fleet().unwrap();
+    assert!(fleet.preferences.setup_complete());
+    assert!(
+        fleet
+            .preferences
+            .matches("global_prompt", &"Talk me through changes".into())
+    );
+    assert!(fleet.preferences.matches("notifications", &false.into()));
+    assert!(fleet.preferences.matches("suggestions", &false.into()));
+    assert_eq!(core.active_host().unwrap().id.0, "studio");
+    assert!(core.host(&HostId::local()).is_none());
+    assert!(!core.account().upgrading());
+    assert!(core.account().setup_complete());
+}

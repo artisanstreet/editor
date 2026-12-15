@@ -490,7 +490,7 @@ impl Hub {
     }
 
     #[must_use]
-    fn data_dir(&self) -> &std::path::Path {
+    pub fn data_dir(&self) -> &std::path::Path {
         self.inner.paths.data()
     }
 

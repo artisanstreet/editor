@@ -474,3 +474,99 @@ async fn other_writes_go_through_while_a_large_source_is_indexed() {
     assert_eq!(page.leaves.len(), 1);
     assert_eq!(page.leaves[0].ordinal, 100_000);
 }
+
+#[tokio::test]
+async fn a_dense_index_larger_than_the_authored_source_limit_replays_the_last_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work/dense-index".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Codex),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let text = "[Review](https://example.org/履歴/空) **Checked**\n\n".repeat(90_000)
+        + "[Final review](https://example.org/完了)\n";
+    let saved = store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: thread.id,
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::AssistantMessage {
+                text: text.into(),
+                phase: Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+    let ItemKind::AssistantMessage {
+        text: TextContent::Stored(source),
+        ..
+    } = saved.kind
+    else {
+        panic!("stored source")
+    };
+    let page = store
+        .source_index(
+            &source.id,
+            SourceIndexQuery {
+                format: artisan_api::SourceIndexFormat::Markdown,
+                offset: None,
+                limit: Some(1),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let [last] = page.leaves.as_slice() else {
+        panic!("the final paragraph should be addressable")
+    };
+    assert_eq!(last.ordinal, 90_000);
+    assert!(last.metadata_start > 64 * 1024 * 1024);
+    let metadata = store
+        .content_range(
+            &page.index.metadata.id,
+            ContentQuery {
+                offset: last.metadata_start,
+                limit: Some(u32::try_from(last.metadata_end - last.metadata_start).unwrap()),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let record: LeafRecord = serde_json::from_str(&metadata.text).unwrap();
+    let raw = store
+        .content_range(
+            &source.id,
+            ContentQuery {
+                offset: last.source_start,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let events = record
+        .replay(usize::try_from(raw.start).unwrap(), &raw.text)
+        .unwrap();
+    assert!(events.iter().any(|(event, _)| matches!(event,
+        artisan_markdown_index::Event::Start(artisan_markdown_index::Tag::Link { dest_url, .. })
+            if dest_url.as_ref() == "https://example.org/完了"
+    )));
+}

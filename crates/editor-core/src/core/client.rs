@@ -1,4 +1,5 @@
 mod error;
+mod resource;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::AbortOnDropHandle;
@@ -419,34 +420,6 @@ impl ForgeClient {
         .await
     }
 
-    pub async fn resource(
-        &self,
-        thread: &ThreadId,
-        path: &str,
-        from_home: bool,
-        item: Option<&str>,
-        size: ImageSize,
-    ) -> Result<Vec<u8>, CallError> {
-        let shown = item.map(|item| ("item", item));
-        self.call_bytes(
-            self.request(reqwest::Method::GET, &format!("/threads/{thread}/resource"))
-                .query(&[
-                    ("path", path),
-                    ("from_home", if from_home { "true" } else { "false" }),
-                ])
-                .query(&shown.into_iter().collect::<Vec<_>>())
-                .query(
-                    &size
-                        .edge()
-                        .map(|edge| ("edge", edge))
-                        .into_iter()
-                        .collect::<Vec<_>>(),
-                ),
-            BodyLimit::RESOURCE,
-        )
-        .await
-    }
-
     pub async fn mutate_mcp(
         &self,
         mutation: &artisan_api::McpMutation,
@@ -519,6 +492,19 @@ impl ForgeClient {
             reqwest::Method::PUT,
             &format!("/engines/{engine}/model-groups"),
             group,
+        ))
+        .await
+    }
+
+    pub async fn set_default_access(
+        &self,
+        engine: EngineId,
+        permissions: artisan_api::Permissions,
+    ) -> Result<artisan_api::EngineConfig, CallError> {
+        self.call(self.json(
+            reqwest::Method::PUT,
+            &format!("/engines/{engine}/default-access"),
+            &permissions,
         ))
         .await
     }
@@ -843,17 +829,9 @@ impl ForgeClient {
     pub async fn copy_content(
         &self,
         source: &artisan_api::ContentRef,
-        limit: usize,
     ) -> Result<String, CopyContentError> {
         let source_id = source.id.clone();
-        let capacity = usize::try_from(source.bytes)
-            .ok()
-            .filter(|bytes| *bytes <= limit.min(32 * 1024 * 1024))
-            .ok_or_else(|| CopyContentError::TooLarge {
-                source_id: source_id.clone(),
-                bytes: source.bytes,
-            })?;
-        let mut text = String::with_capacity(capacity);
+        let mut text = String::new();
         let mut offset = 0;
         while offset < source.bytes {
             let range = self
@@ -870,8 +848,14 @@ impl ForgeClient {
                     start: range.start,
                 });
             }
-            offset = range.end;
+            text.try_reserve(range.text.len())
+                .map_err(|source| CopyContentError::Allocate {
+                    source_id: source_id.clone(),
+                    offset,
+                    source,
+                })?;
             text.push_str(&range.text);
+            offset = range.end;
         }
         Ok(text)
     }

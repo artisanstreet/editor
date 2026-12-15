@@ -2,6 +2,7 @@ use crate::core::Core;
 use crate::inspector::{AgentCard, Inspector, InspectorAction, agent_card, render_agent_card};
 use crate::shell::context_meter::ContextReading;
 use crate::ui::hint_card::{Phrase, hint_card};
+use crate::ui::kit::surface::band::Band;
 use crate::ui::kit::{Divider, IconSize, Inset, Row, RowItem, Space, Spaced, Surface, TextRole};
 use crate::ui::scroll_edge::{Edge, ScrollEdges};
 use crate::ui::theme::{ArtisanTheme, Oklch};
@@ -299,6 +300,37 @@ pub(crate) fn panel(theme: &ArtisanTheme, inspector: Element) -> Element {
         AlignItems::STRETCH,
         "artisan-thread-inspector",
     )
+}
+
+pub(crate) fn with_warning(
+    center: Element,
+    panel: Option<Element>,
+    warning: Element,
+) -> (Element, Option<Element>) {
+    let stack = |content: Element, width, band: Band| {
+        Container::column()
+            .width(width)
+            .height(Length::Pct(100.0))
+            .style(Style::new().flex_shrink(0.0))
+            .child(
+                Container::column()
+                    .style(
+                        band.inset(Inset::Frame.px())
+                            .apply_padding(Style::new().flex_shrink(0.0)),
+                    )
+                    .child(warning)
+                    .build(),
+            )
+            .child(content.style(shrinking().flex_grow(1.0)))
+            .build()
+    };
+    match panel {
+        Some(panel) => (
+            center,
+            Some(stack(panel, Length::Px(OUTER_WIDTH), Band::First)),
+        ),
+        None => (stack(center, Length::Pct(100.0), Band::Only), None),
+    }
 }
 
 fn frame(surface: Element, align: AlignItems, key: &'static str) -> Element {

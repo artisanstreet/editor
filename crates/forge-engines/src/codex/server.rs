@@ -222,7 +222,19 @@ fn launch_key(turn: &Turn) -> u64 {
     turn.home.hash(&mut hasher);
     turn.launch.args.hash(&mut hasher);
     turn.launch.env.hash(&mut hasher);
-    let config = super::codex_home(turn).join("config.toml");
+    let home = super::codex_home(turn);
+    let auth = home.join("auth.json");
+    match std::fs::metadata(&auth).and_then(|meta| meta.modified().map(|time| (time, meta.len()))) {
+        Ok(stamp) => stamp.hash(&mut hasher),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            "signed out".hash(&mut hasher);
+        }
+        Err(error) => {
+            tracing::warn!(path = %auth.display(), %error, "read the Codex login modification time");
+            error.kind().hash(&mut hasher);
+        }
+    }
+    let config = home.join("config.toml");
     match std::fs::read(&config) {
         Ok(bytes) => bytes.hash(&mut hasher),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".hash(&mut hasher),

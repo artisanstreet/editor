@@ -2,7 +2,7 @@ use aqua_core::Rect;
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::collection_runtime::{CollectionViewport, FollowState};
 use aqua_ui::virtualization::RowRange;
-use artisan_api::{ItemsPage, ThreadId};
+use artisan_api::{Item, ItemsPage, Run, RunOutcome, Seq, ThreadId};
 use editor_aqua::conversation::controller::Conversation;
 use editor_aqua::conversation::presentation::PresentationScope;
 use editor_aqua::conversation::view::transcript::TranscriptObservations;
@@ -118,6 +118,164 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
             .map(|item| item.position)
             .collect::<Vec<_>>(),
         [1, 2, 3, 4]
+    );
+}
+
+fn turn_entry(position: Seq, kind: artisan_api::ItemKind) -> Item {
+    Item {
+        run_id: Some("turn".into()),
+        ..item(format!("step-{position}"), "thread", position, kind)
+    }
+}
+
+fn finished_turn(outcome: RunOutcome, last: Seq) -> Run {
+    use artisan_api::{EngineId, RunState, Seat, Usage};
+    Run {
+        id: "turn".into(),
+        thread_id: "thread".into(),
+        engine: EngineId::Codex,
+        model: None,
+        config: None,
+        input_cutoff: 1,
+        state: RunState::Finished {
+            outcome,
+            error: None,
+            ended_at: 510,
+        },
+        usage: Usage::default(),
+        session_id: None,
+        seq: last + 1,
+        started_at: 1,
+        continuation: None,
+        seat: Seat::Primary,
+    }
+}
+
+fn toggle_work(conversation: &mut Conversation, stub: &StubbedHost, open: bool) {
+    use editor_aqua::conversation::adapter::{Action, ScopedAction};
+    use editor_aqua::conversation::stored::StoredConversation;
+    let action = Action::ToggleWork {
+        run: "turn".into(),
+        open,
+    };
+    assert!(ScopedAction::new(conversation, action).unwrap().dispatch(
+        conversation,
+        &mut StoredConversation::default(),
+        &stub.core,
+        true,
+        std::time::Instant::now(),
+    ));
+}
+
+#[test]
+fn closing_paged_work_restores_the_reply_without_another_scroll() {
+    use artisan_api::WorkSpan;
+    use test_support::items::{read_tool, user_message};
+
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = Conversation::new(&stub.core);
+    let observations = TranscriptObservations::default();
+    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let reply = turn_entry(502, assistant_reply("Finished"));
+    let reply_page = |first| ItemsPage {
+        items: vec![reply.clone()],
+        runs: Vec::new(),
+        work: vec![WorkSpan {
+            first,
+            last: reply.position - 1,
+            count: u32::try_from(reply.position - first).unwrap(),
+            run_id: Some("turn".into()),
+            worked: true,
+        }],
+        more: false,
+    };
+    let mut tail = reply_page(2);
+    tail.items
+        .insert(0, turn_entry(1, user_message("Check the results")));
+    tail.runs.push(finished_turn(RunOutcome::Done, reply.seq));
+    stub.forge
+        .take("GET", "/threads/thread/transcript")
+        .respond(tail);
+    wait_until("the completed reply", LIVENESS, || {
+        conversation.drain(&mut stub.core)
+    });
+    toggle_work(&mut conversation, &stub, true);
+    for first in [402, 302, 202, 102, 2] {
+        observations.note_reader_direction(false);
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+        let steps = (first..first + 100)
+            .map(|position| turn_entry(position, read_tool("results.csv")))
+            .collect();
+        stub.forge
+            .take("GET", "/threads/thread/work")
+            .respond(ItemsPage {
+                items: steps,
+                work: Vec::new(),
+                runs: Vec::new(),
+                more: first > 2,
+            });
+        wait_until("the requested steps", LIVENESS, || {
+            conversation.drain(&mut stub.core)
+        });
+    }
+    let after = conversation.view.as_ref().unwrap().viewport.gap.unwrap();
+    toggle_work(&mut conversation, &stub, false);
+    observe_short_thread(&mut conversation, &stub.core, &observations);
+    assert!(conversation.view.as_ref().unwrap().viewport.in_flight);
+    let request = stub.forge.take("GET", "/threads/thread/transcript");
+    assert!(request.query().unwrap().contains(&format!("after={after}")));
+    request.respond(reply_page(after + 1));
+    wait_until("the restored answer", LIVENESS, || {
+        conversation.drain(&mut stub.core)
+    });
+    assert_eq!(
+        conversation.rows.last().unwrap().0.anchor(),
+        Some(&reply.id)
+    );
+}
+
+#[test]
+fn closing_unanswered_work_keeps_the_prompt_in_view() {
+    use editor_aqua::conversation::viewport::Jump;
+    use test_support::items::{read_tool, user_message};
+
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = Conversation::new(&stub.core);
+    let observations = TranscriptObservations::default();
+    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let prompt = turn_entry(1, user_message("Check the results"));
+    let page = |first| ItemsPage {
+        items: (first..first + 40)
+            .map(|position| match position {
+                1 => prompt.clone(),
+                _ => turn_entry(position, read_tool("results.csv")),
+            })
+            .collect(),
+        runs: vec![finished_turn(RunOutcome::Interrupted, 501)],
+        work: Vec::new(),
+        more: true,
+    };
+    stub.forge
+        .take("GET", "/threads/thread/transcript")
+        .respond(page(462));
+    wait_until("the interrupted work", LIVENESS, || {
+        conversation.drain(&mut stub.core)
+    });
+    conversation.jump(&stub.core, Jump::To(prompt.position));
+    stub.forge
+        .take("GET", "/threads/thread/transcript")
+        .respond(page(1));
+    wait_until("the prompt above the work", LIVENESS, || {
+        conversation.drain(&mut stub.core)
+    });
+    toggle_work(&mut conversation, &stub, false);
+    observe_short_thread(&mut conversation, &stub.core, &observations);
+    let view = conversation.view.as_ref().unwrap();
+    assert_eq!(view.viewport.gap, Some(40));
+    assert!(!view.viewport.in_flight);
+    assert_eq!(
+        conversation.rows.first().unwrap().0.anchor(),
+        Some(&prompt.id)
     );
 }
 

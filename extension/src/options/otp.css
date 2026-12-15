@@ -1,0 +1,42 @@
+.otp {
+  display: grid;
+  position: relative;
+  width: 100%;
+  min-width: min(100%, 244px);
+  grid-template-columns: repeat(4, minmax(0, 1fr)) 12px repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  align-items: center;
+  text-align: center;
+  font: 500 20px/24px var(--mono);
+  letter-spacing: normal;
+}
+
+.otp input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  z-index: 1;
+  padding: 0;
+  opacity: 0;
+  cursor: text;
+}
+
+.otp .well {
+  height: 44px;
+  justify-content: center;
+}
+
+.otp:focus-within .current {
+  box-shadow: var(--inset), var(--focus);
+}
+
+.otp:focus-within .selected {
+  background: var(--selection);
+}
+
+@media (forced-colors: active) {
+  .otp .well { border: 1px solid ButtonText; }
+  .otp:focus-within .current { outline: 2px solid Highlight; }
+  .otp:focus-within .selected { color: HighlightText; background: Highlight; }
+}

@@ -41,6 +41,14 @@ impl Default for AudioAssets {
     }
 }
 impl AudioAssets {
+    pub(crate) fn lease(
+        &self,
+        fetcher: Option<&MediaFetcher>,
+        waiter: u64,
+    ) -> crate::ui::media::resource_cache::ViewLease {
+        self.loads.cache(fetcher).lease::<Loader>(waiter)
+    }
+
     pub fn new() -> Self {
         Self {
             loads: Loads::new(),
@@ -72,10 +80,9 @@ impl AudioAssets {
         let key = Self::key(fetcher, source, part);
         let cache = self.loads.cache(fetcher);
         let membership = fetcher.map_or_else(|| Arc::<[u64]>::from([]), |f| Arc::clone(f.owner()));
-        match cache.load::<Loader>(&membership, &key, source.raw().len(), waiter, wake) {
+        match cache.load::<Loader>(&membership, &key, waiter, wake) {
             Load::Ready(result) => Some(result.map_err(AudioLoadError::from)),
             Load::Pending => None,
-            Load::TooLarge => Some(Err(MediaLoadError::TooLarge.into())),
             Load::Start(ticket) => {
                 let source = source.clone();
                 let transport = fetcher.map(MediaFetcher::provider);
@@ -105,10 +112,7 @@ impl AudioAssets {
         self.loads.cache(fetcher).forget::<Loader>(&key);
     }
     pub fn drain(&self) -> bool {
-        self.loads.drain(|result| {
-            let retained = result.as_ref().map_or(0, |loaded| loaded.bytes.len());
-            (result.map(|loaded| loaded.bytes), retained)
-        })
+        self.loads.drain(|result| result.map(|loaded| loaded.bytes))
     }
 }
 

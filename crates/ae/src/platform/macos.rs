@@ -84,6 +84,48 @@ pub(super) fn program(bundle: &Path) -> PathBuf {
         .join(App::Editor.binary_name_on("macos"))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SignEditorError {
+    #[error("sign the standalone Editor at {}", path.display())]
+    Sign {
+        path: PathBuf,
+        #[source]
+        source: RunError,
+    },
+    #[error("verify the standalone Editor at {}", path.display())]
+    Verify {
+        path: PathBuf,
+        #[source]
+        source: RunError,
+    },
+}
+
+pub(crate) fn sign_editor(path: &Path) -> Result<(), SignEditorError> {
+    let program = path.to_string_lossy();
+    sys::run(
+        "/usr/bin/codesign",
+        &[
+            "--force",
+            "--sign",
+            "-",
+            "--timestamp=none",
+            "--identifier",
+            IDENTIFIER,
+            &program,
+        ],
+    )
+    .map_err(|source| SignEditorError::Sign {
+        path: path.to_owned(),
+        source,
+    })?;
+    sys::run("/usr/bin/codesign", &["--verify", "--strict", &program]).map_err(|source| {
+        SignEditorError::Verify {
+            path: path.to_owned(),
+            source,
+        }
+    })
+}
+
 pub(crate) fn install_bundle() -> Result<(), InstallBundleError> {
     let editor = paths::binary(App::Editor)?;
     let bundle = bundle().map_err(InstallBundleError::Home)?;
@@ -171,6 +213,7 @@ pub(super) fn info_plist(version: &str) -> String {
          \t<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>\n\
          \t<key>LSMinimumSystemVersion</key><string>14.0</string>\n\
          \t<key>NSHighResolutionCapable</key><true/>\n\
+         \t<key>NSMicrophoneUsageDescription</key><string>Artisan Editor transcribes speech on this Mac when you test your microphone or dictate a message.</string>\n\
          \t<key>NSSupportsAutomaticGraphicsSwitching</key><true/>\n\
          </dict>\n</plist>\n",
         executable = escaped(&App::Editor.binary_name_on("macos")),

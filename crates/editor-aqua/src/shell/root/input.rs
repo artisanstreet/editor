@@ -11,9 +11,13 @@ fn content_zooms(ui: &UiApp, at: aqua_core::Point) -> bool {
         tree.get(*node).and_then(|record| record.parent)
     })
     .any(|node| {
-        tree.get(node)
-            .and_then(|record| record.debug_selector.as_deref())
-            == Some(crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT)
+        matches!(
+            tree.get(node)
+                .and_then(|record| record.debug_selector.as_deref()),
+            Some(
+                crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT | crate::ui::preferences::WHEEL_ZOOM
+            )
+        )
     })
 }
 
@@ -56,7 +60,7 @@ impl RootViews {
                 viewport.distance_from_start <= 0.5
             }
         });
-        if edge.is_some() && !crate::shell::wheel::targets_transcript(ui, at, delta_y) {
+        if !crate::shell::wheel::targets_transcript(ui, at, delta_y) {
             return;
         }
         self.scroll.smooth_scroll.cancel();
@@ -232,6 +236,12 @@ impl RootViews {
         input: &InputEvent,
         consumed: bool,
     ) -> bool {
+        if matches!(input, InputEvent::PointerMove(_))
+            && let Some(menu) = crate::shell::wheel::keyed_node(ui, editor_ui::select::SCROLLER)
+            && editor_ui::kit::live::settle_within(ui, menu)
+        {
+            ctx.request_frame(window, aqua::prelude::FrameReason::INPUT);
+        }
         if self.scroll.picker_pan.offer(ui, input) {
             ctx.request_frame(window, aqua::prelude::FrameReason::INPUT);
         }
@@ -244,6 +254,9 @@ impl RootViews {
             && self.media_views.image_preview.is_none()
             && delta.y != 0.0
         {
+            if Self::reduced(ui) || delta.x != 0.0 {
+                self.scroll.wheel.refresh_select_hover(ui);
+            }
             self.scroll_transcript(shell, ui, *at, delta.y);
         }
         if let Some(dialog) = &self.dialogs.palette_dialog {
@@ -270,6 +283,7 @@ impl RootViews {
         let palette_changed = self.noted.note(Cause::PaletteInput, palette)
             | self.noted.note(Cause::ConversationInput, conversation)
             | self.noted.note(Cause::SidebarInput, sidebar);
+        self.dialogs.browser_pairing.sync(ui);
         if let Some(dialog) = &self.dialogs.settings {
             dialog.sync(ui);
         }
