@@ -76,5 +76,7 @@ fn ply_reads_faces_in_either_order_and_refuses_impossible_counts() {
     let b = ply(&format!("{face}{vertices}"), &format!("{indices}{points}")).unwrap();
     assert_eq!(a.positions, b.positions);
     assert_eq!(a.normals, b.normals);
-    assert!(ply(&vertices.replace("vertex 3", "vertex 999999999"), points).is_err());
+    let error = ply(&vertices.replace("vertex 3", "vertex 999999999"), points)
+        .expect_err("an impossible vertex count");
+    assert!(error.contains("do not fit"));
 }
