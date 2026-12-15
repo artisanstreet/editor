@@ -192,12 +192,12 @@ impl Fence {
         document: SelectionDocumentId,
         sources: &[SelectionSource],
         copy: Option<CopyFactory>,
-        on_color: Option<Rc<dyn Fn(ShowCopyMenu)>>,
+        on_color: Option<&Rc<dyn Fn(ShowCopyMenu)>>,
     ) -> Element {
         let content = ui::Container::column()
             .width(Length::Pct(100.0))
             .children(self.lines.iter().zip(sources).map(|(line, source)| {
-                line_view(line, theme, document, source.id, on_color.clone())
+                line_view(line, theme, document, source.id, on_color.cloned())
             }))
             .build();
         let placement = if self.source.contains('\n') {
