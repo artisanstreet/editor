@@ -1393,3 +1393,63 @@ fn choosing_another_host_moves_the_new_thread_there() {
     );
     assert_eq!(owner.controller.borrow().picker.menu, None);
 }
+
+#[test]
+fn a_new_thread_ignores_cached_models_until_the_engine_can_offer_them() {
+    use crate::composer::{
+        controller::{Composer, ComposerTarget},
+        persistence::DraftSessions,
+        picker::PickerState,
+        spool::{DraftSpool, LocalDisk},
+    };
+    use artisan_api::{EngineId, SignInState};
+
+    let mut fixture = ProjectsHost::with_projects(0);
+    let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+        fixture.directory.path(),
+        LocalDisk::shared(),
+    ));
+    let mut composer = Composer::new(
+        &fixture.core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: fixture.id.clone(),
+            project: None,
+        },
+    );
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    let mut status = engine(
+        r#"{"state":"signed_out"}"#,
+        r#"{"state":"fresh","observed_at":0}"#,
+    );
+    status.models = std::sync::Arc::from([artisan_api::Model {
+        id: "astra".into(),
+        name: "Astra".into(),
+        ..artisan_api::Model::default()
+    }]);
+    host.engines.insert(EngineId::Codex, status.clone());
+    assert!(composer.effective_config(host).is_none());
+    status.sign_in = SignInState::SignedIn {
+        account: None,
+        plan: None,
+    };
+    host.engines.insert(EngineId::Codex, status.clone());
+    let chosen = composer.effective_config(host).unwrap();
+    assert_eq!(chosen.model.as_deref(), Some("astra"));
+    composer.config = Some(chosen.clone());
+    status.sign_in = SignInState::SignedOut;
+    host.engines.insert(EngineId::Codex, status.clone());
+    assert!(composer.effective_config(host).is_none());
+    assert!(
+        PickerState::default()
+            .pane_config(host, Some(chosen))
+            .is_none()
+    );
+    composer.config = None;
+    status.engine = EngineId::OpenCode;
+    host.engines.insert(EngineId::OpenCode, status);
+    assert_eq!(
+        composer.effective_config(host).unwrap().engine,
+        EngineId::OpenCode
+    );
+}
