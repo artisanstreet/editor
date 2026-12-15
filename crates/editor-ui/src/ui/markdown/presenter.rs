@@ -130,6 +130,7 @@ impl ProjectedMarkdown {
 }
 
 pub struct StoredProjectedMarkdown {
+    pub resident_bytes: usize,
     pub element: Element,
     pub selection_batch: Arc<SelectionSourceBatch>,
     pub geometry: ProjectedGeometry,
@@ -160,6 +161,7 @@ impl StoredProjectedMarkdown {
 }
 
 struct StoredProjectedLeaf {
+    resident_bytes: usize,
     leaf: Rc<super::stored::StoredLeaf>,
     prefix: Vec<u64>,
     selection_batch: Arc<SelectionSourceBatch>,

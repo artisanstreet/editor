@@ -11,13 +11,9 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-const MAX_ENTRIES: usize = 48;
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+const CACHE_TARGET: usize = 2 * 1024 * 1024;
 const MAX_FETCHES: usize = 4;
-const MAX_LEAF_BYTES: usize = 64 * 1024;
-const FETCH_HEADROOM: usize = 65_539;
 const MAX_NATIVE_SOURCE: usize = 16 * 1024;
 
 #[derive(Debug, Clone)]
@@ -27,20 +23,8 @@ pub enum LiteralPreparation {
     Failed(String),
 }
 
-struct Lease {
-    permit: Option<OwnedSemaphorePermit>,
-    wake: aqua::mailbox::Wake,
-}
-impl Drop for Lease {
-    fn drop(&mut self) {
-        drop(self.permit.take());
-        (self.wake)();
-    }
-}
-
 pub struct LiteralLeaf {
     text: Arc<str>,
-    _lease: Lease,
 }
 
 impl std::fmt::Debug for LiteralLeaf {
@@ -99,10 +83,7 @@ impl LiteralLeaf {
 }
 
 enum Phase {
-    Loading {
-        collector: Option<RangeCollector>,
-        capacity: Option<OwnedSemaphorePermit>,
-    },
+    Loading { collector: Option<RangeCollector> },
     Ready(Arc<LiteralLeaf>),
     Failed(String),
 }
@@ -164,7 +145,6 @@ pub struct LiteralOwner {
     epochs: Epochs,
     generation: u64,
     epoch: Arc<AtomicU64>,
-    capacity: Arc<Semaphore>,
     delivery: Delivery<Completion>,
 }
 
@@ -180,7 +160,6 @@ impl Default for LiteralOwner {
             epochs: Epochs::default(),
             generation: 0,
             epoch: Arc::new(AtomicU64::new(0)),
-            capacity: Arc::new(Semaphore::new(MAX_BYTES)),
             delivery: Delivery::new(
                 const { NonZeroUsize::new(MAX_FETCHES).expect("invariant: MAX_FETCHES is nonzero") },
             ),
@@ -200,10 +179,6 @@ impl LiteralOwner {
         self.entries.clear();
         self.generation = self.generation.wrapping_add(1);
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one literal preparation walking retention, index, page and leaf states"
-    )]
     pub fn prepare(
         &mut self,
         owner: &StoredOwner,
@@ -245,12 +220,6 @@ impl LiteralOwner {
                 "Literal descriptor does not match its immutable source".to_owned(),
             );
         }
-        if end - start > MAX_LEAF_BYTES {
-            return LiteralPreparation::Failed(
-                "Literal physical line exceeds the 64 KiB raw leaf limit; open the full source"
-                    .to_owned(),
-            );
-        }
         let found = self.entries.iter().position(|entry| entry.key == key);
         if let Some(index) = found {
             let same = self.entries[index].source.revision() == source.revision()
@@ -272,42 +241,21 @@ impl LiteralOwner {
             self.entries[index].valid.store(false, Ordering::Relaxed);
             self.entries.remove(index);
         }
-        if self
+        let loading = self
             .entries
             .iter()
-            .filter(|entry| matches!(entry.phase, Phase::Loading { .. }))
-            .count()
-            >= MAX_FETCHES
-        {
-            return LiteralPreparation::Pending;
-        }
-        while self.entries.len() >= MAX_ENTRIES {
-            if !self.evict_finished() {
+            .filter(|entry| matches!(entry.phase, Phase::Loading { .. }));
+        let mut pending = end - start;
+        for (index, entry) in loading.enumerate() {
+            let bytes = entry.descriptor.source_end - entry.descriptor.source_start;
+            pending = pending.saturating_add(
+                usize::try_from(bytes)
+                    .expect("invariant: loading literal ranges fit this platform"),
+            );
+            if index + 1 >= MAX_FETCHES || pending > CACHE_TARGET {
                 return LiteralPreparation::Pending;
             }
         }
-        let requested = (end - start) * 2 + FETCH_HEADROOM;
-        let capacity = loop {
-            if let Ok(permit) = Arc::clone(&self.capacity).try_acquire_many_owned(
-                u32::try_from(requested).unwrap_or_else(|_| panic!("invariant: literal {key} requests {requested} bytes, bounded by MAX_LEAF_BYTES")),
-            )
-            {
-                break permit;
-            }
-            if !self.evict_finished() {
-                return if self
-                    .entries
-                    .iter()
-                    .any(|entry| matches!(entry.phase, Phase::Loading { .. }))
-                {
-                    LiteralPreparation::Pending
-                } else {
-                    LiteralPreparation::Failed(
-                        "Live literal leaves exhaust the 8 MiB raw byte budget".to_owned(),
-                    )
-                };
-            }
-        };
         let collector = match RangeCollector::new(source.source_ref().clone(), start..end) {
             Ok(collector) => collector,
             Err(error) => return LiteralPreparation::Failed(error),
@@ -322,23 +270,11 @@ impl LiteralOwner {
             valid,
             phase: Phase::Loading {
                 collector: Some(collector),
-                capacity: Some(capacity),
             },
             task: None,
         });
         self.advance(owner, key);
         self.result(key)
-    }
-    fn evict_finished(&mut self) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| !matches!(entry.phase, Phase::Loading { .. }))
-        else {
-            return false;
-        };
-        self.entries.remove(index);
-        true
     }
     fn result(&self, key: &str) -> LiteralPreparation {
         let phase = self
@@ -359,11 +295,7 @@ impl LiteralOwner {
         if !owner.source_is_current(&entry.source) {
             return;
         }
-        let Phase::Loading {
-            collector,
-            capacity,
-        } = &mut entry.phase
-        else {
+        let Phase::Loading { collector } = &mut entry.phase else {
             return;
         };
         let Some(collector_ref) = collector.as_ref() else {
@@ -403,18 +335,8 @@ impl LiteralOwner {
                     return;
                 }
             };
-            let mut permit = capacity
-                .take()
-                .unwrap_or_else(|| panic!("invariant: literal {key} is loading with its capacity"));
-            let retained = text.len().max(1);
-            let release = permit.num_permits() - retained;
-            drop(permit.split(release));
             let leaf = LiteralLeaf {
                 text: Arc::from(text),
-                _lease: Lease {
-                    permit: Some(permit),
-                    wake: self.delivery.waker(),
-                },
             };
             entry.phase = Phase::Ready(Arc::new(leaf));
             self.delivery.wake();
@@ -430,7 +352,17 @@ impl LiteralOwner {
             current
         });
         let mut changed = false;
-        for completion in self.delivery.drain() {
+        let completed = self.delivery.drain();
+        if !completed.is_empty() {
+            super::stored::trim_idle(&mut self.entries, CACHE_TARGET, |entry| {
+                match &entry.phase {
+                    Phase::Ready(leaf) if Arc::strong_count(leaf) == 1 => Some(leaf.text.len()),
+                    Phase::Failed(_) => Some(0),
+                    Phase::Ready(_) | Phase::Loading { .. } => None,
+                }
+            });
+        }
+        for completion in completed {
             let Some(entry) = self.entries.iter_mut().find(|entry| {
                 entry.key == completion.key && entry.generation == completion.generation
             }) else {

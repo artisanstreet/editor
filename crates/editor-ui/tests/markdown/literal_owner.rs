@@ -1,6 +1,5 @@
 use super::*;
 use std::sync::Arc;
-use std::sync::mpsc;
 
 #[test]
 fn weak_epochs_keep_evicted_live_leaf_until_explicit_release() {
@@ -28,23 +27,16 @@ fn weak_epochs_keep_evicted_live_leaf_until_explicit_release() {
 }
 
 #[test]
-fn retained_raw_permit_follows_last_lease_and_wakes_capacity_waiters() {
-    let pool = Arc::new(Semaphore::new(9));
-    let permit = Arc::clone(&pool).try_acquire_many_owned(7).unwrap();
-    let (wake, received) = mpsc::channel();
-    let lease = Arc::new(Lease {
-        permit: Some(permit),
-        wake: Arc::new(move || match wake.send(()) {
-            Ok(()) | Err(mpsc::SendError(())) => {}
-        }),
+fn selected_long_literal_keeps_its_complete_source_after_the_view_is_retired() {
+    let text = format!("{}end\n", "界".repeat(750_000));
+    let leaf = Arc::new(LiteralLeaf {
+        text: Arc::from(text.as_str()),
     });
-    let selection = Arc::clone(&lease);
-    drop(lease);
-    assert_eq!(pool.available_permits(), 2);
-    assert!(received.try_recv().is_err());
-    drop(selection);
-    assert_eq!(pool.available_permits(), 9);
-    received.recv().unwrap();
+    assert!(leaf.needs_native_window());
+    assert!(leaf.visible_text().ends_with("end"));
+    let selected = leaf.selection(SelectionSourceId(3), vec![0], "");
+    drop(leaf);
+    assert_eq!(selected.source().text.as_ref(), text);
 }
 
 #[test]
