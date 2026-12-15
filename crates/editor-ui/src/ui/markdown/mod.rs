@@ -3,8 +3,6 @@
     reason = "public names stay self-describing at use sites"
 )]
 
-pub(crate) const MAX_MARKDOWN_SOURCE_BYTES: usize = 256 * 1024;
-
 use crate::ui::text::slice::slice;
 use crate::ui::theme::{ArtisanTheme, Contrast, ThemeMode};
 use std::collections::HashMap;
@@ -335,9 +333,6 @@ impl MarkdownEngine {
         source: &str,
         memo: &mut dyn FenceTokenMemo,
     ) -> Result<MarkdownDocument, MarkdownError> {
-        if source.len() > MAX_MARKDOWN_SOURCE_BYTES {
-            return Err(MarkdownError::PreviewLimit("256 KiB of source"));
-        }
         let mut document = DocumentBuilder::default().build(source)?;
         self.highlight_blocks(&mut document.blocks, memo);
         Ok(document)
@@ -605,10 +600,7 @@ impl DocumentBuilder {
         events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
     ) -> Result<MarkdownDocument, MarkdownError> {
         let mut depth = 0usize;
-        for (count, (event, range)) in events.into_iter().enumerate() {
-            if count >= 32_768 {
-                return Err(MarkdownError::PreviewLimit("32768 parser events"));
-            }
+        for (event, range) in events {
             match &event {
                 Event::Start(_) => {
                     depth += 1;

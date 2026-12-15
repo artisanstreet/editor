@@ -40,7 +40,6 @@ pub(super) enum Kind {
 pub(super) fn prepare(kind: Kind, value: &serde_json::Value) -> Result<Prepared, String> {
     use serde::Deserialize;
 
-    preparation_budget(value)?;
     Ok(match kind {
         Kind::Chart => {
             let (style, model) = chart::prepare(value)?;
@@ -52,28 +51,4 @@ pub(super) fn prepare(kind: Kind, value: &serde_json::Value) -> Result<Prepared,
         Kind::Hierarchy => Prepared::Hierarchy(hierarchy::prepare(value)?),
         Kind::Spans => Prepared::Spans(std::sync::Arc::new(spans::prepare(value)?)),
     })
-}
-
-fn preparation_budget(value: &serde_json::Value) -> Result<(), String> {
-    let mut stack = vec![(value, 0usize)];
-    let mut count = 0usize;
-    while let Some((value, depth)) = stack.pop() {
-        count += 1;
-        if count > 16_384 || depth > 32 {
-            return Err("chart preview exceeds its 16384-value or 32-level preparation budget; provide a summarized dataset".to_owned());
-        }
-        match value {
-            serde_json::Value::Array(values) => {
-                stack.extend(values.iter().map(|value| (value, depth + 1)));
-            }
-            serde_json::Value::Object(fields) => {
-                stack.extend(fields.values().map(|value| (value, depth + 1)));
-            }
-            serde_json::Value::Null
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::String(_) => {}
-        }
-    }
-    Ok(())
 }

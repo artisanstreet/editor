@@ -233,9 +233,6 @@ impl Layout {
         if spec.spans.is_empty() {
             return Err("needs at least one span".to_owned());
         }
-        if spec.spans.len() > 512 {
-            return Err("preview supports at most 512 spans; summarize this trace".to_owned());
-        }
         let (timed, markers, dates) = resolve(spec)?;
         let Rows {
             placed,
@@ -366,3 +363,7 @@ fn stack(ends: &mut RowEnds, start: f64, end: f64) -> usize {
     }
     row
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/ui/rich/charts/spans/layout.rs"]
+mod layout_tests;

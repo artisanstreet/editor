@@ -239,13 +239,6 @@ impl Model {
         }
     }
 
-    fn aligned(&self, index: usize) -> Vec<Option<f64>> {
-        let Some(series) = self.series.get(index) else {
-            return vec![None; self.xs.len()];
-        };
-        self.xs.iter().map(|x| lookup(&series.points, *x)).collect()
-    }
-
     pub(crate) fn value_at(&self, index: usize, x: f64) -> Option<f64> {
         self.series
             .get(index)
@@ -293,50 +286,56 @@ impl Model {
                 })
                 .collect();
         }
-        let aligned: Vec<Vec<Option<f64>>> = (0..self.series.len())
-            .map(|index| self.aligned(index))
-            .collect();
-        let mut tracks: Vec<Track> = (0..self.series.len())
-            .map(|index| {
-                if shown(index) {
-                    Vec::with_capacity(self.xs.len())
-                } else {
-                    Vec::new()
+        let mut columns = vec![Vec::new(); self.xs.len()];
+        let mut tracks = Vec::with_capacity(self.series.len());
+        for (index, series) in self.series.iter().enumerate() {
+            if !shown(index) {
+                tracks.push(Vec::new());
+                continue;
+            }
+            tracks.push(Vec::with_capacity(series.points.len()));
+            for group in series.points.chunk_by(|a, b| a.0.total_cmp(&b.0).is_eq()) {
+                let &(x, value) = group.last().expect("invariant: a point group is nonempty");
+                if let Some(value) = value {
+                    let column = self
+                        .xs
+                        .binary_search_by(|at| at.total_cmp(&x))
+                        .expect("invariant: chart columns cover every series coordinate");
+                    columns[column].push((index, value));
                 }
-            })
-            .collect();
-        for (column, x) in self.xs.iter().enumerate() {
-            let scale = (0..self.series.len())
-                .filter(|index| shown(*index))
-                .filter_map(|index| aligned[index][column])
-                .map(f64::abs)
-                .fold(0.0, f64::max);
-            let total: f64 = if normalize && scale > 0.0 {
-                (0..self.series.len())
-                    .filter(|index| shown(*index))
-                    .filter_map(|index| aligned[index][column])
-                    .map(|value| value.abs() / scale)
-                    .sum()
+            }
+        }
+        let mut previous = vec![None; tracks.len()];
+        for (column, values) in columns.into_iter().enumerate() {
+            let scale = if normalize {
+                values
+                    .iter()
+                    .map(|(_, value)| value.abs())
+                    .fold(0.0_f64, f64::max)
+            } else {
+                0.0
+            };
+            let total: f64 = if scale > 0.0 {
+                values.iter().map(|(_, value)| value.abs() / scale).sum()
             } else {
                 0.0
             };
             let (mut up, mut down) = (0.0, 0.0);
-            for (index, track) in tracks.iter_mut().enumerate() {
-                if !shown(index) {
-                    continue;
+            for (index, value) in values {
+                let track = &mut tracks[index];
+                if previous[index].is_some_and(|last| last + 1 < column) {
+                    track.push((self.xs[column - 1], None));
                 }
-                let extent = aligned[index][column].map(|value| {
-                    let value = if normalize && total > 0.0 {
-                        (value / scale) / total * 100.0
-                    } else {
-                        value
-                    };
-                    let base: &mut f64 = if value >= 0.0 { &mut up } else { &mut down };
-                    let start = *base;
-                    *base += value;
-                    (start, *base)
-                });
-                track.push((*x, extent));
+                previous[index] = Some(column);
+                let value = if total > 0.0 {
+                    (value / scale) / total * 100.0
+                } else {
+                    value
+                };
+                let base = if value >= 0.0 { &mut up } else { &mut down };
+                let start = *base;
+                *base += value;
+                track.push((self.xs[column], Some((start, *base))));
             }
         }
         tracks

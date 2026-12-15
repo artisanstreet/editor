@@ -56,9 +56,6 @@ impl Prepared {
 pub(crate) fn prepare(value: &serde_json::Value) -> Result<Prepared, String> {
     let spec = HierarchySpec::deserialize(value).map_err(|error| error.to_string())?;
     let tree = Tree::from_spec(&spec.root);
-    if tree.nodes.len() > 4096 {
-        return Err("hierarchy preview supports at most 4096 nodes".into());
-    }
     if tree.node(0).size <= 0.0 || !tree.node(0).size.is_finite() {
         return Err("needs a finite positive total `value` on the root or its children".to_owned());
     }
@@ -327,3 +324,7 @@ fn squarify<T: Copy>(items: &[(T, f64)], rect: Rect) -> Vec<(T, Rect)> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/ui/rich/charts/hierarchy.rs"]
+mod tests;

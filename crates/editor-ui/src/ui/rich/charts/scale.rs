@@ -31,6 +31,44 @@ pub(crate) fn index_of(value: f64) -> usize {
     index
 }
 
+pub(crate) fn extrema(
+    count: usize,
+    sample: impl Fn(usize) -> (usize, f64, f64),
+    mut keep: impl FnMut(usize),
+) {
+    let mut start = 0;
+    while start < count {
+        let (column, a, b) = sample(start);
+        let mut low = [a, b];
+        let mut high = low;
+        let mut indices = [start; 6];
+        let mut end = start + 1;
+        while end < count {
+            let (next, a, b) = sample(end);
+            if next != column {
+                break;
+            }
+            for (axis, value) in [a, b].into_iter().enumerate() {
+                if value < low[axis] {
+                    low[axis] = value;
+                    indices[axis * 2 + 1] = end;
+                }
+                if value > high[axis] {
+                    high[axis] = value;
+                    indices[axis * 2 + 2] = end;
+                }
+            }
+            end += 1;
+        }
+        indices[5] = end - 1;
+        indices.sort_unstable();
+        for group in indices.chunk_by(|a, b| a == b) {
+            keep(group[0]);
+        }
+        start = end;
+    }
+}
+
 pub(crate) fn exact(value: f64) -> String {
     if value.is_finite() {
         format!("{value}")
