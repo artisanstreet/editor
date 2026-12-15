@@ -24,12 +24,6 @@ pub const SURFACE: Surface = Surface::Bubble;
 const MESSAGE_RADIUS: f32 = 20.0;
 const MESSAGE_TAIL_HEIGHT: f32 = 7.0;
 
-#[derive(Clone, Copy, Debug)]
-enum Face {
-    Slip,
-    Message,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentPosition {
     Single,
@@ -80,7 +74,6 @@ pub struct ChatBubbleSegment {
     selector: Option<String>,
     sticker: Option<Sticker>,
     arrival: Option<MessageArrival>,
-    face: Face,
 }
 
 impl ChatBubbleSegment {
@@ -99,7 +92,6 @@ impl ChatBubbleSegment {
             selector: None,
             sticker: None,
             arrival: None,
-            face: Face::Slip,
         }
     }
 
@@ -115,36 +107,17 @@ impl ChatBubbleSegment {
         self
     }
 
-    #[must_use]
-    pub const fn message(mut self) -> Self {
-        self.face = Face::Message;
-        self
-    }
-
     pub fn build(self) -> Element {
         let first = self.position.first();
         let last = self.position.last();
-        let (face, radius, leading_space, tail_height) = match self.face {
-            Face::Slip => (
-                slip_face(&self.theme, self.position),
-                SURFACE.radius_px(),
-                22.0,
-                0.0,
-            ),
-            Face::Message => (
-                message_face(&self.theme, self.position, self.arrival),
-                MESSAGE_RADIUS,
-                16.0,
-                if last { MESSAGE_TAIL_HEIGHT } else { 0.0 },
-            ),
-        };
+        let tail_height = if last { MESSAGE_TAIL_HEIGHT } else { 0.0 };
         let mut column = Container::column()
             .style(
                 Style::new()
                     .max_width(Length::Px(Self::MAX_WIDTH))
                     .align(aqua_ui::AlignItems::STRETCH),
             )
-            .child(face);
+            .child(message_face(&self.theme, self.position, self.arrival));
         if self.answer || self.position != SegmentPosition::Single {
             column = column.style(
                 Style::new()
@@ -154,16 +127,16 @@ impl ChatBubbleSegment {
         }
         let pad = SURFACE.padding_px();
         let corners = CornerRadii {
-            top_left: if first { radius } else { 0.0 },
-            top_right: if first { radius } else { 0.0 },
-            bottom_left: if last { radius } else { 0.0 },
-            bottom_right: if last { radius } else { 0.0 },
+            top_left: if first { MESSAGE_RADIUS } else { 0.0 },
+            top_right: if first { MESSAGE_RADIUS } else { 0.0 },
+            bottom_left: if last { MESSAGE_RADIUS } else { 0.0 },
+            bottom_right: if last { MESSAGE_RADIUS } else { 0.0 },
         };
         let mut style = Style::new()
             .max_width(Length::Px(Self::MAX_WIDTH))
             .corners(corners)
             .padding_insets(Insets {
-                left: leading_space,
+                left: 16.0,
                 right: 16.0,
                 top: if first { pad } else { 0.0 },
                 bottom: if last { pad + tail_height } else { 0.0 },
@@ -218,7 +191,7 @@ fn message_face(
     position: SegmentPosition,
     arrival: Option<MessageArrival>,
 ) -> Element {
-    let fill = slip_fill(theme, position.first());
+    let fill = message_fill(theme, position.first());
     let outline = segment_outline(theme, position);
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
@@ -364,45 +337,7 @@ fn message_path(
     Some(path)
 }
 
-fn slip_face(theme: &ArtisanTheme, position: SegmentPosition) -> Element {
-    let (first, last) = (position.first(), position.last());
-    let fill = slip_fill(theme, first);
-    let outline = segment_outline(theme, position);
-    Canvas::new()
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .on_paint(move |bounds| {
-            let shape = SlipShape {
-                width: bounds.w,
-                height: bounds.h,
-                first,
-                last,
-            };
-            if !bounds.w.is_finite() || !bounds.h.is_finite() || bounds.w <= 0.0 || bounds.h <= 0.0
-            {
-                return Vec::new();
-            }
-            let path = Arc::new(VectorPath {
-                commands_local: shape.trace(0.0, true),
-                origin_window_logical: bounds.origin(),
-                element_transform: Transform2D::IDENTITY,
-                style: PathPaint::Fill {
-                    rule: FillRule::NonZero,
-                },
-                background: fill,
-            });
-            std::iter::once(path)
-                .chain(outline.paths(bounds, |inset| Some(shape.trace(inset, false))))
-                .map(|path| DisplayItem::VectorPath {
-                    transformed_window_logical_bounds: bounds,
-                    path,
-                })
-                .collect()
-        })
-        .build()
-        .exclude_from_hit_testing()
-}
-
-fn slip_fill(theme: &ArtisanTheme, first: bool) -> BackgroundPaint {
+fn message_fill(theme: &ArtisanTheme, first: bool) -> BackgroundPaint {
     let foot = if theme.colors.mode.is_dark() { 4 } else { 3 };
     let top = theme.colors.gray.step(if first { foot + 1 } else { foot });
     let bottom = theme.colors.gray.step(foot);
@@ -419,88 +354,5 @@ fn slip_fill(theme: &ArtisanTheme, first: bool) -> BackgroundPaint {
                 color: bottom.to_reference_paint(),
             },
         ],
-    }
-}
-
-struct SlipShape {
-    width: f32,
-    height: f32,
-    first: bool,
-    last: bool,
-}
-
-impl SlipShape {
-    #[expect(
-        clippy::while_float,
-        reason = "the tooth count is a rounded whole number of at least three, so the countdown ends on 0.0 exactly"
-    )]
-    fn trace(&self, inset: f32, fill: bool) -> Vec<PathCommand> {
-        use PathCommand::{Close, Line, Move};
-        let body_top = if self.first { inset } else { 0.0 };
-        let bottom = (self.height - if self.last { inset } else { 0.0 }).max(body_top);
-        let right = (self.width - inset).max(inset);
-        let teeth = (self.height / 8.0).round().max(3.0);
-        let stride = self.height / teeth;
-        let slope = 4.0 / (stride * 0.5).max(0.25);
-        let peak = inset * slope.hypot(1.0);
-        let valley = 4.0 + peak;
-        let edge = inset.mul_add(-slope, valley);
-        let radius = (10.0 - inset)
-            .min((bottom - body_top) * 0.5)
-            .min(right * 0.5);
-        let line = |x, y| Line(Point::new(x, y));
-        let arc = |radius, sweep, x, y| {
-            if radius > 0.0 {
-                PathCommand::Arc {
-                    radii: Point::new(radius, radius),
-                    rotation_radians: 0.0,
-                    large: false,
-                    sweep,
-                    to: Point::new(x, y),
-                }
-            } else {
-                line(x, y)
-            }
-        };
-        let mut path = Vec::new();
-        if self.first {
-            path.extend([
-                Move(Point::new(edge, body_top)),
-                line(right - radius, body_top),
-                arc(radius, true, right, body_top + radius),
-            ]);
-        } else if fill {
-            path.extend([Move(Point::new(edge, body_top)), line(right, body_top)]);
-        } else {
-            path.push(Move(Point::new(right, body_top)));
-        }
-        if self.last {
-            path.extend([
-                line(right, bottom - radius),
-                arc(radius, true, right - radius, bottom),
-                line(edge, bottom),
-            ]);
-        } else if fill {
-            path.extend([line(right, bottom), line(edge, bottom)]);
-        } else {
-            path.extend([line(right, bottom), Move(Point::new(edge, bottom))]);
-        }
-        let mut tooth = teeth;
-        while tooth > 0.0 {
-            let crest = (tooth - 0.5) * stride;
-            let root = (tooth - 1.0) * stride;
-            if crest < bottom && crest > body_top {
-                path.push(line(peak, crest));
-            }
-            if root > body_top && root < bottom {
-                path.push(line(valley, root));
-            }
-            tooth -= 1.0;
-        }
-        path.push(line(edge, body_top));
-        if fill {
-            path.push(Close);
-        }
-        path
     }
 }

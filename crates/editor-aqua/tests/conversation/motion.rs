@@ -616,7 +616,6 @@ fn a_new_outgoing_message_bounces_with_all_its_text_visible_and_preserves_the_ro
                         )
                         .build(),
                 )
-                .message()
                 .arrival(arrival)
                 .build()
                 .with_key("bubble"),

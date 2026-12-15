@@ -248,7 +248,7 @@ pub(crate) fn question<E>(
                     reply_text(theme, reply),
                 ));
             }
-            Ok(Some(question_slip(theme, content.build())))
+            Ok(Some(answer_bubble(theme, content.build())))
         }
     }
 }
@@ -309,10 +309,10 @@ pub(crate) fn answered<E>(
         .child(asked.build())
         .child(answer()?)
         .build();
-    Ok(question_slip(theme, content))
+    Ok(answer_bubble(theme, content))
 }
 
-fn question_slip(theme: &ArtisanTheme, content: Element) -> Element {
+fn answer_bubble(theme: &ArtisanTheme, content: Element) -> Element {
     let bubble = editor_ui::chat_bubble::ChatBubbleSegment::new(
         *theme,
         editor_ui::chat_bubble::SegmentPosition::Single,
