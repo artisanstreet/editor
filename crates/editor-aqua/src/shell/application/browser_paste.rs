@@ -1,45 +1,6 @@
-use aqua_ui::input::PasteImage;
-use std::io::Cursor;
-
-const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_PIXELS: u64 = 32 * 1024 * 1024;
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum DecodeError {
-    #[error("clipboard image exceeds the byte limit")]
-    TooLarge,
-    #[error("detect clipboard image format")]
-    Format(#[source] std::io::Error),
-    #[error("read clipboard image dimensions")]
-    Dimensions(#[source] image::ImageError),
-    #[error("clipboard image dimensions {width}×{height} exceed the pixel limit")]
-    PixelLimit { width: u32, height: u32 },
-    #[error("decode clipboard image")]
-    Pixels(#[source] image::ImageError),
-}
-
-pub(super) fn decode(bytes: &[u8]) -> Result<PasteImage, DecodeError> {
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(DecodeError::TooLarge);
-    }
-    let reader = || image::ImageReader::new(Cursor::new(bytes)).with_guessed_format();
-    let (width, height) = reader()
-        .map_err(DecodeError::Format)?
-        .into_dimensions()
-        .map_err(DecodeError::Dimensions)?;
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(DecodeError::PixelLimit { width, height });
-    }
-    let mut reader = reader().map_err(DecodeError::Format)?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_PIXELS * 4);
-    reader.limits(limits);
-    let pixels = reader.decode().map_err(DecodeError::Pixels)?.into_rgba8();
-    Ok(
-        PasteImage::new(width as usize, height as usize, pixels.into_raw().into())
-            .expect("invariant: decoded clipboard image has its declared RGBA dimensions"),
-    )
-}
+pub(super) use editor_composer::encode::{EncodeError as DecodeError, clipboard as decode};
+#[cfg(target_arch = "wasm32")]
+const MAX_FILE_BYTES: u64 = editor_composer::encode::MAX_INPUT_BYTES as u64;
 
 #[cfg(target_arch = "wasm32")]
 pub(super) use browser::BrowserPaste;
@@ -431,7 +392,7 @@ mod browser {
     async fn decode_file(file: &ClipboardFile) -> Result<aqua_ui::input::PasteImage, ReadError> {
         #[expect(
             clippy::cast_precision_loss,
-            reason = "the 32 MiB limit is exact in an f64"
+            reason = "the decoder source limit is exact in an f64"
         )]
         let limit = MAX_FILE_BYTES as f64;
         if file.size() > limit {

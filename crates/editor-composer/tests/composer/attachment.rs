@@ -180,3 +180,90 @@ fn an_image_still_converting_after_a_second_shows_it_is_waiting() {
         "the render clock takes over without another composer wakeup"
     );
 }
+
+#[test]
+fn waiting_for_restored_previews_does_not_block_a_new_paste() {
+    let (forge, mut attachments) = stub_forge();
+    let assets = aqua::images::ImageAssets::default();
+    attachments.restore(BlobHash("first".into()));
+    attachments.restore(BlobHash("second".into()));
+    let first = forge.take("GET", "/blobs/first");
+    let second = forge.take("GET", "/blobs/second");
+    assert!(attachments.add(
+        Source::Bytes(test_support::editor::forge::png(3)),
+        "pasted.png".into()
+    ));
+    upload_request(&forge, &mut attachments, &assets)
+        .expect("the paste can upload before the old previews arrive")
+        .respond(stored("new"));
+    settle(&mut attachments, &assets, |current| {
+        current.ready_hashes().is_some()
+    });
+    assert_eq!(
+        attachments.ready_hashes().unwrap(),
+        ["first", "second", "new"].map(|hash| BlobHash(hash.into()))
+    );
+    first.respond_bytes("image/png", test_support::editor::forge::png(1));
+    second.respond_bytes("image/png", test_support::editor::forge::png(2));
+    settle(&mut attachments, &assets, |current| {
+        current
+            .items
+            .iter()
+            .all(|attachment| attachment.preview.is_some())
+    });
+}
+
+#[test]
+fn restoring_a_large_draft_loads_every_attachment_without_losing_its_order() {
+    let (forge, mut attachments) = stub_forge();
+    let assets = aqua::images::ImageAssets::default();
+    let hashes: Vec<_> = (0..12)
+        .map(|index| BlobHash(format!("copy-{index}")))
+        .collect();
+    for hash in &hashes {
+        attachments.restore(hash.clone());
+    }
+    assert_eq!(attachments.ready_hashes().unwrap(), hashes);
+    settle(&mut attachments, &assets, |current| {
+        for hash in &hashes {
+            if let Some(request) = forge.try_take("GET", &format!("/blobs/{}", hash.0)) {
+                request.respond_bytes("image/png", test_support::editor::forge::png(70));
+            }
+        }
+        current
+            .items
+            .iter()
+            .all(|attachment| attachment.preview.is_some())
+    });
+    assert_eq!(attachments.ready_hashes().unwrap(), hashes);
+}
+
+#[test]
+fn pasting_an_animated_file_does_not_flatten_it_to_the_clipboard_preview() {
+    let mut gif = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for shade in [0, 255, 127] {
+            encoder
+                .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                    3,
+                    2,
+                    image::Rgba([shade, 20, 10, 255]),
+                )))
+                .unwrap();
+        }
+    }
+    let paste = crate::encode::clipboard(&gif).unwrap();
+    let (forge, mut attachments) = stub_forge();
+    let assets = aqua::images::ImageAssets::default();
+    assert!(attachments.add(Source::Clipboard(paste), "pasted.gif".into()));
+    upload_request(&forge, &mut attachments, &assets)
+        .unwrap()
+        .respond(stored("animated"));
+    settle(&mut attachments, &assets, |current| {
+        current.items[0]
+            .preview
+            .as_ref()
+            .is_some_and(aqua::images::ImageHandle::is_animated)
+    });
+}
