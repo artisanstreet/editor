@@ -14,6 +14,7 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
         .unwrap();
     let clip = Arc::new(Clip {
         file: tempfile::NamedTempFile::new().unwrap(),
+        audio: None,
         width: 1280,
         height: 720,
         duration: Some(Duration::from_secs(2)),
@@ -64,6 +65,7 @@ fn a_busy_window_catches_up_and_keeps_the_last_frame_when_playback_ends() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let clip = Arc::new(Clip {
         file: tempfile::NamedTempFile::new().unwrap(),
+        audio: None,
         width: 1,
         height: 1,
         duration: None,
@@ -108,6 +110,7 @@ fn video_with_previews(duration: Duration, wake: aqua::mailbox::Wake) -> Video {
     let assets = ImageAssets::default();
     let clip = Arc::new(Clip {
         file: tempfile::NamedTempFile::new().unwrap(),
+        audio: None,
         width: 2,
         height: 1,
         duration: Some(duration),
@@ -149,41 +152,79 @@ fn video_with_previews(duration: Duration, wake: aqua::mailbox::Wake) -> Video {
 }
 
 #[test]
-#[ignore = "requires an audio output device"]
-fn a_video_first_played_after_seeking_starts_its_sound_at_the_playhead() {
-    use std::io::Write;
-
-    let video = video_with_previews(Duration::from_secs(6), Arc::new(|| {}));
-    let audio = {
-        let session = video.session.borrow();
-        let Playback::Ready(frame) = &session.playback else {
-            panic!("the video was unavailable")
-        };
-        frame
-            .clip
-            .file
-            .reopen()
-            .unwrap()
-            .write_all(&test_support::audio::wav(1, 8_000, &vec![0; 6 * 8_000]))
-            .unwrap();
-        session.audio.clone()
+#[ignore = "requires FFmpeg, FFprobe and an audio output device"]
+fn a_seek_into_the_sound_after_the_last_picture_starts_at_the_playhead() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=16x16:r=2:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=24000:cl=mono:d=2.4",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "-threads",
+            "1",
+            "-f",
+            "mp4",
+        ])
+        .arg(file.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let bytes: Arc<[u8]> = std::fs::read(file.path()).unwrap().into();
+    let mut session = Session {
+        source: "clip.mp4".to_owned().into(),
+        fetcher: MediaFetcher::new("video", move |_| {
+            let data = Arc::clone(&bytes);
+            Box::pin(async move { Ok(data) })
+        })
+        .owned_by(&[1], 1),
+        assets: ImageAssets::default(),
+        wake: Arc::new(|| {}),
+        audio: editor_audio::Player::new(),
+        decode,
+        volume_drag: None,
+        volume_anchor: None,
+        playback: Playback::Consent,
     };
-    let start = Duration::from_secs(4);
-    video.session.borrow_mut().scrub(Seek::Commit(start));
-    assert!(video.refresh());
-    video.toggle();
-    assert!(video.refresh());
+    let next = |session: &mut Session| {
+        wait_for("the next frame", LIVENESS, || session.drain().then_some(()));
+    };
+    session.load();
+    next(&mut session);
+    let start = Duration::from_millis(1_500);
+    session.scrub(Seek::Commit(start));
+    next(&mut session);
+    session.toggle();
+    next(&mut session);
     let snapshot = wait_for("video sound to start", LIVENESS, || {
-        let snapshot = audio.snapshot();
+        let snapshot = session.audio.snapshot();
         (snapshot.state != PlaybackState::Loading).then_some(snapshot)
     });
-    video.toggle();
     assert_eq!(snapshot.state, PlaybackState::Playing);
     assert!(
         snapshot.position >= start,
         "the sound restarted from {:?}",
         snapshot.position
     );
+    session.scrub(Seek::Commit(Duration::from_millis(500)));
+    next(&mut session);
+    let earlier = session.audio.snapshot();
+    session.toggle();
+    assert_eq!(earlier.state, PlaybackState::Playing);
+    assert!(earlier.position < Duration::from_secs(1));
+    assert_eq!(earlier.track, snapshot.track);
 }
 
 #[test]

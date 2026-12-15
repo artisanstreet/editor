@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn phone_recordings_fit_the_player_in_display_orientation() {
-    let data = br#"{"streams":[{"width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}],"format":{"duration":"2.875"}}"#;
+    let data = br#"{"streams":[{"codec_type":"audio","duration":"2.5"},{"codec_type":"video","width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}],"format":{"duration":"2.875"}}"#;
     let clip = metadata(data, NamedTempFile::new().unwrap()).unwrap();
     assert_eq!((clip.width, clip.height), (720, 1280));
     assert_eq!(clip.duration, Some(Duration::from_millis(2875)));
@@ -12,8 +12,9 @@ fn phone_recordings_fit_the_player_in_display_orientation() {
 fn invalid_streams_never_reach_frame_allocation_or_seeking() {
     for data in [
         r#"{"streams":[],"format":{}}"#,
-        r#"{"streams":[{"width":0,"height":600}],"format":{}}"#,
-        r#"{"streams":[{"width":800,"height":600}],"format":{"duration":"NaN"}}"#,
+        r#"{"streams":[{"codec_type":"audio"}],"format":{}}"#,
+        r#"{"streams":[{"codec_type":"video","width":0,"height":600}],"format":{}}"#,
+        r#"{"streams":[{"codec_type":"video","width":800,"height":600}],"format":{"duration":"NaN"}}"#,
     ] {
         assert!(
             matches!(
@@ -28,6 +29,7 @@ fn invalid_streams_never_reach_frame_allocation_or_seeking() {
 fn pixel_clip() -> Arc<Clip> {
     Arc::new(Clip {
         file: NamedTempFile::new().unwrap(),
+        audio: None,
         width: 1,
         height: 1,
         duration: Some(Duration::from_secs(8)),
@@ -66,6 +68,7 @@ async fn a_seek_past_the_last_picture_keeps_that_picture_until_the_end() {
     let end = Duration::from_millis(1_250);
     let clip = Arc::new(Clip {
         file,
+        audio: None,
         width: 16,
         height: 16,
         duration: Some(end),

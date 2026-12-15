@@ -16,6 +16,7 @@ use editor_core::runtime::{AbortOnDropHandle, runtime};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    path::Path,
     rc::{Rc, Weak},
     sync::{Arc, Mutex},
     time::Duration,
@@ -298,28 +299,35 @@ impl Session {
         }
     }
 
-    fn sync_audio(&self) {
+    fn playing_audio(&self) -> Option<(&Path, Duration)> {
         let Playback::Ready(frame) = &self.playback else {
+            return None;
+        };
+        if !matches!(frame.transport, Transport::Playing(_)) {
+            return None;
+        }
+        let path = frame.clip.audio.as_ref()?.path_at(frame.position)?;
+        Some((path, frame.position))
+    }
+
+    fn sync_audio(&self) {
+        let Some((path, position)) = self.playing_audio() else {
             self.audio.pause();
             return;
         };
-        if !matches!(frame.transport, Transport::Playing(_)) {
-            self.audio.pause();
-            return;
-        }
         self.audio.set_volume(Volume::current().percent());
         let snapshot = self.audio.snapshot();
 
         match snapshot.state {
-            PlaybackState::Idle => self.audio.play_at(frame.clip.file.path(), frame.position),
+            PlaybackState::Idle => self.audio.play_at(path, position),
             PlaybackState::Playing
-                if snapshot.position.abs_diff(frame.position) > Duration::from_millis(180) =>
+                if snapshot.position.abs_diff(position) > Duration::from_millis(180) =>
             {
-                self.audio.seek(frame.position);
+                self.audio.seek(position);
             }
             PlaybackState::Paused | PlaybackState::Ended => {
-                if snapshot.duration.is_none_or(|end| frame.position < end) {
-                    self.audio.seek(frame.position);
+                if snapshot.duration.is_none_or(|end| position < end) {
+                    self.audio.seek(position);
                     self.audio.resume();
                 }
             }

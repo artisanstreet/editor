@@ -1,3 +1,6 @@
+mod audio;
+
+use self::audio::AudioTrack;
 use super::{DecodedFrame, Frames, MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::media::source::MediaLoadError;
 use serde::Deserialize;
@@ -61,8 +64,30 @@ struct Probe {
 struct Format {
     duration: Option<String>,
 }
+
+impl Format {
+    fn duration(&self) -> Result<Option<Duration>, Error> {
+        self.duration
+            .as_deref()
+            .map(|s| {
+                let seconds = s.parse::<f64>().map_err(Error::Seconds)?;
+                Duration::try_from_secs_f64(seconds).map_err(Error::Duration)
+            })
+            .transpose()
+    }
+}
+
 #[derive(Deserialize)]
-struct Stream {
+#[serde(tag = "codec_type", rename_all = "lowercase")]
+enum Stream {
+    Video(Picture),
+    Audio(Format),
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Picture {
     width: u16,
     height: u16,
     #[serde(default)]
@@ -75,6 +100,7 @@ struct SideData {
 
 pub(super) struct Clip {
     pub file: NamedTempFile,
+    pub audio: Option<AudioTrack>,
     pub width: u16,
     pub height: u16,
     pub duration: Option<Duration>,
@@ -100,7 +126,20 @@ fn command(name: &str, file: &NamedTempFile) -> Result<Command, Error> {
 
 fn metadata(data: &[u8], file: NamedTempFile) -> Result<Clip, Error> {
     let probe: Probe = serde_json::from_slice(data).map_err(Error::Metadata)?;
-    let stream = probe.streams.first().ok_or(Error::Invalid)?;
+    let mut picture = None;
+    let mut audio = None;
+    for stream in probe.streams {
+        match stream {
+            Stream::Video(video) => {
+                picture.get_or_insert(video);
+            }
+            Stream::Audio(track) => {
+                audio.get_or_insert(track);
+            }
+            Stream::Other => {}
+        }
+    }
+    let stream = picture.ok_or(Error::Invalid)?;
     let (mut width, mut height) = (stream.width, stream.height);
     if width == 0 || height == 0 {
         return Err(Error::Invalid);
@@ -117,17 +156,12 @@ fn metadata(data: &[u8], file: NamedTempFile) -> Result<Clip, Error> {
         u16::try_from((u32::from(n) * 1280 / longest).max(1))
             .expect("invariant: scaled video fits 1280 pixels")
     };
-    let duration = probe
-        .format
-        .duration
-        .map(|s| {
-            let seconds = s.parse::<f64>().map_err(Error::Seconds)?;
-            Duration::try_from_secs_f64(seconds).map_err(Error::Duration)
-        })
-        .transpose()?
-        .filter(|d| !d.is_zero());
+    let duration = probe.format.duration()?.filter(|d| !d.is_zero());
     Ok(Clip {
         file,
+        audio: audio
+            .map(|track| track.duration().map(AudioTrack::new))
+            .transpose()?,
         width: scale(width),
         height: scale(height),
         duration,
@@ -159,10 +193,8 @@ pub(super) async fn prepare(
     .map_err(Error::Input)?;
     let output = command("ffprobe", &file)?
         .args([
-            "-select_streams",
-            "v:0",
             "-show_entries",
-            "stream=width,height:stream_side_data=rotation:format=duration",
+            "stream=codec_type,width,height,duration:stream_side_data=rotation:format=duration",
             "-of",
             "json",
             "fd:",
@@ -190,6 +222,11 @@ pub(super) async fn decode(
     mode: Mode,
     frames: Arc<Frames>,
 ) -> Result<(), Error> {
+    if mode == Mode::Play
+        && let Some(audio) = &clip.audio
+    {
+        audio.prepare(&clip.file).await;
+    }
     let mut origin = read_frames(&clip, start, mode, &frames).await?;
     if mode == Mode::Play && !start.is_zero() && origin.is_none() {
         origin = read_frames(&clip, start, Mode::Seek, &frames).await?;
