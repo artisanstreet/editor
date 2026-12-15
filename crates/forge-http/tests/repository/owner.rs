@@ -142,23 +142,38 @@ async fn untrusted_gitlab_and_gitea_remotes_do_not_fetch_avatars() {
     }
 }
 #[tokio::test]
-async fn oversized_sparse_local_icon_is_rejected_before_reading() {
+async fn a_large_local_icon_is_fitted_before_it_is_stored() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("icon.png");
+    let store = forge_store::Store::open(&folder.path().join("store")).unwrap();
+    let path = folder.path().join("icon.webp");
+    let size = forge_store::MAX_BLOB_BYTES as u64 + 1;
     let file = std::fs::File::create(&path).unwrap();
-    file.set_len(forge_store::MAX_BLOB_BYTES as u64 + 1)
+    file.set_len(size).unwrap();
+    drop(file);
+    let open = || icon_file(folder.path(), "icon.webp");
+    let icon = forge_store::ImageTarget::ProjectIcon;
+    let invalid = store
+        .put_image_file(&path, open().await.unwrap().unwrap(), icon)
+        .await
+        .unwrap_err();
+    assert!(matches!(*invalid.cause, forge_store::BlobFailure::Image(_)));
+    let pixels = [14_u8, 173, 217].repeat(512 * 256);
+    let webp = webp::Encoder::from_rgb(&pixels, 512, 256).encode_lossless();
+    std::fs::write(&path, &*webp).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(size)
         .unwrap();
-    assert!(
-        icon_file(folder.path(), "icon.png")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    std::fs::write(&path, b"small native file").unwrap();
-    assert_eq!(
-        icon_file(folder.path(), "icon.png").await.unwrap().unwrap(),
-        b"small native file"
-    );
+    let blob = store
+        .put_image_file(&path, open().await.unwrap().unwrap(), icon)
+        .await
+        .unwrap();
+    let bytes = std::fs::read(store.blob_path(&blob.hash).unwrap()).unwrap();
+    let decoded = webp::Decoder::new(&bytes).decode().unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (128, 64));
+    assert_eq!(path.metadata().unwrap().len(), size);
 }
 #[tokio::test]
 async fn unknown_length_chunked_avatar_is_rejected_before_buffering_the_tail() {

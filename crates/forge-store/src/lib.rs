@@ -45,9 +45,9 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use writer::{Job, Tx, Writer};
 
 pub use blobs::{
-    BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError, InputImagesError,
-    MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES, MAX_MESSAGE_IMAGES, PutBlobError,
-    PutImageError,
+    BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError, ImageTarget,
+    InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,
+    MAX_MESSAGE_IMAGES, PutBlobError, PutImageError, PutImageFileError,
 };
 pub use collection::{AnswerRefused, MAX_COLLECTION_BYTES};
 pub use content::{
