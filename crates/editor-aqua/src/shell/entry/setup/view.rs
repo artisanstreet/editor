@@ -6,7 +6,7 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
-    kit::{ButtonTone, Space, Spaced, Surface, TextRole},
+    kit::{ButtonTone, Space, Spaced, TextRole},
     theme::ArtisanTheme,
 };
 use aqua_ui::{
@@ -162,11 +162,10 @@ impl Entry {
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
         let carve = Carve::of(theme);
         let compact = width < 330.0;
-        let (title, scope, surface, control) = if cloud {
+        let (title, scope, control) = if cloud {
             (
                 "Artisan account",
                 "Multiple computers",
-                Surface::Dialog,
                 self.primary(
                     theme,
                     if compact {
@@ -181,7 +180,6 @@ impl Entry {
             (
                 "Local account",
                 "This computer only",
-                Surface::Card,
                 self.control(
                     theme,
                     "Continue locally",
@@ -202,7 +200,6 @@ impl Entry {
             .build();
         let rows = [
             ("Run engines locally", true),
-            ("Skip Artisan sign-in", !cloud),
             ("Sign in from anywhere", cloud),
             (
                 if compact {
@@ -231,25 +228,24 @@ impl Entry {
         ];
         let list = ui::stack(if compact { Space::S12 } else { Space::S20 })
             .children(rows.map(|(label, available)| {
-                let (icon, tint, ink, state) = if available {
-                    (Icon::Check, carve.ink, ui::Ink::Plain, "Included")
+                let (icon, state) = if available {
+                    (Icon::Check, "Included")
                 } else {
-                    (Icon::Close, carve.ink_dim, ui::Ink::Muted, "Unavailable")
+                    (Icon::Close, "Unavailable")
                 };
                 ui::inline(Space::S8.px())
-                    .child(glyph(icon, 16.0, tint).aria_label(state))
-                    .child(ui::text(theme, TextRole::Label, ink, label))
+                    .child(glyph(icon, 16.0, carve.ink_dim).aria_label(state))
+                    .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
                     .build()
             }))
             .build();
-        let content = ui::stack(if compact { Space::S20 } else { Space::S32 })
-            .child(identity)
-            .child(list)
-            .child(control)
+        let header = card::header(AlignItems::START, vec![identity]);
+        let body = card::body(vec![list, control])
+            .spaced(if compact { Space::S20 } else { Space::S32 })
             .build();
         Container::column()
             .width(width)
-            .child(surface.build(theme, vec![ui::block(content)]))
+            .child(card::framed(theme, header, vec![body]))
             .build()
     }
 
