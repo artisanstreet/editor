@@ -60,3 +60,28 @@ fn changing_a_model_keeps_other_engines_and_sends_only_changed_maps() {
     );
     assert!(preferences.values(SettingOwner::Editor).next().is_none());
 }
+
+#[test]
+fn fleet_endpoint_edits_keep_secrets_local_and_propagate_removal() {
+    use artisan_api::{McpMutation, McpServer};
+    let mut preferences = Preferences::default();
+    let public = McpServer {
+        name: "docs".into(),
+        url: Some("https://example.org/mcp".into()),
+        ..McpServer::default()
+    };
+    let mut private = public.clone();
+    private.name = "private".into();
+    private
+        .headers
+        .insert("Authorization".into(), "secret".into());
+    let token = McpServer {
+        name: "token".into(),
+        url: Some("https://example.org/mcp?key=secret".into()),
+        ..McpServer::default()
+    };
+    preferences.remember_servers(&[public.clone(), private, token]);
+    assert!(preferences.matches("mcp_endpoints", &json!({"docs": public})));
+    preferences.change_server(&McpMutation::Remove { previous: public });
+    assert!(preferences.matches("mcp_endpoints", &json!({"docs": null})));
+}

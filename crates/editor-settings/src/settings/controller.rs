@@ -23,6 +23,46 @@ struct HostCompletion {
     result: Completion,
 }
 
+impl HostCompletion {
+    fn replicate(&self, core: &mut Core) {
+        let machine = &self.host.0;
+        match &self.result {
+            Completion::Setting(request, Ok(_)) => {
+                core.account_mut()
+                    .publish_host_preferences(machine, |values| {
+                        values.record(request.target.key, &request.value);
+                    });
+            }
+            Completion::Mcp(request, Ok(())) => {
+                core.account_mut()
+                    .publish_host_preferences(machine, |values| {
+                        values.change_server(&request.mutation);
+                    });
+            }
+            Completion::Skill {
+                result: Ok(catalog),
+                ..
+            } => {
+                core.account_mut()
+                    .publish_host_preferences(machine, |values| values.remember_skills(catalog));
+            }
+            Completion::Prompt(_, Ok(prompt)) => {
+                core.account_mut()
+                    .publish_host_preferences(machine, |values| {
+                        values.record("global_prompt", &Value::String(prompt.text.clone()));
+                    });
+            }
+            Completion::Archive(..)
+            | Completion::Engine(..)
+            | Completion::McpSignOut(..)
+            | Completion::Setting(_, Err(_))
+            | Completion::Mcp(_, Err(_))
+            | Completion::Skill { result: Err(_), .. }
+            | Completion::Prompt(_, Err(_)) => {}
+        }
+    }
+}
+
 enum Completion {
     Setting(
         SettingRequest,
@@ -442,6 +482,15 @@ impl SettingsController {
     pub(crate) fn reload_editor_settings(&mut self, core: &mut Core) {
         self.editor_setting_error = None;
         core.reload_settings();
+    }
+
+    pub fn setup_event(&mut self, core: &mut Core, event: &editor_core::CoreEvent) {
+        let instance = self.active_instance;
+        let field = self.engines.api_key.take();
+        self.core_event(core, event);
+        if instance == self.active_instance {
+            self.engines.api_key = field;
+        }
     }
 
     pub fn core_event(&mut self, core: &mut Core, event: &editor_core::CoreEvent) {
@@ -959,18 +1008,9 @@ impl SettingsController {
             ) {
                 continue;
             }
+            completion.replicate(core);
             match completion.result {
                 Completion::Setting(request, result) => {
-                    if result.is_ok()
-                        && core
-                            .account()
-                            .machines()
-                            .iter()
-                            .any(|m| m.id == request.target.host.0 && m.revoked_at.is_none())
-                    {
-                        core.account_mut()
-                            .publish_preference(request.target.key, &request.value);
-                    }
                     let host =
                         core.host_mut_if_instance(&request.target.host, request.target.instance);
                     let client = host.as_ref().map(|host| host.client.clone());
@@ -1030,17 +1070,6 @@ impl SettingsController {
                         continue;
                     }
                     let result = result.map(|prompt| {
-                        if core
-                            .account()
-                            .machines()
-                            .iter()
-                            .any(|m| m.id == request.host && m.revoked_at.is_none())
-                        {
-                            core.account_mut().publish_preference(
-                                "global_prompt",
-                                &Value::String(prompt.text.clone()),
-                            );
-                        }
                         let version = prompt.version;
                         let current =
                             core.host_mut(&HostId(request.host.clone()))

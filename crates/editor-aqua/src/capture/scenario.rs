@@ -78,6 +78,7 @@ pub enum Route {
     Marketplace,
     Computers,
     Usage,
+    FirstComputer,
     Setup(crate::shell::entry::setup::Page),
 }
 
@@ -89,6 +90,7 @@ impl Route {
             .map_or((text, None), |(head, tail)| (head, Some(tail)));
         use crate::shell::entry::setup::Page;
         match (head, tail) {
+            ("setup", Some("first")) => Ok(Self::FirstComputer),
             ("setup", Some("computer")) => Ok(Self::Setup(Page::Computer)),
             ("setup", Some("engines")) => Ok(Self::Setup(Page::Engines)),
             ("setup", Some("defaults")) => Ok(Self::Setup(Page::Defaults)),
@@ -303,7 +305,7 @@ impl Scenario {
 
     pub(crate) fn screen(&self, route: &Route) -> Result<crate::core::Screen, NoThread> {
         Ok(match route {
-            Route::Setup(_) => crate::core::Screen::NewThread {
+            Route::FirstComputer | Route::Setup(_) => crate::core::Screen::NewThread {
                 host: self.host.clone(),
                 project: None,
             },

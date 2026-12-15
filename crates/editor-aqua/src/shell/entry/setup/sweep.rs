@@ -93,7 +93,7 @@ impl Setup {
         }
         let colors = &theme.colors;
         let t = self.progress;
-        let phase = t * t * (3.0 - 2.0 * t);
+        let phase = t * t * 2.0_f32.mul_add(-t, 3.0);
         let edge = phase.mul_add(size.width + 640.0, -252.0);
         let height = size.height;
         let width = size.width;
@@ -160,7 +160,7 @@ impl Setup {
                 sheet = sheet
                     .child(strip(
                         x - 2.0,
-                        mid - reach * 0.75,
+                        reach.mul_add(-0.75, mid),
                         2.0,
                         reach * 1.5,
                         warm.fade(energy * 0.65),
@@ -169,7 +169,7 @@ impl Setup {
                     ))
                     .child(strip(
                         x + w,
-                        mid - reach * 0.75,
+                        reach.mul_add(-0.75, mid),
                         2.0,
                         reach * 1.5,
                         blue.fade(energy),

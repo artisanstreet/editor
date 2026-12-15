@@ -416,13 +416,13 @@ impl Account {
         #[cfg(target_arch = "wasm32")]
         let browser_session_pending = !matches!(phase, AccountPhase::Error { .. });
         let mut this = Self {
+            replica: fleet::Replica::default(),
             files,
             services,
             http,
             base_url,
             phase,
             session,
-            replica: fleet::Replica::default(),
             onboarding: None,
             binding: None,
             last_error: None,

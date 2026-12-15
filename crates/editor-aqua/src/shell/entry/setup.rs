@@ -39,7 +39,8 @@ enum Action {
 }
 
 pub(crate) struct Setup {
-    page: Page,
+    pub(super) page: Page,
+    preview_returning: Option<bool>,
     action: Rc<Cell<Option<Action>>>,
     name: Rc<RefCell<Editor>>,
     instructions: Rc<RefCell<Editor>>,
@@ -56,6 +57,7 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             page: Page::Workspace,
+            preview_returning: None,
             action: Rc::default(),
             name: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
             instructions: Rc::new(RefCell::new(Editor::new("", Mode::Prompt))),
@@ -94,13 +96,24 @@ impl Setup {
                 SettingOwner::Forge => core.active_host().and_then(|host| host.setting(decl.key)),
             };
             if decl.key != "dark_mode" {
-                values.record(decl.key, value.unwrap_or(&decl.default_value()));
+                values.record(
+                    decl.key,
+                    &value.cloned().unwrap_or_else(|| decl.default_value()),
+                );
             }
         }
         values.record(
             "theme",
             &core.settings().preferences().theme.as_str().into(),
         );
+        if let Some(host) = core.active_host() {
+            if let Some(catalog) = host.skill_catalog() {
+                values.remember_skills(catalog);
+            }
+            if let Ok(servers) = host.mcp_servers() {
+                values.remember_servers(servers);
+            }
+        }
         for key in EXTRA {
             if let Some(value) = core.active_host().and_then(|host| host.setting(key)) {
                 values.record(key, value);
@@ -151,7 +164,8 @@ impl Setup {
     }
 
     #[cfg(feature = "capture")]
-    pub(crate) fn preview(&mut self, page: Page) {
+    pub(crate) fn preview(&mut self, page: Page, returning: bool) {
+        self.preview_returning = Some(returning);
         self.page = page;
         self.name.borrow_mut().set_text("Studio");
         self.selected = BTreeSet::from([EngineId::Claude, EngineId::Codex, EngineId::OpenCode]);
@@ -170,7 +184,7 @@ impl Entry {
     }
 
     pub(super) fn local_setup(&mut self, core: &mut Core) -> bool {
-        if self.setup.page != Page::Computer || cfg!(feature = "capture") {
+        if self.setup.page != Page::Computer || self.setup.preview_returning.is_some() {
             return false;
         }
         let LocalForge::Enrolled { machine_id } = core.account().local_forge() else {
@@ -184,6 +198,12 @@ impl Entry {
             return false;
         };
         let existing = fleet.revision > 0;
+        if !existing && host.skill_catalog().is_none() && host.catalog_load().error.is_none() {
+            core.host_mut(&id)
+                .expect("invariant: enrolled host is live")
+                .load_skill_catalog(false);
+            return false;
+        }
         if !existing && host.global_prompt.is_none() && host.prompt_load().error.is_none() {
             core.host_mut(&id)
                 .expect("invariant: enrolled host is live")
@@ -232,13 +252,8 @@ impl Entry {
         self.controller.sync(core);
         if existing {
             self.setup.page = Page::Provision;
-            for engine in self
-                .setup
-                .selected
-                .difference(&installed)
-                .copied()
-                .collect::<Vec<_>>()
-            {
+            let selected = self.setup.selected.clone();
+            for &engine in selected.difference(&installed) {
                 if core
                     .active_host()
                     .and_then(|h| h.engines.get(&engine))
@@ -272,7 +287,7 @@ impl Entry {
                 }
                 LocalForge::Claimed { .. } => core.account_mut().confirm_forge(),
                 LocalForge::Unknown | LocalForge::Pending => {
-                    core.account_mut().refresh_local_forge()
+                    core.account_mut().refresh_local_forge();
                 }
                 LocalForge::Enrolled { .. } => core.reconnect_now(),
                 LocalForge::OtherAccount => core.account_mut().sign_out(),
@@ -291,8 +306,8 @@ impl Entry {
             Action::Prefer(engine) => self.setup.preferred = Some(engine),
             Action::Permissions(value) => self.setup.permissions = value,
             Action::Show(page) => {
+                self.controller.sync(core);
                 if let Page::Account(engine) = page {
-                    self.controller.sync(core);
                     self.controller.engines.prepare(engine);
                 }
                 self.setup.page = page;

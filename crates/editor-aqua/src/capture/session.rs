@@ -201,7 +201,12 @@ impl Session {
         .map_err(SessionError::Surface)?;
         let mut app = ShellApplication::for_qualification(core, resources, RootViews::default());
         if let Route::Setup(page) = &options.route {
-            app.shell.entry.setup.preview(*page);
+            app.shell.entry.setup.preview(*page, true);
+        } else if options.route == Route::FirstComputer {
+            app.shell
+                .entry
+                .setup
+                .preview(crate::shell::entry::setup::Page::Computer, false);
         }
         let tap = app.tap_render();
         let id = AquaWindowId::new(1).expect("invariant: window id 1 is nonzero");

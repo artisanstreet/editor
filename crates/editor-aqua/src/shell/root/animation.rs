@@ -233,11 +233,7 @@ impl RootViews {
             shell.core.entry_gate(),
             crate::core::EntryGate::Restoring | crate::core::EntryGate::SignedOut
         );
-        let sweeping = shell.entry.setup.tick(ctx.now().as_secs_f64(), reduced);
-        if shell.entry.setup.revealing() {
-            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-        }
-        let signing = sweeping
+        let signing = shell.entry.setup.tick(ctx.now().as_secs_f64(), reduced)
             | (signing_in && shell.entry.sign_in.tick(now))
             | std::mem::take(&mut self.sign_in_dirty);
         let imprinted = self.poll_imprint(shell, ctx, window);

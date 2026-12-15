@@ -1429,7 +1429,7 @@ impl Core {
                 && self
                     .account
                     .profile()
-                    .is_some_and(|profile| super::access::live_machine(profile, &id.0).is_some())
+                    .is_some_and(|profile| access::live_machine(profile, &id.0).is_some())
                 && self.account.fleet().is_some_and(|fleet| fleet.revision > 0)
             {
                 use super::host::preferences::Preference;
@@ -1439,7 +1439,7 @@ impl Core {
                     match choice {
                         Preference::ModelConfig(config) => preferences.remember_model(&config),
                         Preference::ModelGroup { engine, group } => {
-                            preferences.remember_group(engine, &group)
+                            preferences.remember_group(engine, &group);
                         }
                     }
                 }

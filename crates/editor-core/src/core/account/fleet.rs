@@ -94,12 +94,29 @@ impl Account {
     pub(in crate::core) fn effective_preferences(&self) -> Preferences {
         let mut preferences = self
             .fleet()
-            .map(|fleet| fleet.preferences.clone())
-            .unwrap_or_else(Preferences::default);
+            .map_or_else(Preferences::default, |fleet| fleet.preferences.clone());
         if let Some(update) = &self.replica.saved.pending {
             preferences.extend(update.preferences.clone());
         }
         preferences
+    }
+
+    pub fn publish_host_preferences(
+        &mut self,
+        machine: &str,
+        change: impl FnOnce(&mut Preferences),
+    ) {
+        if self
+            .profile()
+            .is_some_and(|profile| access::live_machine(profile, machine).is_some())
+            && self.fleet().is_some_and(|fleet| fleet.revision > 0)
+        {
+            let mut preferences = self.effective_preferences();
+            let previous = preferences.clone();
+            change(&mut preferences);
+            preferences.acknowledge(&previous);
+            self.publish_fleet(preferences, false);
+        }
     }
 
     pub fn publish_preference(&mut self, key: &str, value: &serde_json::Value) {
@@ -122,7 +139,7 @@ impl Account {
                 self.replica.saved.pending = Some(Update {
                     initialize,
                     preferences,
-                })
+                });
             }
         }
         self.persist_fleet();

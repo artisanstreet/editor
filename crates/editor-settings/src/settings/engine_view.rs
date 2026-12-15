@@ -782,7 +782,7 @@ pub(super) fn setup(
                 }
             }
             SignInState::SignedIn { account, .. } => {
-                content = content.child(ui::note(theme, account.as_deref().unwrap_or("Connected")))
+                content = content.child(ui::note(theme, account.as_deref().unwrap_or("Connected")));
             }
             SignInState::Failed { message } => content = content.child(ui::note(theme, message)),
             SignInState::Unknown | SignInState::SignedOut => {}

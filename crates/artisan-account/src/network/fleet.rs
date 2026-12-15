@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 const PATH: &str = "/v1/config/fleet";
 pub const DEFAULT_ENGINE: &str = "default_engine_config";
 pub const PROMPT: &str = "global_prompt";
+pub const SKILLS: &str = "skill_states";
+pub const ENDPOINTS: &str = "mcp_endpoints";
 pub const EXTRA: [&str; 5] = [
     DEFAULT_ENGINE,
     PROMPT,
@@ -38,6 +40,50 @@ impl Preferences {
         }
     }
 
+    pub fn remember_skills(&mut self, catalog: &[artisan_api::CatalogSkill]) {
+        self.edit_map(SKILLS, |states| {
+            for skill in catalog {
+                if skill.origin != artisan_api::SkillOrigin::Discovered {
+                    states.insert(skill.id.clone(), skill.enabled.into());
+                }
+            }
+        });
+    }
+
+    pub fn remember_servers(&mut self, servers: &[artisan_api::McpServer]) {
+        self.edit_map(ENDPOINTS, |endpoints| {
+            for server in servers.iter().filter(|server| portable(server)) {
+                endpoints.insert(
+                    server.name.clone(),
+                    serde_json::to_value(server).expect("invariant: MCP endpoints serialize"),
+                );
+            }
+        });
+    }
+
+    pub fn change_server(&mut self, mutation: &artisan_api::McpMutation) {
+        use artisan_api::McpMutation;
+        match mutation {
+            McpMutation::Upsert {
+                previous: Some(previous),
+                ..
+            }
+            | McpMutation::Remove { previous }
+                if portable(previous) =>
+            {
+                self.edit_map(ENDPOINTS, |endpoints| {
+                    endpoints.insert(previous.name.clone(), Value::Null);
+                });
+            }
+            McpMutation::Upsert { .. } | McpMutation::Remove { .. } => {}
+        }
+        if let McpMutation::Upsert { server, .. } = mutation
+            && portable(server)
+        {
+            self.remember_servers(std::slice::from_ref(server));
+        }
+    }
+
     pub fn remember_model(&mut self, config: &EngineConfig) {
         let encoded = serde_json::to_value(config).expect("invariant: engine choices serialize");
         let engine = config.engine.to_string();
@@ -63,19 +109,15 @@ impl Preferences {
     fn edit_map(&mut self, key: &str, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
         let mut map = self
             .values(SettingOwner::Forge)
-            .find_map(|(name, value)| match value {
-                Value::Object(entries) if name == key => Some(entries),
-                _ => None,
-            })
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value.as_object().cloned())
             .unwrap_or_else(serde_json::Map::new);
         edit(&mut map);
         self.record(key, &Value::Object(map));
     }
 
     pub fn matches(&self, key: &str, value: &Value) -> bool {
-        self.0
-            .get(key)
-            .is_some_and(|encoded| *encoded == value.to_string())
+        self.0.get(key) == Some(&value.to_string())
     }
 
     pub fn acknowledge(&mut self, sent: &Self) {
@@ -112,8 +154,35 @@ impl Preferences {
     }
 }
 
+#[must_use]
+pub fn portable(server: &artisan_api::McpServer) -> bool {
+    server.command.is_empty()
+        && server.args.is_empty()
+        && server.env.is_empty()
+        && server.headers.is_empty()
+        && server.url.as_deref().is_some_and(|raw| {
+            reqwest::Url::parse(raw).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && matches!(url.path(), "/" | "/mcp" | "/sse" | "/mcp/" | "/sse/")
+            })
+        })
+}
+
 fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
     let valid = match key {
+        SKILLS => BTreeMap::<String, bool>::deserialize(value).is_ok(),
+        ENDPOINTS => BTreeMap::<String, Option<artisan_api::McpServer>>::deserialize(value)
+            .is_ok_and(|entries| {
+                entries.iter().all(|(name, server)| {
+                    server
+                        .as_ref()
+                        .is_none_or(|s| s.name == *name && portable(s))
+                })
+            }),
         DEFAULT_ENGINE => EngineConfig::deserialize(value).is_ok(),
         PROMPT => value.is_string(),
         artisan_api::MODEL_CONFIGS_KEY | artisan_api::HARNESS_CONFIGS_KEY => {

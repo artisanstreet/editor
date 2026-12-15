@@ -1,12 +1,30 @@
 use artisan_account::{
     CoreMachineClient, MachineCredential,
-    network::fleet::{Fleet, PROMPT},
+    network::fleet::{ENDPOINTS, Fleet, PROMPT, SKILLS, portable},
 };
 use artisan_api::{EngineId, InstallState, SettingOwner};
+use artisan_api::{McpMutation, McpServer, SkillOrigin};
 use forge_runs::Hub;
+use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
 enum ApplyError {
+    #[error("read the skill catalog for fleet setup")]
+    Catalog(#[source] Box<forge_runs::SkillCatalogError>),
+    #[error("apply fleet settings for skill {id}")]
+    Skill {
+        id: String,
+        #[source]
+        source: Box<forge_runs::SetSkillEnabledError>,
+    },
+    #[error("decode MCP servers before fleet setup")]
+    Servers(#[source] serde_json::Error),
+    #[error("apply fleet MCP endpoint {name}")]
+    Endpoint {
+        name: String,
+        #[source]
+        source: forge_store::MutateMcpError,
+    },
     #[error("read {key} before applying fleet settings")]
     Read {
         key: String,
@@ -25,9 +43,85 @@ enum ApplyError {
     Prompt(#[source] Box<forge_runs::SaveGlobalPromptError>),
 }
 
+async fn apply_servers(
+    hub: &Hub,
+    endpoints: BTreeMap<String, Option<McpServer>>,
+) -> Result<(), ApplyError> {
+    let local: Vec<McpServer> =
+        match hub
+            .store()
+            .setting("mcp_servers")
+            .await
+            .map_err(|source| ApplyError::Read {
+                key: "mcp_servers".into(),
+                source,
+            })? {
+            Some(value) => serde_json::from_value(value).map_err(ApplyError::Servers)?,
+            None => Vec::new(),
+        };
+    for (name, desired) in endpoints {
+        let previous = local.iter().find(|s| s.name == name).cloned();
+        if previous == desired || previous.as_ref().is_some_and(|s| !portable(s)) {
+            continue;
+        }
+        let mutation = match desired {
+            Some(server) => McpMutation::Upsert { previous, server },
+            None => McpMutation::Remove {
+                previous: previous
+                    .expect("invariant: removing an endpoint that differs from absent"),
+            },
+        };
+        hub.mcp()
+            .mutate(mutation)
+            .await
+            .map_err(|source| ApplyError::Endpoint { name, source })?;
+    }
+    Ok(())
+}
+
+async fn apply_skills(hub: &Hub, states: &BTreeMap<String, bool>) -> Result<(), ApplyError> {
+    let catalog = hub
+        .extensions()
+        .skill_catalog()
+        .await
+        .map_err(|source| ApplyError::Catalog(Box::new(source)))?;
+    for skill in catalog {
+        if skill.origin != SkillOrigin::Discovered
+            && let Some(&enabled) = states.get(&skill.id)
+            && enabled != skill.enabled
+        {
+            hub.extensions()
+                .set_skill_enabled(&skill.id, enabled)
+                .await
+                .map_err(|source| ApplyError::Skill {
+                    id: skill.id,
+                    source: Box::new(source),
+                })?;
+        }
+    }
+    Ok(())
+}
+
 async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
     let store = hub.store();
     for (key, value) in fleet.preferences.values(SettingOwner::Forge) {
+        if key == SKILLS {
+            apply_skills(
+                hub,
+                &serde_json::from_value(value).expect("invariant: fleet skill settings validated"),
+            )
+            .await?;
+            continue;
+        }
+        if key == ENDPOINTS {
+            apply_servers(
+                hub,
+                serde_json::from_value(value)
+                    .expect("invariant: fleet endpoint settings validated"),
+            )
+            .await?;
+            continue;
+        }
         if store
             .setting(key)
             .await

@@ -1,4 +1,4 @@
-pub(crate) mod setup;
+pub mod setup;
 use crate::core::{AccountPhase, Core, CoreEvent, EntryGate, Screen};
 
 use crate::core::AUTH_ORIGIN;
@@ -366,7 +366,14 @@ impl Entry {
         window_active: bool,
         ui: &mut aqua::UiApp,
     ) -> Option<NotificationEffects> {
-        self.controller.core_event(core, event);
+        if matches!(
+            self.setup.page,
+            setup::Page::Account(artisan_api::EngineId::Codex)
+        ) {
+            self.controller.setup_event(core, event);
+        } else {
+            self.controller.core_event(core, event);
+        }
         let ready = match core.entry_gate() {
             EntryGate::Ready { account_id } => Some(account_id),
             EntryGate::Restoring | EntryGate::SignedOut => None,
