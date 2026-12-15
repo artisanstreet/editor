@@ -343,7 +343,11 @@ const session = (url: string, intent: Intent) =>
     Effect.gen(function* () {
       return yield* open_socket(url).pipe(
         Effect.matchEffect({
-          onFailure: (error) => Effect.succeed(lost(`can't reach Forge at ${intent.address}: ${error.message}`)),
+          onFailure: (error) =>
+            Effect.as(
+              Effect.logDebug(`connect to Forge: ${error.message}`),
+              lost(`Check that Artisan is running and that the Forge address is ${intent.address}`),
+            ),
           onSuccess: (socket) =>
             Intent.$match(intent, {
               Pairing: ({ address, request, replaces }) => pair_with(socket, address, request, replaces),
