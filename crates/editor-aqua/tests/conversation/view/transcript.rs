@@ -122,6 +122,110 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
 }
 
 #[test]
+fn closing_paged_work_restores_the_reply_without_another_scroll() {
+    use artisan_api::{EngineId, Item, Run, RunOutcome, RunState, Seat, Usage, WorkSpan};
+    use editor_aqua::conversation::adapter::{Action, ScopedAction};
+    use editor_aqua::conversation::stored::StoredConversation;
+    use test_support::items::{read_tool, user_message};
+
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = Conversation::new(&stub.core);
+    let observations = TranscriptObservations::default();
+    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let entry = |position, kind| Item {
+        run_id: Some("turn".into()),
+        ..item(format!("step-{position}"), "thread", position, kind)
+    };
+    let reply = entry(502, assistant_reply("Finished"));
+    let reply_page = |first| ItemsPage {
+        items: vec![reply.clone()],
+        runs: Vec::new(),
+        work: vec![WorkSpan {
+            first,
+            last: reply.position - 1,
+            count: u32::try_from(reply.position - first).unwrap(),
+            run_id: Some("turn".into()),
+            worked: true,
+        }],
+        more: false,
+    };
+    let mut tail = reply_page(2);
+    tail.items
+        .insert(0, entry(1, user_message("Check the results")));
+    tail.runs.push(Run {
+        id: "turn".into(),
+        thread_id: "thread".into(),
+        engine: EngineId::Codex,
+        model: None,
+        config: None,
+        input_cutoff: 1,
+        state: RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 510,
+        },
+        usage: Usage::default(),
+        session_id: None,
+        seq: reply.seq + 1,
+        started_at: 1,
+        continuation: None,
+        seat: Seat::Primary,
+    });
+    stub.forge
+        .take("GET", "/threads/thread/transcript")
+        .respond(tail);
+    wait_until("the completed reply", LIVENESS, || {
+        conversation.drain(&mut stub.core)
+    });
+    let toggle = |conversation: &mut Conversation, core: &editor_aqua::core::Core, open| {
+        let action = Action::ToggleWork {
+            run: "turn".into(),
+            open,
+        };
+        ScopedAction::new(conversation, action).unwrap().dispatch(
+            conversation,
+            &mut StoredConversation::default(),
+            core,
+            true,
+            std::time::Instant::now(),
+        )
+    };
+    assert!(toggle(&mut conversation, &stub.core, true));
+    for first in [402, 302, 202, 102, 2] {
+        observations.note_reader_direction(false);
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+        let steps = (first..first + 100)
+            .map(|position| entry(position, read_tool("results.csv")))
+            .collect();
+        stub.forge
+            .take("GET", "/threads/thread/work")
+            .respond(ItemsPage {
+                items: steps,
+                work: Vec::new(),
+                runs: Vec::new(),
+                more: first > 2,
+            });
+        wait_until("the requested steps", LIVENESS, || {
+            conversation.drain(&mut stub.core)
+        });
+    }
+    let after = conversation.view.as_ref().unwrap().viewport.gap.unwrap();
+    assert!(toggle(&mut conversation, &stub.core, false));
+    observe_short_thread(&mut conversation, &stub.core, &observations);
+    assert!(conversation.view.as_ref().unwrap().viewport.in_flight);
+    let request = stub.forge.take("GET", "/threads/thread/transcript");
+    assert!(request.query().unwrap().contains(&format!("after={after}")));
+    request.respond(reply_page(after + 1));
+    wait_until("the restored answer", LIVENESS, || {
+        conversation.drain(&mut stub.core)
+    });
+    assert_eq!(
+        conversation.rows.last().unwrap().0.anchor(),
+        Some(&reply.id)
+    );
+}
+
+#[test]
 fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
     use test_support::items::read_tool;
 
