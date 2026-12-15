@@ -12,7 +12,7 @@ use crate::ui::kit::control::focus_ring;
 use crate::ui::kit::{Space, Spaced, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 
-const STRIPE: f32 = 2.0;
+const STRIPE: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -99,6 +99,44 @@ pub(crate) fn text_with_wrap(
         ])])
         .wrap(wrap)
         .build()
+}
+
+fn stripe_glow(color: Oklch) -> Element {
+    let color = crate::ui::chrome::card::hex(color);
+    ui::Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .scroll_stable()
+        .on_paint(move |bounds| {
+            let (w, h) = (bounds.w, bounds.h);
+            if w <= 2.0 || h <= 2.0 {
+                return Vec::new();
+            }
+            let source = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">
+<defs>
+<radialGradient id="highlight" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(0 {middle}) scale(2.4 {focus})">
+<stop stop-color="{color}" stop-opacity=".68"/><stop offset=".45" stop-color="{color}" stop-opacity=".24"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(0 {middle}) scale(30 {spread})">
+<stop stop-color="{color}" stop-opacity=".26"/><stop offset=".28" stop-color="{color}" stop-opacity=".11"/><stop offset=".65" stop-color="{color}" stop-opacity=".03"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<rect width="{w}" height="{h}" fill="url(#halo)"/>
+<rect width="{w}" height="{h}" fill="url(#highlight)"/>
+</svg>"#,
+                middle = h * 0.5,
+                focus = (h * 0.26).min(156.0),
+                spread = (h * 0.43).min(260.0),
+            );
+            vec![aqua_core::DisplayItem::SvgMask {
+                bounds,
+                source: source.into(),
+                tint: None,
+                opacity: 1.0,
+            }]
+        })
+        .build()
+        .exclude_from_hit_testing()
 }
 
 impl Callout {
@@ -204,6 +242,7 @@ impl Callout {
                 top: Space::S4.px(),
                 bottom: Space::S4.px(),
             }))
+            .child(stripe_glow(color))
             .child(stripe)
             .child(content.build())
             .build()
