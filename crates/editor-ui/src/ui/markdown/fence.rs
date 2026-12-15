@@ -252,7 +252,6 @@ impl Fence {
             &theme,
             content.build(),
             copy.map(|copy| (copy(id, &self.source), placement)),
-            false,
         )
     }
 }

@@ -219,6 +219,14 @@ fn closer_scroller(ui: &UiApp, hit: Option<NodeId>, surface: NodeId, delta_y: f3
         if node == surface {
             return false;
         }
+        if ui
+            .tree()
+            .get(node)
+            .and_then(|record| record.debug_selector.as_deref())
+            == Some(crate::ui::preferences::WHEEL_ZOOM)
+        {
+            return true;
+        }
         if matches!(
             ui.tree().get(node).map(|record| &record.kind),
             Some(aqua_ui::tree::NodeKind::Scroll(_))

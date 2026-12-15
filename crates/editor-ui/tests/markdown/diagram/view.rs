@@ -388,3 +388,74 @@ fn a_larger_text_size_draws_a_width_constrained_diagram_larger() {
         "the diagram went from {standard_drawn:?} to {larger_drawn:?} at 225%"
     );
 }
+
+#[test]
+fn reset_appears_after_pan_or_zoom_and_restores_the_original_view() {
+    use aqua_text::{SharedFonts, SharedRuns};
+    let diagram = diagram(400.0, 200.0);
+    let state = Rc::new(RefCell::new(DiagramState::new()));
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    let render = || {
+        view(
+            &ArtisanTheme::resolved(),
+            "diagram",
+            &diagram,
+            &state,
+            &invalidate,
+        )
+    };
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    let initial = render();
+    app.mount(move |_| initial).unwrap();
+    app.set_viewport(600.0, 400.0, 1.0);
+    app.build_frame().unwrap();
+    let reset = |app: &aqua::UiApp| {
+        app.tree()
+            .emit_semantics()
+            .into_iter()
+            .find(|node| node.label == "Reset view")
+            .and_then(|node| node.bounds)
+            .map(|bounds| bounds.center())
+    };
+    let update = |app: &mut aqua::UiApp, event| {
+        app.handle_input(&event);
+        app.refresh(vec![render()]).unwrap();
+        app.build_frame().unwrap();
+    };
+    assert!(reset(&app).is_none());
+    update(
+        &mut app,
+        InputEvent::PointerDown(pointer(100.0, 100.0, 1), PointerButton::Primary),
+    );
+    update(&mut app, InputEvent::PointerMove(pointer(120.0, 110.0, 1)));
+    update(&mut app, InputEvent::PointerMove(pointer(150.0, 120.0, 1)));
+    update(
+        &mut app,
+        InputEvent::PointerUp(pointer(150.0, 120.0, 0), PointerButton::Primary),
+    );
+    assert_eq!(state.borrow().pan, Point::new(50.0, 20.0));
+    let restore = |app: &mut aqua::UiApp| {
+        let at = reset(app).unwrap();
+        update(
+            app,
+            InputEvent::PointerDown(pointer(at.x, at.y, 1), PointerButton::Primary),
+        );
+        update(
+            app,
+            InputEvent::PointerUp(pointer(at.x, at.y, 0), PointerButton::Primary),
+        );
+        assert!(reset(app).is_none());
+        let state = state.borrow();
+        assert_eq!((state.zoom, state.pan), (1.0, Point::new(0.0, 0.0)));
+    };
+    restore(&mut app);
+    update(
+        &mut app,
+        InputEvent::Scroll {
+            at: Point::new(100.0, 100.0),
+            delta: ScrollDelta { x: 0.0, y: -16.0 },
+        },
+    );
+    assert!(state.borrow().zoom > 1.0);
+    restore(&mut app);
+}

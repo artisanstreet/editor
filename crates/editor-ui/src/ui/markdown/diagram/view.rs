@@ -1,4 +1,3 @@
-use crate::ui::kit::TextRole;
 use crate::ui::kit::control::focus_ring;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,12 +11,10 @@ use aqua_ui::input::{
     CaptureRequest, EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput,
 };
 use aqua_ui::style::{Length, Style};
-use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
 
-use crate::ui::kit::{Button, ButtonTone, Finish, IconButton, IconButtonSize, Space, Spaced};
+use crate::ui::kit::{Space, Surface};
 use crate::ui::markdown::DiagramSvg;
-use crate::ui::rich::narrative::callout::text;
 use crate::ui::theme::ArtisanTheme;
 
 const MIN_ZOOM: f32 = 0.25;
@@ -149,9 +146,12 @@ pub(crate) fn view(
     invalidate: &Rc<dyn Fn()>,
 ) -> Element {
     state.borrow_mut().sync(diagram);
-    let (zoom, dragging) = {
+    let (changed, dragging) = {
         let state = state.borrow();
-        (state.zoom, state.drag.is_some())
+        (
+            (state.zoom - 1.0).abs() > f32::EPSILON || state.pan != Point::new(0.0, 0.0),
+            state.drag.is_some(),
+        )
     };
     let source = Arc::clone(diagram.inks.for_theme(theme));
     let scale = theme.typography.scale;
@@ -189,6 +189,7 @@ pub(crate) fn view(
         .child(canvas)
         .build()
         .with_key(format!("{id}-viewport"))
+        .debug_selector(crate::ui::preferences::WHEEL_ZOOM)
         .focusable(true)
         .focus_visible_style(focus_ring(theme))
         .aria_label("Mermaid diagram")
@@ -285,81 +286,26 @@ pub(crate) fn view(
                 ..InputResponse::handled()
             }
         });
-    ui::Container::column()
-        .width(Length::Pct(100.0))
-        .spaced(Space::S8)
-        .child(viewport)
-        .child(toolbar(theme, id, zoom, state, invalidate))
-        .build()
-}
-
-fn toolbar(
-    theme: &ArtisanTheme,
-    id: &str,
-    zoom: f32,
-    state: &Shared,
-    invalidate: &Rc<dyn Fn()>,
-) -> Element {
-    let mut row = ui::Container::row()
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER),
-        )
-        .width(Length::Pct(100.0))
-        .spaced(Space::S4);
-    for (name, icon, label, factor, disabled) in [
-        (
-            "zoom-out",
-            AssetId::TABLER_ZOOM_OUT,
-            "Zoom out",
-            1.0 / ZOOM_STEP,
-            zoom <= MIN_ZOOM,
-        ),
-        (
-            "zoom-in",
-            AssetId::TABLER_ZOOM_IN,
-            "Zoom in",
-            ZOOM_STEP,
-            zoom >= MAX_ZOOM,
-        ),
-    ] {
-        let apply = changing(state, invalidate, move |state| {
-            state.zoom_by(factor);
+    let mut layers = vec![viewport];
+    if changed {
+        let reset = changing(state, invalidate, |state| {
+            state.reset();
             true
         });
-        row = row.child(
-            IconButton::new(
-                format!("{id}-{name}"),
-                *theme,
-                icon,
-                label,
-                IconButtonSize::Md,
-                Finish::Plain,
-            )
-            .disabled(disabled)
-            .on_activate(move |_| apply())
-            .build()
-            .debug_selector(name),
-        );
+        layers.push(crate::ui::media::preview::frame_button(
+            theme,
+            &format!("{id}-reset"),
+            AssetId::TABLER_ARROW_BACK_UP,
+            "Reset view",
+            Space::S12,
+            reset,
+        ));
     }
-    let fit = changing(state, invalidate, |state| {
-        state.reset();
-        true
-    });
-    row.child(
-        Button::text(format!("{id}-fit"), *theme, ButtonTone::Quiet, "Fit")
-            .debug_selector("mermaid-fit")
-            .on_activate(move |_| fit())
-            .build(),
+    Surface::Code.build(theme, layers).style(
+        Style::new()
+            .width(Length::Pct(100.0))
+            .min_width(Length::Px(0.0)),
     )
-    .child(text(
-        theme,
-        &format!("{:.0}% of fit", zoom * 100.0),
-        TextRole::Caption,
-        theme.colors.text,
-    ))
-    .build()
 }
 
 #[cfg(test)]

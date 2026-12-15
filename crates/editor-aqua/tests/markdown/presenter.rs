@@ -665,7 +665,7 @@ fn projected_reveal_metadata_tracks_keyed_cells_and_streaming_tail() {
 }
 
 #[test]
-fn mermaid_fence_renders_as_a_diagram_with_source_copy_and_no_text_selection() {
+fn only_unrenderable_mermaid_offers_source_copy_and_text_selection() {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let diagram = "flowchart LR\n  A[Start] --> B[End]\n";
@@ -719,12 +719,9 @@ fn mermaid_fence_renders_as_a_diagram_with_source_copy_and_no_text_selection() {
         .map(|source| source.text.as_ref())
         .collect();
     assert_eq!(texts, ["Before", "not a diagram {{", "After"]);
-    assert_eq!(
-        copied.borrow().as_slice(),
-        ["flowchart LR\n  A[Start] --> B[End]"]
-    );
+    assert!(copied.borrow().is_empty());
     render(2);
-    assert_eq!(copied.borrow().len(), 2);
+    assert_eq!(copied.borrow().as_slice(), ["not a diagram {{"]);
 }
 
 #[test]
