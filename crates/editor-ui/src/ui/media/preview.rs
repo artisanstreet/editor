@@ -234,6 +234,10 @@ impl std::fmt::Debug for Preview {
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Picture::Video(video) = &self.picture {
+            video.collapse();
+        }
         match &self.content {
             Content::Local => {}
             Content::Blob { hash, images } => images.release_original(hash),
@@ -399,7 +403,7 @@ impl Preview {
                 host,
                 instance,
                 Content::Local,
-                Picture::Video(video),
+                Picture::Video(video.expand()),
                 now,
             ),
             Subject::Gallery {

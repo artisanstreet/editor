@@ -1,3 +1,4 @@
+use crate::ui::media::demand::{PreviewDemand, Visibility};
 use std::{
     num::NonZeroUsize,
     rc::Rc,
@@ -12,7 +13,7 @@ use artisan_api::ImageSize;
 use super::ImageCompare;
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, IconSize, Space, Spaced, TextRole};
 use crate::ui::media::{
-    image::{ImageError, ImageLoader, Images, PreviewDemand, PreviewImage, Visibility, cache_key},
+    image::{ImageError, ImageLoader, Images, PreviewImage, cache_key},
     source::{MediaFetcher, MediaSource},
 };
 

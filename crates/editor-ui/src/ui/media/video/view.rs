@@ -305,10 +305,13 @@ impl Video {
                         theme.colors.surface.to_reference_paint(),
                     )),
             );
+        if !expanded {
+            stage = stage.child(session.demand.observe(std::sync::Arc::clone(&session.wake)));
+        }
         let video = self.clone();
         let toggle: Rc<dyn Fn()> = Rc::new(move || video.toggle());
         match &session.playback {
-            Playback::Loading(_) => stage
+            Playback::Dormant(_) | Playback::Loading(..) => stage
                 .child(
                     TextRole::Label
                         .text(theme, "Loading video…")

@@ -389,7 +389,7 @@ fn clipped_comparisons_leave_the_decoder_available_for_the_visible_pair() {
     let render = |states: &[CompareState], current: usize| {
         let mut root = Container::new().width(320.0).height(180.0).clip(true);
         for (index, state) in states.iter().enumerate() {
-            let top = if index == current { 0.0 } else { -200.0 };
+            let top = if index == current { 0.0 } else { -320.0 };
             let frame = state
                 .view(
                     &models[index],

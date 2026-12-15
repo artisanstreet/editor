@@ -7,6 +7,7 @@ use crate::ui::kit::{
     Spaced, TextRole, Underlay, surface::rimmed,
 };
 use crate::ui::markdown::presenter::MediaServices;
+use crate::ui::media::demand::{ActivePreview, Visibility};
 use crate::ui::media::{
     audio::{AudioLoadError, Label, Preview},
     source::{MediaFetcher, MediaLoadError, MediaSource, Parsed},
@@ -44,6 +45,7 @@ const SEEK_STEP: Duration = Duration::from_secs(5);
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
 
 struct Row {
+    active: ActivePreview,
     waiter: u64,
     path: Option<PathBuf>,
     cue: Cell<Duration>,
@@ -56,6 +58,7 @@ struct Row {
 impl Row {
     fn new(path: Option<PathBuf>) -> Self {
         Self {
+            active: ActivePreview::default(),
             waiter: NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
             path,
             cue: Cell::new(Duration::ZERO),
@@ -450,13 +453,25 @@ struct TrackView<'a> {
 impl TrackView<'_> {
     fn card(&self) -> Element {
         let theme = self.theme;
-        let audio = self.media.audio_assets.request(
-            Some(&self.media.fetcher),
-            &self.track.src,
-            &self.id,
-            self.row.waiter,
-            Arc::clone(&self.wake),
-        );
+        let audio = match self.row.active.poll(|| {
+            self.media
+                .audio_assets
+                .lease(Some(&self.media.fetcher), self.row.waiter)
+        }) {
+            Visibility::Hidden => None,
+            Visibility::Leaving => {
+                self.row.preview.borrow_mut().take();
+
+                None
+            }
+            Visibility::Visible => self.media.audio_assets.request(
+                Some(&self.media.fetcher),
+                &self.track.src,
+                &self.id,
+                self.row.waiter,
+                Arc::clone(&self.wake),
+            ),
+        };
         let (controls, art, playing) = match audio {
             Some(Ok(bytes)) => {
                 let path = self
@@ -537,6 +552,7 @@ impl TrackView<'_> {
         let body = ui::Container::column()
             .style(full_width())
             .spaced(Space::S8)
+            .child(self.row.active.demand.observe(Arc::clone(&self.wake)))
             .child(player)
             .children(transcript)
             .build();

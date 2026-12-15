@@ -558,6 +558,28 @@ impl MediaFrame {
     }
 }
 
+pub(crate) fn preview_probe(observe: impl Fn(bool) + 'static) -> Element {
+    Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_observe(move |tree, node| {
+            let mut viewport = node;
+            while tree.scroll_offset(viewport).is_none()
+                && let Some(parent) = tree.get(viewport).and_then(|record| record.parent)
+            {
+                viewport = parent;
+            }
+            let mut clip = tree.observe_clip(viewport);
+            clip.y -= clip.h * 0.5;
+            clip.h *= 2.0;
+            observe(
+                tree.visual_rect(node)
+                    .is_some_and(|bounds| !bounds.intersect(clip).is_empty()),
+            );
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
 pub(crate) fn visibility_probe(observe: impl Fn(bool) + 'static) -> Element {
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))

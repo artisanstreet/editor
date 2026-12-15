@@ -1,4 +1,5 @@
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, IconSize, Space, Spaced, TextRole};
+use crate::ui::media::demand::{PreviewDemand, Visibility};
 use std::{
     cell::Cell,
     num::NonZeroUsize,
@@ -21,9 +22,7 @@ use super::{ImageBlock, layout};
 use crate::ui::media_frame::MediaFrame;
 use crate::ui::{
     media::{
-        image::{
-            ImageError, ImageLoader, Images, PreviewDemand, PreviewImage, Visibility, cache_key,
-        },
+        image::{ImageError, ImageLoader, Images, PreviewImage, cache_key},
         source::{MediaFetcher, MediaLoadError, MediaSource},
     },
     theme::ArtisanTheme,

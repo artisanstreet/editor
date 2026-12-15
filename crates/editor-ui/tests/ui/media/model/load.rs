@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::media::source::MediaFailure;
+use crate::ui::media::source::MediaLoadError;
 use editor_core::runtime;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;

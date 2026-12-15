@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 struct Loader;
 impl ResourceLoader for Loader {
+    const VIEW_BOUND: bool = true;
     type Source = Owned<Parsed>;
     type Output = Result<Arc<[u8]>, MediaLoadError>;
 }
@@ -41,6 +42,14 @@ impl Default for AudioAssets {
     }
 }
 impl AudioAssets {
+    pub(crate) fn lease(
+        &self,
+        fetcher: Option<&MediaFetcher>,
+        waiter: u64,
+    ) -> crate::ui::media::resource_cache::ViewLease {
+        self.loads.cache(fetcher).lease::<Loader>(waiter)
+    }
+
     pub fn new() -> Self {
         Self {
             loads: Loads::new(),
@@ -75,7 +84,6 @@ impl AudioAssets {
         match cache.load::<Loader>(&membership, &key, source.raw().len(), waiter, wake) {
             Load::Ready(result) => Some(result.map_err(AudioLoadError::from)),
             Load::Pending => None,
-            Load::TooLarge => Some(Err(MediaLoadError::TooLarge.into())),
             Load::Start(ticket) => {
                 let source = source.clone();
                 let transport = fetcher.map(MediaFetcher::provider);

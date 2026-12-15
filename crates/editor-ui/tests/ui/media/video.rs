@@ -32,6 +32,8 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
         })
     };
     let mut session = Session {
+        demand: PreviewDemand::default(),
+        expanded: 0,
         source: "clip.mp4".to_owned().into(),
         fetcher: MediaFetcher::new("video", |_| unreachable!("frames are supplied locally")),
         assets,
@@ -39,7 +41,7 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
         audio: editor_audio::Player::new(),
         volume_drag: None,
         volume_anchor: None,
-        playback: Playback::Loading(frame_job(Mode::Poster, Duration::ZERO)),
+        playback: Playback::Loading(frame_job(Mode::Poster, Duration::ZERO), Poster::default()),
     };
     wait_for("video poster", LIVENESS, || session.drain().then_some(()));
     let Playback::Ready(poster) = &mut session.playback else {
@@ -55,6 +57,15 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
     assert_eq!(frame.surface.image().id(), previous.id());
     assert_eq!(frame.position, target);
     assert!(matches!(frame.transport, Transport::Paused));
+    session.expanded = 1;
+    assert!(!session.update_demand());
+    session.expanded = 0;
+    assert!(session.update_demand());
+    let Playback::Dormant(poster) = session.playback else {
+        panic!("the paused video releases its surface")
+    };
+    assert_eq!(poster.position, target);
+    assert_eq!(poster.aspect, clip.aspect());
     assert!(matches!(still.status(), aqua::ImageStatus::Ready { .. }));
 }
 

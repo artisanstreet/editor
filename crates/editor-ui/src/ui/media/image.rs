@@ -53,49 +53,6 @@ impl ImageError {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Visibility {
-    #[default]
-    Hidden,
-    Visible,
-    Leaving,
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct PreviewDemand(Rc<std::cell::Cell<Visibility>>);
-
-impl PreviewDemand {
-    pub(crate) fn request(&self) -> bool {
-        self.0.replace(Visibility::Visible) != Visibility::Visible
-    }
-
-    pub(crate) fn poll(&self) -> Visibility {
-        let state = self.0.get();
-        if state == Visibility::Leaving {
-            self.0.set(Visibility::Hidden);
-        }
-        state
-    }
-
-    pub(crate) fn probe(&self, mailbox: &aqua::mailbox::Mailbox<()>) -> aqua_ui::element::Element {
-        let demand = self.clone();
-        let wake = super::wake_on(mailbox);
-        crate::ui::media_frame::visibility_probe(move |visible| {
-            let changed = match (visible, demand.0.get()) {
-                (true, _) => demand.request(),
-                (false, Visibility::Visible) => {
-                    demand.0.set(Visibility::Leaving);
-                    true
-                }
-                (false, Visibility::Hidden | Visibility::Leaving) => false,
-            };
-            if changed {
-                wake();
-            }
-        })
-    }
-}
-
 #[derive(Debug)]
 pub struct ImageLoader;
 
@@ -309,7 +266,6 @@ impl Images {
             wake,
         ) {
             Load::Ready(result) => Some(result),
-            Load::TooLarge => Some(Err(ImageError::Load(MediaLoadError::TooLarge))),
             Load::Pending => {
                 let mut state = self.state.borrow_mut();
                 if let Some(job) = state

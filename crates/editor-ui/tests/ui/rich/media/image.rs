@@ -461,7 +461,10 @@ fn gallery_releases_pixels_offscreen_without_changing_the_row_height() {
 
     let assets = aqua::ImageAssets::default();
     let loader = Images::new();
-    let fetcher = MediaFetcher::new("test", |_| {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let fetcher = MediaFetcher::new("test", move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(test_support::editor::forge::png(24).into()) })
     })
     .owned_by(&[1], 1);
@@ -485,7 +488,7 @@ fn gallery_releases_pixels_offscreen_without_changing_the_row_height() {
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| frame(&state, 0.0)).unwrap();
     app.set_viewport(320.0, 320.0, 1.0);
-    for _ in 0..2 {
+    for expected in 1..=2 {
         app.refresh(vec![frame(&state, 0.0)]).unwrap();
         app.build_frame().unwrap();
         wait_until("gallery to reload its square image", LIVENESS, || {
@@ -493,11 +496,18 @@ fn gallery_releases_pixels_offscreen_without_changing_the_row_height() {
             state.refresh();
             matches!(state.loaded[0], Loaded::Ready(..))
         });
+        for top in [-340.0, 0.0, 340.0, 0.0] {
+            app.refresh(vec![frame(&state, top)]).unwrap();
+            app.build_frame().unwrap();
+            assert!(!state.refresh());
+            assert!(matches!(state.loaded[0], Loaded::Ready(..)));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
         let aspect = image_aspect(&state.loaded[0]);
-        app.refresh(vec![frame(&state, -400.0)]).unwrap();
+        app.refresh(vec![frame(&state, -600.0)]).unwrap();
         app.build_frame().unwrap();
         assert!(state.refresh());
-        app.refresh(vec![frame(&state, -400.0)]).unwrap();
+        app.refresh(vec![frame(&state, -600.0)]).unwrap();
         app.build_frame().unwrap();
         assert_eq!(assets.stats().images, 0);
         assert!((aspect - image_aspect(&state.loaded[0])).abs() < f32::EPSILON);
