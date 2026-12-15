@@ -2,6 +2,7 @@
 
 mod account_service;
 pub mod core;
+pub mod credentials;
 mod desktop;
 pub mod endpoints;
 mod events;

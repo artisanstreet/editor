@@ -265,6 +265,24 @@ async fn a_changed_codex_config_starts_a_fresh_app_server() {
 }
 
 #[tokio::test]
+async fn resumed_turns_pick_up_a_replaced_or_removed_codex_login() {
+    let fixture = Fixture::new();
+    let auth = fixture.root.join("home/.codex/auth.json");
+    std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    std::fs::write(&auth, r#"{"OPENAI_API_KEY":"first"}"#).unwrap();
+    let (_, events) = run(fixture.turn("hello", None)).await;
+    let thread = session(&events);
+    std::fs::write(&auth, r#"{"OPENAI_API_KEY":"second"}"#).unwrap();
+    let (second, _) = run(fixture.turn("again", Some(&thread))).await;
+    assert_eq!(second.run_outcome().status(), artisan_api::RunStatus::Done);
+    assert_eq!(fixture.spawns(), 2);
+    std::fs::remove_file(&auth).unwrap();
+    let (third, _) = run(fixture.turn("again", Some(&thread))).await;
+    assert_eq!(third.run_outcome().status(), artisan_api::RunStatus::Done);
+    assert_eq!(fixture.spawns(), 3);
+}
+
+#[tokio::test]
 async fn an_approval_reaches_only_the_thread_that_asked() {
     let fixture = Fixture::new();
     let ((asked, a), (other, b), ()) = tokio::join!(

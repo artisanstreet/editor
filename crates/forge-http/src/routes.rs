@@ -334,8 +334,6 @@ pub(crate) enum Rejected {
     ConfigEngine { engine: EngineId, sent: EngineId },
     #[error("the {engine} config names no model")]
     ConfigWithoutModel { engine: EngineId },
-    #[error("{engine} does not support API key sign-in")]
-    ApiKeyUnsupported { engine: EngineId },
     #[error("invalid API key input for {engine}")]
     ApiKeyInvalid { engine: EngineId },
     #[error("host home directory unavailable; provide a path")]
@@ -388,9 +386,6 @@ impl Rejected {
             }),
             Self::ConfigWithoutModel { engine } => {
                 Failure::Setting(SettingFailure::ConfigWithoutModel { engine: *engine })
-            }
-            Self::ApiKeyUnsupported { engine } => {
-                Failure::Engine(EngineFailure::ApiKeyUnsupported { engine: *engine })
             }
             Self::ApiKeyInvalid { engine } => {
                 Failure::Engine(EngineFailure::ApiKeyInvalid { engine: *engine })
@@ -598,7 +593,7 @@ fn remove_account_failure(error: &forge_engines::RemoveAccountError) -> artisan_
     use forge_engines::RemoveAccountError as Remove;
     match error {
         Remove::Unknown(unknown) => unknown_account(unknown),
-        Remove::Retire(_) => artisan_api::Failure::Internal,
+        Remove::Retire(_) | Remove::Key(_) => artisan_api::Failure::Internal,
     }
 }
 
@@ -1752,9 +1747,6 @@ async fn engine_action(
         }
         Command::Login {} => engines.login(engine)?,
         Command::LoginApiKey { key } => {
-            if engine != EngineId::Codex {
-                return Err(Rejected::ApiKeyUnsupported { engine }.into());
-            }
             let value = key.expose();
             if value.is_empty()
                 || value.len() > 4096
@@ -1762,11 +1754,17 @@ async fn engine_action(
             {
                 return Err(Rejected::ApiKeyInvalid { engine }.into());
             }
-            engines.login_codex_api_key(key)?;
+            engines.login_api_key(engine, key)?;
         }
         Command::LoginCode { code } => engines.submit_login_code(engine, &code).await?,
         Command::CancelLogin {} => engines.cancel_login(engine),
-        Command::Logout {} => engines.logout(engine)?,
+        Command::Logout {} => {
+            let slot = forge_engines::credentials::Slot::primary(engine);
+            if let Err(error) = crate::credentials::removing(app.hub.data_dir(), &slot).await {
+                tracing::warn!(%engine, %error, "cannot record engine account removal");
+            }
+            engines.logout(engine)?;
+        }
         Command::AddAccount {} => {
             engines.add_account(engine)?;
         }
@@ -1774,7 +1772,19 @@ async fn engine_action(
             engines.pooled_login_code(engine, &account, &code).await?;
         }
         Command::CancelAccountLogin { account } => engines.cancel_pooled_login(engine, &account)?,
-        Command::RemoveAccount { account } => engines.remove_account(engine, &account)?,
+        Command::RemoveAccount { account } => {
+            match forge_engines::credentials::Slot::pooled(engine, account.clone()) {
+                Ok(slot) => {
+                    if let Err(error) =
+                        crate::credentials::removing(app.hub.data_dir(), &slot).await
+                    {
+                        tracing::warn!(%engine, %error, "cannot record engine account removal");
+                    }
+                }
+                Err(error) => tracing::debug!(%engine, %error, "local account only"),
+            }
+            engines.remove_account(engine, &account)?;
+        }
         Command::SetPooling { seat, pooling } => engines.set_pooling(engine, &seat, pooling)?,
         Command::Refresh {} => engines.refresh(engine).await,
         Command::Versions {} => {

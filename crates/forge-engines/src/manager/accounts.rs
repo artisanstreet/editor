@@ -140,8 +140,11 @@ impl Engines {
         Ok(())
     }
 
-    pub fn login_codex_api_key(&self, key: artisan_api::Secret) -> Result<(), NotInstalled> {
-        let engine = EngineId::Codex;
+    pub fn login_api_key(
+        &self,
+        engine: EngineId,
+        key: artisan_api::Secret,
+    ) -> Result<(), NotInstalled> {
         let lease = self.lease(engine).ok_or(NotInstalled { engine })?;
         self.follow_sign_in(engine);
         self.invalidate_models(engine);

@@ -181,7 +181,11 @@ pub enum EngineCommand {
     #[command(about = "Install engines, or update them to the newest version (asks which)")]
     Install { engines: Vec<EngineId> },
     #[command(about = "Sign an engine in to its account (asks which)")]
-    Login { engine: Option<EngineId> },
+    Login {
+        engine: Option<EngineId>,
+        #[arg(long, help = "Read an API key from standard input")]
+        with_api_key: bool,
+    },
     #[command(about = "Sign an engine out of its account (asks which)")]
     Logout { engine: Option<EngineId> },
 }

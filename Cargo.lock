@@ -3327,6 +3327,7 @@ dependencies = [
  "if-addrs",
  "quinn",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustix",
  "serde",
@@ -3347,6 +3348,7 @@ dependencies = [
  "url",
  "webp",
  "workspace-hack",
+ "zeroize",
  "zstd",
 ]
 

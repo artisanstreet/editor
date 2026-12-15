@@ -939,7 +939,8 @@ async fn antigravity(
     program: &Program<'_>,
     http: &reqwest::Client,
 ) -> Result<Listing, ListModelsError> {
-    let command = command(program).map_err(ListModelsError::NotInstalled)?;
+    let mut command = command(program).map_err(ListModelsError::NotInstalled)?;
+    crate::credentials::attach(&mut command, EngineId::Antigravity, program.home);
     let (probed, digest) = tokio::join!(
         crate::antigravity::probe(command, program.home),
         models_dev(http, program.home),

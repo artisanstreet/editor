@@ -15,7 +15,7 @@ pub(super) struct Pooled {
 }
 
 impl Pooled {
-    fn new(engine: EngineId, id: AccountId, home: PathBuf) -> Arc<Self> {
+    pub(super) fn new(engine: EngineId, id: AccountId, home: PathBuf) -> Arc<Self> {
         let sign_in = crate::SignIn::new(engine, home.clone());
         Arc::new(Self {
             id,
@@ -77,6 +77,8 @@ pub enum RemoveAccountError {
     Unknown(UnknownAccount),
     #[error(transparent)]
     Retire(RetireAccountError),
+    #[error(transparent)]
+    Key(super::credentials::AccessError),
 }
 
 pub(super) fn load(layout: &crate::install::Layout, engine: EngineId) -> Vec<Arc<Pooled>> {
@@ -193,6 +195,10 @@ impl Engines {
             .pooled_account(engine, account)
             .map_err(RemoveAccountError::Unknown)?;
         pooled.sign_in.cancel_login();
+        if engine == EngineId::Claude {
+            super::credentials::remove_key(engine, &pooled.home)
+                .map_err(RemoveAccountError::Key)?;
+        }
         pool::retire(engine, account, &pooled.home).map_err(RemoveAccountError::Retire)?;
         lock(&self.slot(engine).pooled).retain(|kept| kept.id != *account);
         self.publish(engine);
