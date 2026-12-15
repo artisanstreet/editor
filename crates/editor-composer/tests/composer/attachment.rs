@@ -182,6 +182,38 @@ fn an_image_still_converting_after_a_second_shows_it_is_waiting() {
 }
 
 #[test]
+fn waiting_for_restored_previews_does_not_block_a_new_paste() {
+    let (forge, mut attachments) = stub_forge();
+    let assets = aqua::images::ImageAssets::default();
+    attachments.restore(BlobHash("first".into()));
+    attachments.restore(BlobHash("second".into()));
+    let first = forge.take("GET", "/blobs/first");
+    let second = forge.take("GET", "/blobs/second");
+    assert!(attachments.add(
+        Source::Bytes(test_support::editor::forge::png(3)),
+        "pasted.png".into()
+    ));
+    upload_request(&forge, &mut attachments, &assets)
+        .expect("the paste can upload before the old previews arrive")
+        .respond(stored("new"));
+    settle(&mut attachments, &assets, |current| {
+        current.ready_hashes().is_some()
+    });
+    assert_eq!(
+        attachments.ready_hashes().unwrap(),
+        ["first", "second", "new"].map(|hash| BlobHash(hash.into()))
+    );
+    first.respond_bytes("image/png", test_support::editor::forge::png(1));
+    second.respond_bytes("image/png", test_support::editor::forge::png(2));
+    settle(&mut attachments, &assets, |current| {
+        current
+            .items
+            .iter()
+            .all(|attachment| attachment.preview.is_some())
+    });
+}
+
+#[test]
 fn restoring_a_large_draft_loads_every_attachment_without_losing_its_order() {
     let (forge, mut attachments) = stub_forge();
     let assets = aqua::images::ImageAssets::default();
