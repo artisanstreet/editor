@@ -131,6 +131,14 @@ pub enum MediaFetchError {
         #[source]
         source: crate::core::client::ReadBodyError,
     },
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("save the download from {url} at byte {offset}")]
+    Write {
+        url: UrlIdentity,
+        offset: u64,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("follow a redirect")]
     Redirect(#[source] RedirectError),
     #[error("the fetch task for {url} stopped")]
@@ -212,6 +220,72 @@ impl MediaHttpClient {
         url: &str,
         follow_redirects: bool,
     ) -> BoxFuture<'static, Result<MediaResponse, MediaFetchError>> {
+        self.receive(url, follow_redirects, |response, url| async move {
+            let status = response.status();
+            let body = crate::core::client::read_body(response, MAX_BODY_BYTES)
+                .await
+                .map_err(|source| MediaFetchError::Read {
+                    url,
+                    source: without_url(source),
+                })?;
+            Ok(MediaResponse { status, body })
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn download(
+        &self,
+        url: &str,
+        mut destination: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
+    ) -> BoxFuture<'static, Result<reqwest::StatusCode, MediaFetchError>> {
+        use tokio::io::AsyncWriteExt as _;
+        self.receive(url, true, move |mut response, url| async move {
+            let status = response.status();
+            if !status.is_success() {
+                return Ok(status);
+            }
+            let mut offset = 0;
+            while let Some(chunk) =
+                response
+                    .chunk()
+                    .await
+                    .map_err(|source| MediaFetchError::Read {
+                        url: url.clone(),
+                        source: crate::core::client::ReadBodyError::Chunk(source.without_url()),
+                    })?
+            {
+                destination
+                    .write_all(&chunk)
+                    .await
+                    .map_err(|source| MediaFetchError::Write {
+                        url: url.clone(),
+                        offset,
+                        source,
+                    })?;
+                offset += chunk.len() as u64;
+            }
+            destination
+                .flush()
+                .await
+                .map_err(|source| MediaFetchError::Write {
+                    url,
+                    offset,
+                    source,
+                })?;
+            Ok(status)
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn receive<
+        T: Send + 'static,
+        F: Future<Output = Result<T, MediaFetchError>> + Send + 'static,
+    >(
+        &self,
+        url: &str,
+        follow_redirects: bool,
+        read: impl FnOnce(reqwest::Response, UrlIdentity) -> F + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, MediaFetchError>> {
         let client = self.http.clone();
         let policy = Arc::clone(&self.policy);
         let parsed = url::Url::parse(url).map_err(|source| MediaFetchError::Url {
@@ -238,13 +312,7 @@ impl MediaHttpClient {
                     })?;
                     let status = response.status();
                     if !follow_redirects || !follows(status) {
-                        let body = crate::core::client::read_body(response, MAX_BODY_BYTES)
-                            .await
-                            .map_err(|source| MediaFetchError::Read {
-                                url: UrlIdentity::of(&url),
-                                source: without_url(source),
-                            })?;
-                        return Ok(MediaResponse { status, body });
+                        return read(response, UrlIdentity::of(&url)).await;
                     }
                     url = next_hop(&url, response.headers(), policy.as_ref())
                         .map_err(MediaFetchError::Redirect)?;

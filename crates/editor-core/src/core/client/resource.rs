@@ -3,6 +3,7 @@ use artisan_api::{
     Failure, ImageSize, Limited, RESOURCE_RANGE_BYTES, ResourceFailure, ResourceRange, ThreadId,
 };
 use reqwest::Method;
+use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
 #[derive(serde::Serialize)]
 struct Query<'a> {
@@ -11,6 +12,33 @@ struct Query<'a> {
     item: Option<&'a str>,
     edge: Option<u32>,
     offset: Option<u64>,
+}
+
+enum Destination<'a> {
+    Memory(&'a mut Vec<u8>),
+    Writer(&'a mut (dyn AsyncWrite + Send + Unpin)),
+}
+
+impl Destination<'_> {
+    async fn append(&mut self, offset: u64, page: Vec<u8>) -> Result<(), CallFailure> {
+        match self {
+            Self::Memory(bytes) => {
+                if offset == 0 {
+                    **bytes = page;
+                } else {
+                    bytes
+                        .try_reserve(page.len())
+                        .map_err(|source| CallFailure::ReserveResource { offset, source })?;
+                    bytes.extend_from_slice(&page);
+                }
+                Ok(())
+            }
+            Self::Writer(writer) => writer
+                .write_all(&page)
+                .await
+                .map_err(|source| CallFailure::WriteResource { offset, source }),
+        }
+    }
 }
 
 impl ForgeClient {
@@ -22,7 +50,6 @@ impl ForgeClient {
         item: Option<&str>,
         size: ImageSize,
     ) -> Result<Vec<u8>, CallError> {
-        let route = format!("/threads/{thread}/resource");
         let query = Query {
             path,
             from_home,
@@ -30,39 +57,62 @@ impl ForgeClient {
             edge: size.edge(),
             offset: None,
         };
+        let mut bytes = Vec::new();
+        self.receive_resource(thread, query, Destination::Memory(&mut bytes))
+            .await?;
+        Ok(bytes)
+    }
+
+    pub async fn resource_into(
+        &self,
+        thread: &ThreadId,
+        path: &str,
+        from_home: bool,
+        item: Option<&str>,
+        destination: &mut (impl AsyncWrite + Send + Unpin),
+    ) -> Result<(), CallError> {
+        let query = Query {
+            path,
+            from_home,
+            item,
+            edge: None,
+            offset: None,
+        };
+        self.receive_resource(thread, query, Destination::Writer(destination))
+            .await
+    }
+
+    async fn receive_resource(
+        &self,
+        thread: &ThreadId,
+        mut query: Query<'_>,
+        mut destination: Destination<'_>,
+    ) -> Result<(), CallError> {
+        let route = format!("/threads/{thread}/resource");
+        let failed = |failure| CallError {
+            method: Method::GET,
+            path: route.clone(),
+            failure: Box::new(failure),
+        };
         let request = self.request(Method::GET, &route).query(&query);
-        match self.call_bytes(request, BodyLimit::RESOURCE).await {
-            Ok(bytes) => Ok(bytes),
+        let total = match self.call_bytes(request, BodyLimit::RESOURCE).await {
+            Ok(bytes) => return destination.append(0, bytes).await.map_err(failed),
             Err(error) => match error.refused() {
                 Some(Failure::Resource(ResourceFailure::TooLarge {
                     subject: Limited::File,
                     actual: Some(total),
                     limit,
-                })) if total > limit => self.resource_parts(&route, query, *total).await,
-                _ => Err(error),
+                })) if total > limit => *total,
+                _ => return Err(error),
             },
-        }
-    }
-
-    async fn resource_parts(
-        &self,
-        route: &str,
-        mut query: Query<'_>,
-        total: u64,
-    ) -> Result<Vec<u8>, CallError> {
-        let failed = |failure| CallError {
-            method: Method::GET,
-            path: route.to_owned(),
-            failure: Box::new(failure),
         };
         let mut version = None;
-        let mut bytes = Vec::new();
+        let mut offset = 0;
         query.edge = None;
-        while (bytes.len() as u64) < total {
-            let offset = bytes.len() as u64;
+        while offset < total {
             query.offset = Some(offset);
             let page: ResourceRange = self
-                .call(self.request(Method::GET, route).query(&query))
+                .call(self.request(Method::GET, &route).query(&query))
                 .await?;
             if page.version.size != total || page.version != *version.get_or_insert(page.version) {
                 return Err(failed(CallFailure::Inconsistent {
@@ -75,11 +125,12 @@ impl ForgeClient {
                     check: "the resource range does not cover the requested bytes",
                 }));
             }
-            bytes
-                .try_reserve(page.bytes.len())
-                .map_err(|source| failed(CallFailure::ReserveResource { offset, source }))?;
-            bytes.extend_from_slice(&page.bytes);
+            destination
+                .append(offset, page.bytes)
+                .await
+                .map_err(failed)?;
+            offset += expected;
         }
-        Ok(bytes)
+        Ok(())
     }
 }
