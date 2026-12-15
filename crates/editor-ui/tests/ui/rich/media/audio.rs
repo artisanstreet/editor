@@ -687,3 +687,81 @@ fn a_buffered_track_survives_a_short_scroll_and_releases_its_bytes_far_away() {
         });
     }
 }
+
+#[test]
+fn adjusting_audio_volume_leaves_the_cue_and_video_volume_alone() {
+    use test_support::wait::{LIVENESS, wait_for};
+    let media = media_services(
+        MediaFetcher::new("forge", |_| {
+            Box::pin(async { Ok(test_support::audio::wav(1, 8_000, &vec![0; 8_000]).into()) })
+        })
+        .owned_by(&[3], 1),
+    );
+    let state = AudioState::default();
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    let block = AudioBlock::linked(std::iter::once((
+        "clip.wav".to_owned().into(),
+        "Clip".into(),
+    )));
+    let render = || {
+        media.audio_assets.drain();
+        ui::Container::column()
+            .child(ui::Container::new().height(184.0).build())
+            .child(block.view(
+                "clip",
+                &ArtisanTheme::resolved(),
+                &media,
+                &state,
+                &invalidate,
+            ))
+            .build()
+    };
+    let mut app = wait_for("audio controls", LIVENESS, || {
+        let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+        app.mount(|_| render()).unwrap();
+        app.set_viewport(600.0, 300.0, 1.0);
+        app.build_frame().unwrap();
+        app.tree()
+            .emit_semantics()
+            .iter()
+            .any(|n| n.label == "Seek Clip")
+            .then_some(app)
+    });
+    let original = Output::Audio.current();
+    let video = Output::Video.current();
+    let pointer = |position, buttons| aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position,
+        buttons,
+    };
+    let update = |app: &mut aqua::UiApp, event| {
+        app.handle_input(&event);
+        app.refresh(vec![render()]).unwrap();
+        app.build_frame().unwrap();
+        node(app, Role::Slider, "Volume for Clip")
+    };
+    let button = node(
+        &app,
+        Role::Button,
+        if original.percent() == 0 {
+            "Unmute Clip"
+        } else {
+            "Mute Clip"
+        },
+    );
+    let hover = InputEvent::PointerMove(pointer(button.bounds.unwrap().center(), 0));
+    let bar = update(&mut app, hover).bounds.unwrap();
+    let down = InputEvent::PointerDown(pointer(bar.center(), 1), PointerButton::Primary);
+    assert_eq!(update(&mut app, down).numeric_range.unwrap().value, 50.0);
+    assert_eq!(Output::Video.current(), video);
+    assert_eq!(
+        node(&app, Role::Slider, "Seek Clip")
+            .numeric_range
+            .unwrap()
+            .value,
+        0.0
+    );
+    update(&mut app, InputEvent::PointerCancel { contact: 0 });
+    assert_eq!(Output::Audio.current(), original);
+}

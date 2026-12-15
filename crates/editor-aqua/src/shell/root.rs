@@ -70,6 +70,7 @@ enum ConversationAction {
 }
 
 struct ConversationMedia {
+    player: editor_audio::Player,
     host: crate::core::HostId,
     instance: crate::core::HostInstance,
     thread: artisan_api::ThreadId,
@@ -88,6 +89,7 @@ struct MediaIndex {
 
 impl Drop for ConversationMedia {
     fn drop(&mut self) {
+        self.player.pause();
         self.fetcher.close_resources();
         self.models.drain();
         self.audio.drain();
@@ -95,7 +97,6 @@ impl Drop for ConversationMedia {
 }
 
 struct AppMedia {
-    player: editor_audio::Player,
     audio_assets: crate::ui::media::audio::AudioAssets,
     model_assets: crate::ui::media::model::load::ModelAssets,
     image_assets: aqua::images::ImageAssets,
@@ -518,3 +519,7 @@ mod tests;
 #[cfg(all(test, feature = "test-support"))]
 #[path = "../../tests/shell/blob_images.rs"]
 mod blob_tests;
+
+#[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]
+#[path = "../../tests/shell/root/audio.rs"]
+mod audio_tests;
