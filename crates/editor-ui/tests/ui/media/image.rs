@@ -484,3 +484,73 @@ fn a_second_visible_still_uses_less_detail_when_the_pair_would_overflow() {
     assert!(assets.stats().decoded_bytes <= budget.decoded_bytes);
     assert_eq!(fetches.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn every_visible_animation_survives_cache_pressure_and_releases_with_its_last_view() {
+    let mut gif = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for i in 0..520 {
+            let shade = if i % 2 == 0 { 255 } else { 0 };
+            encoder
+                .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                    1,
+                    1,
+                    image::Rgba([shade, 0, 0, 255]),
+                )))
+                .unwrap();
+        }
+    }
+    gif[6..8].copy_from_slice(&1048_u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&392_u16.to_le_bytes());
+    let bytes: Arc<[u8]> = gif.into();
+    let count = Arc::new(AtomicUsize::new(0));
+    let fetches = Arc::clone(&count);
+    let fetcher = MediaFetcher::new("test", move |_| {
+        fetches.fetch_add(1, Ordering::SeqCst);
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let loader = Images::new();
+    let assets = ImageAssets::adaptive(aqua::ImageAssetBudget {
+        images: 2,
+        decoded_bytes: 1024 * 1024,
+        pending_bytes: 512,
+        ..aqua::ImageAssetBudget::editor()
+    });
+    let sources: Vec<_> = (0..19)
+        .map(|index| MediaSource::from(format!("demo-{index}.gif")))
+        .collect();
+    let load = |index: usize| {
+        test_support::wait::wait_for(
+            "the visible animation",
+            test_support::wait::LIVENESS,
+            || {
+                loader.drain(&assets);
+                loader.request(
+                    &fetcher,
+                    &sources[index],
+                    "image",
+                    ImageSize::Original,
+                    index as u64,
+                    Arc::new(|| {}),
+                )
+            },
+        )
+        .unwrap()
+    };
+    let ids: Vec<_> = (0..sources.len())
+        .map(|index| {
+            let image = load(index);
+            assert!(image.is_animated());
+            image.id()
+        })
+        .collect();
+    for (index, source) in sources.iter().enumerate() {
+        assert_eq!(load(index).id(), ids[index]);
+        loader.release(&fetcher, source, "image", ImageSize::Original, index as u64);
+    }
+    assert_eq!(count.load(Ordering::SeqCst), sources.len());
+    assert_eq!(assets.stats().decoded_bytes, 0);
+}

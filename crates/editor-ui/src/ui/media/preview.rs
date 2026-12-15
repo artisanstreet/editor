@@ -109,7 +109,6 @@ struct FullComparison {
 
 impl Drop for FullComparison {
     fn drop(&mut self) {
-        self.state.release_originals();
         (self.invalidate)();
     }
 }
@@ -242,20 +241,17 @@ impl Drop for Preview {
             Content::Local => {}
             Content::Blob { hash, images } => images.release_original(hash),
             Content::Gallery {
-                fetcher, sources, ..
-            } => {
-                for (index, source) in sources.iter().enumerate() {
-                    if sized_by_forge(source) {
-                        let key = cache_key(
-                            fetcher,
-                            source,
-                            &format!("image-{index}"),
-                            ImageSize::Original,
-                        );
-                        fetcher.resources().forget::<ImageLoader>(&key);
-                    }
-                }
-            }
+                fetcher,
+                loader,
+                sources,
+                index,
+            } => loader.release(
+                fetcher,
+                &sources[*index],
+                &format!("image-{index}"),
+                ImageSize::Original,
+                self.waiter,
+            ),
         }
     }
 }
@@ -667,7 +663,13 @@ impl Preview {
     }
 
     fn navigate(&mut self, forward: bool, now: Instant, reduced_motion: bool) -> bool {
-        let Content::Gallery { sources, index, .. } = &mut self.content else {
+        let Content::Gallery {
+            fetcher,
+            loader,
+            sources,
+            index,
+        } = &mut self.content
+        else {
             return false;
         };
         let next = if forward {
@@ -678,6 +680,13 @@ impl Preview {
         if next == *index {
             return false;
         }
+        loader.release(
+            fetcher,
+            &sources[*index],
+            &format!("image-{index}"),
+            ImageSize::Original,
+            self.waiter,
+        );
         *index = next;
         self.forward = forward;
         self.zoom = 1.0;

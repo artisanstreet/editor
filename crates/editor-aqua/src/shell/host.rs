@@ -521,7 +521,7 @@ impl ShellResources {
         if !ui.tree_mut().set_layout_pixel_scale(Some(scale)) {
             return None;
         }
-        let images = ImageAssets::new(preview_budget());
+        let images = ImageAssets::adaptive(preview_targets());
         Some(Self { ui, images })
     }
 
@@ -537,11 +537,8 @@ impl ShellResources {
     }
 }
 
-fn preview_budget() -> aqua::images::ImageAssetBudget {
-    let defaults = aqua::images::ImageAssetBudget {
-        animation_reserve: aqua::images::ImageAssetBudget::editor().animation_reserve,
-        ..aqua::images::ImageAssetBudget::default()
-    };
+fn preview_targets() -> aqua::images::ImageAssetBudget {
+    let defaults = aqua::images::ImageAssetBudget::default();
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut system = sysinfo::System::new();

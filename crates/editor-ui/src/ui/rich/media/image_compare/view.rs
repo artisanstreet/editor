@@ -86,6 +86,12 @@ pub(crate) struct CompareState {
     wake: aqua::mailbox::Mailbox<()>,
 }
 
+impl Drop for CompareState {
+    fn drop(&mut self) {
+        self.release_views(false);
+    }
+}
+
 impl CompareState {
     pub(crate) fn new(
         model: &ImageCompare,
@@ -176,21 +182,16 @@ impl CompareState {
         if self.size.covers(size) {
             return false;
         }
+        self.release_views(true);
         self.size = size;
         self.refresh()
     }
 
     fn release_inline(&mut self) -> bool {
         let mut changed = false;
+        self.release_views(false);
         for side in [Side::Before, Side::After] {
             let index = Self::index(side);
-            self.loader.release(
-                &self.fetcher,
-                self.source(side),
-                Self::part(side),
-                self.size,
-                self.waiters[index],
-            );
             if matches!(
                 self.images[index],
                 ImageState::Decoding(..)
@@ -285,6 +286,7 @@ impl CompareState {
         {
             return false;
         }
+        self.release_views(false);
         self.position = Rc::new(std::cell::Cell::new(0.5));
         self.gesture = Gesture::Idle;
         self.before = model.before.src.clone();
@@ -359,13 +361,18 @@ impl CompareState {
         full
     }
 
-    pub(crate) fn release_originals(&self) {
+    fn release_views(&self, resizing: bool) {
         for side in [Side::Before, Side::After] {
-            let source = self.source(side);
-            if crate::ui::media::image::sized_by_forge(source) {
-                let key = cache_key(&self.fetcher, source, Self::part(side), ImageSize::Original);
-                self.fetcher.resources().forget::<ImageLoader>(&key);
+            if resizing && !crate::ui::media::image::sized_by_forge(self.source(side)) {
+                continue;
             }
+            self.loader.release(
+                &self.fetcher,
+                self.source(side),
+                Self::part(side),
+                self.size,
+                self.waiters[Self::index(side)],
+            );
         }
     }
 

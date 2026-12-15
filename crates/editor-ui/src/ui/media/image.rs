@@ -35,8 +35,8 @@ impl ImageError {
             Self::Load(MediaLoadError::Fetch(source::MediaFailure::Unreadable(_))) => {
                 "Couldn't read the file"
             }
-            Self::Asset(ImageAssetError::Decode(_)) => "Not a supported image",
-            Self::Asset(ImageAssetError::OverBudget) => "Image memory limit reached",
+            Self::Asset(ImageAssetError::Decode(_)) => "Couldn't decode image",
+            Self::Asset(ImageAssetError::OverBudget) => "Image exceeds decoder limits",
             Self::Asset(
                 ImageAssetError::Upload(_) | ImageAssetError::Worker(_) | ImageAssetError::Spill(_),
             ) => "Couldn't display image",
@@ -71,19 +71,10 @@ impl PreviewImage {
             dimensions,
         }
     }
-
-    fn resident_bytes(&self) -> usize {
-        if self.handle.is_animated() {
-            return size_of::<Self>();
-        }
-        self.handle.decoded_bytes().map_or(usize::MAX, |bytes| {
-            usize::try_from(bytes)
-                .expect("invariant: a decoded preview fits in the image cache's address space")
-        })
-    }
 }
 
 impl ResourceLoader for ImageLoader {
+    const VIEW_BOUND: bool = true;
     type Source = Owned<ImageKey>;
     type Output = Result<PreviewImage, ImageError>;
 }
@@ -160,8 +151,7 @@ struct Job {
 
 impl Job {
     fn publish(self, result: Result<PreviewImage, ImageError>) {
-        let bytes = result.as_ref().map_or(0, PreviewImage::resident_bytes);
-        self.ticket.publish(result, bytes, drop);
+        self.ticket.publish(result, 0, drop);
     }
 }
 
