@@ -118,8 +118,12 @@ impl Capacity {
     }
 }
 
+pub fn model_path(model: Model) -> Result<PathBuf, DownloadError> {
+    Ok(directory()?.join(model.file))
+}
+
 pub fn installed(model: Model) -> Result<bool, DownloadError> {
-    let path = directory()?.join(model.file);
+    let path = model_path(model)?;
     match std::fs::metadata(&path) {
         Ok(meta) => Ok(meta.is_file() && meta.len() == model.bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

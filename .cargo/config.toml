@@ -1,3 +1,6 @@
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_CCACHE=OFF"
+
 [unstable]
 codegen-backend = true
 

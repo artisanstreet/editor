@@ -25,6 +25,8 @@ mod project;
 mod questionnaire;
 mod surface;
 mod switch_dialog;
+#[cfg(not(target_arch = "wasm32"))]
+mod voice;
 pub use self::host::host_menu;
 use self::host::host_tab;
 pub(crate) use self::model_menu::model_menu;
@@ -48,6 +50,8 @@ const MENU_VIEWPORT_MARGIN: f32 = 32.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ComposerAction {
+    #[cfg(not(target_arch = "wasm32"))]
+    Voice,
     Editor(editor_ui::text::mount::EditorEvent),
     DroppedPaths {
         paths: Vec<std::path::PathBuf>,
@@ -162,6 +166,7 @@ pub(crate) fn primary(
     now: web_time::Instant,
     disabled: bool,
     dispatch: Dispatch,
+    voice: Option<Element>,
 ) -> Element {
     let (label, id, action) = match face {
         Primary::Stop => ("Stop", "composer-stop", Some(ComposerAction::Stop)),
@@ -197,7 +202,12 @@ pub(crate) fn primary(
             .disabled(true)
             .focusable(false),
     };
-    surface::action_card(theme, button.debug_selector(id), swap.solar_level(now))
+    surface::action_card(
+        theme,
+        button.debug_selector(id),
+        swap.solar_level(now),
+        voice,
+    )
 }
 
 fn frame(
@@ -226,6 +236,7 @@ pub(crate) fn model_trigger(
     theme: &ArtisanTheme,
     config: Option<&artisan_api::EngineConfig>,
     model: Option<&artisan_api::Model>,
+    fallback: &str,
     dispatch: Option<Dispatch>,
 ) -> Element {
     let migrated = model.and_then(|model| config.and_then(|config| model.migrate_config(config)));
@@ -234,7 +245,7 @@ pub(crate) fn model_trigger(
         || "No model".to_owned(),
         |config| {
             model.map_or_else(
-                || config.model.clone().unwrap_or_else(|| "No model".into()),
+                || config.model.clone().unwrap_or_else(|| fallback.to_owned()),
                 |model| model.name.clone(),
             )
         },
@@ -337,6 +348,7 @@ pub(crate) struct CardParts {
     edges: editor_ui::scroll_edge::InsetBands,
     prompt_alignment: AlignSelf,
     primary: Element,
+    dictation: Option<Element>,
     questionnaires: Option<Element>,
     attachments: Option<Element>,
     mention_overlay: Option<Element>,
@@ -358,6 +370,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
         parts.draft_error,
         parts.questionnaires,
         parts.attachments,
+        parts.dictation,
     ]
     .into_iter()
     .flatten()
@@ -656,6 +669,8 @@ pub struct ComposerOwner {
     pub editor: editor_ui::text::mount::EditorController,
     pending_editor: editor_ui::text::mount::EditorController,
     dispatch: Dispatch,
+    #[cfg(not(target_arch = "wasm32"))]
+    voice: std::cell::RefCell<voice::Dictation>,
     answers: editor_core::delivery::Delivery<AnswerCompletion>,
     reduced_motion: bool,
     model_popup: Option<editor_ui::popover::AnimatedPickerHost>,
@@ -939,6 +954,8 @@ impl ComposerOwner {
             editor,
             pending_editor: editor_ui::text::mount::EditorController::new(pending, |_| {}),
             dispatch,
+            #[cfg(not(target_arch = "wasm32"))]
+            voice: std::cell::RefCell::new(voice::Dictation::for_core(core)),
             answers: editor_core::delivery::Delivery::new(
                 std::num::NonZeroUsize::new(16)
                     .expect("invariant: the answer delivery capacity is non-zero"),
@@ -984,6 +1001,8 @@ impl ComposerOwner {
                     != controller.host_instance()
         };
         if changed {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.voice.replace(voice::Dictation::for_core(core));
             let follows_send = matches!(
                 &target,
                 super::controller::ComposerTarget::Thread { host, thread }

@@ -984,6 +984,7 @@ fn card_with(attachments: Option<Element>) -> Element {
             },
             prompt_alignment: aqua_ui::AlignSelf::END,
             primary: block("send"),
+            dictation: None,
             questionnaires: None,
             attachments,
             mention_overlay: None,
@@ -1063,6 +1064,23 @@ fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setu
     let selected = owner.controller.borrow().effective_config(host).unwrap();
     assert_eq!(selected.model.as_deref(), Some("gemini-4-argon"));
     assert_eq!(selected.permissions, artisan_api::Permissions::Full);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dictation_replaces_selected_words_and_keeps_the_rest_of_the_draft() {
+    use editor_ui::text::editor::{Editor, Mode};
+    let text = "Gjør (dette) nå.";
+    let mut editor = Editor::new(text, Mode::Prompt);
+    assert!(editor.set_selection("Gjør (".len().."Gjør (dette".len(), true));
+    assert!(super::voice::insert(&mut editor, "   ").is_err());
+    assert_eq!(editor.text(), text);
+    super::voice::insert(&mut editor, "  det sånn  ").unwrap();
+    assert_eq!(editor.text(), "Gjør (det sånn) nå.");
+    let at = "Gjør (det".len();
+    assert!(editor.set_selection(at..at, false));
+    super::voice::insert(&mut editor, "akkurat").unwrap();
+    assert_eq!(editor.text(), "Gjør (det akkurat sånn) nå.");
 }
 
 #[test]
