@@ -329,14 +329,8 @@ impl Scenario {
             primary,
         )?;
         let core = if let Route::Local(screen) = route {
-            let mut core =
-                crate::qualification::sign_in::open_core(files).map_err(ScenarioError::Core)?;
-            if *screen != LocalScreen::Welcome {
-                core.account_mut().use_local();
-                core.account_mut().finish_setup();
-                core.drain_with(|_, _| {});
-            }
-            core
+            crate::qualification::sign_in::open_local(files, *screen != LocalScreen::Welcome)
+                .map_err(ScenarioError::Core)?
         } else {
             let mut core = crate::qualification::sign_in::open_signed_in(files)
                 .map_err(ScenarioError::Core)?;

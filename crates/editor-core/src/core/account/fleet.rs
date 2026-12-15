@@ -134,7 +134,7 @@ impl Account {
         }
     }
 
-    pub fn publish_preference(&mut self, key: &str, value: &serde_json::Value) {
+    pub(crate) fn publish_preference(&mut self, key: &str, value: &serde_json::Value) {
         if self.fleet().is_some_and(|fleet| {
             fleet.revision > 0 && !self.effective_preferences().matches(key, value)
         }) {

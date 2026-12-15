@@ -138,7 +138,21 @@ pub fn open_signed_in(files: EditorFiles) -> Result<Core, OpenSignedInError> {
     Ok(core)
 }
 
-pub(crate) fn open_core(files: EditorFiles) -> Result<Core, OpenSignedInError> {
+#[cfg(all(windows, feature = "capture"))]
+pub(crate) fn open_local(
+    files: EditorFiles,
+    setup_complete: bool,
+) -> Result<Core, OpenSignedInError> {
+    let mut core = open_core(files)?;
+    if setup_complete {
+        core.account_mut().use_local();
+        core.account_mut().finish_setup();
+        core.drain_with(|_, _| {});
+    }
+    Ok(core)
+}
+
+fn open_core(files: EditorFiles) -> Result<Core, OpenSignedInError> {
     let services = Services::new(
         CORE_URL,
         Ae::new(UnenrolledAe),

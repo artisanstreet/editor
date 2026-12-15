@@ -196,8 +196,8 @@ pub struct ShellApplication<V> {
     pub gear_anchor: Option<String>,
     pub usage_deadline: Option<Instant>,
     pub fit_launch: bool,
-    #[cfg(feature = "capture")]
-    pub(crate) captured_transition: Option<aqua_core::scene::HslSnapshotTransition>,
+    #[cfg(all(windows, feature = "capture"))]
+    pub captured_transition: Option<aqua_core::scene::HslSnapshotTransition>,
     #[cfg(feature = "capture")]
     pub render_tap: Option<std::rc::Rc<std::cell::RefCell<Vec<aqua_protocol::RenderCommand>>>>,
     #[cfg(target_arch = "wasm32")]
@@ -591,7 +591,7 @@ impl<V: SectionViews> ShellApplication<V> {
             gear_anchor: None,
             usage_deadline: None,
             fit_launch: false,
-            #[cfg(feature = "capture")]
+            #[cfg(all(windows, feature = "capture"))]
             captured_transition: None,
             #[cfg(feature = "capture")]
             render_tap: None,
@@ -695,7 +695,7 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(dark) = updates.theme_transition {
             let reduced = self.ui.ui().host().motion().reduced_motion()
                 == aqua_ui::motion::ReducedMotion::Reduce;
-            #[cfg(feature = "capture")]
+            #[cfg(all(windows, feature = "capture"))]
             if self.render_tap.is_some() && !reduced {
                 self.captured_transition = Some(theme_shimmer(dark));
             }

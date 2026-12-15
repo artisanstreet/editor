@@ -93,7 +93,7 @@ impl HostConfig {
 }
 
 #[must_use]
-pub fn on_device(address: &str) -> bool {
+pub(crate) fn on_device(address: &str) -> bool {
     address
         .parse::<std::net::SocketAddr>()
         .is_ok_and(|addr| addr.ip().is_loopback())

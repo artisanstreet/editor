@@ -41,7 +41,7 @@ pub(super) enum Preview {
     Failed(String),
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(all(windows, feature = "test-support"))]
 struct Recording {
     path: std::path::PathBuf,
     samples: Vec<f32>,
@@ -55,7 +55,7 @@ pub(super) struct Microphone {
     updates: Delivery<Discovery>,
     scan: Option<runtime::AbortOnDropHandle<()>>,
     pub(super) preview: Preview,
-    #[cfg(feature = "test-support")]
+    #[cfg(all(windows, feature = "test-support"))]
     recording: Option<Recording>,
 }
 
@@ -68,7 +68,7 @@ impl Microphone {
             updates: Delivery::with_wake(NonZeroUsize::MIN, wake),
             scan: None,
             preview: Preview::Idle,
-            #[cfg(feature = "test-support")]
+            #[cfg(all(windows, feature = "test-support"))]
             recording: None,
         }
     }
@@ -115,7 +115,7 @@ impl Microphone {
 
     fn start(&mut self, core: &Core) {
         let wake = self.updates.waker();
-        #[cfg(feature = "test-support")]
+        #[cfg(all(windows, feature = "test-support"))]
         if let Some(recording) = &mut self.recording {
             recording.offset = 0;
             self.preview = Preview::Running {
@@ -312,12 +312,12 @@ impl SettingsController {
         else {
             return;
         };
-        #[cfg(feature = "test-support")]
+        #[cfg(all(windows, feature = "test-support"))]
         let path = self.microphone.recording.as_ref().map_or_else(
             || download::model_path(model),
             |recording| Ok(recording.path.clone()),
         );
-        #[cfg(not(feature = "test-support"))]
+        #[cfg(not(all(windows, feature = "test-support")))]
         let path = download::model_path(model);
         let path = match path {
             Ok(path) => path,
@@ -354,7 +354,7 @@ impl SettingsController {
         changed
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(all(windows, feature = "test-support"))]
     pub fn stage_recording(&mut self, path: std::path::PathBuf, samples: Vec<f32>) {
         let model = MODELS
             .into_iter()
@@ -368,7 +368,7 @@ impl SettingsController {
         });
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(all(windows, feature = "test-support"))]
     pub fn advance_recording(&mut self, samples: usize) {
         if let Some(recording) = &mut self.microphone.recording
             && let Preview::Running { test, reading } = &self.microphone.preview

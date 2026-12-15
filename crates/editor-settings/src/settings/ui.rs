@@ -83,7 +83,12 @@ pub(crate) fn line(
     styled(theme, role, ink, value.into(), false)
 }
 
-pub fn typed(theme: &ArtisanTheme, kind: Type, ink: Ink, value: impl Into<String>) -> Element {
+pub(crate) fn typed(
+    theme: &ArtisanTheme,
+    kind: Type,
+    ink: Ink,
+    value: impl Into<String>,
+) -> Element {
     kind.text(theme, ink_color(theme, ink), value.into())
         .wrap(true)
         .build()
@@ -258,7 +263,7 @@ pub(crate) fn gear(
     )
 }
 
-pub fn section(
+pub(crate) fn section(
     theme: &ArtisanTheme,
     title: &str,
     action: Option<Element>,
@@ -376,7 +381,7 @@ pub(crate) fn stack_gap(pixels: f32) -> Container {
     Container::column().style(Style::new().gap(pixels).min_width(Length::Px(0.0)))
 }
 
-pub fn row_of(
+pub(crate) fn row_of(
     _theme: &ArtisanTheme,
     text: Element,
     control: Option<Element>,
@@ -430,7 +435,7 @@ pub fn block(content: Element) -> Element {
         .build()
 }
 
-pub fn note(theme: &ArtisanTheme, value: &str) -> Element {
+pub(crate) fn note(theme: &ArtisanTheme, value: &str) -> Element {
     row_of(theme, desc(theme, value), None, false)
 }
 
@@ -451,7 +456,7 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
     Surface::Callout(tone).build(theme, vec![words])
 }
 
-pub fn input(theme: &ArtisanTheme, field: Element) -> Element {
+pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
     let carve = Carve::of(theme);
     Container::new()
         .height(36.0)
