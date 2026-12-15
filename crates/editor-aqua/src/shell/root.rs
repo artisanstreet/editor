@@ -379,7 +379,9 @@ impl SectionViews for RootViews {
     }
 
     fn glide_active(&self) -> bool {
-        self.scroll.wheel.active() || self.scroll.smooth_scroll.active()
+        self.sidebar_views.sidebar.resizing()
+            || self.scroll.wheel.active()
+            || self.scroll.smooth_scroll.active()
     }
 
     fn open_composer_images(&mut self, shell: &mut Shell, ui: &mut UiApp) -> bool {
