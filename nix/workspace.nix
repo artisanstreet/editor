@@ -128,16 +128,11 @@ let
       );
       build = attrs: windowsPkgs.callPackage ({ ... }: craneLib.buildPackage attrs) { };
       deps = attrs: windowsPkgs.callPackage ({ ... }: craneLib.buildDepsOnly attrs) { };
-      # nixpkgs builds MinGW GCC with the mcf thread model: C code using
-      # thread-locals (mimalloc) pulls in emutls, which needs mcfgthread.
-      # Link its static archive and the NT libraries it calls, so every .exe
-      # imports only Windows system DLLs. This replaces the target's
-      # rustflags from .cargo/config.toml, so it repeats them.
       rustflags = [
         "-C target-cpu=x86-64-v3"
         "-C target-feature=+crt-static"
         "-C split-debuginfo=off"
-        "-C link-arg=-l:libmcfgthread.a"
+        "-C link-arg=-Wl,--start-group,-l:libstdc++.a,-l:libgcc_eh.a,-l:libgcc.a,-l:libmcfgthread.a,-lmsvcrt,-lmingwex,--end-group"
         "-C link-arg=-lntdll"
         "-C link-arg=-lkernel32"
       ];
