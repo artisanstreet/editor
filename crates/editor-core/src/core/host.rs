@@ -1433,11 +1433,6 @@ impl HostData {
                     "Forge returned thread details older than its latest update. Try again to refresh them.",
                 ));
             }
-            Ok(value) if summary_bytes(&value) > 16 * 1024 * 1024 => {
-                state.view.error = Some(crate::core::Problem::new(
-                    "These thread details are larger than 16 MiB, too large to show.",
-                ));
-            }
             Ok(value) => {
                 if state
                     .view
@@ -1942,71 +1937,6 @@ impl HostData {
         }
         events.push(HostEvent::Live { thread_id, target });
     }
-}
-
-fn summary_bytes(summary: &artisan_api::InspectorSummary) -> usize {
-    use crate::core::{CollectionBytes as _, ResidentBytes as _};
-    fn question_heap(question: &artisan_api::Question) -> usize {
-        question.id.capacity()
-            + question.header.as_ref().map_or(0, String::capacity)
-            + question.text.resident_bytes()
-            + question.options.resident_bytes(|option| {
-                option.id.capacity()
-                    + option.label.capacity()
-                    + option
-                        .description
-                        .as_ref()
-                        .map_or(0, artisan_api::TextContent::resident_bytes)
-            })
-    }
-    size_of_val(summary)
-        + summary
-            .plan
-            .resident_bytes(|step| step.text.resident_bytes())
-        + summary.questions.capacity() * size_of::<artisan_api::ThreadQuestionnaire>()
-        + summary
-            .questions
-            .iter()
-            .map(|questionnaire| {
-                questionnaire.id.0.capacity()
-                    + questionnaire.questions.resident_bytes(question_heap)
-            })
-            .sum::<usize>()
-        + summary.terminals.capacity() * size_of::<artisan_api::InspectorTerminal>()
-        + summary
-            .terminals
-            .iter()
-            .map(|terminal| {
-                terminal.id.0.capacity()
-                    + terminal.command.resident_bytes()
-                    + terminal.cwd.as_ref().map_or(0, String::capacity)
-            })
-            .sum::<usize>()
-        + summary.outline.capacity() * size_of::<artisan_api::OutlineEntry>()
-        + summary
-            .outline
-            .iter()
-            .map(|entry| entry.id.0.capacity() + entry.label.capacity())
-            .sum::<usize>()
-        + summary.agents.capacity() * size_of::<artisan_api::InspectorAgent>()
-        + summary
-            .agents
-            .iter()
-            .map(|agent| {
-                agent.id.0.capacity() + agent.label.capacity() + agent.description.resident_bytes()
-            })
-            .sum::<usize>()
-        + summary.workflows.capacity() * size_of::<artisan_api::InspectorWorkflow>()
-        + summary
-            .workflows
-            .iter()
-            .map(|workflow| {
-                workflow.id.0.capacity() + workflow.name.as_ref().map_or(0, String::capacity)
-            })
-            .sum::<usize>()
-        + summary.goal.as_ref().map_or(0, |goal| {
-            goal.objective.resident_bytes() + goal.summary.capacity()
-        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
