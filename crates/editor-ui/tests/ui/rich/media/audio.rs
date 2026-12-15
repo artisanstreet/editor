@@ -444,7 +444,7 @@ fn a_track_transcript_is_parsed_and_disclosed_to_the_accessibility_tree() {
             "row",
             &ArtisanTheme::resolved(),
             "Hello there",
-            state.row("row", 0, None),
+            state.row("row", 0, None, false),
             Rc::new(|| {}),
         ))
     };
@@ -625,6 +625,67 @@ fn data_identity_uses_payload_bytes_and_rejects_remote_url() {
     assert_eq!(Some(first.clone()), track("data:audio/wav;base64,SGVsbG8="));
     assert_ne!(Some(first), track("data:audio/wav;base64,V29ybGQ="));
     assert_eq!(track("https://example.invalid/a.wav"), None);
+}
+
+#[test]
+fn a_long_playlist_mounts_the_current_rows_and_releases_them_on_scroll() {
+    let tracks: Vec<_> = (0..120)
+        .map(|n| serde_json::json!({"src":format!("recording-{n}.wav")}))
+        .collect();
+    let block: AudioBlock = serde_json::from_value(serde_json::json!({"tracks":tracks})).unwrap();
+    let media = media_services(
+        MediaFetcher::new("forge", |_| {
+            Box::pin(async { Err(MediaLoadError::Fetch(MediaFailure::Missing)) })
+        })
+        .owned_by(&[8], 1),
+    );
+    let state = AudioState::default();
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    let render = || {
+        block.view(
+            "samples",
+            &ArtisanTheme::resolved(),
+            &media,
+            &state,
+            &invalidate,
+        )
+    };
+    let mut app = mounted(render());
+    assert!(said(&app).iter().any(|text| text == "recording-0.wav"));
+    assert!(state.0.borrow().rows.len() < 30);
+    let first = Rc::downgrade(
+        &state.0.borrow().rows[&("samples".to_owned(), 0)]
+            .row()
+            .unwrap(),
+    );
+    let scroll = app
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| app.tree().scroll_offset(*node).is_some())
+        .unwrap();
+    assert!(
+        app.tree_mut()
+            .scroll_to(scroll, aqua_core::Point::new(0.0, 40_000.0))
+    );
+    app.build_frame().unwrap();
+    app.refresh(vec![render()]).unwrap();
+    app.build_frame().unwrap();
+    assert!(
+        said(&app).iter().any(|text| text == "recording-119.wav"),
+        "{:?}",
+        said(&app)
+    );
+    assert!(first.upgrade().is_none());
+    drop(app);
+    assert!(
+        state
+            .0
+            .borrow()
+            .rows
+            .values()
+            .all(|slot| slot.row().is_none())
+    );
 }
 
 #[test]
