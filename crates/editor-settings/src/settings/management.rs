@@ -1,4 +1,4 @@
-mod picture;
+pub mod picture;
 mod view;
 pub(crate) use view::{editing, profile_rows, sections};
 
@@ -40,7 +40,7 @@ pub(crate) struct Form {
     edit: Option<Edit>,
     pub(super) field: Option<Rc<RefCell<Editor>>>,
     error: Option<Problem>,
-    picture: Option<picture::Picture>,
+    picture: picture::Selection,
     preview: Option<aqua_core::ImageRef>,
 }
 
@@ -73,11 +73,11 @@ impl Form {
         self.edit = None;
         self.field = None;
         self.error = None;
-        self.picture = None;
+        self.picture = picture::Selection::Empty;
         self.preview = None;
     }
 
-    fn open(&mut self, core: &mut Core, edit: Edit) {
+    fn open(&mut self, core: &mut Core, edit: Edit, wake: aqua::mailbox::Sender<()>) {
         self.reset();
         let Some(profile) = core.account().profile() else {
             return;
@@ -105,8 +105,8 @@ impl Form {
             core.account_mut().manage(Change::Enroll);
         }
         if edit == Edit::Picture {
-            match picture::choose() {
-                Ok(Some(value)) => self.picture = Some(value),
+            match picture::choose(wake) {
+                Ok(Some(value)) => self.picture = value,
                 Ok(None) => self.reset(),
                 Err(problem) => {
                     self.reset();
@@ -116,7 +116,7 @@ impl Form {
         }
     }
 
-    pub(super) fn act(&mut self, core: &mut Core, action: Action) {
+    pub(super) fn act(&mut self, core: &mut Core, action: Action, wake: aqua::mailbox::Sender<()>) {
         if core.account().management().busy()
             || self.account.as_deref()
                 != core
@@ -128,7 +128,7 @@ impl Form {
         }
         self.error = None;
         match action {
-            Action::Open(edit) => self.open(core, edit),
+            Action::Open(edit) => self.open(core, edit, wake),
             Action::Cancel | Action::Reload => {
                 let refresh = matches!(action, Action::Reload)
                     || self.edit == Some(Edit::Enroll)
@@ -143,7 +143,7 @@ impl Form {
             Action::Revoke(id) => core.account_mut().manage(Change::Revoke(id)),
             Action::Keep => core.account_mut().manage(Change::CancelDeletion),
             Action::Crop(x, y, zoom) => {
-                if let Some(picture) = &mut self.picture {
+                if let picture::Selection::Ready(picture) = &mut self.picture {
                     picture.adjust(x, y, zoom);
                     self.preview = None;
                 }
@@ -166,14 +166,10 @@ impl Form {
             Edit::Name => Ok(Change::Name(text.to_owned())),
             Edit::Username => username(text).map(Change::Username),
             Edit::Phone => phone(text).map(Change::Phone),
-            Edit::Picture => match self
-                .picture
-                .as_ref()
-                .expect("invariant: the picture editor has a chosen image")
-                .encode()
-            {
-                Ok(jpeg) => Ok(Change::Avatar(jpeg)),
-                Err(error) => {
+            Edit::Picture => match self.picture.chosen().map(picture::Picture::encode) {
+                None => return,
+                Some(Ok(jpeg)) => Ok(Change::Avatar(jpeg)),
+                Some(Err(error)) => {
                     self.error = Some(error);
                     return;
                 }

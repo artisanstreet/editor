@@ -278,11 +278,19 @@ impl Page<'_> {
 
     fn edit(&self, edit: Edit) -> Element {
         let (title, description, save) = Self::labels(edit);
-        let mut body = vec![ui::desc(self.theme, description)];
+        let preparing = edit == Edit::Picture && self.form.picture.chosen().is_none();
+        let mut body = vec![ui::desc(
+            self.theme,
+            if preparing {
+                "Preparing picture…"
+            } else {
+                description
+            },
+        )];
         if let Some(image) = &self.form.preview {
             body.push(Media::new(image.clone()).width(232.0).height(232.0).build());
         }
-        if edit == Edit::Picture {
+        if edit == Edit::Picture && !preparing {
             let mut controls = ui::actions();
             for (id, name, x, y, z) in [
                 ("left", "←", -10, 0, 0),
@@ -307,7 +315,7 @@ impl Page<'_> {
                 ViewAction::CopyText(enrollment.recovery_codes.join("\n")),
             ));
         }
-        let ready = edit != Edit::Enroll || enrollment.is_some();
+        let ready = !preparing && (edit != Edit::Enroll || enrollment.is_some());
         if let Some(field) = &self.form.field
             && ready
         {

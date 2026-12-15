@@ -2644,6 +2644,7 @@ version = "0.0.1"
 dependencies = [
  "aqua",
  "aqua-core",
+ "aqua-media",
  "aqua-text",
  "aqua-ui",
  "artisan-account",
