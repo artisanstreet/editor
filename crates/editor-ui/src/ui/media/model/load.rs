@@ -2,7 +2,7 @@ use super::{Format, Mesh, Up, parse};
 use crate::ui::media::{
     loads::Loads,
     resource_cache::{Load, ResourceLoader},
-    source::{self, MediaFetcher, MediaLoadError, MediaSource, Owned, Parsed},
+    source::{self, MediaFetcher, MediaSource, Owned, Parsed},
 };
 use aqua_core::triangle_mesh::{MeshVertex, TriangleMesh};
 use editor_core::media_http;
@@ -74,6 +74,7 @@ impl LoadedModel {
 
 struct Loader;
 impl ResourceLoader for Loader {
+    const VIEW_BOUND: bool = true;
     type Source = Owned<Request>;
     type Output = Result<Arc<LoadedModel>, String>;
 }
@@ -95,6 +96,14 @@ impl Default for ModelAssets {
     }
 }
 impl ModelAssets {
+    pub(crate) fn lease(
+        &self,
+        fetcher: Option<&MediaFetcher>,
+        waiter: u64,
+    ) -> crate::ui::media::resource_cache::ViewLease {
+        self.loads.cache(fetcher).lease::<Loader>(waiter)
+    }
+
     pub fn new() -> Self {
         Self {
             loads: Loads::new(),
@@ -151,7 +160,6 @@ impl ModelAssets {
         match cache.load::<Loader>(&membership, &key, source_bytes, waiter, wake) {
             Load::Ready(result) => Some(result),
             Load::Pending => None,
-            Load::TooLarge => Some(Err(MediaLoadError::TooLarge.to_string())),
             Load::Start(ticket) => {
                 let source = source.clone();
                 let transport = fetcher.map(MediaFetcher::provider);

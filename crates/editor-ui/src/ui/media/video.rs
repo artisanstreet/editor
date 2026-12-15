@@ -4,6 +4,7 @@ mod view;
 mod volume;
 use volume::Volume;
 
+use super::demand::{PreviewDemand, Visibility};
 use super::source::{MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::markdown::presenter::MediaServices;
 use crate::ui::theme::ArtisanTheme;
@@ -109,9 +110,25 @@ impl Job {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Poster {
+    aspect: f32,
+    position: Duration,
+}
+
+impl Default for Poster {
+    fn default() -> Self {
+        Self {
+            aspect: 16.0 / 9.0,
+            position: Duration::ZERO,
+        }
+    }
+}
+
 enum Playback {
+    Dormant(Poster),
     Consent,
-    Loading(Job),
+    Loading(Job, Poster),
     Ready(Frame),
     Failed(&'static str),
 }
@@ -132,6 +149,8 @@ enum Transport {
 }
 
 struct Session {
+    demand: PreviewDemand,
+    expanded: usize,
     source: MediaSource,
     fetcher: MediaFetcher,
     assets: ImageAssets,
@@ -143,10 +162,42 @@ struct Session {
 }
 
 impl Session {
-    fn load(&mut self) {
-        self.playback = Playback::Loading(Job::new(&self.wake, |sender| {
-            decoder::prepare(self.source.clone(), self.fetcher.provider(), sender)
-        }));
+    fn update_demand(&mut self) -> bool {
+        let wanted = self.demand.poll() == Visibility::Visible || self.expanded > 0;
+        match (&self.playback, wanted) {
+            (Playback::Dormant(poster), true) => self.load(*poster),
+            (Playback::Loading(_, poster), false) => self.playback = Playback::Dormant(*poster),
+            (Playback::Ready(frame), false) => {
+                let position = match frame.transport {
+                    Transport::Playing(_) | Transport::Seeking(_) => return false,
+                    Transport::Paused | Transport::Poster => frame.position,
+                    Transport::Ended => Duration::ZERO,
+                };
+                self.volume_anchor = None;
+                self.playback = Playback::Dormant(Poster {
+                    aspect: frame.clip.aspect(),
+                    position,
+                });
+            }
+            (Playback::Consent | Playback::Failed(_), _)
+            | (Playback::Dormant(_), false)
+            | (Playback::Ready(_) | Playback::Loading(..), true) => return false,
+        }
+        true
+    }
+
+    fn load(&mut self, poster: Poster) {
+        self.playback = Playback::Loading(
+            Job::new(&self.wake, |sender| {
+                decoder::prepare(
+                    self.source.clone(),
+                    self.fetcher.provider(),
+                    poster.position,
+                    sender,
+                )
+            }),
+            poster,
+        );
     }
 
     fn seek(&mut self, position: Duration, play: bool) {
@@ -169,10 +220,10 @@ impl Session {
         match &mut self.playback {
             Playback::Consent => {
                 self.fetcher.allow_remote();
-                self.load();
+                self.load(Poster::default());
             }
-            Playback::Failed(_) => self.load(),
-            Playback::Loading(_) => {}
+            Playback::Failed(_) => self.load(Poster::default()),
+            Playback::Dormant(_) | Playback::Loading(..) => {}
             Playback::Ready(frame) => match frame.transport {
                 Transport::Playing(_) => {
                     self.audio.pause();
@@ -238,7 +289,11 @@ impl Session {
                         clip,
                         surface,
                         position,
-                        transport: Transport::Poster,
+                        transport: if position.is_zero() {
+                            Transport::Poster
+                        } else {
+                            Transport::Paused
+                        },
                     }),
                     Err(error) => {
                         tracing::warn!(%error, "display video poster");
@@ -265,12 +320,14 @@ impl Session {
 
     fn drain(&mut self) -> bool {
         let job = match &mut self.playback {
-            Playback::Loading(job)
+            Playback::Loading(job, _)
             | Playback::Ready(Frame {
                 transport: Transport::Playing(job) | Transport::Seeking(job),
                 ..
             }) => job,
-            Playback::Ready(_) | Playback::Consent | Playback::Failed(_) => return false,
+            Playback::Dormant(_) | Playback::Ready(_) | Playback::Consent | Playback::Failed(_) => {
+                return false;
+            }
         };
         match job.updates.take() {
             Pending::Empty => return false,
@@ -320,6 +377,17 @@ pub(crate) struct Video {
 }
 
 impl Video {
+    pub(super) fn expand(self) -> Self {
+        self.session.borrow_mut().expanded += 1;
+        self
+    }
+
+    pub(super) fn collapse(&self) {
+        let mut session = self.session.borrow_mut();
+        session.expanded -= 1;
+        (session.wake)();
+    }
+
     fn toggle(&self) {
         if let Some(previous) = self.active.borrow().upgrade()
             && !Rc::ptr_eq(&previous, &self.session)
@@ -341,7 +409,8 @@ impl Video {
     pub(super) fn aspect(&self) -> f32 {
         match &self.session.borrow().playback {
             Playback::Ready(frame) => frame.clip.aspect(),
-            Playback::Consent | Playback::Loading(_) | Playback::Failed(_) => 16.0 / 9.0,
+            Playback::Dormant(poster) | Playback::Loading(_, poster) => poster.aspect,
+            Playback::Consent | Playback::Failed(_) => 16.0 / 9.0,
         }
     }
 }
@@ -362,7 +431,9 @@ impl Videos {
     pub(crate) fn drain(&self) -> bool {
         let mut changed = false;
         for session in self.sessions.borrow().values() {
-            changed |= session.borrow_mut().drain();
+            let mut session = session.borrow_mut();
+            changed |= session.update_demand();
+            changed |= session.drain();
         }
         changed
     }
@@ -385,6 +456,8 @@ impl Videos {
         }
         let session = sessions.entry(key.clone()).or_insert_with(|| {
             let mut session = Session {
+                demand: PreviewDemand::default(),
+                expanded: 0,
                 source,
                 fetcher: media.fetcher.clone(),
                 assets: media.image_assets.clone(),
@@ -395,7 +468,7 @@ impl Videos {
                 playback: Playback::Consent,
             };
             if !session.fetcher.waits_for_consent(&session.source) {
-                session.load();
+                session.playback = Playback::Dormant(Poster::default());
             }
             Rc::new(RefCell::new(session))
         });

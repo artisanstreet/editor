@@ -178,7 +178,7 @@ fn discarded_generation_cannot_replace_new_cached_result() {
     else {
         panic!("new ticket")
     };
-    assert!(!old.publish(Err(ImageError::Decode), 0, drop));
+    assert!(!old.publish(Err(ImageError::Cancelled), 0, drop));
     assert!(new.publish(Err(ImageError::Load(MediaLoadError::Invalid)), 0, drop));
     assert!(matches!(
         fetcher
@@ -280,7 +280,7 @@ fn url_cache_entries_are_scoped_to_item_revision() {
     else {
         panic!("second revision must load")
     };
-    assert!(second_ticket.publish(Err(ImageError::Decode), 0, drop));
+    assert!(second_ticket.publish(Err(ImageError::Cancelled), 0, drop));
     assert!(matches!(
         base.resources()
             .load::<ImageLoader>(first.owner(), &first_key, 1, 3, Arc::clone(&wake)),
@@ -289,7 +289,7 @@ fn url_cache_entries_are_scoped_to_item_revision() {
     assert!(matches!(
         base.resources()
             .load::<ImageLoader>(second.owner(), &second_key, 1, 4, wake),
-        Load::Ready(Err(ImageError::Decode))
+        Load::Ready(Err(ImageError::Cancelled))
     ));
 }
 
@@ -405,4 +405,82 @@ fn animation_larger_than_the_resource_cache_plays_until_its_message_is_released(
     drop(image);
     fetcher.retain_resources(&[]);
     assert_eq!(assets.stats().decoded_bytes, 0);
+}
+
+#[test]
+fn scrolling_away_cancels_a_fetch_only_after_the_last_view_leaves() {
+    let loader = Images::new();
+    let fetcher = fetcher().owned_by(&[1], 1);
+    let source = image_source();
+    for waiter in [1, 2] {
+        assert!(
+            loader
+                .request(
+                    &fetcher,
+                    &source,
+                    "image",
+                    ImageSize::Original,
+                    waiter,
+                    Arc::new(|| {})
+                )
+                .is_none()
+        );
+    }
+    loader.release(&fetcher, &source, "image", ImageSize::Original, 1);
+    assert_eq!(loader.state.borrow().jobs.len(), 1);
+    loader.release(&fetcher, &source, "image", ImageSize::Original, 2);
+    assert!(loader.state.borrow().jobs.is_empty());
+}
+
+#[test]
+fn a_second_visible_still_uses_less_detail_when_the_pair_would_overflow() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(768, 512)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes: Arc<[u8]> = png.into_inner().into();
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&fetches);
+    let fetcher = MediaFetcher::new("test", move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let budget = aqua::ImageAssetBudget {
+        decoded_bytes: 5 * 512 * 1024,
+        ..aqua::ImageAssetBudget::editor()
+    };
+    let assets = ImageAssets::new(budget);
+    let loader = Images::new();
+    let load = |path: &str, waiter| {
+        let source = MediaSource::from(path.to_owned());
+        test_support::wait::wait_for("visible image to fit", test_support::wait::LIVENESS, || {
+            loader.drain(&assets);
+            loader.preview(
+                &fetcher,
+                &source,
+                path,
+                ImageSize::Fit(artisan_api::Edge::fit(768)),
+                waiter,
+                Arc::new(|| {}),
+            )
+        })
+        .unwrap()
+    };
+    let first = load("before.png", 1);
+    let second = load("after.png", 2);
+    assert!(matches!(
+        first.handle.status(),
+        ImageStatus::Ready {
+            width: 768,
+            height: 512
+        }
+    ));
+    assert!(
+        matches!(second.handle.status(), ImageStatus::Ready { width, height } if width < 768 && height < 512)
+    );
+    assert_eq!(first.dimensions, second.dimensions);
+    assert!(assets.stats().decoded_bytes <= budget.decoded_bytes);
+    assert_eq!(fetches.load(Ordering::SeqCst), 2);
 }

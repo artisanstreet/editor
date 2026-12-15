@@ -1,10 +1,11 @@
+use crate::ui::media::demand::{PreviewDemand, Visibility};
 use std::{
     num::NonZeroUsize,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use aqua::images::{ImageHandle, ImageStatus};
+use aqua::images::ImageStatus;
 use aqua_core::{InputEvent, Key, NamedKey, Point, PointerButton, Size};
 use aqua_ui::input::{CaptureRequest, FocusRequest, InputKind, InputResponse, RoutedInput};
 use artisan_api::ImageSize;
@@ -12,8 +13,8 @@ use artisan_api::ImageSize;
 use super::ImageCompare;
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, IconSize, Space, Spaced, TextRole};
 use crate::ui::media::{
-    image::{ImageError, ImageLoader, Images, cache_key},
-    source::{MediaFailure, MediaFetcher, MediaLoadError, MediaSource},
+    image::{ImageError, ImageLoader, Images, PreviewImage, cache_key},
+    source::{MediaFetcher, MediaSource},
 };
 
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
@@ -24,45 +25,20 @@ pub enum Side {
     After,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Failure {
-    Invalid,
-    Fetch(MediaFailure),
-    Undecodable,
-    TooLarge,
-}
-
-impl Failure {
-    fn of(error: ImageError) -> Self {
-        match error {
-            ImageError::Load(MediaLoadError::Invalid) => Self::Invalid,
-            ImageError::Load(MediaLoadError::Fetch(error)) => Self::Fetch(error),
-            ImageError::Load(MediaLoadError::TooLarge) => Self::TooLarge,
-            ImageError::Decode => Self::Undecodable,
-        }
-    }
-
-    const fn retryable(&self) -> bool {
-        matches!(self, Self::Fetch(_) | Self::Undecodable)
-    }
-
-    fn title(&self) -> &'static str {
-        match self {
-            Self::Invalid => "Not a valid image path",
-            Self::Fetch(MediaFailure::Missing) => "File not found",
-            Self::Fetch(MediaFailure::ForgeUnreachable(_)) => "Forge didn't answer",
-            Self::Fetch(MediaFailure::ServerUnreachable(_)) => "The image's server didn't answer",
-            Self::Fetch(MediaFailure::Unreadable(_)) => "Couldn't read the file",
-            Self::Undecodable => "Not a supported image",
-            Self::TooLarge => "Too large to preview",
-        }
-    }
-}
-
 enum ImageState {
-    Loading,
-    Decoding(ImageHandle, ImageSize),
-    Failed(Failure),
+    Loading(Option<(u32, u32)>),
+    Decoding(PreviewImage, ImageSize),
+    Failed(ImageError),
+}
+
+impl ImageState {
+    fn dimensions(&self) -> Option<(u32, u32)> {
+        match self {
+            Self::Decoding(image, _) => Some(image.dimensions),
+            Self::Loading(dimensions) => *dimensions,
+            Self::Failed(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +72,7 @@ enum Gesture {
 
 pub(crate) struct CompareState {
     position: Rc<std::cell::Cell<f32>>,
+    demand: PreviewDemand,
     gesture: Gesture,
     hovered: bool,
     before: MediaSource,
@@ -116,8 +93,9 @@ impl CompareState {
         loader: Images,
         size: ImageSize,
     ) -> Self {
-        let mut state = Self {
+        Self {
             position: Rc::new(std::cell::Cell::new(0.5)),
+            demand: PreviewDemand::default(),
             gesture: Gesture::Idle,
             hovered: false,
             before: model.before.src.clone(),
@@ -125,16 +103,14 @@ impl CompareState {
             fetcher,
             loader,
             size,
-            images: [ImageState::Loading, ImageState::Loading],
+            images: [ImageState::Loading(None), ImageState::Loading(None)],
             observed: [None, None],
             waiters: [
                 NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
                 NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
             ],
             wake: aqua::mailbox::Mailbox::new(NonZeroUsize::MIN),
-        };
-        state.refresh();
-        state
+        }
     }
 
     pub(crate) fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
@@ -162,19 +138,24 @@ impl CompareState {
         }
     }
 
-    fn failure(&self, side: Side) -> Option<Failure> {
+    fn failure(&self, side: Side) -> Option<ImageError> {
         match &self.images[Self::index(side)] {
-            ImageState::Loading => None,
+            ImageState::Loading(_) => None,
             ImageState::Failed(failure) => Some(failure.clone()),
-            ImageState::Decoding(image, _) => match image.status() {
+            ImageState::Decoding(image, _) => match image.handle.status() {
                 ImageStatus::Ready { .. } | ImageStatus::Pending => None,
-                ImageStatus::Failed(_) | ImageStatus::Cancelled => Some(Failure::Undecodable),
+                ImageStatus::Failed(error) => Some(ImageError::Asset(error)),
+                ImageStatus::Cancelled => Some(ImageError::Cancelled),
             },
         }
     }
 
     fn retry(&mut self, side: Side) -> bool {
-        if !self.failure(side).as_ref().is_some_and(Failure::retryable) {
+        if !self
+            .failure(side)
+            .as_ref()
+            .is_some_and(ImageError::retryable)
+        {
             return false;
         }
         let key = cache_key(
@@ -185,7 +166,7 @@ impl CompareState {
         );
         self.fetcher.resources().forget::<ImageLoader>(&key);
         let index = Self::index(side);
-        self.images[index] = ImageState::Loading;
+        self.images[index] = ImageState::Loading(None);
         self.observed[index] = None;
         self.refresh();
         true
@@ -199,14 +180,43 @@ impl CompareState {
         self.refresh()
     }
 
+    fn release_inline(&mut self) -> bool {
+        let mut changed = false;
+        for side in [Side::Before, Side::After] {
+            let index = Self::index(side);
+            self.loader.release(
+                &self.fetcher,
+                self.source(side),
+                Self::part(side),
+                self.size,
+                self.waiters[index],
+            );
+            if matches!(
+                self.images[index],
+                ImageState::Decoding(..)
+                    | ImageState::Failed(ImageError::Asset(aqua::ImageAssetError::OverBudget))
+            ) {
+                self.images[index] = ImageState::Loading(self.images[index].dimensions());
+                self.observed[index] = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(crate) fn refresh(&mut self) -> bool {
         self.wake.drain();
+        match self.demand.poll() {
+            Visibility::Hidden => return false,
+            Visibility::Leaving => return self.release_inline(),
+            Visibility::Visible => {}
+        }
         let mut changed = false;
         for side in [Side::Before, Side::After] {
             let index = Self::index(side);
             match &self.images[index] {
                 ImageState::Decoding(image, asked) if asked.covers(self.size) => {
-                    let status = Some(image.status());
+                    let status = Some(image.handle.status());
                     if self.observed[index] != status {
                         self.observed[index] = status;
                         changed = true;
@@ -214,7 +224,7 @@ impl CompareState {
                     continue;
                 }
                 ImageState::Failed(_) => continue,
-                ImageState::Decoding(..) | ImageState::Loading => {}
+                ImageState::Decoding(..) | ImageState::Loading(_) => {}
             }
             let source = match side {
                 Side::Before => &self.before,
@@ -222,7 +232,7 @@ impl CompareState {
             };
             let wake = crate::ui::media::wake_on(&self.wake);
             let part = Self::part(side);
-            let result = self.loader.request(
+            let result = self.loader.preview(
                 &self.fetcher,
                 source,
                 part,
@@ -237,21 +247,22 @@ impl CompareState {
                 (Some(Err(_)), ImageState::Decoding(shown, _)) => {
                     ImageState::Decoding(shown.clone(), self.size)
                 }
-                (None, ImageState::Loading | ImageState::Failed(_)) => ImageState::Loading,
+                (None, ImageState::Loading(_) | ImageState::Failed(_)) => continue,
                 (Some(Ok(image)), _) => ImageState::Decoding(image, self.size),
-                (Some(Err(error)), ImageState::Loading | ImageState::Failed(_)) => {
-                    ImageState::Failed(Failure::of(error))
+                (Some(Err(error)), ImageState::Loading(_) | ImageState::Failed(_)) => {
+                    ImageState::Failed(error)
                 }
             };
             let same = match (&self.images[index], &next) {
-                (ImageState::Loading, ImageState::Loading) => true,
                 (ImageState::Failed(a), ImageState::Failed(b)) => a == b,
-                (ImageState::Decoding(a, _), ImageState::Decoding(b, _)) => a.id() == b.id(),
+                (ImageState::Decoding(a, _), ImageState::Decoding(b, _)) => {
+                    a.handle.id() == b.handle.id()
+                }
                 _ => false,
             };
             let status = match &next {
-                ImageState::Decoding(image, _) => Some(image.status()),
-                ImageState::Loading | ImageState::Failed(_) => None,
+                ImageState::Decoding(image, _) => Some(image.handle.status()),
+                ImageState::Loading(_) | ImageState::Failed(_) => None,
             };
             if !same || self.observed[index] != status {
                 changed = true;
@@ -279,7 +290,7 @@ impl CompareState {
         self.before = model.before.src.clone();
         self.after = model.after.src.clone();
         self.fetcher = fetcher;
-        self.images = [ImageState::Loading, ImageState::Loading];
+        self.images = [ImageState::Loading(None), ImageState::Loading(None)];
         self.observed = [None, None];
         self.refresh();
         true
@@ -331,12 +342,13 @@ impl CompareState {
         activation
             && self.images.iter().all(|side| {
                 matches!(side,
-            ImageState::Decoding(image, _) if matches!(image.status(), ImageStatus::Ready { .. }))
+            ImageState::Decoding(image, _) if matches!(image.handle.status(), ImageStatus::Ready { .. }))
             })
     }
 
     pub(crate) fn expanded(&self, model: &ImageCompare) -> Self {
         let mut full = Self::new(model, self.fetcher.clone(), self.loader.clone(), self.size);
+        full.demand.request();
         full.position = Rc::clone(&self.position);
         for (to, from) in full.images.iter_mut().zip(&self.images) {
             if let ImageState::Decoding(image, size) = from {
@@ -468,6 +480,7 @@ impl CompareState {
                 .child(self.layer(Side::Before, theme, id, width, height, &interaction.emit))
                 .build(),
         ];
+        layers.push(self.demand.probe(&self.wake));
         layers.push(crate::ui::kit::Divider::comparison(
             position * width,
             self.highlighted(),
@@ -483,18 +496,12 @@ impl CompareState {
 fn frame_size(images: &[ImageState; 2], hint: super::super::SizeHint) -> (f32, f32) {
     let widest = images
         .iter()
-        .filter_map(|image| match image {
-            ImageState::Decoding(image, _) => match image.status() {
-                ImageStatus::Ready { width, height } if width > 0 && height > 0 => Some((
-                    (width as f32 / height as f32).clamp(0.05, 20.0),
-                    width as f32,
-                )),
-                ImageStatus::Pending
-                | ImageStatus::Ready { .. }
-                | ImageStatus::Failed(_)
-                | ImageStatus::Cancelled => None,
-            },
-            ImageState::Loading | ImageState::Failed(_) => None,
+        .filter_map(ImageState::dimensions)
+        .map(|(width, height)| {
+            (
+                (width as f32 / height as f32).clamp(0.05, 20.0),
+                width as f32,
+            )
         })
         .max_by(|a, b| a.0.total_cmp(&b.0));
     let (aspect, natural) = widest.map_or_else(
@@ -518,7 +525,7 @@ impl CompareState {
         height: f32,
         emit: &Rc<dyn Fn(Action)>,
     ) -> aqua_ui::element::Element {
-        let retry = self.failure(side).filter(Failure::retryable).map(|_| {
+        let retry = self.failure(side).filter(ImageError::retryable).map(|_| {
             let retry = Rc::clone(emit);
             let part = Self::part(side);
             aqua_ui::element::Container::new()
@@ -568,11 +575,11 @@ fn image_layer(
         style::{Length, Style},
     };
     let status = match image {
-        ImageState::Loading => None,
+        ImageState::Loading(_) => None,
         ImageState::Failed(error) => Some(error.clone()),
-        ImageState::Decoding(image, _) => match image.status() {
+        ImageState::Decoding(image, _) => match image.handle.status() {
             ImageStatus::Ready { .. } => {
-                return Media::new(image.clone())
+                return Media::new(image.handle.clone())
                     .width(width)
                     .height(height)
                     .fit(aqua_core::image::ImageFit::Contain)
@@ -580,7 +587,8 @@ fn image_layer(
                     .build();
             }
             ImageStatus::Pending => None,
-            ImageStatus::Failed(_) | ImageStatus::Cancelled => Some(Failure::Undecodable),
+            ImageStatus::Failed(error) => Some(ImageError::Asset(error)),
+            ImageStatus::Cancelled => Some(ImageError::Cancelled),
         },
     };
     let mut panel = Container::column()
@@ -615,7 +623,7 @@ fn image_layer(
                 editor_assets::AssetId::TABLER_FILE_OFF,
                 theme.colors.text_muted.to_reference_paint(),
             ))
-            .child(text(error.title().to_owned(), theme.colors.text));
+            .child(text(error.summary().to_owned(), theme.colors.text));
         panel = panel.children(retry);
     } else {
         panel = panel.child(text("Loading image…".to_owned(), theme.colors.text_muted));

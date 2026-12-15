@@ -50,7 +50,7 @@ fn start<L: ResourceLoader<Source = String>>(
 ) -> LoadTicket<L> {
     match cache.load::<L>(owner, &key.to_owned(), bytes, waiter, wake.wake()) {
         Load::Start(ticket) => ticket,
-        Load::Ready(_) | Load::Pending | Load::TooLarge => panic!("{key} should start loading"),
+        Load::Ready(_) | Load::Pending => panic!("{key} should start loading"),
     }
 }
 
@@ -113,10 +113,22 @@ fn a_ninth_load_waits_for_admission_and_is_woken_when_a_slot_frees() {
         cache.load::<Image>(&owner, &"overflow".into(), 1, 9, overflow.wake()),
         Load::Pending
     ));
+    let audio = Count::default();
+    assert!(matches!(
+        cache.load::<Audio>(&owner, &"track".into(), 1, 10, audio.wake()),
+        Load::Pending
+    ));
+    let hidden = Count::default();
+    assert!(matches!(
+        cache.load::<Image>(&owner, &"hidden".into(), 1, 10, hidden.wake()),
+        Load::Pending
+    ));
+    cache.withdraw::<Image>(&"hidden".into(), 10);
     assert_eq!(live(&cache), (8, 8));
     let task = runtime.spawn(std::future::pending::<()>());
     assert!(tickets[0].attach(task.abort_handle()));
     assert!(tickets.remove(1).publish(Arc::from([1]), 1, drop));
+    assert_eq!((audio.get(), hidden.get()), (1, 0));
     assert_eq!(
         overflow.get(),
         1,
@@ -238,28 +250,29 @@ fn the_least_recent_result_is_evicted_and_released_once() {
 }
 
 #[test]
-fn a_result_larger_than_the_budget_fails_stably_instead_of_reloading() {
+fn oversized_results_stay_available_until_the_last_view_leaves() {
     let cache = ResourceCache::new();
     let owner: Arc<[u64]> = Arc::from([3]);
     let waiter = Count::default();
     let released = Count::default();
     let output: Arc<[u8]> = Arc::from([0]);
-    let ticket = start::<Image>(&cache, &owner, "huge", 1, 1, &waiter);
-    assert!(ticket.publish(Arc::clone(&output), MAX_BYTES, released.release()));
-    assert_eq!(waiter.get(), 1);
-    assert_eq!(released.get(), 1, "the oversized output is not kept");
-    assert_eq!(Arc::strong_count(&output), 1);
-    for _ in 0..3 {
-        assert!(matches!(
-            cache.load::<Image>(&owner, &"huge".into(), 1, 1, waiter.wake()),
-            Load::TooLarge
-        ));
+    for size in [1, MAX_BYTES * 3] {
+        let ticket = start::<Image>(&cache, &owner, "huge", size, 1, &waiter);
+        assert!(ticket.publish(Arc::clone(&output), MAX_BYTES * 4, released.release()));
+        for id in [1, 2, 1] {
+            let Load::Ready(result) =
+                cache.load::<Image>(&owner, &"huge".into(), size, id, waiter.wake())
+            else {
+                panic!("the large result must be shared")
+            };
+            assert!(Arc::ptr_eq(&result, &output));
+        }
+        cache.withdraw::<Image>(&"huge".into(), 1);
+        assert_eq!(live(&cache), (1, 0));
+        cache.withdraw::<Image>(&"huge".into(), 2);
+        assert_eq!(live(&cache), (0, 0));
     }
-    assert!(matches!(
-        cache.load::<Image>(&owner, &"source".into(), MAX_BYTES, 2, waiter.wake()),
-        Load::TooLarge
-    ));
-    assert_eq!(live(&cache), (1, 0));
+    assert_eq!(released.get(), 2);
 }
 
 #[test]

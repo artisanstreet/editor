@@ -137,6 +137,7 @@ fn metadata(data: &[u8], file: NamedTempFile) -> Result<Clip, Error> {
 pub(super) async fn prepare(
     source: MediaSource,
     provider: MediaProvider,
+    position: Duration,
     frames: Arc<Frames>,
 ) -> Result<(), Error> {
     let fetcher = MediaFetcher::new(provider.scope().to_owned(), move |request| {
@@ -174,7 +175,7 @@ pub(super) async fn prepare(
         return Err(Error::Decode(output.status));
     }
     let clip = Arc::new(metadata(&output.stdout, file)?);
-    decode(clip, Duration::ZERO, Mode::Poster, frames).await
+    decode(clip, position, Mode::Poster, frames).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

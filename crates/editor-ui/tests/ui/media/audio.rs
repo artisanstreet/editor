@@ -138,3 +138,21 @@ fn an_embedded_track_at_the_size_limit_plays_without_pinning_it_in_the_cache() {
     drop(source);
     assert!(held.upgrade().is_none());
 }
+
+#[test]
+fn a_large_recording_is_reused_until_its_view_leaves() {
+    let fixture = Fixture::new();
+    let path = "recording.wav";
+    let lease = fixture.assets.lease(Some(&fixture.fetcher), 1);
+    assert!(fixture.request(path).is_none());
+    let recording: Arc<[u8]> = vec![7; 20 * 1024 * 1024].into();
+    fixture.reply(Ok(Arc::clone(&recording)));
+    for _ in 0..3 {
+        let bytes = fixture.request(path).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&bytes, &recording));
+    }
+    drop(lease);
+    assert_eq!(Arc::strong_count(&recording), 1);
+    assert!(fixture.request(path).is_none());
+    fixture.reply(Err(MediaLoadError::Fetch(MediaFailure::Missing)));
+}

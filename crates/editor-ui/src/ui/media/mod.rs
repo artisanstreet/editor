@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod color;
+pub(crate) mod demand;
 pub mod image;
 mod loads;
 pub mod model;

@@ -513,3 +513,64 @@ fn data_identity_uses_payload_bytes_and_rejects_remote_url() {
     assert_ne!(Some(first), track("data:audio/wav;base64,V29ybGQ="));
     assert_eq!(track("https://example.invalid/a.wav"), None);
 }
+
+#[test]
+fn a_buffered_track_survives_a_short_scroll_and_releases_its_bytes_far_away() {
+    use test_support::wait::{LIVENESS, wait_until};
+    let bytes: Arc<[u8]> = test_support::audio::wav(1, 8_000, &vec![0; 8_000]).into();
+    let source = Arc::clone(&bytes);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&calls);
+    let media = media_services(
+        MediaFetcher::new("forge", move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let track = Arc::clone(&source);
+            Box::pin(async move { Ok(track) })
+        })
+        .owned_by(&[7], 1),
+    );
+    let state = AudioState::default();
+    let block = AudioBlock::linked(std::iter::once((
+        "song.wav".to_owned().into(),
+        "Song".into(),
+    )));
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    let show = |top| {
+        let view = block.view(
+            "song",
+            &ArtisanTheme::resolved(),
+            &media,
+            &state,
+            &invalidate,
+        );
+        mounted(
+            ui::Container::new()
+                .width(600.0)
+                .height(200.0)
+                .clip(true)
+                .child(view.style(Style::new().absolute_at(Some(0.0), Some(top), None, None)))
+                .build(),
+        )
+    };
+    for _ in 0..2 {
+        show(450.0);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for expected in 1..=2 {
+        wait_until("audio to enter the prefetch margin", LIVENESS, || {
+            media.audio_assets.drain();
+            show(245.0)
+                .tree()
+                .emit_semantics()
+                .iter()
+                .any(|node| node.label == "Seek Song")
+        });
+        for top in [0.0, 230.0, 0.0, 450.0, 450.0] {
+            show(top);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
+        wait_until("offscreen audio bytes to be released", LIVENESS, || {
+            Arc::strong_count(&bytes) == 2
+        });
+    }
+}

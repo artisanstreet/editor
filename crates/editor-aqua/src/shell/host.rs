@@ -521,7 +521,7 @@ impl ShellResources {
         if !ui.tree_mut().set_layout_pixel_scale(Some(scale)) {
             return None;
         }
-        let images = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+        let images = ImageAssets::new(preview_budget());
         Some(Self { ui, images })
     }
 
@@ -535,6 +535,31 @@ impl ShellResources {
     pub(crate) fn into_managed(self) -> aqua::images::ManagedUiApp {
         aqua::images::ManagedUiApp::new(self.ui, self.images)
     }
+}
+
+fn preview_budget() -> aqua::images::ImageAssetBudget {
+    let defaults = aqua::images::ImageAssetBudget {
+        animation_reserve: aqua::images::ImageAssetBudget::editor().animation_reserve,
+        ..aqua::images::ImageAssetBudget::default()
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
+        let available = system.available_memory();
+        if available > 0 {
+            let decoded_bytes =
+                (available / 32).clamp(defaults.decoded_bytes / 4, defaults.decoded_bytes * 2);
+            return aqua::images::ImageAssetBudget {
+                decoded_bytes,
+                pending_bytes: usize::try_from(decoded_bytes / 2)
+                    .expect("invariant: bounded preview queue fits usize"),
+                gpu_bytes: decoded_bytes,
+                ..defaults
+            };
+        }
+    }
+    defaults
 }
 
 pub(crate) fn set_window_scale(ui: &mut aqua::UiApp, scale: f32) -> bool {

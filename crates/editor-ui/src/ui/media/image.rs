@@ -1,6 +1,7 @@
 use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync::Arc};
 
-use aqua::images::{ImageAssets, ImageHandle, ImageStatus};
+use aqua::images::{ImageAssetError, ImageAssets, ImageHandle, ImageStatus};
+use aqua_media::decode::{self, Detail, Still};
 use artisan_api::ImageSize;
 use editor_core::host::ImageSurface;
 use editor_core::runtime::AbortHandle;
@@ -14,7 +15,8 @@ use editor_core::{delivery::OwnedDelivery, media_http, runtime};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ImageError {
     Load(MediaLoadError),
-    Decode,
+    Asset(ImageAssetError),
+    Cancelled,
 }
 
 impl ImageError {
@@ -33,13 +35,21 @@ impl ImageError {
             Self::Load(MediaLoadError::Fetch(source::MediaFailure::Unreadable(_))) => {
                 "Couldn't read the file"
             }
-            Self::Decode => "Not a supported image",
+            Self::Asset(ImageAssetError::Decode(_)) => "Not a supported image",
+            Self::Asset(ImageAssetError::OverBudget) => "Image memory limit reached",
+            Self::Asset(
+                ImageAssetError::Upload(_) | ImageAssetError::Worker(_) | ImageAssetError::Spill(_),
+            ) => "Couldn't display image",
+            Self::Cancelled => "Image loading cancelled",
         }
     }
 
     #[must_use]
     pub(crate) const fn retryable(&self) -> bool {
-        matches!(self, Self::Load(MediaLoadError::Fetch(_)) | Self::Decode)
+        matches!(
+            self,
+            Self::Load(MediaLoadError::Fetch(_)) | Self::Asset(_) | Self::Cancelled
+        )
     }
 }
 
@@ -50,6 +60,27 @@ pub struct ImageLoader;
 pub struct PreviewImage {
     pub(crate) handle: ImageHandle,
     pub(crate) surface: ImageSurface,
+    pub(crate) dimensions: (u32, u32),
+}
+
+impl PreviewImage {
+    fn new(handle: ImageHandle, dimensions: (u32, u32)) -> Self {
+        Self {
+            surface: ImageSurface::for_preview(Some(&handle)),
+            handle,
+            dimensions,
+        }
+    }
+
+    fn resident_bytes(&self) -> usize {
+        if self.handle.is_animated() {
+            return size_of::<Self>();
+        }
+        self.handle.decoded_bytes().map_or(usize::MAX, |bytes| {
+            usize::try_from(bytes)
+                .expect("invariant: a decoded preview fits in the image cache's address space")
+        })
+    }
 }
 
 impl ResourceLoader for ImageLoader {
@@ -89,12 +120,33 @@ pub(crate) fn cache_key(
 
 struct Completion {
     id: u64,
-    result: Result<MediaBytes, ImageError>,
+    result: Result<Delivery, ImageError>,
+}
+
+enum Delivery {
+    Encoded(MediaBytes),
+    Thumbnail(Still),
 }
 
 enum Phase {
     Fetching,
-    Decoding(ImageHandle),
+    Decoding(ImageHandle, Arc<[u8]>),
+}
+
+async fn thumbnail(bytes: Arc<[u8]>) -> Result<Delivery, ImageError> {
+    let permit = source::media_permit().await;
+    runtime::spawn_blocking(move || {
+        let _permit = permit;
+        if decode::is_svg(&bytes) || decode::animation::is_animated(&bytes) {
+            return Err(ImageError::Asset(ImageAssetError::OverBudget));
+        }
+        let detail = Detail::covering(512.0);
+        decode::decode_still(&bytes, detail, u64::from(detail.long_side()).pow(2) * 4)
+            .map(Delivery::Thumbnail)
+            .map_err(|error| ImageError::Asset(ImageAssetError::Decode(error.to_string())))
+    })
+    .await
+    .map_err(|error| ImageError::Asset(ImageAssetError::Worker(error.to_string())))?
 }
 
 struct Job {
@@ -104,6 +156,13 @@ struct Job {
     ticket: LoadTicket<ImageLoader>,
     abort: AbortHandle,
     phase: Phase,
+}
+
+impl Job {
+    fn publish(self, result: Result<PreviewImage, ImageError>) {
+        let bytes = result.as_ref().map_or(0, PreviewImage::resident_bytes);
+        self.ticket.publish(result, bytes, drop);
+    }
 }
 
 struct State {
@@ -158,6 +217,19 @@ impl Images {
         ctx.bind_mailbox(window, self.state.borrow().delivery.mailbox());
     }
 
+    pub(crate) fn release(
+        &self,
+        fetcher: &MediaFetcher,
+        source: &MediaSource,
+        part: &str,
+        size: ImageSize,
+        waiter: u64,
+    ) {
+        let key = cache_key(fetcher, source, part, size);
+        fetcher.resources().withdraw::<ImageLoader>(&key, waiter);
+        self.discard_stale();
+    }
+
     pub fn request(
         &self,
         fetcher: &MediaFetcher,
@@ -194,7 +266,6 @@ impl Images {
             wake,
         ) {
             Load::Ready(result) => Some(result),
-            Load::TooLarge => Some(Err(ImageError::Load(MediaLoadError::TooLarge))),
             Load::Pending => {
                 let mut state = self.state.borrow_mut();
                 if let Some(job) = state
@@ -226,6 +297,7 @@ impl Images {
                         size,
                     )
                     .await
+                    .map(Delivery::Encoded)
                     .map_err(ImageError::Load);
                     sender.offer(Completion { id, result }).await;
                 });
@@ -259,23 +331,43 @@ impl Images {
                 job.abort.abort();
                 continue;
             }
-            match completion.result.and_then(|bytes| {
-                bytes.decode(assets).map_err(|error| {
-                    tracing::debug!(%error, "register an image preview");
-                    ImageError::Decode
-                })
-            }) {
-                Ok(image) => {
-                    job.phase = Phase::Decoding(image);
-                    self.state.borrow_mut().jobs.insert(completion.id, job);
+            match completion.result {
+                Ok(Delivery::Encoded(bytes)) => {
+                    let encoded = Arc::clone(&bytes.bytes);
+                    match bytes.decode(assets) {
+                        Ok(image) => {
+                            job.phase = Phase::Decoding(image, encoded);
+                            self.state.borrow_mut().jobs.insert(completion.id, job);
+                        }
+                        Err(ImageAssetError::OverBudget) => self.reduce(job, encoded),
+                        Err(error) => job.publish(Err(ImageError::Asset(error))),
+                    }
                 }
-                Err(error) => {
-                    job.ticket.publish(Err(error), 0, drop);
-                }
+                Ok(Delivery::Thumbnail(still)) => job.publish(
+                    assets
+                        .insert(still.image)
+                        .map(|handle| PreviewImage::new(handle, still.source))
+                        .map_err(ImageError::Asset),
+                ),
+                Err(error) => job.publish(Err(error)),
             }
             changed = true;
         }
         self.poll_assets() || changed
+    }
+
+    fn reduce(&self, mut job: Job, encoded: Arc<[u8]>) {
+        let mut state = self.state.borrow_mut();
+        let id = state.next;
+        state.next = state.next.wrapping_add(1);
+        let sender = state.delivery.sender();
+        let task = runtime::runtime().spawn(async move {
+            let result = thumbnail(encoded).await;
+            sender.offer(Completion { id, result }).await;
+        });
+        job.phase = Phase::Fetching;
+        job.abort = task.abort_handle();
+        state.jobs.insert(id, job);
     }
 
     pub fn poll_assets(&self) -> bool {
@@ -286,37 +378,35 @@ impl Images {
                 std::mem::take(&mut state.jobs)
                     .into_iter()
                     .partition(|(_, job)| match &job.phase {
-                        Phase::Decoding(image) => !matches!(image.status(), ImageStatus::Pending),
+                        Phase::Decoding(image, _) => {
+                            !matches!(image.status(), ImageStatus::Pending)
+                        }
                         Phase::Fetching => false,
                     });
             state.jobs = waiting;
             ready.into_values().collect::<Vec<_>>()
         };
         let changed = !jobs.is_empty();
-        for job in jobs {
-            if let Phase::Decoding(image) = job.phase {
-                if matches!(image.status(), ImageStatus::Ready { .. }) {
-                    let bytes = if image.is_animated() {
-                        size_of::<PreviewImage>()
-                    } else {
-                        image.decoded_bytes().map_or(usize::MAX, |bytes| {
-                            usize::try_from(bytes).expect(
-                                "invariant: a decoded preview fits in the image cache's address space",
-                            )
-                        })
-                    };
-                    let surface = ImageSurface::for_preview(Some(&image));
-                    job.ticket.publish(
-                        Ok(PreviewImage {
-                            handle: image,
-                            surface,
-                        }),
-                        bytes,
-                        drop,
-                    );
-                } else {
-                    job.ticket.publish(Err(ImageError::Decode), 0, drop);
+        for mut job in jobs {
+            let Phase::Decoding(image, encoded) =
+                std::mem::replace(&mut job.phase, Phase::Fetching)
+            else {
+                unreachable!(
+                    "invariant: only decoded image jobs can settle in cache {}",
+                    job.cache_id
+                );
+            };
+            match image.status() {
+                ImageStatus::Ready { width, height } => {
+                    job.publish(Ok(PreviewImage::new(image, (width, height))))
                 }
+                ImageStatus::Failed(ImageAssetError::OverBudget) => self.reduce(job, encoded),
+                ImageStatus::Failed(error) => job.publish(Err(ImageError::Asset(error))),
+                ImageStatus::Cancelled => job.publish(Err(ImageError::Cancelled)),
+                ImageStatus::Pending => unreachable!(
+                    "invariant: image {:?} returned to pending after decode",
+                    image.id()
+                ),
             }
         }
         changed
