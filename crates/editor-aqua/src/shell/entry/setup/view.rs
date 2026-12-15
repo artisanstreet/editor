@@ -143,43 +143,34 @@ impl Entry {
         } else {
             Container::row()
         };
-        let cards = cards
+        cards
             .spaced(Space::S16)
             .child(self.account_option(theme, edge, false))
             .child(self.account_option(theme, edge, true))
-            .build();
-        ui::stack(Space::S24)
-            .child(heading(
-                theme,
-                "How do you want to use Artisan?",
-                "Choose where your workspace lives.",
-                true,
-            ))
-            .child(cards)
             .build()
     }
 
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
         let carve = Carve::of(theme);
-        let compact = width < 330.0;
-        let (title, id, tone, action) = if cloud {
-            (
-                "Artisan account",
-                "setup-artisan",
-                ButtonTone::Primary,
-                Action::Next,
-            )
+        let compact = width < 310.0;
+        let (title, id, action) = if cloud {
+            ("Artisan account", "setup-artisan", Action::Next)
         } else {
-            (
-                "Local account",
-                "setup-local",
-                ButtonTone::Neutral,
-                Action::Local,
-            )
+            ("Local account", "setup-local", Action::Local)
         };
-        let identity = TextRole::Title.text(theme, title).build();
-        let control = ui::button(theme, id, "Continue →", tone, false, self.choose(action))
-            .aria_label(format!("Continue with {title}"));
+        let identity = TextRole::Heading
+            .text(theme, title)
+            .build()
+            .role(aqua_core::Role::Heading(2));
+        let control = ui::button(
+            theme,
+            id,
+            "Continue",
+            ButtonTone::Neutral,
+            false,
+            self.choose(action),
+        )
+        .aria_label(format!("Continue with {title}"));
         let rows = [
             ("Run engines locally", true),
             ("Sign in from anywhere", cloud),
@@ -363,7 +354,9 @@ impl Entry {
         titlebar: Element,
         width: f32,
     ) -> Element {
-        let width = (width - 64.0).clamp(280.0, 788.0);
+        let choice = matches!(self.setup.page, Page::Choice);
+        let max_width = if choice { 656.0 } else { 788.0 };
+        let width = (width - 64.0).clamp(280.0, max_width);
         let body = match self.setup.page {
             Page::Welcome => self.welcome(theme),
             Page::Choice => self.comparison(theme, width),
@@ -388,8 +381,13 @@ impl Entry {
                     .min_height(Length::Pct(100.0))
                     .flex_shrink(0.0),
             )
-            .padded(Space::S24)
+            .padded(if choice { Space::S6 } else { Space::S24 })
             .child(Container::column().width(width).child(body).build())
+            .children((choice && width >= 400.0).then(|| {
+                let (_, top) = crate::frame::view::wordmark_origin();
+                let (_, height) = crate::frame::view::wordmark_size();
+                Container::new().height(top + height).build()
+            }))
             .build();
         let viewport =
             crate::settings::view::scroll_page(format!("setup-{:?}", self.setup.page), page);
@@ -400,14 +398,32 @@ impl Entry {
                     .height(Length::Pct(100.0)),
             )
             .child(titlebar)
-            .children(matches!(self.setup.page, Page::Choice).then(|| {
+            .children(choice.then(|| {
                 let (_, height) = crate::frame::view::wordmark_size();
-                Container::new()
-                    .height(height + crate::frame::view::WORDMARK_INK_RISE)
-                    .build()
+                let band = height + crate::frame::view::WORDMARK_INK_RISE;
+                let title = heading(
+                    theme,
+                    "How do you want to use Artisan?",
+                    "Choose where your workspace lives.",
+                    true,
+                );
+                let header = Container::column().style(
+                    Style::new()
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER)
+                        .flex_shrink(0.0),
+                );
+                if width < 400.0 {
+                    header
+                        .child(Container::new().height(band).build())
+                        .child(title)
+                        .build()
+                } else {
+                    header.height(band).child(title).build()
+                }
             }))
             .child(viewport)
-            .children(matches!(self.setup.page, Page::Choice).then(|| {
+            .children(choice.then(|| {
                 let (left, top) = crate::frame::view::wordmark_origin();
                 let (width, height) = crate::frame::view::wordmark_size();
                 let rows = crate::frame::wordmark::Wordmark::default().shown(core.clock().now());
