@@ -114,6 +114,7 @@ impl RootViews {
                 },
             );
             self.media_views.media = Some(ConversationMedia {
+                player: editor_audio::Player::new(),
                 host: scope.host.clone(),
                 instance: scope.instance,
                 thread: scope.thread.clone(),
@@ -176,6 +177,7 @@ impl RootViews {
         };
         let images = workspace.images.as_ref().clone();
         let media_actions = Rc::clone(&self.transcript.conversation_actions);
+        let player = media.player.clone();
         let media_scope = scope.clone();
         let sender = core.wake_mailbox().sender();
         let wake: aqua::mailbox::Wake = std::sync::Arc::new(move || {
@@ -320,7 +322,7 @@ impl RootViews {
                         ));
                     }),
                     images: images.clone(),
-                    player: media_resources.player.clone(),
+                    player: player.clone(),
                     audio_assets: media_resources.audio_assets.clone(),
                     model_assets: media_resources.model_assets.clone(),
                     image_assets: media_resources.image_assets.clone(),
@@ -609,7 +611,6 @@ impl RootViews {
     pub(super) fn app_media(shell: &Shell, window: &ObservedWindowState) -> AppMedia {
         let capability = Rc::clone(&shell.meshes_supported);
         AppMedia {
-            player: shell.audio.clone(),
             audio_assets: shell.audio_assets.clone(),
             model_assets: shell.models.clone(),
             image_assets: shell.images().clone(),
