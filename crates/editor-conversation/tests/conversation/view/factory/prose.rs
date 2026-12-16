@@ -309,7 +309,8 @@ fn streaming_only_paints_complete_words_and_inline_markup_at_a_wrap() {
 fn streaming_a_rich_block_never_paints_the_fence_or_payload_as_prose() {
     let mut streaming = Streaming::start();
     let mut transcript = Transcript::open(&streaming.conversation, &streaming.core);
-    let spec = "```artisan-callout\n{\"kind\":\"warning\",\"title\":\"Check this\",\"body\":\"Done.\"}\n```";
+    let spec =
+        "```artisan-stats\n{\"tiles\":[{\"label\":\"Check this\",\"value\":\"Done.\"}]}\n```";
     for end in (1..=18).chain([34, spec.len() - 1, spec.len()]) {
         streaming.stream(&format!(
             "Before.\n\n{}",

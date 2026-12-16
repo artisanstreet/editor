@@ -71,7 +71,7 @@
         "model": null,
         "effort": null
       },
-      "title": "Callouts, code and comparisons"
+      "title": "Code and comparisons"
     },
     {
       "id": "thread-stream",
@@ -192,7 +192,7 @@
       "status": "done",
       "kind": {
         "type": "assistant_message",
-        "text": "The decision, in short.\n\n```artisan-callout\n{ \"kind\": \"warning\", \"title\": \"Stale copy fails CI\", \"body\": \"ci recomputes the policy; --check fails if the committed copy is stale, without writing.\" }\n```\n\n| Criterion | Render HTML | Native blocks |\n|---|---|---|\n| Matches the app | Needs CSS token bridge | Uses theme tokens |\n| Security | Sandbox required | No scripts |\n| Coverage | Anything | The catalog |\n\n```mermaid\nflowchart LR\n  A[Request] --> B{Cached?}\n  B -->|yes| C[Serve]\n  B -->|no| D[Fetch]\n  D --> C\n```\n\nDone.",
+        "text": "The decision, in short.\n\n**Stale copy fails CI.** ci recomputes the policy; --check fails if the committed copy is stale, without writing.\n\n| Criterion | Render HTML | Native blocks |\n|---|---|---|\n| Matches the app | Needs CSS token bridge | Uses theme tokens |\n| Security | Sandbox required | No scripts |\n| Coverage | Anything | The catalog |\n\n```mermaid\nflowchart LR\n  A[Request] --> B{Cached?}\n  B -->|yes| C[Serve]\n  B -->|no| D[Fetch]\n  D --> C\n```\n\nDone.",
         "phase": "final"
       }
     },

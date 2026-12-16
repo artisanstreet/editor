@@ -111,7 +111,7 @@ fn render_leaf(
     ordinal: usize,
     slot_start: usize,
 ) -> Result<StoredProjectedMarkdown, PresenterError> {
-    let glyph: crate::ui::rich::narrative::callout::GlyphFactory =
+    let glyph: crate::ui::rich::kit::GlyphFactory =
         Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     presenter.render_stored_leaf(
