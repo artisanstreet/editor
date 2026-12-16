@@ -38,7 +38,7 @@ async fn run_steering(turn: Turn, steers: &[&str]) -> (crate::Outcome, Vec<Engin
 
 async fn until_codex_read(fixture: &Fixture, needle: &str) {
     test_support::wait::eventually(
-        &format!("Codex to read {needle}"),
+        &format!("ChatGPT to read {needle}"),
         test_support::wait::LIVENESS,
         || async { fixture.input().contains(needle) },
     )
@@ -166,7 +166,7 @@ async fn image_steers_during_a_stalled_turn_start_fill_the_queue_and_the_rest_wa
     assert!(
         (super::super::MAX_QUEUED..sent)
             .all(|index| !input.contains(&format!("steer {index:02}."))),
-        "a held steer reached Codex"
+        "a held steer reached ChatGPT"
     );
 }
 
@@ -213,7 +213,7 @@ async fn image_steers_while_codex_reads_nothing_stay_within_the_budget_and_the_r
         inputs.send(Input::Steer(steer)).await.unwrap();
     }
     test_support::wait::eventually(
-        "Codex to hold the steers past the image budget",
+        "ChatGPT to hold the steers past the image budget",
         test_support::wait::LIVENESS,
         || {
             std::future::ready(
@@ -228,7 +228,7 @@ async fn image_steers_while_codex_reads_nothing_stay_within_the_budget_and_the_r
     fixture.release_jam();
     let outcome = tokio::time::timeout(test_support::wait::LIVENESS, harness)
         .await
-        .expect("the run ends once Codex reads again")
+        .expect("the run ends once ChatGPT reads again")
         .unwrap();
     drop(inputs);
 
@@ -263,7 +263,7 @@ async fn image_steers_while_codex_reads_nothing_stay_within_the_budget_and_the_r
     assert!(first < second, "the steers keep their order");
     assert!(
         !input.contains("steer 2.") && !input.contains("steer 3."),
-        "a held steer reached Codex"
+        "a held steer reached ChatGPT"
     );
 }
 
@@ -322,13 +322,13 @@ async fn a_turn_whose_reader_falls_far_behind_codex_still_gets_its_whole_reply()
     let in_flight = 2;
     let most_written = taken_before_the_reader_blocked + unread_limit + in_flight;
     test_support::wait::eventually(
-        "Forge to stop reading Codex while the run reads nothing",
+        "Forge to stop reading ChatGPT while the run reads nothing",
         test_support::wait::LIVENESS,
-        || std::future::ready(logs.text().contains("Forge stopped reading Codex")),
+        || std::future::ready(logs.text().contains("Forge stopped reading ChatGPT")),
     )
     .await;
     test_support::wait::eventually(
-        "Codex to write what Forge read before it stopped",
+        "ChatGPT to write what Forge read before it stopped",
         test_support::wait::LIVENESS,
         || {
             std::future::ready(
@@ -340,11 +340,11 @@ async fn a_turn_whose_reader_falls_far_behind_codex_still_gets_its_whole_reply()
     let written = fixture.flooded_mib();
     assert!(
         written <= most_written,
-        "Codex wrote {written} MiB while the run read none, so Forge buffered it all"
+        "ChatGPT wrote {written} MiB while the run read none, so Forge buffered it all"
     );
     assert!(
-        !logs.text().contains("Forge reads Codex again"),
-        "Forge read Codex again although the run had read nothing more"
+        !logs.text().contains("Forge reads ChatGPT again"),
+        "Forge read ChatGPT again although the run had read nothing more"
     );
 
     let mib = 1024 * 1024;
@@ -356,7 +356,7 @@ async fn a_turn_whose_reader_falls_far_behind_codex_still_gets_its_whole_reply()
         let read = streamed / mib;
         assert!(
             written <= most_written + read,
-            "Codex wrote {written} MiB while the run had read {read} MiB, so Forge buffered past its limit"
+            "ChatGPT wrote {written} MiB while the run had read {read} MiB, so Forge buffered past its limit"
         );
     }
     let outcome = harness.await.unwrap();
@@ -380,11 +380,11 @@ async fn a_refused_turn_tells_the_user_why_but_keeps_codexs_words_out_of_the_log
         failure
             .as_deref()
             .is_some_and(|message| message.contains("REFLECTED-SENTINEL")),
-        "the user isn't told why Codex refused the turn: {failure:?}"
+        "the user isn't told why ChatGPT refused the turn: {failure:?}"
     );
     let logged = logs.text();
     assert!(
-        logged.contains("Codex run failed") && !logged.contains("REFLECTED-SENTINEL"),
+        logged.contains("ChatGPT run failed") && !logged.contains("REFLECTED-SENTINEL"),
         "{logged}"
     );
 }

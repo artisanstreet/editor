@@ -463,7 +463,7 @@ async fn clients_catch_up_on_engine_statuses_after_a_burst_of_changes() {
         }
     })
     .await
-    .expect("Codex's status reaches clients despite the burst after it");
+    .expect("ChatGPT's status reaches clients despite the burst after it");
     fixture.hub.shutdown();
 }
 
@@ -4262,7 +4262,7 @@ async fn a_failed_run_says_why_once() {
                 })
                 .await;
             }
-            Outcome::failed("Codex thread/resume: no rollout found for thread id t")
+            Outcome::failed("ChatGPT thread/resume: no rollout found for thread id t")
         })
     }))
     .await;
@@ -4289,7 +4289,7 @@ async fn a_failed_run_says_why_once() {
     assert_eq!(
         errors,
         [
-            "Codex thread/resume: no rollout found for thread id t",
+            "ChatGPT thread/resume: no rollout found for thread id t",
             "rate limited"
         ]
     );

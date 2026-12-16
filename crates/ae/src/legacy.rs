@@ -36,15 +36,15 @@ pub(crate) enum MigrateError {
     StopPrograms(#[source] platform::StopError),
     #[error("{} names {}, which is not one of the earlier install's folders", record.display(), named)]
     UnknownRecord { record: PathBuf, named: String },
-    #[error("Codex's state database {} has no threads.rollout_path column; its schema is not one ae can move", path.display())]
+    #[error("ChatGPT's state database {} has no threads.rollout_path column; its schema is not one ae can move", path.display())]
     UnsupportedCodexSchema { path: PathBuf },
-    #[error("read Codex's state database {}", path.display())]
+    #[error("read ChatGPT's state database {}", path.display())]
     ReadCodexState {
         path: PathBuf,
         #[source]
         source: Box<rusqlite::Error>,
     },
-    #[error("point Codex's rollouts in {} from {} to {}", path.display(), from.display(), to.display())]
+    #[error("point ChatGPT's rollouts in {} from {} to {}", path.display(), from.display(), to.display())]
     Retarget {
         path: PathBuf,
         from: PathBuf,

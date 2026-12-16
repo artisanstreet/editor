@@ -11,19 +11,19 @@ const LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SideQueryError {
-    #[error("attach to the Codex app-server")]
+    #[error("attach to the ChatGPT app-server")]
     Attach(#[source] AttachError),
     #[error("the side query was cancelled")]
     Cancelled,
-    #[error("the Codex fork gave no answer in {}s", after.as_secs())]
+    #[error("the ChatGPT fork gave no answer in {}s", after.as_secs())]
     TimedOut { after: Duration },
-    #[error("ask Codex {method}")]
+    #[error("ask ChatGPT {method}")]
     Call {
         method: &'static str,
         #[source]
         source: CallError,
     },
-    #[error("Codex {method} answered without a thread")]
+    #[error("ChatGPT {method} answered without a thread")]
     NoThread { method: &'static str },
     #[error("refuse a request in fork {fork}")]
     Refuse {
@@ -37,15 +37,15 @@ pub enum SideQueryError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("Codex fork {fork} failed: {message}")]
+    #[error("ChatGPT fork {fork} failed: {message}")]
     Failed { fork: String, message: String },
-    #[error("Codex fork {fork} ran out of the model's context window: {message}")]
+    #[error("ChatGPT fork {fork} ran out of the model's context window: {message}")]
     ContextLimit { fork: String, message: String },
-    #[error("Codex fork {fork} was interrupted")]
+    #[error("ChatGPT fork {fork} was interrupted")]
     Interrupted { fork: String },
-    #[error("Codex exited during the side query: {ended}")]
+    #[error("ChatGPT exited during the side query: {ended}")]
     Exited { ended: String },
-    #[error("decode Codex output during the side query")]
+    #[error("decode ChatGPT output during the side query")]
     Decode(#[source] serde_json::Error),
 }
 
@@ -119,10 +119,10 @@ async fn query(
                 Ok(Ok(_)) => {}
                 Ok(Err(failure)) => {
                     let error: &dyn std::error::Error = &failure;
-                    tracing::debug!(fork = forked, error, "couldn't interrupt a Codex fork");
+                    tracing::debug!(fork = forked, error, "couldn't interrupt a ChatGPT fork");
                 }
                 Err(_elapsed) => {
-                    tracing::debug!(fork = forked, "a Codex fork didn't confirm its interrupt");
+                    tracing::debug!(fork = forked, "a ChatGPT fork didn't confirm its interrupt");
                 }
             }
         }
@@ -133,7 +133,11 @@ async fn query(
             "params": { "threadId": forked },
         })) {
             let error: &dyn std::error::Error = &failure;
-            tracing::debug!(fork = forked, error, "the Codex server ended with the fork");
+            tracing::debug!(
+                fork = forked,
+                error,
+                "the ChatGPT server ended with the fork"
+            );
         }
     }
     answer

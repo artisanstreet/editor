@@ -350,7 +350,7 @@ fn a_gated_engine_explains_itself_on_keyboard_focus_and_to_assistive_tech() {
         .tree()
         .emit_semantics()
         .into_iter()
-        .find(|node| node.label == "Codex")
+        .find(|node| node.label == "ChatGPT")
         .expect("the engine tab is named");
     assert_eq!(tab.description.as_deref(), Some(reason.as_str()));
     let key = KeyEvent {

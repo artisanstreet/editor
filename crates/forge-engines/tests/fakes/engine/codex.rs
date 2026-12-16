@@ -23,7 +23,7 @@ impl Config {
         let path = |name: &str| {
             PathBuf::from(
                 std::env::var_os(name)
-                    .unwrap_or_else(|| panic!("the fake Codex app-server needs {name}")),
+                    .unwrap_or_else(|| panic!("the fake ChatGPT app-server needs {name}")),
             )
         };
         let millis = |name: &str| {

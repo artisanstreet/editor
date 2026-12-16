@@ -16,15 +16,15 @@ pub enum CallError {
         #[source]
         source: Ended,
     },
-    #[error("Codex exited while waiting for {method}: {ended}")]
+    #[error("ChatGPT exited while waiting for {method}: {ended}")]
     Exited { method: String, ended: String },
-    #[error("decode Codex output while waiting for {method}")]
+    #[error("decode ChatGPT output while waiting for {method}")]
     Decode {
         method: String,
         #[source]
         source: serde_json::Error,
     },
-    #[error("Codex refused {method}")]
+    #[error("ChatGPT refused {method}")]
     Refused {
         method: String,
         #[source]
@@ -34,11 +34,11 @@ pub enum CallError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClearGoalError {
-    #[error("thread {thread} has no Codex session")]
+    #[error("thread {thread} has no ChatGPT session")]
     NoSession { thread: ThreadId },
-    #[error("attach to the Codex app-server")]
+    #[error("attach to the ChatGPT app-server")]
     Attach(#[source] AttachError),
-    #[error("Codex didn't clear the goal of session {session} in {}s", LIMIT.as_secs())]
+    #[error("ChatGPT didn't clear the goal of session {session} in {}s", LIMIT.as_secs())]
     TimedOut { session: String },
     #[error("clear the goal of session {session}")]
     Call {

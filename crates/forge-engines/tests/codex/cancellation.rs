@@ -19,7 +19,7 @@ async fn cancellation_during_turn_start_waits_for_its_id_and_interrupts_it() {
     let running = tokio::spawn(harness);
     let starting = fixture.root.join("input.starting");
     test_support::wait::eventually(
-        "Codex to start the turn",
+        "ChatGPT to start the turn",
         test_support::wait::LIVENESS,
         || std::future::ready(starting.exists()),
     )
@@ -94,7 +94,7 @@ async fn an_unconfirmed_interrupt_fails_and_unsubscribes_instead_of_claiming_can
     );
     assert!(outcome.error().unwrap().contains("did not confirm"));
     test_support::wait::eventually(
-        "Codex to read the unsubscribe",
+        "ChatGPT to read the unsubscribe",
         test_support::wait::LIVENESS,
         || std::future::ready(read(&fixture.root.join("input")).contains("thread/unsubscribe")),
     )
@@ -123,7 +123,7 @@ async fn a_deferred_interrupt_receives_its_full_confirmation_grace() {
     let running = tokio::spawn(harness);
     let starting = fixture.root.join("input.starting");
     test_support::wait::eventually(
-        "Codex to start the turn",
+        "ChatGPT to start the turn",
         test_support::wait::LIVENESS,
         || std::future::ready(starting.exists()),
     )

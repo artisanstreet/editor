@@ -27,7 +27,7 @@ expression: "replay(\"malformed-items\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex commandExecution omitted its command",
+                    "ChatGPT commandExecution omitted its command",
                 ),
                 retryable: false,
             },
@@ -41,7 +41,7 @@ expression: "replay(\"malformed-items\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex dynamicToolCall omitted its tool name",
+                    "ChatGPT dynamicToolCall omitted its tool name",
                 ),
                 retryable: false,
             },
@@ -55,7 +55,7 @@ expression: "replay(\"malformed-items\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex imageView omitted its path",
+                    "ChatGPT imageView omitted its path",
                 ),
                 retryable: false,
             },
@@ -69,7 +69,7 @@ expression: "replay(\"malformed-items\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex fileChange omitted its changes",
+                    "ChatGPT fileChange omitted its changes",
                 ),
                 retryable: false,
             },
@@ -83,7 +83,7 @@ expression: "replay(\"malformed-items\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex fileChange supplied an invalid file change",
+                    "ChatGPT fileChange supplied an invalid file change",
                 ),
                 retryable: false,
             },

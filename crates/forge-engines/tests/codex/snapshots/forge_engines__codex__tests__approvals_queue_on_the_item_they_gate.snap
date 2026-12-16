@@ -382,7 +382,7 @@ expression: "replay(\"approval-queue\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex request omitted its required item ID",
+                    "ChatGPT request omitted its required item ID",
                 ),
                 retryable: false,
             },
@@ -393,7 +393,7 @@ expression: "replay(\"approval-queue\")"
             "id": Number(11),
             "error": Object {
                 "code": Number(-32602),
-                "message": String("Codex request omitted its required item ID"),
+                "message": String("ChatGPT request omitted its required item ID"),
             },
         },
     ),

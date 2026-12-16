@@ -248,7 +248,7 @@ impl Model {
         for (value, label) in [(Permissions::Auto, "Auto"), (Permissions::Full, "Full")] {
             let description = match (harness, value) {
                 (EngineId::Codex, Permissions::Auto) => {
-                    "Sandboxed to the project; Codex's reviewer decides what else may run."
+                    "Sandboxed to the project; ChatGPT's reviewer decides what else may run."
                 }
                 (EngineId::Claude, Permissions::Auto) => {
                     "Claude's auto mode: safe actions run, risky ones are checked first."

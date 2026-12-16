@@ -2,15 +2,15 @@ mod requests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
-    #[error("decode a Codex protocol frame")]
+    #[error("decode a ChatGPT protocol frame")]
     Frame(#[source] serde_json::Error),
-    #[error("read Codex turn/completed of thread {thread:?}")]
+    #[error("read ChatGPT turn/completed of thread {thread:?}")]
     TurnCompleted {
         thread: Option<String>,
         #[source]
         source: serde_json::Error,
     },
-    #[error("Codex protocol frame has neither a method nor an id")]
+    #[error("ChatGPT protocol frame has neither a method nor an id")]
     Unaddressed,
 }
 
@@ -161,7 +161,7 @@ impl Decoder {
                     thread = frame.params["threadId"].as_str(),
                     item = frame.params["item"]["id"].as_str(),
                     %error,
-                    "skipping a Codex notification Artisan can't read"
+                    "skipping a ChatGPT notification Artisan can't read"
                 ),
             },
             (None, Some(rpc)) => self.response(&rpc, frame.result, frame.error.as_ref(), &mut out),
@@ -248,7 +248,7 @@ impl Decoder {
         let frames = self.deferred.values().map(Vec::len).sum::<usize>();
         if self.deferred_bytes + size > DEFERRED_BYTES || frames >= DEFERRED_FRAMES {
             let message =
-                "Codex omitted child spawn relations and exceeded the pending-event budget";
+                "ChatGPT omitted child spawn relations and exceeded the pending-event budget";
             tracing::warn!(thread, frames, bytes = self.deferred_bytes, message);
             self.turn_end = Some(Outcome::failed(message));
             self.deferred.clear();
@@ -273,7 +273,7 @@ impl Decoder {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm per notification Codex sends, each short"
+        reason = "one arm per notification ChatGPT sends, each short"
     )]
     fn notification(&mut self, notice: Notification, size: usize, out: &mut Vec<EngineEvent>) {
         match notice {
@@ -348,7 +348,7 @@ impl Decoder {
             Notification::TextDelta(delta) => {
                 if let Some(text) = delta.text {
                     let Some(key) = delta.item_id.filter(|key| !key.is_empty()) else {
-                        tracing::warn!(thread, "Codex text delta omitted itemId");
+                        tracing::warn!(thread, "ChatGPT text delta omitted itemId");
                         return;
                     };
                     if self.retired.contains(&key) {
@@ -371,12 +371,12 @@ impl Decoder {
                     append: false,
                 }),
                 Some(_) => out.push(live(LiveKind::Reasoning, "\n\n".to_owned())),
-                None => tracing::warn!(thread, "Codex reasoning part omitted summaryIndex"),
+                None => tracing::warn!(thread, "ChatGPT reasoning part omitted summaryIndex"),
             },
             Notification::OutputDelta(delta) => {
                 if let Some(text) = delta.text {
                     let Some(key) = delta.item_id.filter(|key| !key.is_empty()) else {
-                        tracing::warn!(thread, "Codex output delta omitted itemId");
+                        tracing::warn!(thread, "ChatGPT output delta omitted itemId");
                         return;
                     };
                     out.push(live(LiveKind::Shell { key }, text));
@@ -385,7 +385,7 @@ impl Decoder {
             Notification::McpProgress(progress) => {
                 if let Some(text) = progress.message {
                     let Some(key) = progress.item_id.filter(|key| !key.is_empty()) else {
-                        tracing::warn!(thread, "Codex MCP progress omitted itemId");
+                        tracing::warn!(thread, "ChatGPT MCP progress omitted itemId");
                         return;
                     };
                     out.push(EngineEvent::Live {
@@ -404,7 +404,10 @@ impl Decoder {
                     .iter()
                     .any(|value| value.trim().is_empty())
                 {
-                    tracing::warn!(thread, "skipping a Codex reroute with blank turn or models");
+                    tracing::warn!(
+                        thread,
+                        "skipping a ChatGPT reroute with blank turn or models"
+                    );
                     return;
                 }
                 let text = crate::safety::rerouted(&reroute.from_model, &reroute.reason, None);
@@ -428,14 +431,14 @@ impl Decoder {
                         &key,
                         scope,
                         NoticeKind::Safety,
-                        "Codex is holding this reply for a safety check.",
+                        "ChatGPT is holding this reply for a safety check.",
                         out,
                     );
                 }
             }
             Notification::GoalUpdated(update) => {
                 if update.goal.objective.trim().is_empty() {
-                    tracing::warn!(thread, "skipping a Codex goal with a blank objective");
+                    tracing::warn!(thread, "skipping a ChatGPT goal with a blank objective");
                     return;
                 }
                 self.notice(
@@ -463,7 +466,7 @@ impl Decoder {
                 let message = notice
                     .error
                     .message
-                    .unwrap_or_else(|| "Codex reported an error".to_owned());
+                    .unwrap_or_else(|| "ChatGPT reported an error".to_owned());
                 if notice.will_retry {
                     out.push(EngineEvent::Live {
                         target: LiveKind::Status,
@@ -573,7 +576,7 @@ impl Decoder {
                 TurnStatus::Interrupted => Outcome::cancelled(),
                 TurnStatus::Failed => {
                     let policy = turn.error.as_ref().and_then(CodexError::refusal_policy);
-                    let message = message.unwrap_or_else(|| "Codex failed this turn".to_owned());
+                    let message = message.unwrap_or_else(|| "ChatGPT failed this turn".to_owned());
                     let retry = match turn.error.as_ref() {
                         Some(error) if error.codex_error_info.is_some() => error.retry(),
                         _ => self.last_retry,
@@ -620,7 +623,7 @@ impl Decoder {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm per item type Codex sends, each short"
+        reason = "one arm per item type ChatGPT sends, each short"
     )]
     fn item(
         &mut self,
@@ -650,7 +653,7 @@ impl Decoder {
                 questions,
             } => {
                 let Some(text) = text else {
-                    tracing::warn!(thread, item = id, "Codex agentMessage omitted its text");
+                    tracing::warn!(thread, item = id, "ChatGPT agentMessage omitted its text");
                     return;
                 };
                 if self.retired.contains(&id) {
@@ -683,7 +686,7 @@ impl Decoder {
             }
             Item::Plan { id, text } => {
                 let Some(text) = text else {
-                    tracing::warn!(thread, item = id, "Codex plan omitted its text");
+                    tracing::warn!(thread, item = id, "ChatGPT plan omitted its text");
                     return;
                 };
                 let kind = ItemKind::AssistantMessage {
@@ -721,7 +724,7 @@ impl Decoder {
                         self.malformed(
                             scope,
                             &id,
-                            "Codex commandExecution omitted its command",
+                            "ChatGPT commandExecution omitted its command",
                             out,
                         );
                     }
@@ -750,13 +753,13 @@ impl Decoder {
                 };
                 let Some(changes) = changes else {
                     if completed {
-                        self.malformed(scope, &id, "Codex fileChange omitted its changes", out);
+                        self.malformed(scope, &id, "ChatGPT fileChange omitted its changes", out);
                     }
                     return;
                 };
                 if changes.iter().any(|change| change.path.trim().is_empty()) {
                     if completed {
-                        let message = "Codex fileChange supplied an invalid file change";
+                        let message = "ChatGPT fileChange supplied an invalid file change";
                         self.malformed(scope, &id, message, out);
                     }
                     return;
@@ -787,7 +790,7 @@ impl Decoder {
                     tracing::warn!(
                         thread,
                         item = id,
-                        "Codex MCP call omitted server/tool identity"
+                        "ChatGPT MCP call omitted server/tool identity"
                     );
                     return;
                 };
@@ -841,7 +844,7 @@ impl Decoder {
                         self.malformed(
                             scope,
                             &id,
-                            "Codex dynamicToolCall omitted its tool name",
+                            "ChatGPT dynamicToolCall omitted its tool name",
                             out,
                         );
                     }
@@ -869,7 +872,7 @@ impl Decoder {
                         thread,
                         item = id,
                         completed,
-                        "Codex web action has no display metadata"
+                        "ChatGPT web action has no display metadata"
                     );
                     return;
                 };
@@ -879,7 +882,7 @@ impl Decoder {
             Item::ImageView { id, path } => {
                 let Some(path) = path.filter(|path| !path.trim().is_empty()) else {
                     if completed {
-                        self.malformed(scope, &id, "Codex imageView omitted its path", out);
+                        self.malformed(scope, &id, "ChatGPT imageView omitted its path", out);
                     }
                     return;
                 };
@@ -901,7 +904,7 @@ impl Decoder {
                     tracing::warn!(
                         thread,
                         item = id,
-                        "Codex completed image generation without an image path"
+                        "ChatGPT completed image generation without an image path"
                     );
                 }
                 return;
@@ -954,7 +957,7 @@ impl Decoder {
             Item::Unknown => return,
         };
         if key.is_empty() {
-            tracing::warn!(thread, "Codex item supplied an empty id");
+            tracing::warn!(thread, "ChatGPT item supplied an empty id");
             return;
         }
         if self.retired.contains(&key) {
@@ -1230,7 +1233,7 @@ impl Decoder {
                 self.error_item(
                     scope,
                     ErrorKind::Execution,
-                    "Codex supplied malformed plan steps",
+                    "ChatGPT supplied malformed plan steps",
                     out,
                 );
                 return;
@@ -1282,7 +1285,7 @@ impl Decoder {
     }
 
     fn malformed(&mut self, scope: Scope, item: &str, message: &str, out: &mut Vec<EngineEvent>) {
-        tracing::warn!(item, message, "Codex sent a malformed item");
+        tracing::warn!(item, message, "ChatGPT sent a malformed item");
         self.error_item(scope, ErrorKind::Execution, message, out);
     }
 

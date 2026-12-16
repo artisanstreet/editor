@@ -80,7 +80,7 @@ fn a_message_is_read_with_its_author_once_at_its_start() {
     }));
     assert_eq!(
         message_author(&block(user_row, 0), Some(&forwarded), None),
-        Some("Codex")
+        Some("ChatGPT")
     );
     let reply = message(ItemKind::AssistantMessage {
         text: TextContent::Inline("Hello".into()),

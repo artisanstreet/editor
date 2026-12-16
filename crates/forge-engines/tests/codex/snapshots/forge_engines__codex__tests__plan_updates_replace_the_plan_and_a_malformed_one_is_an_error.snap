@@ -54,7 +54,7 @@ expression: "replay(\"plan\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex supplied malformed plan steps",
+                    "ChatGPT supplied malformed plan steps",
                 ),
                 retryable: false,
             },

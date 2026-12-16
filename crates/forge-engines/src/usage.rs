@@ -28,7 +28,7 @@ const OPENCODE_GO_USAGE: &str = "https://opencode.ai/zen/go/v1/usage";
 pub(crate) enum ReadUsageError {
     #[error("read Claude's usage")]
     Claude(#[source] ReadClaudeUsageError),
-    #[error("read Codex's rate limits")]
+    #[error("read ChatGPT's rate limits")]
     Codex(#[source] ReadCodexUsageError),
     #[error("read OpenCode's usage")]
     OpenCode(#[source] ReadOpenCodeUsageError),

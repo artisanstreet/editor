@@ -116,7 +116,7 @@ impl EngineEvent {
     pub(crate) fn background_wait(engine: EngineId, waiting: bool) -> Self {
         let name = match engine {
             EngineId::Claude => "Claude",
-            EngineId::Codex => "Codex",
+            EngineId::Codex => "ChatGPT",
             EngineId::OpenCode => "OpenCode",
             EngineId::Antigravity => "Antigravity",
         };
@@ -230,7 +230,7 @@ pub enum SideQueryError {
         #[source]
         source: Box<crate::claude::SideQueryError>,
     },
-    #[error("Codex side query for thread {thread}")]
+    #[error("ChatGPT side query for thread {thread}")]
     Codex {
         thread: ThreadId,
         #[source]
@@ -264,7 +264,7 @@ pub enum SetTitleError {
         #[source]
         source: Box<crate::claude::SetTitleError>,
     },
-    #[error("name Codex thread {thread}")]
+    #[error("name ChatGPT thread {thread}")]
     Codex {
         thread: ThreadId,
         #[source]
@@ -282,7 +282,7 @@ pub enum SetTitleError {
 pub enum ClearGoalError {
     #[error("{engine} can't clear a goal")]
     Unsupported { engine: EngineId },
-    #[error("clear the goal of Codex thread {thread}")]
+    #[error("clear the goal of ChatGPT thread {thread}")]
     Codex {
         thread: ThreadId,
         #[source]

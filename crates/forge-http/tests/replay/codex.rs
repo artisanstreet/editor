@@ -8,15 +8,19 @@ async fn a_codex_command_approval_answered_by_the_user_reaches_codex_and_the_tur
     let since = replay.head().await;
     replay.send(&thread, "Touch a.txt twice").await;
     let asking = replay
-        .events(since, "Codex to ask before running the command", |screen| {
-            screen
-                .item(&thread, |item| {
-                    item.status == Status::AwaitingUser
-                        && matches!(item.kind, ItemKind::Tool { .. })
-                })
-                .is_some()
-                || screen.finished(&thread) > 0
-        })
+        .events(
+            since,
+            "ChatGPT to ask before running the command",
+            |screen| {
+                screen
+                    .item(&thread, |item| {
+                        item.status == Status::AwaitingUser
+                            && matches!(item.kind, ItemKind::Tool { .. })
+                    })
+                    .is_some()
+                    || screen.finished(&thread) > 0
+            },
+        )
         .await;
     let gated = asking
         .item(&thread, |item| item.status == Status::AwaitingUser)
@@ -64,9 +68,9 @@ async fn a_codex_session_held_by_another_process_fails_the_follow_up_and_says_wh
         matches!(
             runs.as_slice(),
             [(RunStatus::Done, None), (RunStatus::Failed, Some(error))]
-                if error.contains("open in another Codex process")
+                if error.contains("open in another ChatGPT process")
         ),
-        "the follow-up fails and names the other Codex process: {runs:?}"
+        "the follow-up fails and names the other ChatGPT process: {runs:?}"
     );
     let shown = screen.transcript(&thread);
     let refused = [
@@ -84,7 +88,7 @@ async fn a_codex_session_held_by_another_process_fails_the_follow_up_and_says_wh
         shown
             .get(refused.len())
             .is_some_and(|error| error.starts_with("error: ")
-                && error.contains("open in another Codex process")),
+                && error.contains("open in another ChatGPT process")),
         "the thread says why: {shown:?}"
     );
     assert_eq!(shown.len(), refused.len() + 1, "{shown:?}");
