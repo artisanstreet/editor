@@ -1,6 +1,6 @@
 # Development
 
-The engineering rules live in `AGENTS.md`; this page covers how to build, run and test.
+See [AGENTS.md](../AGENTS.md) for the PR and release workflow.
 
 ## Prerequisites
 

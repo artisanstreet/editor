@@ -342,7 +342,7 @@ def main():
     for violation in violations:
         print(f"{violation.path}:{violation.line}: {violation.rule}: {violation.message}")
     if violations:
-        print(f"{len(violations)} repository rule violations; see AGENTS.md", file=sys.stderr)
+        print(f"{len(violations)} repository rule violations", file=sys.stderr)
         sys.exit(1)
 
 
