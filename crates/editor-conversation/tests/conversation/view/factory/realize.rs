@@ -390,13 +390,18 @@ fn a_flagged_message_names_the_engine_and_the_reason() {
         },
     );
     notice.run_id = Some(RunId("bounded-run".into()));
-    let words = show(notice).transcript.texts().join(" ");
+    let shown = show(notice);
+    let words = shown.transcript.texts().join(" ");
     assert!(words.contains("Codex flagged this request"), "{words}");
     assert!(
         words.contains("Your message was flagged for high risk cyber activity."),
         "{words}"
     );
     assert!(!words.contains("gpt-5.6"), "{words}");
+    assert!(
+        !shown.transcript.shows_key("failure-details-flag"),
+        "a flagged message has nothing to expand"
+    );
 }
 
 #[test]
@@ -418,6 +423,7 @@ fn disk_details_are_hidden_until_the_reader_opens_the_notice() {
     for open in [false, true, false] {
         let words = shown.transcript.texts().join(" ");
         assert!(words.contains("9.6 GiB"));
+        assert!(shown.transcript.shows_key("failure-details-disk"));
         assert_eq!(words.contains(path), open);
         let mut actions = shown.transcript.click("failure-details-disk");
         assert_eq!(actions.len(), 1);

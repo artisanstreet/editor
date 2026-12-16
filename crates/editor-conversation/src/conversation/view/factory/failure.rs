@@ -294,8 +294,8 @@ impl RowFactory {
                 return self.status_card(
                     &item.id,
                     Presentation::Card(flagged(&self.theme, engine, reason.as_deref())),
-                    details,
-                    expanded,
+                    Diagnostic::Empty,
+                    false,
                 );
             }
             SystemNotice::Goal(event) => {
