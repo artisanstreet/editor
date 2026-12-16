@@ -21,7 +21,7 @@ jobs:
       github.head_ref == 'development' && startsWith(github.event.pull_request.title, 'Release ') &&
       vars.RELEASE_PREFLIGHT == format('{0}:{1}:{2}:{3}', github.event.number,
       github.event.pull_request.head.sha, github.event.pull_request.base.sha, github.event.pull_request.title)
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 90
     outputs:
       sha: ${{ steps.select.outputs.sha }}
@@ -47,16 +47,13 @@ jobs:
           grep -Fxq "version=${TITLE#Release }" "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
-        if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
-        if: runner.environment != 'self-hosted'
         with:
           tool: cargo-nextest@0.9.152
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        if: runner.environment != 'self-hosted'
         with:
           path: |
             ~/.cargo/registry
@@ -74,12 +71,14 @@ jobs:
       matrix:
         include:
           - os: linux
+            runner: blacksmith-8vcpu-ubuntu-2404
             arch: x86_64
             target: x86_64-unknown-linux-gnu
           - os: macos
+            runner: blacksmith-6vcpu-macos-27
             arch: aarch64
             target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os == 'linux' && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || fromJSON(vars.MAC_RUNNER || '"macos-15"') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     defaults:
       run:
@@ -109,7 +108,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Install the Linux desktop build dependencies
-        if: matrix.os == 'linux' && runner.environment != 'self-hosted'
+        if: matrix.os == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev
@@ -158,7 +157,7 @@ jobs:
           - os: windows
             arch: x86_64
             target: x86_64-pc-windows-msvc
-    runs-on: ${{ fromJSON(vars.WINDOWS_RUNNER || '"windows-2025"') }}
+    runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 120
     defaults:
       run:
@@ -176,9 +175,6 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
-      - name: Put PowerShell 7 on the runner's path
-        if: runner.environment == 'self-hosted'
-        run: printf '%s\n' 'C:\Program Files\PowerShell\7' >> "$GITHUB_PATH"
       - uses: ./.github/actions/release-build
         with:
           target: ${{ matrix.target }}
@@ -231,7 +227,7 @@ jobs:
   assemble:
     needs: [verify, unix, windows]
     if: github.run_attempt == '1'
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -242,7 +238,6 @@ jobs:
           pattern: release-*
           path: downloads
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
-        if: runner.environment != 'self-hosted'
         with:
           tool: cargo-cyclonedx@0.5.9
       - name: Describe each shipped binary's dependencies
@@ -265,7 +260,7 @@ jobs:
   web:
     needs: verify
     if: github.run_attempt == '1'
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 90
     defaults:
       run:
@@ -279,9 +274,6 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
-      - name: Keep the build in the runner's warm target directory
-        if: runner.environment == 'self-hosted'
-        run: ln -sfn "$CARGO_TARGET_DIR" target
       - name: Prepare the browser build
         run: |
           python3 src/release.py stamp --version "$RELEASE_VERSION"
@@ -312,7 +304,7 @@ jobs:
       github.head_ref == 'development' && startsWith(github.event.pull_request.title, 'Release ') &&
       startsWith(vars.RELEASE_PREFLIGHT, format('{0}:{1}:', github.event.number, github.event.pull_request.head.sha))
     environment: release
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       contents: write
       actions: read
