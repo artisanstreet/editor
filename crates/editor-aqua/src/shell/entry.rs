@@ -149,14 +149,20 @@ impl Entry {
             }
             changed = true;
         }
-        if let AccountPhase::EmailApproved {
-            approval,
-            rejected: None,
-        } = core.account().phase()
-            && !approval.totp_required
-        {
+        changed
+    }
+
+    fn advance_sign_in(&mut self, core: &mut Core) -> bool {
+        use crate::frame::sign_in::model;
+        if !matches!(self.setup.page, setup::Page::SignIn | setup::Page::Start) {
+            return false;
+        }
+        let approved = matches!(
+            core.account().phase(),
+            AccountPhase::EmailApproved { approval, rejected: None } if !approval.totp_required
+        );
+        if approved {
             core.account_mut().finish_sign_in(None);
-            changed = true;
         }
         let view = model::view_of(core.account().phase(), self.sign_in.problem);
         let feedback = model::feedback_of(&view);
@@ -166,7 +172,7 @@ impl Entry {
             model::Page::Code => (&none, &feedback),
         };
         let reduced = self.sign_in.reduced;
-        changed
+        approved
             | self.sign_in.present(
                 model::page_of(&view),
                 model::locked(&view),
@@ -177,7 +183,7 @@ impl Entry {
     }
 
     pub(crate) fn drain(&mut self, core: &mut Core) -> bool {
-        self.controller.drain(core) | self.local_setup(core)
+        self.controller.drain(core) | self.advance_sign_in(core) | self.local_setup(core)
     }
 
     pub(crate) fn view(
