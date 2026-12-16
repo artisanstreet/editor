@@ -36,6 +36,24 @@ fn failures(contrast: Contrast, text_floor: f64, ring_floor: f64) -> Vec<String>
             ("text_faint", colors.text_faint, text_floor),
             ("link", colors.link, text_floor),
             ("ring", colors.ring, ring_floor),
+            ("red.text", colors.red.text, text_floor),
+            ("amber.text", colors.amber.text, text_floor),
+            ("green.text", colors.green.text, text_floor),
+            ("destructive_text", colors.destructive_text, text_floor),
+            ("favourite", colors.favourite, text_floor),
+            ("mention_command", colors.mention_command, text_floor),
+            ("banner_info.text", colors.banner_info.text, text_floor),
+            (
+                "banner_warning.text",
+                colors.banner_warning.text,
+                text_floor,
+            ),
+            (
+                "banner_success.text",
+                colors.banner_success.text,
+                text_floor,
+            ),
+            ("banner_error.text", colors.banner_error.text, text_floor),
         ];
         for (ink_name, ink, floor) in inks {
             for (ground_name, ground) in grounds {
@@ -45,6 +63,61 @@ fn failures(contrast: Contrast, text_floor: f64, ring_floor: f64) -> Vec<String>
                         "{mode:?} {ink_name} on {ground_name}: {measured:.2} < {floor}"
                     ));
                 }
+            }
+        }
+        let pairs = [
+            ("red.text", colors.red.text, "red.bg", colors.red.bg),
+            ("amber.text", colors.amber.text, "amber.bg", colors.amber.bg),
+            ("green.text", colors.green.text, "green.bg", colors.green.bg),
+            (
+                "banner_info.text",
+                colors.banner_info.text,
+                "banner_info.bg",
+                colors.banner_info.bg,
+            ),
+            (
+                "banner_warning.text",
+                colors.banner_warning.text,
+                "banner_warning.bg",
+                colors.banner_warning.bg,
+            ),
+            (
+                "banner_success.text",
+                colors.banner_success.text,
+                "banner_success.bg",
+                colors.banner_success.bg,
+            ),
+            (
+                "banner_error.text",
+                colors.banner_error.text,
+                "banner_error.bg",
+                colors.banner_error.bg,
+            ),
+            (
+                "red.contrast",
+                colors.red.contrast,
+                "red.solid",
+                colors.red.solid,
+            ),
+            (
+                "destructive_contrast",
+                colors.destructive_contrast,
+                "destructive",
+                colors.destructive,
+            ),
+            (
+                "destructive_contrast",
+                colors.destructive_contrast,
+                "destructive_hover",
+                colors.destructive_hover,
+            ),
+        ];
+        for (ink_name, ink, ground_name, ground) in pairs {
+            let measured = ratio(ink, ground);
+            if measured < text_floor {
+                failed.push(format!(
+                    "{mode:?} {ink_name} on {ground_name}: {measured:.2} < {text_floor}"
+                ));
             }
         }
     }
