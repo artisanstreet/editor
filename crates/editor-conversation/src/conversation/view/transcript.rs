@@ -232,6 +232,7 @@ impl TranscriptObservations {
         let previous = state.reader.and(state.previous).map(|v| v.scroll_y);
         let position = state.reading.take_if(|p| p.needs_layout(conversation, app));
         let resume = state.waiting.is_some();
+        let reflow = previous.is_some() && state.keys_epoch != Some(conversation.rows_epoch());
         drop(state);
         if let Some(position) = position
             && reading::reading(conversation)
@@ -241,6 +242,8 @@ impl TranscriptObservations {
             if let Some(last) = &mut state.previous {
                 last.scroll_y = origin;
             }
+        } else if reflow && let Err(error) = app.layout() {
+            tracing::warn!(%error, "could not measure updated transcript rows before continuing the scroll");
         }
         if previous.is_some() || resume {
             self.measure_scroll(app);

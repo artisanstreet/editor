@@ -242,10 +242,18 @@ fn check_movement(last: &std::cell::Cell<f64>, actual: f64, expected: f64) {
 }
 
 fn scroll_stored_reply(editor: &mut test_support::scenario::Editor, distance: f32) -> f64 {
+    scroll_stored_steps(editor, &[distance])
+}
+
+fn scroll_stored_steps(editor: &mut test_support::scenario::Editor, distances: &[f32]) -> f64 {
     let initial = editor.view(|view| above_bottom(*view));
-    let expected = initial - f64::from(distance);
+    let mut expected = initial;
     let last = std::cell::Cell::new(initial);
-    editor.wheel(Role::List, "Measurement", distance);
+    for &distance in distances {
+        expected -= f64::from(distance);
+        editor.wheel(Role::List, "Measurement", distance);
+        check_movement(&last, editor.view(|view| above_bottom(*view)), expected);
+    }
     editor.settle(
         &format!("the section {expected} px above the end"),
         |view| {
@@ -269,6 +277,18 @@ fn scrolling_through_a_stored_reply_uses_the_height_of_the_text_that_arrives() {
             "after {distance} expected {expected} px above the bottom, got {actual}"
         );
     }
+    assert!(editor.view(|view| view.shows("Compare sample 39")));
+}
+
+#[test]
+fn more_wheel_input_while_loading_a_stored_reply_preserves_the_combined_distance() {
+    let mut editor = open_stored_reply(100);
+    let start = scroll_stored_reply(&mut editor, -117.0);
+    let steps = [-1581.0, -1769.0, -1489.0, -6789.0, -137.0];
+    let far = scroll_stored_steps(&mut editor, &steps);
+    assert!((far - start - 11765.0).abs() < 0.05);
+    let returned = scroll_stored_steps(&mut editor, &[137.0, 6789.0, 1489.0, 1769.0, 1581.0]);
+    assert!((returned - start).abs() < 0.05);
     assert!(editor.view(|view| view.shows("Compare sample 39")));
 }
 
@@ -320,35 +340,40 @@ fn scrolling_across_the_window_of_a_stored_reply_preserves_the_visible_headings(
         let delta = if step <= 10 { -distance } else { distance };
         editor.wheel(Role::List, "Measurement", delta);
         let expected = start + f64::from(index);
+        let position = |view: &test_support::scenario::View<'_>| {
+            let clip = view
+                .find_showing(Role::List, "Measurement")
+                .and_then(|list| list.bounds)
+                .expect("the transcript stays on screen");
+            let mut offsets = view.all(Role::Heading).into_iter().filter_map(|heading| {
+                let bounds = heading
+                    .bounds
+                    .filter(|bounds| bounds.y1 > clip.y0 && bounds.y0 < clip.y1)?;
+                let section = heading
+                    .label?
+                    .strip_prefix("Measurement ")?
+                    .parse::<u16>()
+                    .expect("a numbered heading");
+                Some((669.0 - f64::from(section)).mul_add(height, bounds.y0 - start))
+            });
+            let offset = offsets
+                .next()
+                .expect("a section stays visible during the scroll");
+            for other in offsets {
+                assert!(
+                    (other - offset).abs() < 0.05,
+                    "visible headings disagree on the distance scrolled by {} px",
+                    other - offset
+                );
+            }
+            offset
+        };
+        let target = f64::from(distance) * f64::from(index);
+        check_movement(&last, editor.view(position), target);
         editor.settle(
             &format!("section {number} to line up at {expected}"),
             |view| {
-                let clip = view
-                    .find_showing(Role::List, "Measurement")
-                    .and_then(|list| list.bounds)
-                    .expect("the transcript stays on screen");
-                let mut offsets = view.all(Role::Heading).into_iter().filter_map(|heading| {
-                    let bounds = heading
-                        .bounds
-                        .filter(|bounds| bounds.y1 > clip.y0 && bounds.y0 < clip.y1)?;
-                    let section = heading
-                        .label?
-                        .strip_prefix("Measurement ")?
-                        .parse::<u16>()
-                        .expect("a numbered heading");
-                    Some((669.0 - f64::from(section)).mul_add(height, bounds.y0 - start))
-                });
-                let offset = offsets
-                    .next()
-                    .expect("a section stays visible during the scroll");
-                for other in offsets {
-                    assert!(
-                        (other - offset).abs() < 0.05,
-                        "visible headings disagree on the distance scrolled by {} px",
-                        other - offset
-                    );
-                }
-                check_movement(&last, offset, f64::from(distance) * f64::from(index));
+                check_movement(&last, position(view), target);
                 heading(view, number).is_some_and(|top| (top - expected).abs() < 0.05)
                     && !view.shows("Loading content")
             },

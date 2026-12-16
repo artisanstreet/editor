@@ -161,7 +161,7 @@ impl Position {
 
 struct Measurement {
     shift: f32,
-    remaining: Option<f32>,
+    limit: Option<f32>,
 }
 
 impl super::ObservationState {
@@ -190,7 +190,7 @@ impl TranscriptObservations {
 
     #[must_use]
     pub fn defer_if_loading(&self, app: &mut UiApp, distance: f32) -> bool {
-        let (Some(measured), Some((_, mut origin))) = (self.measured(), viewport(app)) else {
+        let (Some(measured), Some((_, origin))) = (self.measured(), viewport(app)) else {
             return false;
         };
         let at_edge = (distance < 0.0 && measured.mounted.start == 0)
@@ -199,19 +199,17 @@ impl TranscriptObservations {
             return false;
         }
         let target = Point::new(origin.x, origin.y + distance);
-        let Some(Measurement { shift, remaining }) =
-            self.measure_to(app, measured, origin.y, target)
+        let Some(Measurement { shift, limit }) = self.measure_to(app, measured, origin.y, target)
         else {
             return false;
         };
-        origin.y += shift;
-        app.scroll_collection_to(LIST, origin);
+        app.scroll_collection_to(LIST, Point::new(origin.x, origin.y + shift));
         if let Err(error) = app.layout() {
             tracing::warn!(%error, distance, "could not restore the transcript after measuring its extent");
         }
         let mut state = self.0.borrow_mut();
-        state.rebase(shift);
-        if remaining.is_some() {
+        state.rebase(viewport(app).map_or(shift, |(_, offset)| offset.y - origin.y));
+        if limit.is_some() {
             state.waiting = Some(
                 state
                     .waiting
@@ -219,7 +217,7 @@ impl TranscriptObservations {
                     .map_or(distance, |pending| pending + distance),
             );
         }
-        remaining.is_some()
+        limit.is_some()
     }
 
     pub fn measure_scroll(&self, app: &mut UiApp) {
@@ -246,11 +244,14 @@ impl TranscriptObservations {
             self.note_wheel_glide();
         }
         let measurement = self.measure_to(app, measured, origin, target);
-        if let Some(Measurement { shift, remaining }) = measurement {
-            target.y += shift - remaining.unwrap_or(0.0);
+        if let Some(Measurement { shift, limit }) = measurement {
+            target.y += shift;
             let mut state = self.0.borrow_mut();
             state.rebase(shift);
-            state.waiting = remaining;
+            if let Some(edge) = limit {
+                state.waiting = Some(target.y - edge);
+                target.y = edge;
+            }
         }
         if waiting.is_some() || measurement.is_some() {
             app.scroll_collection_to(LIST, target);
@@ -263,18 +264,16 @@ impl TranscriptObservations {
         if nodes.is_empty() {
             return None;
         }
-        let (clip, offset) = viewport(app)?;
-        let pending = nodes
-            .into_iter()
-            .filter_map(|node| tree.pre_transform_rect(node));
+        let clip = tree.rect(tree.sole_node_with_key(hash_key(Key::from(LIST)))?)?;
+        let pending = nodes.into_iter().filter_map(|node| tree.rect(node));
         if target < start {
             pending
-                .map(|rect| offset.y + rect.y + rect.h - clip.y)
+                .map(|rect| rect.y + rect.h - clip.y)
                 .filter(|&edge| edge <= start + 0.05 && edge > target)
                 .max_by(f32::total_cmp)
         } else {
             pending
-                .map(|rect| offset.y + rect.y - clip.y - clip.h)
+                .map(|rect| rect.y - clip.y - clip.h)
                 .filter(|&edge| edge >= start - 0.05 && edge < target)
                 .min_by(f32::total_cmp)
         }
@@ -309,7 +308,7 @@ impl TranscriptObservations {
             {
                 return Some(Measurement {
                     shift,
-                    remaining: Some(destination - limit),
+                    limit: Some(limit),
                 });
             }
             let mounted = measured.mounted;
@@ -371,9 +370,6 @@ impl TranscriptObservations {
             retry_adjacent = false;
             measured = next;
         }
-        moved.then_some(Measurement {
-            shift,
-            remaining: None,
-        })
+        moved.then_some(Measurement { shift, limit: None })
     }
 }

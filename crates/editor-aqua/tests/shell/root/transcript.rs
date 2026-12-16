@@ -414,6 +414,32 @@ fn changing_a_message_above_the_reader_does_not_move_the_viewport() {
 }
 
 #[test]
+fn a_message_growing_above_a_glide_between_layout_passes_preserves_the_remaining_input() {
+    let page = messages(1);
+    let mut changed = page.items[36].clone();
+    let mut reader = Reader::open(page, Motion::Full);
+    let start = reader.scroll(-89.0);
+    let window = reader.runtime.observed(window_id()).unwrap().clone();
+    let now = reader.runtime.clock();
+    reader.wheel(-274.0);
+    aqua::run_headless_externals(&mut reader.app, &window, now);
+    let first = reader.screen();
+    start.moved_by(&first, -137.0);
+    assert!(
+        first
+            .rows
+            .iter()
+            .all(|(key, _)| key != &RowKey::Item(changed.id.clone()))
+    );
+    changed.seq += 1;
+    changed.kind = user_message("A later paragraph. ".repeat(37));
+    reader.publish(changed);
+    let shown = reader.draw_at(now + Duration::from_millis(120));
+    start.moved_by(&shown, -274.0);
+    start.moved_by(&reader.draw(Duration::from_millis(16)), -274.0);
+}
+
+#[test]
 fn scrolling_into_an_unloaded_picture_keeps_the_text_in_place_when_it_resizes() {
     let mut page = messages(1);
     let picture = &mut page.items[33];
