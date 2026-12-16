@@ -1,3 +1,7 @@
 self-hosted-runner:
   labels:
-    - artisan-desktop
+    - blacksmith-2vcpu-ubuntu-2404
+    - blacksmith-4vcpu-ubuntu-2404
+    - blacksmith-8vcpu-ubuntu-2404
+    - blacksmith-8vcpu-windows-2025
+    - blacksmith-6vcpu-macos-27
