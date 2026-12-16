@@ -69,7 +69,9 @@ cargo nextest run --manifest-path vendor/highlighting/validation/Cargo.toml --lo
 cargo run --manifest-path vendor/highlighting/validation/Cargo.toml --locked --release --bin check_patterns
 ```
 
-CI (`.github/workflows/ci.yml`) runs these checks plus the workspace-wide clippy and test jobs. It runs when a version bump on master starts the release workflow, or by hand from the Actions tab.
+## Release checks
+
+Only the release coordinator may start CI after release approval. On a clean checkout of the open release PR, check formatting, repository rules, Clippy and workspace tests locally. Stop on the first failure. Repeat for every new candidate. Feature changes use the focused checks above.
 
 ## Terms in user-facing copy
 
