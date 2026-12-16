@@ -1,0 +1,295 @@
+settle 65000
+move 680 320
+wait 140
+scroll 680 320 117
+settle 65000
+capture opened.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up4.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up8.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up12.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up16.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up20.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up24.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up28.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up32.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up36.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up40.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up44.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up48.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up52.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up56.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up60.png
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+scroll 680 320 16
+wait 140
+capture up64.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back60.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back56.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back52.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back48.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back44.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back40.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back36.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back32.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back28.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back24.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back20.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back16.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back12.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back8.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture back4.png
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+scroll 680 320 -16
+wait 140
+capture stopped.png
+quit

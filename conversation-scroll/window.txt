@@ -1,0 +1,77 @@
+settle 65000
+move 680 320
+wait 140
+scroll 680 320 117
+settle 65000
+capture opened.png
+scroll 680 320 4379
+settle 60000
+scroll 680 320 4379
+settle 60000
+capture up2.png
+scroll 680 320 4379
+settle 60000
+scroll 680 320 4379
+settle 60000
+capture up4.png
+scroll 680 320 4379
+settle 60000
+scroll 680 320 4379
+settle 60000
+capture up6.png
+scroll 680 320 4379
+settle 60000
+scroll 680 320 4379
+settle 60000
+capture up8.png
+scroll 680 320 4379
+settle 60000
+scroll 680 320 4379
+settle 60000
+capture up10.png
+scroll 680 320 4379
+settle 60000
+scroll 680 320 4379
+settle 60000
+capture up12.png
+scroll 680 320 4379
+settle 60000
+scroll 680 320 4379
+settle 60000
+capture up14.png
+scroll 680 320 -4379
+settle 60000
+scroll 680 320 -4379
+settle 60000
+capture back12.png
+scroll 680 320 -4379
+settle 60000
+scroll 680 320 -4379
+settle 60000
+capture back10.png
+scroll 680 320 -4379
+settle 60000
+scroll 680 320 -4379
+settle 60000
+capture back8.png
+scroll 680 320 -4379
+settle 60000
+scroll 680 320 -4379
+settle 60000
+capture back6.png
+scroll 680 320 -4379
+settle 60000
+scroll 680 320 -4379
+settle 60000
+capture back4.png
+scroll 680 320 -4379
+settle 60000
+scroll 680 320 -4379
+settle 60000
+capture back2.png
+scroll 680 320 -4379
+settle 60000
+scroll 680 320 -4379
+settle 60000
+capture stopped.png
+quit

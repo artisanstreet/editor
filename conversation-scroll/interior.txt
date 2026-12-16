@@ -1,0 +1,24 @@
+settle 65000
+move 680 320
+settle 65000
+scroll 680 320 117
+settle 65000
+capture opened.png
+film wheel
+hold 8
+scroll 680 320 1581
+hold 12
+scroll 680 320 1769
+hold 12
+scroll 680 320 1489
+hold 12
+scroll 680 320 -1489
+hold 12
+scroll 680 320 -1769
+hold 12
+scroll 680 320 -1581
+hold 12
+hold 12
+cut
+capture stopped.png
+quit

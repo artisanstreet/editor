@@ -1,0 +1,79 @@
+settle 65000
+move 680 320
+wait 140
+scroll 680 320 117
+settle 65000
+capture opened.png
+scroll 680 320 213
+wait 300
+capture up1.png
+scroll 680 320 213
+wait 300
+capture up2.png
+scroll 680 320 213
+wait 300
+capture up3.png
+scroll 680 320 213
+wait 300
+capture up4.png
+scroll 680 320 213
+wait 300
+capture up5.png
+scroll 680 320 213
+wait 300
+capture up6.png
+scroll 680 320 213
+wait 300
+capture up7.png
+scroll 680 320 213
+wait 300
+capture up8.png
+scroll 680 320 213
+wait 300
+capture up9.png
+scroll 680 320 213
+wait 300
+capture up10.png
+scroll 680 320 213
+wait 300
+capture up11.png
+scroll 680 320 213
+wait 300
+capture up12.png
+scroll 680 320 213
+wait 300
+capture up13.png
+scroll 680 320 213
+wait 300
+capture up14.png
+scroll 680 320 213
+wait 300
+capture up15.png
+scroll 680 320 213
+wait 300
+capture up16.png
+scroll 680 320 213
+wait 300
+capture up17.png
+scroll 680 320 213
+wait 300
+capture up18.png
+scroll 680 320 213
+wait 300
+capture up19.png
+scroll 680 320 213
+wait 300
+capture up20.png
+scroll 680 320 213
+wait 300
+capture up21.png
+scroll 680 320 213
+wait 300
+capture up22.png
+scroll 680 320 213
+wait 300
+capture up23.png
+scroll 680 320 213
+wait 300
+capture up24.png
+quit

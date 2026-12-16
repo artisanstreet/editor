@@ -1,0 +1,28 @@
+wait 6000
+wait 500
+wait 500
+wait 500
+wait 500
+move 680 320
+wait 120
+scroll 680 320 117
+wait 120
+capture opened.png
+wait 500
+capture checked.png
+scroll 680 320 1581
+wait 120
+scroll 680 320 1769
+wait 120
+scroll 680 320 1489
+wait 120
+scroll 680 320 -1489
+wait 120
+scroll 680 320 -1769
+wait 120
+scroll 680 320 -1581
+wait 120
+capture stopped.png
+wait 500
+capture final.png
+quit

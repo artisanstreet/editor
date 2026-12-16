@@ -1,0 +1,20 @@
+settle 65000
+move 680 320
+wait 120
+scroll 680 320 117
+wait 120
+capture opened.png
+scroll 680 320 1581
+wait 120
+scroll 680 320 1769
+wait 120
+scroll 680 320 1489
+wait 120
+scroll 680 320 -1489
+wait 120
+scroll 680 320 -1769
+wait 120
+scroll 680 320 -1581
+wait 120
+capture stopped.png
+quit
