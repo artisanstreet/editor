@@ -355,6 +355,7 @@ class Release(unittest.TestCase):
             page = (root / "crates/editor-aqua/src/web/index.html").read_text()
             loaded = set(re.findall(r'"\./([^"/]+)"', page))
             self.assertTrue(loaded)
+            self.assertNotRegex(page, r'import\(\s*"\./', "WebKit resolves this against the page address, not the versioned base")
             self.assertLessEqual(loaded | {"index.html", "sw.js", "editor_aqua_bg.wasm"}, set(shipped))
             for name, sha256 in shipped.items():
                 self.assertEqual(hashlib.sha256((output / f"editor-web-{name}").read_bytes()).hexdigest(), sha256)
