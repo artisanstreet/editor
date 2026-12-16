@@ -1,14 +1,9 @@
 name: Release
+run-name: ${{ github.event.action }} PR ${{ github.event.number }} at ${{ github.event.pull_request.head.sha }}
 on:
-  push:
+  pull_request:
     branches: [master]
-    paths: [Cargo.toml]
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: Build and validate without signing or publishing
-        default: true
-        type: boolean
+    types: [ready_for_review, closed]
 permissions:
   contents: read
   actions: read
@@ -17,59 +12,68 @@ env:
   ARTISAN_RELEASE_PUBLIC_KEY_HEX: ${{ vars.ARTISAN_RELEASE_PUBLIC_KEY_HEX }}
   CARGO_BUILD_JOBS: 2
 concurrency:
-  group: release
+  group: release-${{ github.event.number }}
   cancel-in-progress: false
 jobs:
-  select:
+  verify:
+    if: >-
+      github.event.action == 'ready_for_review' && github.run_attempt == '1' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'development' && startsWith(github.event.pull_request.title, 'Release ') &&
+      vars.RELEASE_PREFLIGHT == format('{0}:{1}:{2}:{3}', github.event.number,
+      github.event.pull_request.head.sha, github.event.pull_request.base.sha, github.event.pull_request.title)
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 90
     outputs:
       sha: ${{ steps.select.outputs.sha }}
       version: ${{ steps.select.outputs.version }}
-      tag: ${{ steps.select.outputs.tag }}
-      skip: ${{ steps.select.outputs.skip }}
-      build: ${{ steps.select.outputs.skip != 'true' || inputs.dry_run }}
+    env:
+      INSTA_UPDATE: 'no'
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      ARTISAN_COMMIT: ci
+      EDITOR_COMMIT: ci
+      NEXTEST_PROFILE: ci
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - id: select
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTISAN_RELEASE_PUBLIC_KEY_HEX: ${{ vars.ARTISAN_RELEASE_PUBLIC_KEY_HEX }}
-          DRY_RUN: ${{ inputs.dry_run || false }}
+          TITLE: ${{ github.event.pull_request.title }}
         run: |
           python3 src/release.py key > /dev/null
-          if [[ "$DRY_RUN" != true ]]; then git merge-base --is-ancestor "$GITHUB_SHA" origin/master; fi
-          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           python3 src/release.py plan --repository "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
-  ci:
-    needs: select
-    if: needs.select.outputs.build == 'true'
-    uses: ./.github/workflows/ci.yml
-    secrets: inherit
-    permissions:
-      contents: read
-      actions: write
-  advisories:
-    needs: select
-    if: needs.select.outputs.build == 'true'
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ needs.select.outputs.sha }}
-          persist-credentials: false
+          grep -Fxq 'skip=false' "$GITHUB_OUTPUT"
+          grep -Fxq "version=${TITLE#Release }" "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
         if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-      - name: Dependency advisories
-        run: nix shell --inputs-from . nixpkgs#cargo-deny --command cargo deny --locked check advisories
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
+        if: runner.environment != 'self-hosted'
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: runner.environment != 'self-hosted'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: verify-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'flake.lock', '.cargo/config.toml') }}
+          restore-keys: verify-linux-
+      - name: Check formatting, repository rules, Clippy and tests
+        run: PYTHONPATH=src python3 -c 'import preflight; preflight.verify()'
   unix:
-    needs: [select, advisories]
-    if: needs.select.outputs.build == 'true'
+    needs: verify
+    if: github.run_attempt == '1'
     strategy:
       fail-fast: false
       matrix:
@@ -86,9 +90,9 @@ jobs:
       run:
         shell: bash
     env:
-      RELEASE_VERSION: ${{ needs.select.outputs.version }}
-      EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
-      ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+      EDITOR_COMMIT: ${{ needs.verify.outputs.sha }}
+      ARTISAN_COMMIT: ${{ needs.verify.outputs.sha }}
       RELEASE_TARGET: ${{ matrix.target }}
       RELEASE_OS: ${{ matrix.os }}
       RELEASE_ARCH: ${{ matrix.arch }}
@@ -96,13 +100,20 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ needs.select.outputs.sha }}
+          ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/release-build
         with:
           target: ${{ matrix.target }}
       - name: Package ae
         run: python3 src/release.py package --binaries "target/$RELEASE_TARGET/release" --output dist --app ae --os "$RELEASE_OS" --arch "$RELEASE_ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'linux'
+        with:
+          name: wsl-payload
+          path: dist/ae-linux-x86_64
+          if-no-files-found: error
+          retention-days: 1
       - name: Install the Linux desktop build dependencies
         if: matrix.os == 'linux' && runner.environment != 'self-hosted'
         run: |
@@ -144,8 +155,8 @@ jobs:
           if-no-files-found: error
           retention-days: 90
   windows:
-    needs: [select, advisories]
-    if: needs.select.outputs.build == 'true'
+    needs: verify
+    if: github.run_attempt == '1'
     strategy:
       fail-fast: false
       matrix:
@@ -159,9 +170,9 @@ jobs:
       run:
         shell: bash
     env:
-      RELEASE_VERSION: ${{ needs.select.outputs.version }}
-      EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
-      ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+      EDITOR_COMMIT: ${{ needs.verify.outputs.sha }}
+      ARTISAN_COMMIT: ${{ needs.verify.outputs.sha }}
       RELEASE_TARGET: ${{ matrix.target }}
       RELEASE_OS: ${{ matrix.os }}
       RELEASE_ARCH: ${{ matrix.arch }}
@@ -170,7 +181,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ needs.select.outputs.sha }}
+          ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
       - name: Put PowerShell 7 on the runner's path
         if: runner.environment == 'self-hosted'
@@ -190,7 +201,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          name="release-linux-$RELEASE_ARCH"
+          name="wsl-payload"
           endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name"
           for attempt in {1..100}; do
             ready="$(gh api "$endpoint" --jq '.artifacts[] | select(.expired == false) | .name' | tr -d '\r')"
@@ -202,7 +213,7 @@ jobs:
           exit 1
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: release-linux-${{ matrix.arch }}
+          name: wsl-payload
           path: linux
       - name: Build the Editor carrying ae for Windows and for WSL
         run: |
@@ -225,12 +236,13 @@ jobs:
           if-no-files-found: error
           retention-days: 90
   assemble:
-    needs: [select, unix, windows]
+    needs: [verify, unix, windows]
+    if: github.run_attempt == '1'
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ needs.select.outputs.sha }}
+          ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -242,14 +254,14 @@ jobs:
           tool: cargo-cyclonedx@0.5.9
       - name: Describe each shipped binary's dependencies
         env:
-          RELEASE_VERSION: ${{ needs.select.outputs.version }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           python3 src/release.py stamp --version "$RELEASE_VERSION"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo cyclonedx --format json --spec-version 1.5 --target all
       - name: Validate and assemble the complete release
         env:
-          RELEASE_VERSION: ${{ needs.select.outputs.version }}
-          RELEASE_SHA: ${{ needs.select.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_SHA: ${{ needs.verify.outputs.sha }}
         run: python3 src/release.py assemble --source downloads --output dist --version "$RELEASE_VERSION" --sha "$RELEASE_SHA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -257,24 +269,103 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+  web:
+    needs: verify
+    if: github.run_attempt == '1'
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+      EDITOR_COMMIT: ${{ needs.verify.outputs.sha }}
+      ARTISAN_COMMIT: ${{ needs.verify.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        run: ln -sfn "$CARGO_TARGET_DIR" target
+      - name: Prepare the browser build
+        run: |
+          python3 src/release.py stamp --version "$RELEASE_VERSION"
+          rustup target add wasm32-unknown-unknown
+          wanted="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)"
+          if [[ "$(wasm-bindgen --version 2> /dev/null)" != "wasm-bindgen $wanted" ]]; then
+            cargo install wasm-bindgen-cli --version "$wanted" --locked
+          fi
+      - name: Build the browser Editor
+        env:
+          CARGO_PROFILE_WEB_OPT_LEVEL: z
+          CARGO_PROFILE_WEB_LTO: fat
+          CARGO_PROFILE_WEB_CODEGEN_UNITS: 1
+          CARGO_PROFILE_WEB_STRIP: true
+        run: |
+          cargo rustc --locked -p editor-aqua --lib --target wasm32-unknown-unknown --crate-type cdylib --profile web
+          wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir web-bundle target/wasm32-unknown-unknown/web/editor_aqua.wasm
+          python3 src/release.py web --bundle web-bundle --output web-release --version "$RELEASE_VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: browser-editor
+          path: web-release/
+          if-no-files-found: error
+          retention-days: 7
   publish:
-    needs: [select, assemble, ci]
+    if: >-
+      github.event.action == 'closed' && github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'development' && startsWith(github.event.pull_request.title, 'Release ') &&
+      startsWith(vars.RELEASE_PREFLIGHT, format('{0}:{1}:', github.event.number, github.event.pull_request.head.sha))
     environment: release
-    if: needs.select.outputs.skip != 'true' && !inputs.dry_run
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     permissions:
       contents: write
       actions: read
+    env:
+      RELEASE_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ needs.select.outputs.sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Locate the verified candidate for this merge
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          RECEIPT: ${{ vars.RELEASE_PREFLIGHT }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          test "$(git rev-parse HEAD^2)" = "$RELEASE_SHA"
+          test "$RECEIPT" = "$PR:$RELEASE_SHA:$(git rev-parse HEAD^1):$TITLE"
+          git diff --exit-code --quiet "$RELEASE_SHA" HEAD
+          python3 src/release.py plan --repository "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+          grep -Fxq 'skip=false' "$GITHUB_OUTPUT"
+          grep -Fxq "version=${TITLE#Release }" "$GITHUB_OUTPUT"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs"
+          gh api "$runs?event=pull_request&branch=development&head_sha=$RELEASE_SHA&status=success" \
+            | jq -er --arg title "ready_for_review PR $PR at $RELEASE_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              '[.workflow_runs[] | select(.display_title == $title and .head_repository.full_name == $repo and .run_attempt == 1)][0].id // error("No verified release run") | "run_id=\(.)"' >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run_id }}
           name: release-complete-unsigned
           path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run_id }}
+          name: browser-editor
+          path: web-release
+      - name: Check the unsigned manifest before signing
+        env:
+          VERSION: ${{ steps.candidate.outputs.version }}
+        run: jq -e '.commit == env.RELEASE_SHA and .version == env.VERSION' dist/release.json
       - name: Sign and verify the manifest
         env:
           ARTISAN_RELEASE_SIGNING_KEY_PEM: ${{ secrets.ARTISAN_RELEASE_SIGNING_KEY_PEM }}
@@ -284,9 +375,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.ARTISAN_RELEASE_GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.select.outputs.tag }}
-          RELEASE_SHA: ${{ needs.select.outputs.sha }}
-          RELEASE_VERSION: ${{ needs.select.outputs.version }}
+          RELEASE_TAG: ${{ steps.candidate.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.candidate.outputs.version }}
           ARTISAN_RELEASE_PUBLIC_KEY_HEX: ${{ vars.ARTISAN_RELEASE_PUBLIC_KEY_HEX }}
         run: |
           test -n "$GH_TOKEN"
@@ -307,6 +397,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" --draft --title "Artisan Editor $RELEASE_VERSION" --notes-file notes.md
           fi
+          gh release upload "$RELEASE_TAG" web-release/* --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "Artisan Editor $RELEASE_VERSION" --notes-file notes.md --draft=false --prerelease=false --latest=false
           actual="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
           [[ "$actual" == "$RELEASE_SHA" ]]
@@ -335,48 +426,3 @@ jobs:
           else
             grep -q 'release not found' nightly-error || { cat nightly-error >&2; exit 1; }
           fi
-  web:
-    needs: [select, publish]
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
-    timeout-minutes: 90
-    permissions:
-      contents: write
-    defaults:
-      run:
-        shell: bash
-    env:
-      RELEASE_VERSION: ${{ needs.select.outputs.version }}
-      EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
-      ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ needs.select.outputs.sha }}
-          persist-credentials: false
-      - name: Keep the build in the runner's warm target directory
-        if: runner.environment == 'self-hosted'
-        run: ln -sfn "$CARGO_TARGET_DIR" target
-      - name: Prepare the browser build
-        run: |
-          python3 src/release.py stamp --version "$RELEASE_VERSION"
-          rustup target add wasm32-unknown-unknown
-          wanted="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)"
-          if [[ "$(wasm-bindgen --version 2> /dev/null)" != "wasm-bindgen $wanted" ]]; then
-            cargo install wasm-bindgen-cli --version "$wanted" --locked
-          fi
-      - name: Build the browser Editor
-        env:
-          CARGO_PROFILE_WEB_OPT_LEVEL: z
-          CARGO_PROFILE_WEB_LTO: fat
-          CARGO_PROFILE_WEB_CODEGEN_UNITS: 1
-          CARGO_PROFILE_WEB_STRIP: true
-        run: |
-          cargo rustc --locked -p editor-aqua --lib --target wasm32-unknown-unknown --crate-type cdylib --profile web
-          wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir web-bundle target/wasm32-unknown-unknown/web/editor_aqua.wasm
-          python3 src/release.py web --bundle web-bundle --output web-release --version "$RELEASE_VERSION"
-      - name: Attach the browser Editor to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          immutable="$(python3 src/release.py tag --version "$RELEASE_VERSION")"
-          gh release upload "$immutable" web-release/* --repo "$GITHUB_REPOSITORY" --clobber
