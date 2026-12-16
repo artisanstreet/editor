@@ -240,6 +240,7 @@ pub fn forges(
 fn machine_row(
     core: &Core,
     theme: &ArtisanTheme,
+    open_gear: Option<&Gear>,
     machine: AccountMachine,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
@@ -284,6 +285,7 @@ fn machine_row(
             theme,
             gear.key(),
             format!("{} options", machine.label),
+            open_gear == Some(&gear),
             move || send(ViewAction::Gear(Some(open.clone()))),
         ))
         .build();
@@ -308,7 +310,7 @@ pub(crate) fn computers(
     let mut machines: Vec<Element> = account
         .machines()
         .into_iter()
-        .map(|machine| machine_row(core, theme, machine, emit))
+        .map(|machine| machine_row(core, theme, controller.gear.as_ref(), machine, emit))
         .collect();
     if machines.is_empty() {
         machines.push(ui::row(theme, "No computers on this account yet", "", None));

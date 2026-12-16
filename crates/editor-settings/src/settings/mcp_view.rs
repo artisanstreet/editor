@@ -322,7 +322,6 @@ pub(crate) fn section(
         );
         let gear = Gear::Mcp(server.clone());
         let send = Rc::clone(&emit);
-        let open = gear.clone();
         let controls = ui::actions()
             .children(controls(theme, &server.name, status, sign_in, &emit))
             .child(toggle(controller, host, &server, theme, &emit))
@@ -330,7 +329,8 @@ pub(crate) fn section(
                 theme,
                 gear.key(),
                 format!("{} options", server.name),
-                move || send(ViewAction::Gear(Some(open.clone()))),
+                controller.gear.as_ref() == Some(&gear),
+                move || send(ViewAction::Gear(Some(gear.clone()))),
             ))
             .build();
         rows.push(ui::machine_row(

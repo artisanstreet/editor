@@ -176,6 +176,7 @@ fn browser_row(
     icons: &Icons,
     theme: &ArtisanTheme,
     host: &HostData,
+    open_gear: Option<&Gear>,
     browser: &PairedBrowser,
     now: Timestamp,
     emit: &Rc<dyn Fn(ViewAction)>,
@@ -202,6 +203,7 @@ fn browser_row(
                 theme,
                 gear.key(),
                 format!("{} options", browser.name),
+                open_gear == Some(&gear),
                 move || send(ViewAction::Gear(Some(open.clone()))),
             )
         }
@@ -252,7 +254,17 @@ pub(crate) fn section(
     let paired = host.browsers().map_or(&[][..], Browsers::paired);
     let mut rows: Vec<Element> = paired
         .iter()
-        .flat_map(|browser| browser_row(&controller.browser_icons, theme, host, browser, now, emit))
+        .flat_map(|browser| {
+            browser_row(
+                &controller.browser_icons,
+                theme,
+                host,
+                controller.gear.as_ref(),
+                browser,
+                now,
+                emit,
+            )
+        })
         .collect();
     if rows.is_empty() {
         rows.push(ui::row(

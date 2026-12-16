@@ -1635,6 +1635,7 @@ fn skill_row(
             theme,
             gear.key(),
             format!("{} options", skill.name),
+            controller.gear.as_ref() == Some(&gear),
             move || open(ViewAction::Gear(Some(chosen.clone()))),
         ))
         .build();

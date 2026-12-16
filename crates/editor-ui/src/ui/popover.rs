@@ -128,8 +128,7 @@ impl Popover {
         }
     }
     pub fn into_parts(self) -> (Element, aqua_ui::popup::PopupOptions) {
-        use aqua_core::{InputEvent, Key as InputKey, NamedKey, Role};
-        use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
+        use aqua_core::Role;
         let panel = PopoverPanel::new(
             self.id,
             self.theme,
@@ -138,12 +137,14 @@ impl Popover {
             self.viewport.h,
         );
         let tab_dismiss = Rc::clone(&self.dismiss);
-        let panel = panel.build().role(Role::Menu).aria_label(self.label).debug_selector(crate::ui::menu_keys::POPOVER_MENU).on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-            if matches!(&event.input, RoutedInput::Native(InputEvent::KeyDown(key)) if key.key == InputKey::Named(NamedKey::Tab)) {
-                tab_dismiss();
-                InputResponse { stop_propagation: true, ..InputResponse::handled() }
-            } else { InputResponse::default() }
-        });
+        let panel = crate::ui::menu_keys::dismiss_on_tab(
+            panel
+                .build()
+                .role(Role::Menu)
+                .aria_label(self.label)
+                .debug_selector(crate::ui::menu_keys::POPOVER_MENU),
+            move || tab_dismiss(),
+        );
         let mut options = aqua_ui::popup::PopupOptions::menu().at(self.position);
         options.focus = aqua_ui::popup::PopupFocus::Root;
         let dismiss = self.dismiss;
@@ -155,6 +156,8 @@ impl Popover {
 #[derive(Debug)]
 pub struct PickerPopupHost {
     overlay: aqua_ui::overlay::OverlayId,
+    owner: aqua_core::NodeId,
+    focus: aqua_ui::popup::PopupFocus,
 }
 
 impl PickerPopupHost {
@@ -182,7 +185,11 @@ impl PickerPopupHost {
         let overlay = app
             .open_popup_measured(owner, content, options)
             .map_err(PopoverError::Open)?;
-        Ok(Self { overlay })
+        Ok(Self {
+            overlay,
+            owner,
+            focus,
+        })
     }
 
     fn refresh(&self, app: &mut aqua::UiApp, content: Element) -> Result<(), PopoverError> {
@@ -194,7 +201,16 @@ impl PickerPopupHost {
     }
 
     fn close(&self, app: &mut aqua::UiApp) {
+        let restore = self.focus != aqua_ui::popup::PopupFocus::Preserve
+            && self.root(app).is_some_and(|root| {
+                app.tree()
+                    .focused()
+                    .is_some_and(|focused| crate::ui::menu_keys::within(app, focused, root))
+            });
         app.close_popup(self.overlay);
+        if restore && app.tree().focused().is_none() {
+            app.tree_mut().set_focused(Some(self.owner));
+        }
     }
 
     fn is_open(&self, app: &aqua::UiApp) -> bool {
@@ -338,6 +354,7 @@ impl AnimatedPickerHost {
                 aqua_core::Point::new(0.0, 0.0)
             }
         };
+        let focus = options.focus;
         options.dismiss = aqua_ui::overlay::DismissPolicy::MANUAL;
         let overlay = app
             .open_popup_measured(owner, content, options)
@@ -345,7 +362,11 @@ impl AnimatedPickerHost {
         let mut motion = super::picker_motion::MenuMotion::default();
         motion.begin_open();
         let mut host = Self {
-            popup: PickerPopupHost { overlay },
+            popup: PickerPopupHost {
+                overlay,
+                owner,
+                focus,
+            },
             factory: None,
             motion,
             entrance: PickerEntrance::Scale { origin },

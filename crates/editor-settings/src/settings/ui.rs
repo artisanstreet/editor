@@ -247,15 +247,22 @@ pub(crate) fn gear(
     theme: &ArtisanTheme,
     id: impl Into<String>,
     name: impl Into<String>,
+    expanded: bool,
     on_activate: impl Fn() + 'static,
 ) -> Element {
-    carved(
-        theme,
-        id,
-        CarvedTone::Secondary,
-        Content::Icon(Icon::Gear, name.into()),
-        false,
-        on_activate,
+    let open = std::rc::Rc::new(on_activate);
+    let arrows = std::rc::Rc::clone(&open);
+    editor_ui::menu_keys::trigger(
+        carved(
+            theme,
+            id,
+            CarvedTone::Secondary,
+            Content::Icon(Icon::Gear, name.into()),
+            false,
+            move || open(),
+        ),
+        expanded,
+        move || arrows(),
     )
 }
 
