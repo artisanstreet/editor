@@ -386,3 +386,172 @@ async fn compact_state_omits_done_runs_and_transcript_tail_supplies_the_latest_r
     let inspector = store.inspector(&done_thread.id).await.unwrap();
     assert!(inspector.plan.inline().is_some_and(<[PlanStep]>::is_empty));
 }
+
+fn explain_plan(conn: &rusqlite::Connection, sql: &str) -> Vec<String> {
+    let explain = format!("EXPLAIN QUERY PLAN {sql}");
+    let mut stmt = conn.prepare(&explain).expect("prepare EXPLAIN QUERY PLAN");
+    stmt.query_map(["parent-thread"], |row| row.get::<_, String>(3))
+        .expect("query EXPLAIN QUERY PLAN")
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .expect("collect EXPLAIN QUERY PLAN rows")
+}
+
+async fn spawn_bench_agent(store: &Store, parent: &ThreadId, project_id: &ProjectId) -> ThreadId {
+    let agent = artisan_api::ItemId::new();
+    let child = ThreadId::new();
+    store
+        .spawn_agent(
+            forge_store::NewItem {
+                id: agent.clone(),
+                thread_id: parent.clone(),
+                run_id: None,
+                parent_id: None,
+                native_id: None,
+                status: artisan_api::Status::Running,
+                kind: artisan_api::ItemKind::Agent {
+                    name: None,
+                    description: "task".into(),
+                    prompt: None,
+                    agent_id: None,
+                    context_used: None,
+                    model: None,
+                    background: false,
+                    result: None,
+                    label: None,
+                    engine: Some(EngineId::Claude),
+                    thread: Some(child.clone()),
+                    machine: None,
+                },
+            },
+            CreateThread {
+                id: child.clone(),
+                project_id: project_id.clone(),
+                config: EngineConfig::new(EngineId::Claude),
+                title: Some("child".into()),
+                parent_thread_id: Some(parent.clone()),
+                spawned_by: Some(agent),
+            },
+            artisan_api::SendMessage {
+                id: artisan_api::ItemId::new(),
+                text: "go".into(),
+                images: Vec::new(),
+                config: None,
+                draft: None,
+                steer: artisan_api::Steer::Queue,
+            },
+            forge_store::Acceptance::default(),
+        )
+        .await
+        .expect("spawn benchmark agent");
+    child
+}
+
+#[tokio::test]
+async fn agent_threads_and_agent_tree_use_parent_agent_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let _store = Store::open(dir.path()).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+
+    let threads_plan = explain_plan(&conn, include_str!("../src/sql/state/agent_threads.sql"));
+    assert!(
+        threads_plan
+            .iter()
+            .any(|detail| detail.contains("SEARCH threads USING INDEX threads_parent_agent")),
+        "agent_threads.sql must use threads_parent_agent index, got: {threads_plan:?}"
+    );
+    assert!(
+        !threads_plan
+            .iter()
+            .any(|detail| detail.contains("SCAN threads")),
+        "agent_threads.sql must not scan threads, got: {threads_plan:?}"
+    );
+
+    let tree_plan = explain_plan(&conn, include_str!("../src/sql/state/agent_tree.sql"));
+    assert!(
+        tree_plan
+            .iter()
+            .any(|detail| detail.contains("SEARCH threads USING INDEX threads_parent_agent")),
+        "agent_tree.sql must use threads_parent_agent index, got: {tree_plan:?}"
+    );
+    assert!(
+        !tree_plan
+            .iter()
+            .any(|detail| detail.contains("SCAN threads")),
+        "agent_tree.sql must not scan threads, got: {tree_plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn agent_threads_and_agent_tree_stay_flat_at_500_2000_and_5000_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/bench")).await.unwrap();
+    let root = store.create_thread(thread(&project.id)).await.unwrap();
+
+    // Build an 11-node tree: root + 3 children + 7 grandchildren (3 + 2 + 2).
+    let mut children = Vec::new();
+    for _ in 0..3 {
+        children.push(spawn_bench_agent(&store, &root.id, &project.id).await);
+    }
+    for (index, child) in children.iter().enumerate() {
+        let count = if index == 0 { 3 } else { 2 };
+        for _ in 0..count {
+            spawn_bench_agent(&store, child, &project.id).await;
+        }
+    }
+
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let mut inserted = 11usize;
+    for target in [500usize, 2_000, 5_000] {
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            let mut stmt = tx
+                .prepare("INSERT INTO threads (id, seq, body) VALUES (?1, ?2, ?3)")
+                .unwrap();
+            while inserted < target {
+                inserted += 1;
+                let id = format!("noise-thread-{inserted}");
+                let seq = i64::try_from(inserted + 1000).unwrap();
+                let body = serde_json::json!({
+                    "id": id,
+                    "project_id": project.id.as_str(),
+                    "config": EngineConfig::new(EngineId::Claude),
+                    "title": format!("Noise {inserted}"),
+                    "seq": seq,
+                    "activity_seq": seq,
+                    "settled_seq": 0,
+                    "created_at": 1_700_000_000_000_i64,
+                    "updated_at": 1_700_000_000_000_i64,
+                })
+                .to_string();
+                stmt.execute(rusqlite::params![id, seq, body]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+
+        let runs = 20u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..runs {
+            let direct = store.agent_threads(&root.id).await.unwrap();
+            assert_eq!(direct.len(), 3);
+        }
+        let single_ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+        assert!(
+            single_ms < 20.0,
+            "agent_threads at {target} threads should stay flat, got {single_ms:.3}ms"
+        );
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..runs {
+            let tree = store.agent_tree(&root.id).await.unwrap();
+            assert_eq!(tree.len(), 11);
+        }
+        let tree_ms = t1.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+        assert!(
+            tree_ms < 20.0,
+            "11-node agent_tree at {target} threads should stay flat well below 89.3ms baseline, got {tree_ms:.3}ms"
+        );
+    }
+}
