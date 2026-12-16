@@ -1,4 +1,5 @@
 use super::{ArtisanTheme, Element, Frame, MediaServices, Playback, Rc, Transport, Video};
+use crate::ui::kit::bare_button;
 use crate::ui::{
     kit::{
         Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, IconSize,
@@ -14,7 +15,7 @@ use crate::ui::{
 };
 use aqua_core::{BackgroundPaint, CursorIcon, Role};
 use aqua_ui::{
-    element::{Container, Media, ui},
+    element::{Container, Media},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -196,7 +197,7 @@ impl Video {
                 };
                 let surface = Rc::clone(&toggle);
                 stage = stage.child(
-                    ui::Button::builder()
+                    bare_button()
                         .style(
                             centered()
                                 .absolute_at(Some(0.0), Some(0.0), None, None)

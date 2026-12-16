@@ -1,11 +1,12 @@
 use super::{Activation, activatable, focus_ring, pressable};
 use crate::ui::asset::source_asset_glyph;
+use crate::ui::kit::bare_button;
 use crate::ui::kit::hover::{Hover, live};
 use crate::ui::kit::surface::{Surface, Underlay};
 use crate::ui::kit::tokens::{IconSize, Radius, concentric};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::CursorIcon;
-use aqua_ui::element::{Button, Element, Key};
+use aqua_ui::element::{Element, Key};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -168,7 +169,7 @@ impl IconButton {
         } else {
             theme.colors.text
         };
-        let mut button = Button::builder().style(
+        let mut button = bare_button().style(
             Style::new()
                 .width(Length::Px(edge))
                 .height(Length::Px(edge))

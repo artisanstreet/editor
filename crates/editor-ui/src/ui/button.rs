@@ -3,10 +3,11 @@ use super::{
     kit::{Hover, Radius, live},
     theme::{ArtisanTheme, Opacity},
 };
+use crate::ui::kit::bare_button;
 use aqua_core::{CursorIcon, Insets, Oklch, Role};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button as UiButton, Container, Element, Key},
+    element::{Container, Element, Key},
     style::Style,
     tree::ActionEvent,
 };
@@ -64,7 +65,7 @@ impl Button {
                 bottom: 0.0,
             });
         let icon = self.icon;
-        let mut root = UiButton::builder()
+        let mut root = bare_button()
             .height(height)
             .width(height)
             .gap(4.0)
