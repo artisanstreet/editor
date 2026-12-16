@@ -1,0 +1,204 @@
+settle 65000
+move 680 320
+settle 65000
+scroll 680 320 117
+settle 65000
+capture opened.png
+film wheel
+hold 8
+scroll 680 320 1
+hold 10
+scroll 680 320 2
+hold 10
+scroll 680 320 4
+hold 10
+scroll 680 320 10
+hold 10
+scroll 680 320 26
+hold 10
+scroll 680 320 3
+hold 10
+scroll 680 320 -1
+hold 10
+scroll 680 320 -44
+hold 10
+scroll 680 320 4996
+hold 10
+scroll 680 320 14
+hold 10
+scroll 680 320 1
+hold 10
+scroll 680 320 -1613
+hold 10
+scroll 680 320 -15
+hold 10
+scroll 680 320 1
+hold 10
+scroll 680 320 -2052
+hold 10
+scroll 680 320 222
+hold 10
+scroll 680 320 111
+hold 10
+scroll 680 320 358
+hold 10
+scroll 680 320 -1897
+hold 10
+scroll 680 320 -124
+hold 10
+scroll 680 320 -3
+hold 10
+scroll 680 320 48
+hold 10
+scroll 680 320 16
+hold 10
+scroll 680 320 16
+hold 10
+scroll 680 320 64
+hold 10
+scroll 680 320 -16
+hold 10
+scroll 680 320 -16
+hold 10
+scroll 680 320 -64
+hold 10
+scroll 680 320 -48
+hold 10
+scroll 680 320 2372
+hold 10
+scroll 680 320 23
+hold 10
+scroll 680 320 -226
+hold 10
+scroll 680 320 -1345
+hold 10
+scroll 680 320 23
+hold 10
+scroll 680 320 -494
+hold 10
+scroll 680 320 231
+hold 10
+scroll 680 320 27
+hold 10
+scroll 680 320 3782
+hold 10
+scroll 680 320 -913
+hold 10
+scroll 680 320 11
+hold 10
+scroll 680 320 -26
+hold 10
+scroll 680 320 -3321
+hold 10
+scroll 680 320 15
+hold 10
+scroll 680 320 3026
+hold 10
+scroll 680 320 -445
+hold 10
+scroll 680 320 19
+hold 10
+scroll 680 320 214
+hold 10
+scroll 680 320 -2433
+hold 10
+scroll 680 320 27
+hold 10
+scroll 680 320 2382
+hold 10
+scroll 680 320 231
+hold 10
+scroll 680 320 7
+hold 10
+scroll 680 320 -450
+hold 10
+scroll 680 320 -1649
+hold 10
+scroll 680 320 11
+hold 10
+scroll 680 320 3918
+hold 10
+scroll 680 320 -4265
+hold 10
+scroll 680 320 27
+hold 10
+scroll 680 320 3438
+hold 10
+scroll 680 320 -1601
+hold 10
+scroll 680 320 11
+hold 10
+scroll 680 320 -1310
+hold 10
+scroll 680 320 -721
+hold 10
+scroll 680 320 11
+hold 10
+scroll 680 320 858
+hold 10
+scroll 680 320 315
+hold 10
+scroll 680 320 7
+hold 10
+scroll 680 320 422
+hold 10
+scroll 680 320 -729
+hold 10
+scroll 680 320 3
+hold 10
+scroll 680 320 1842
+hold 10
+scroll 680 320 279
+hold 10
+scroll 680 320 11
+hold 10
+scroll 680 320 -2642
+hold 10
+scroll 680 320 1291
+hold 10
+scroll 680 320 27
+hold 10
+scroll 680 320 1074
+hold 10
+scroll 680 320 -2717
+hold 10
+scroll 680 320 11
+hold 10
+scroll 680 320 1106
+hold 10
+scroll 680 320 2939
+hold 10
+scroll 680 320 306
+hold 10
+scroll 680 320 -5010
+hold 10
+scroll 680 320 117
+hold 10
+scroll 680 320 730
+hold 10
+scroll 680 320 1074
+hold 10
+scroll 680 320 15
+hold 10
+scroll 680 320 1975
+hold 10
+scroll 680 320 -561
+hold 10
+scroll 680 320 -2453
+hold 10
+scroll 680 320 -890
+hold 10
+scroll 680 320 81
+hold 10
+scroll 680 320 -84
+hold 10
+scroll 680 320 11
+hold 10
+scroll 680 320 -13
+hold 10
+scroll 680 320 -2
+hold 10
+hold 10
+cut
+capture stopped.png
+quit
