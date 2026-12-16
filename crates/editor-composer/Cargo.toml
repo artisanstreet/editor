@@ -24,7 +24,7 @@ editor-assets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros", "io-util"] }
 tracing.workspace = true
 tokio-util.workspace = true
 diagnostics.workspace = true
@@ -39,7 +39,7 @@ tempfile.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 workspace-hack = { version = "0.0.2", path = "../workspace-hack" }
 webp.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 base64.workspace = true

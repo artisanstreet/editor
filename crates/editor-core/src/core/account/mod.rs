@@ -245,6 +245,7 @@ enum Message {
         Result<(String, String, String), NetworkError>,
         tokio::sync::oneshot::Sender<()>,
     ),
+    PollFailed(u64, artisan_runtime::DeadlineError),
     Status(
         u64,
         String,
@@ -703,9 +704,10 @@ impl Account {
                 return;
             }
             loop {
-                artisan_runtime::sleep(Duration::from_secs(3))
-                    .await
-                    .expect("invariant: Editor timers remain available");
+                if let Err(error) = artisan_runtime::sleep(Duration::from_secs(3)).await {
+                    sender.offer(Message::PollFailed(generation, error)).await;
+                    return;
+                }
                 let result = http.magic_status(&id, &secret).await.map(|status| {
                     match status.status.as_str() {
                         "pending" => SignInStatus::Waiting,
@@ -884,9 +886,10 @@ impl Account {
                 if !retry || acknowledged.await.is_err() {
                     return;
                 }
-                artisan_runtime::sleep(delay)
-                    .await
-                    .expect("invariant: Editor timers remain available");
+                if let Err(error) = artisan_runtime::sleep(delay).await {
+                    tracing::warn!(generation, %error, "couldn't schedule account refresh");
+                    return;
+                }
                 delay = (delay * 2).min(Duration::from_secs(60));
             }
         })));
@@ -1077,6 +1080,15 @@ impl Account {
                 self.requested(email, result);
                 Some(applied)
             }
+            Message::PollFailed(generation, error) if generation == self.sign_generation => {
+                tracing::warn!(generation, %error, "couldn't schedule sign-in polling");
+                self.sign_in = None;
+                self.phase = AccountPhase::Error {
+                    message: "Couldn't check your sign-in. Request a new link.".to_owned(),
+                };
+                self.changed();
+                None
+            }
             Message::Status(generation, id, secret, result, applied)
                 if generation == self.sign_generation =>
             {
@@ -1128,6 +1140,7 @@ impl Account {
             }
             Message::Managed(..)
             | Message::Requested(..)
+            | Message::PollFailed(..)
             | Message::Status(..)
             | Message::Finalized(..)
             | Message::BrowserFailed(..)

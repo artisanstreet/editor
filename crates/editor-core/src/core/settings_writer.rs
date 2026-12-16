@@ -93,12 +93,12 @@ fn closing_writers() -> MutexGuard<'static, Vec<Arc<Writer>>> {
 
 pub async fn drain_settings(timeout: Duration) -> SettingsShutdown {
     let writers = std::mem::take(&mut *closing_writers());
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = crate::core::runtime::TimerInstant::now() + timeout;
     let mut failed = 0;
     let mut timed_out = 0;
     for writer in writers {
         let mut busy = writer.busy.subscribe();
-        if tokio::time::timeout_at(deadline, busy.wait_for(|busy| !busy))
+        if crate::core::runtime::timeout_at(deadline, busy.wait_for(|busy| !busy))
             .await
             .is_err()
         {

@@ -216,9 +216,7 @@ impl HostData {
                 let wait = std::time::Duration::from_millis(remaining.max(0).unsigned_abs());
                 let sender = self.delivery.sender().map(HostMessage::completion);
                 let expiry = crate::core::runtime::runtime().spawn(async move {
-                    artisan_runtime::sleep(wait)
-                        .await
-                        .expect("invariant: Editor timers remain available");
+                    crate::core::runtime::defer(wait).await;
                     sender
                         .offer(HostCompletion::BrowserPairCodeExpired(generation))
                         .await;
