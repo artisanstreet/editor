@@ -375,7 +375,7 @@ fn a_refusal_explains_the_policy_without_exposing_the_engine_diagnostic() {
 }
 
 #[test]
-fn disk_details_are_hidden_until_the_reader_opens_the_notice() {
+fn a_low_disk_card_says_how_much_is_left_and_offers_no_details() {
     let path = "/home/user/projects/editor";
     let mut notice = item(
         "disk",
@@ -389,27 +389,16 @@ fn disk_details_are_hidden_until_the_reader_opens_the_notice() {
         },
     );
     notice.run_id = Some(RunId("bounded-run".into()));
-    let mut shown = show(notice);
-    for open in [false, true, false] {
-        let words = shown.transcript.texts().join(" ");
-        assert!(words.contains("9.6 GiB"));
-        assert_eq!(words.contains(path), open);
-        let mut actions = shown.transcript.click("failure-details-disk");
-        assert_eq!(actions.len(), 1);
-        let action =
-            crate::conversation::adapter::ScopedAction::new(&shown.conversation, actions.remove(0))
-                .unwrap();
-        assert!(action.dispatch(
-            &mut shown.conversation,
-            &mut crate::conversation::stored::StoredConversation::default(),
-            &shown.core,
-            true,
-            web_time::Instant::now()
-        ));
+    let shown = show(notice);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("9.6 GiB"));
+    assert!(!words.contains(path));
+    assert!(
         shown
             .transcript
-            .render(&mut shown.conversation, &shown.core);
-    }
+            .selector_bounds("failure-details-disk")
+            .is_none()
+    );
 }
 
 #[test]
