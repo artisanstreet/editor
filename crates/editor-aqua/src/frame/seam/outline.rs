@@ -70,32 +70,89 @@ pub fn drawer(drawer: Rect, tab: Option<Rect>, inset: f32) -> Option<Vec<PathCom
     ])
 }
 
-pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
+struct Card {
+    inner: Rect,
+    radius: f32,
+    left_corner: f32,
+    right_corner: f32,
+    lip: Option<Lip>,
+}
+
+struct Lip {
+    left: f32,
+    right: f32,
+    top: f32,
+    cap: f32,
+    left_fillet: f32,
+    right_fillet: f32,
+}
+
+fn card(body: Rect, tab: Option<Rect>, inset: f32) -> Card {
     let x0 = body.x + inset;
     let y0 = body.y + inset;
     let x1 = (body.right() - inset).max(x0);
     let y1 = (body.bottom() - inset).max(y0);
+    let inner = Rect::from_edges(x0, y0, x1, y1);
     let radius = (Radius::Shell.px() - inset)
         .max(0.0)
         .min((x1 - x0) * 0.5)
         .min((y1 - y0) * 0.5);
+    let Some(tab) = tab.filter(|tab| tab.right() > x0 && tab.x < x1 && tab.y + inset < y0) else {
+        return Card {
+            inner,
+            radius,
+            left_corner: radius,
+            right_corner: radius,
+            lip: None,
+        };
+    };
+    let left = (tab.x + inset).clamp(x0, x1);
+    let right = (tab.right() - inset).clamp(left, x1);
+    let top = tab.y + inset;
+    let cap = (TAB.px() - inset)
+        .max(0.0)
+        .min((right - left) * 0.5)
+        .min((y0 - top) * 0.5);
+    let left_fillet = (TAB.px() + inset)
+        .min((left - x0) * 0.5)
+        .min((y0 - top) * 0.5);
+    let right_fillet = shoulder(x1 - right, y0 - top, inset);
+    Card {
+        inner,
+        radius,
+        left_corner: radius.min((left - x0 - left_fillet).max(0.0)),
+        right_corner: radius.min((x1 - right - right_fillet).max(0.0)),
+        lip: Some(Lip {
+            left,
+            right,
+            top,
+            cap,
+            left_fillet,
+            right_fillet,
+        }),
+    }
+}
+
+pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
+    let Card {
+        inner,
+        radius,
+        left_corner,
+        right_corner,
+        lip,
+    } = card(body, tab, inset);
+    let (x0, y0, x1, y1) = (inner.x, inner.y, inner.right(), inner.bottom());
     let line = |x, y| PathCommand::Line(Point::new(x, y));
-    let tab = tab.filter(|tab| tab.right() > x0 && tab.x < x1 && tab.y + inset < y0);
     let mut path = Vec::new();
-    let (left_corner, right_corner) = if let Some(tab) = tab {
-        let left = (tab.x + inset).clamp(x0, x1);
-        let right = (tab.right() - inset).clamp(left, x1);
-        let top = tab.y + inset;
-        let cap = (TAB.px() - inset)
-            .max(0.0)
-            .min((right - left) * 0.5)
-            .min((y0 - top) * 0.5);
-        let left_fillet = (TAB.px() + inset)
-            .min((left - x0) * 0.5)
-            .min((y0 - top) * 0.5);
-        let right_fillet = shoulder(x1 - right, y0 - top, inset);
-        let left_corner = radius.min((left - x0 - left_fillet).max(0.0));
-        let right_corner = radius.min((x1 - right - right_fillet).max(0.0));
+    if let Some(Lip {
+        left,
+        right,
+        top,
+        cap,
+        left_fillet,
+        right_fillet,
+    }) = lip
+    {
         path.extend([
             PathCommand::Move(Point::new(x0 + left_corner, y0)),
             line(left - left_fillet, y0),
@@ -107,11 +164,9 @@ pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
             line(right, y0 - right_fillet),
             arc(right_fillet, false, right + right_fillet, y0),
         ]);
-        (left_corner, right_corner)
     } else {
         path.push(PathCommand::Move(Point::new(x0 + radius, y0)));
-        (radius, radius)
-    };
+    }
     path.extend([
         line(x1 - right_corner, y0),
         arc(right_corner, true, x1, y0 + right_corner),
@@ -150,69 +205,148 @@ pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Re
 }
 
 pub const LIFT: f32 = TAB.px();
+pub const EDGE: f32 = crate::ui::kit::Space::S2.px();
 
-pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
-    const STEPS: u16 = 32;
-    let lift = LIFT.min(tab.h * 0.5);
-    let shoulder = bounds.x + tab.right() - crate::ui::kit::Space::S2.px();
-    let span = 5.0 * lift;
-    let origin = shoulder + lift - span;
-    let start = origin.clamp(bounds.x, bounds.right());
-    let end = (shoulder + lift).clamp(bounds.x, bounds.right());
-    let mut bands = Vec::new();
-    let mut push = |left: f32, right: f32, offset: f32| {
-        if right > left {
-            bands.push(Rect::from_edges(
-                left,
-                bounds.y + offset,
-                right,
-                bounds.bottom() - LIFT + offset,
-            ));
-        }
-    };
-    if lift <= 0.0 || tab.w <= 0.0 {
-        push(bounds.x, bounds.right(), LIFT);
-        return bands;
-    }
-    push(bounds.x, start, LIFT - lift);
-    let mut x = start;
-    for step in 1..=STEPS {
-        let next = if step == STEPS {
-            end
-        } else {
-            (end - start).mul_add(f32::from(step) / f32::from(STEPS), start)
-        };
-        let t = (x.midpoint(next) - origin) / span;
-        push(
-            x,
-            next,
-            (lift * t * t).mul_add(2.0f32.mul_add(-t, 3.0), LIFT - lift),
-        );
-        x = next;
-    }
-    push(end, bounds.right(), LIFT);
-    bands
+const STEPS: u16 = 32;
+
+struct Rise {
+    top: f32,
+    lift: f32,
+    origin: f32,
+    span: f32,
+    start: f32,
+    end: f32,
 }
 
-pub fn transcript_path(bounds: Rect, tab: Rect) -> Vec<PathCommand> {
-    const MASK_INSET: f32 = 1.0;
-    let mut commands = Vec::new();
-    for band in fade_profile(bounds, tab) {
-        let start = Point::new(band.x - bounds.x, band.y - bounds.y + MASK_INSET);
-        commands.push(if commands.is_empty() {
-            PathCommand::Move(start)
+impl Rise {
+    fn of(bounds: Rect, tab: Rect) -> Self {
+        let lift = if tab.w > 0.0 {
+            LIFT.min(tab.h * 0.5).max(0.0)
         } else {
-            PathCommand::Line(start)
-        });
-        commands.push(PathCommand::Line(Point::new(
-            band.right() - bounds.x,
-            start.y,
-        )));
+            0.0
+        };
+        let shoulder = bounds.x + tab.right() - EDGE;
+        let span = 5.0 * lift;
+        let origin = shoulder + lift - span;
+        Self {
+            top: bounds.y + LIFT,
+            lift,
+            origin,
+            span,
+            start: origin.clamp(bounds.x, bounds.right()),
+            end: (shoulder + lift).clamp(bounds.x, bounds.right()),
+        }
     }
-    commands.extend([
-        PathCommand::Line(Point::new(bounds.w, bounds.h)),
-        PathCommand::Line(Point::new(0.0, bounds.h)),
-        PathCommand::Close,
-    ]);
-    commands
+
+    fn at(&self, x: f32) -> f32 {
+        if self.lift <= 0.0 {
+            return self.top;
+        }
+        let t = ((x - self.origin) / self.span).clamp(0.0, 1.0);
+        (self.lift * t * t).mul_add(2.0f32.mul_add(-t, 3.0), self.top - self.lift)
+    }
+
+    fn steps(&self) -> impl Iterator<Item = f32> + '_ {
+        (0..=STEPS).map(|step| {
+            if step == STEPS {
+                self.end
+            } else {
+                (self.end - self.start).mul_add(f32::from(step) / f32::from(STEPS), self.start)
+            }
+        })
+    }
+}
+
+pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
+    let rise = Rise::of(bounds, tab);
+    let band =
+        |left: f32, right: f32, top: f32| Rect::from_edges(left, top, right, top + bounds.h - LIFT);
+    if rise.lift <= 0.0 {
+        return vec![band(bounds.x, bounds.right(), rise.top)];
+    }
+    let edges = rise.steps().collect::<Vec<_>>();
+    std::iter::once(band(bounds.x, rise.start, rise.top - rise.lift))
+        .chain(
+            edges
+                .windows(2)
+                .map(|edge| band(edge[0], edge[1], rise.at(edge[0].midpoint(edge[1])))),
+        )
+        .chain([band(rise.end, bounds.right(), rise.top)])
+        .filter(|band| band.w > 0.0)
+        .collect()
+}
+
+fn corner_depth(from_side: f32, radius: f32) -> f32 {
+    let across = (radius - from_side).clamp(0.0, radius);
+    radius - radius.mul_add(radius, -(across * across)).max(0.0).sqrt()
+}
+
+pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect) -> Vec<PathCommand> {
+    const MASK_INSET: f32 = 1.0;
+    let rise = Rise::of(bounds, tab);
+    let lip = (tab.w > 0.0 && tab.h > 0.0).then(|| {
+        Rect::from_edges(
+            sheet.x + tab.x,
+            sheet.y - tab.h,
+            sheet.x + tab.right(),
+            sheet.y,
+        )
+    });
+    let Card {
+        inner,
+        radius,
+        left_corner,
+        right_corner,
+        ..
+    } = card(sheet, lip, EDGE + MASK_INSET);
+    let depth = |x: f32, left: f32, right: f32| {
+        corner_depth(x - inner.x, left).max(corner_depth(inner.right() - x, right))
+    };
+    let top = |x: f32| {
+        let corner = depth(x, left_corner, right_corner);
+        let rise = rise.at(x) + MASK_INSET;
+        if corner > 0.0 {
+            rise.max(inner.y + corner)
+        } else {
+            rise
+        }
+    };
+    let bottom = |x: f32| {
+        bounds
+            .bottom()
+            .min(inner.bottom() - depth(x, radius, radius))
+    };
+    let across = |left: f32, right: f32| {
+        let turns = (0..=STEPS).flat_map(|step| {
+            let turn = f32::from(step) / f32::from(STEPS) * std::f32::consts::FRAC_PI_2;
+            [
+                left.mul_add(1.0 - turn.sin(), inner.x),
+                right.mul_add(turn.sin() - 1.0, inner.right()),
+            ]
+        });
+        let mut across = rise
+            .steps()
+            .chain(turns)
+            .chain([bounds.x, bounds.right()])
+            .filter(|x| (bounds.x..=bounds.right()).contains(x))
+            .collect::<Vec<_>>();
+        across.sort_by(f32::total_cmp);
+        across.dedup();
+        across
+    };
+    let over = across(left_corner, right_corner)
+        .into_iter()
+        .map(|x| Point::new(x - bounds.x, top(x) - bounds.y));
+    let under = across(radius, radius)
+        .into_iter()
+        .rev()
+        .map(|x| Point::new(x - bounds.x, bottom(x) - bounds.y));
+    let mut points = over.chain(under);
+    points
+        .next()
+        .map(PathCommand::Move)
+        .into_iter()
+        .chain(points.map(PathCommand::Line))
+        .chain([PathCommand::Close])
+        .collect()
 }

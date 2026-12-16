@@ -76,7 +76,10 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                         .translate(-bounds.x, -bounds.y),
                 )
             });
-            targeting.borrow_mut().target(local, tab, clock.now(), true);
+            let mut motion = targeting.borrow_mut();
+            motion.place(sheet);
+            motion.target(local, tab, clock.now(), true);
+            drop(motion);
             let drawer_width = tree
                 .sole_node_with_key(key)
                 .and_then(|id| tree.visual_rect(id))
@@ -270,10 +273,8 @@ pub(crate) fn fade(motion: Rc<RefCell<motion::Motion>>, color: Hsla, reduced: bo
     aqua::ui::Canvas::new()
         .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))])
         .on_paint(move |bounds| {
-            let target = motion
-                .borrow()
-                .destination()
-                .unwrap_or_else(|| Rect::from_edges(0.0, 0.0, 0.0, 0.0));
+            let (sheet, target) = motion.borrow().placement();
+            let sheet = sheet.translate(-bounds.x, -bounds.y);
             vec![DisplayItem::Shape {
                 bounds,
                 damage: bounds,
@@ -281,7 +282,10 @@ pub(crate) fn fade(motion: Rc<RefCell<motion::Motion>>, color: Hsla, reduced: bo
                 transition: transition(reduced, target),
                 program: Arc::new(ShapeProgram {
                     name: "artisan.thread-fade".into(),
-                    parameters: [color.h, color.s, color.l, color.a].into(),
+                    parameters: [
+                        color.h, color.s, color.l, color.a, sheet.x, sheet.y, sheet.w, sheet.h,
+                    ]
+                    .into(),
                     paint: paint_fade,
                 }),
             }]
@@ -293,13 +297,20 @@ pub(crate) fn fade(motion: Rc<RefCell<motion::Motion>>, color: Hsla, reduced: bo
     clippy::disallowed_types,
     reason = "the contiguous gradient rectangles share a single outer clip"
 )]
-fn paint_fade(bounds: Rect, target: Rect, color: &[f32]) -> Vec<DisplayItem> {
+fn paint_fade(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayItem> {
     let solid = Hsla {
-        h: color[0],
-        s: color[1],
-        l: color[2],
-        a: color[3],
+        h: parameters[0],
+        s: parameters[1],
+        l: parameters[2],
+        a: parameters[3],
     };
+    let sheet = Rect {
+        x: parameters[4],
+        y: parameters[5],
+        w: parameters[6],
+        h: parameters[7],
+    }
+    .translate(bounds.x, bounds.y);
     let background = BackgroundPaint::LinearGradient {
         angle: 180.0,
         color_space: aqua_core::GradientColorSpace::Oklab,
@@ -314,14 +325,37 @@ fn paint_fade(bounds: Rect, target: Rect, color: &[f32]) -> Vec<DisplayItem> {
             },
         ],
     };
-    outline::fade_profile(bounds, target)
+    let bands = outline::fade_profile(bounds, target)
         .into_iter()
         .map(|bounds| DisplayItem::BackgroundPaint {
             bounds,
             corners: aqua_core::CornerRadii::uniform(0.0),
             background,
-        })
+        });
+    std::iter::once(clip_to_sheet(bounds, sheet, target))
+        .chain(bands)
+        .chain([DisplayItem::PopClip])
         .collect()
+}
+
+fn clip_to_sheet(bounds: Rect, sheet: Rect, tab: Rect) -> DisplayItem {
+    DisplayItem::PushPathClip {
+        bounds,
+        path: Arc::new(VectorPath {
+            commands_local: outline::content_clip(bounds, sheet, tab),
+            origin_window_logical: bounds.origin(),
+            element_transform: Transform2D::IDENTITY,
+            style: PathPaint::Fill {
+                rule: FillRule::NonZero,
+            },
+            background: BackgroundPaint::Solid(Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 1.0,
+                a: 1.0,
+            }),
+        }),
+    }
 }
 
 pub(crate) fn contour(
@@ -337,25 +371,8 @@ pub(crate) fn contour(
     };
     let open = canvas()
         .on_paint(move |bounds| {
-            let tab = motion.borrow().destination().unwrap_or(Rect::ZERO);
-            let path = VectorPath {
-                commands_local: outline::transcript_path(bounds, tab),
-                origin_window_logical: bounds.origin(),
-                element_transform: Transform2D::IDENTITY,
-                style: PathPaint::Fill {
-                    rule: FillRule::NonZero,
-                },
-                background: BackgroundPaint::Solid(Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 1.0,
-                    a: 1.0,
-                }),
-            };
-            vec![DisplayItem::PushPathClip {
-                bounds,
-                path: Arc::new(path),
-            }]
+            let (sheet, tab) = motion.borrow().placement();
+            vec![clip_to_sheet(bounds, sheet, tab)]
         })
         .build()
         .exclude_from_hit_testing();

@@ -157,10 +157,6 @@ pub fn render_region(
     view: aqua_ui::element::Element,
     key: &str,
 ) -> image::RgbaImage {
-    use aqua::render::lower::Lowering;
-    use aqua_gpu_ref::{RefBackend, conformance::render};
-    use aqua_protocol::GpuBackend;
-
     let runtime = aqua::Aqua::new(aqua::AquaConfig {
         headless: true,
         ..aqua::AquaConfig::default()
@@ -176,6 +172,19 @@ pub fn render_region(
         .tree()
         .visual_rect(super::ui::node_with_key(&app, key))
         .expect("the painted region has bounds");
+    crop(&render_frame(&runtime, &app, size), bounds)
+}
+
+#[must_use]
+pub fn render_frame(
+    runtime: &aqua::Aqua,
+    app: &aqua::UiApp,
+    size: aqua_core::Size,
+) -> image::RgbaImage {
+    use aqua::render::lower::Lowering;
+    use aqua_gpu_ref::{RefBackend, conformance::render};
+    use aqua_protocol::GpuBackend;
+
     let mut gpu = RefBackend::new();
     let frame = Lowering::new(runtime.fonts().clone(), runtime.runs().clone())
         .at(aqua::Instant::ZERO)
@@ -184,15 +193,19 @@ pub fn render_region(
     gpu.upload(frame.uploads)
         .expect("upload the frame resources");
     let pixels = render(&mut gpu, &frame.plan).expect("render the frame");
-    let image = image::RgbaImage::from_raw(pixels.extent.width, pixels.extent.height, pixels.rgba8)
-        .expect("the readback fills its extent");
+    image::RgbaImage::from_raw(pixels.extent.width, pixels.extent.height, pixels.rgba8)
+        .expect("the readback fills its extent")
+}
+
+#[must_use]
+pub fn crop(image: &image::RgbaImage, bounds: aqua_core::Rect) -> image::RgbaImage {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "the measured region lies on whole pixels inside the test viewport"
     )]
     let [x, y, w, h] = [bounds.x, bounds.y, bounds.w, bounds.h].map(|v| v.round() as u32);
-    image::imageops::crop_imm(&image, x, y, w, h).to_image()
+    image::imageops::crop_imm(image, x, y, w, h).to_image()
 }
 
 pub fn headless(window: aqua::prelude::ObservedWindowState) -> aqua::Aqua {

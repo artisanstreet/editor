@@ -1764,3 +1764,79 @@ fn background_terminal_opens_from_the_overview_and_shows_the_requested_command_o
         "the result {result:?} overlaps the wrapped output {long:?}"
     );
 }
+
+#[test]
+fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
+    use aqua_core::{Rect, Size};
+    use test_support::editor::shell::{crop, render_frame};
+
+    const CORNER: f32 = 20.0;
+    const SHEET_MARGIN: f32 = 12.0;
+    let corners = |width: f32, count: u64| {
+        let mut opened = ThreadShell::open("corner-host", "corner-thread", Motion::Reduced);
+        opened.workspace().conversation_mut().landing = None;
+        replies(&mut opened, count);
+        let mut window = opened.window("corner");
+        window.inner_size.width = width.into();
+        let ThreadShell { mut shell, .. } = opened;
+        let mut runtime = headless(window.clone());
+        let mut ui = editor_aqua::shell::host::ShellResources::for_runtime(&runtime, 1.0)
+            .unwrap()
+            .ui;
+        ui.host_mut()
+            .motion_mut()
+            .set_reduced_motion(aqua_ui::motion::ReducedMotion::Reduce, 0.0);
+        ui.set_viewport(width, 700.0, 1.0);
+        let mut root = RootViews::default();
+        let element = root.build(&mut shell, &mut ui, &window).unwrap();
+        ui.mount(|_| element).unwrap();
+        for frame in 1..=3 {
+            ui.build_frame().unwrap();
+            runtime.dispatch_frame_completed(
+                &mut RootFrames {
+                    root: &mut root,
+                    shell: &mut shell,
+                    ui: &mut ui,
+                },
+                window_id(),
+                frame,
+            );
+        }
+        ui.build_frame().unwrap();
+        let fade = ui
+            .tree()
+            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+                "conversation-edge-top",
+            )))
+            .and_then(|node| ui.tree().paint(node))
+            .unwrap()
+            .opacity
+            .unwrap_or(1.0);
+        let thread = keyed(&ui, "thread-workspace").unwrap();
+        let sheet = Rect {
+            w: keyed(&ui, "artisan-thread-outline").unwrap().w - SHEET_MARGIN,
+            ..thread
+        };
+        let image = render_frame(&runtime, &ui, Size::new(width, 700.0));
+        let (left, right) = (sheet.x, sheet.right() - CORNER);
+        let (top, bottom) = (sheet.y, sheet.bottom() - CORNER);
+        let shots = [(right, top), (right, bottom), (left, bottom)]
+            .map(|(x, y)| crop(&image, Rect::from_edges(x, y, x + CORNER, y + CORNER)));
+        (fade, shots)
+    };
+    for width in [1000.0, 1800.0] {
+        let (resting, expected) = corners(width, 1);
+        let (scrolled, painted) = corners(width, 40);
+        test_support::assert_near!(resting, 0.0);
+        test_support::assert_near!(scrolled, 1.0);
+        for (name, (expected, painted)) in ["top right", "bottom right", "bottom left"]
+            .into_iter()
+            .zip(expected.iter().zip(&painted))
+        {
+            assert!(
+                expected == painted,
+                "scrolling the thread repainted the {name} corner of the sheet in a {width}px window"
+            );
+        }
+    }
+}
