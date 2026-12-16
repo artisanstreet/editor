@@ -90,6 +90,6 @@ Release builds keep split debug symbols (`.dwp`, `.dSYM`, `.pdb`). They are uplo
 ## CI artifacts and caches
 
 - Release workflow artifacts: the per-platform `release-*` builds and `release-complete-unsigned` are kept for 7 days, since the published release holds the final assets; `symbols-*` are kept for 90 days.
-- CI build caches (`cargo-<job>-<os>-<arch>-<lockfile hash>-<commit>`) are saved by every successful CI run. After saving, the job deletes its older caches, so each job keeps one.
-- Release build caches (`release-<os>-<arch>-<target>-<lockfile hash>`) change only with the lockfile; GitHub evicts them after 7 days without use.
-- The sccache bucket (`artisan-sccache`, prefix `rust`) is outside GitHub; bound it with a lifecycle rule on the bucket.
+- Blacksmith caches Cargo downloads and build outputs within a release PR. The restore key includes the target, compiler, Cargo and Cargo configuration. macOS also includes Xcode and the SDK. A changed lockfile can reuse the matching toolchain cache.
+- The Linux, macOS, Windows and browser builds use the Rust nightly from release 0.0.2. Update the date in `.github/actions/release-cache/action.yml` when upgrading the release compiler. Local development uses the workspace toolchain.
+- The shared R2 bucket `artisan-sccache` stores individual compiler results under `rust/release/<target>/<toolchain hash>`. Keep the bucket lifecycle rule on the `rust/` prefix. A version bump leaves unchanged dependencies eligible for reuse across release PRs. Inspect each build’s sccache statistics for hits, misses and errors. Linking, packaging and signing still run for each new release.

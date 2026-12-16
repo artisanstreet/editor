@@ -95,6 +95,12 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
+      - &release-cache
+        uses: ./.github/actions/release-cache
+        with:
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
       - uses: ./.github/actions/release-build
         with:
           target: ${{ matrix.target }}
@@ -175,6 +181,7 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
+      - *release-cache
       - uses: ./.github/actions/release-build
         with:
           target: ${{ matrix.target }}
@@ -266,6 +273,7 @@ jobs:
       run:
         shell: bash
     env:
+      RELEASE_TARGET: wasm32-unknown-unknown
       RELEASE_VERSION: ${{ needs.verify.outputs.version }}
       EDITOR_COMMIT: ${{ needs.verify.outputs.sha }}
       ARTISAN_COMMIT: ${{ needs.verify.outputs.sha }}
@@ -274,10 +282,10 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
+      - *release-cache
       - name: Prepare the browser build
         run: |
           python3 src/release.py stamp --version "$RELEASE_VERSION"
-          rustup target add wasm32-unknown-unknown
           wanted="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)"
           if [[ "$(wasm-bindgen --version 2> /dev/null)" != "wasm-bindgen $wanted" ]]; then
             cargo install wasm-bindgen-cli --version "$wanted" --locked

@@ -1,0 +1,71 @@
+name: Release compiler cache
+description: Reuse Rust dependencies across release PRs and Cargo outputs within a candidate
+inputs:
+  access-key-id:
+    description: R2 access key ID
+    required: true
+  secret-access-key:
+    description: R2 secret access key
+    required: true
+  endpoint:
+    description: R2 bucket endpoint
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the release compiler
+      shell: bash
+      env:
+        TOOLCHAIN: nightly-2026-12-16
+      run: |
+        rustup toolchain install "$TOOLCHAIN" --profile minimal --target "$RELEASE_TARGET"
+        echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+    - name: Identify the release toolchain
+      id: toolchain
+      shell: bash
+      run: |
+        python=python3
+        if [[ "$RUNNER_OS" == Windows ]]; then python=python.exe; fi
+        {
+          rustc -vV
+          cargo -V
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-build-version
+          fi
+        } | "$python" -c 'import hashlib, sys; print("id=" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: release-${{ env.RELEASE_TARGET }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: release-${{ env.RELEASE_TARGET }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.cargo/config.toml') }}-
+    - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+      continue-on-error: true
+      with:
+        version: v0.19.0
+    - name: Start the shared release compiler cache
+      shell: bash
+      env:
+        SCCACHE_BUCKET: artisan-sccache
+        SCCACHE_ENDPOINT: ${{ inputs.endpoint }}
+        SCCACHE_REGION: auto
+        SCCACHE_S3_USE_SSL: 'true'
+        SCCACHE_S3_RW_MODE: READ_WRITE
+        SCCACHE_S3_KEY_PREFIX: rust/release/${{ env.RELEASE_TARGET }}/${{ steps.toolchain.outputs.id }}
+        SCCACHE_IDLE_TIMEOUT: '0'
+        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+      run: |
+        if [[ -z "${SCCACHE_PATH:-}" || -z "$SCCACHE_ENDPOINT" || -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" ]]; then
+          echo "::warning::sccache or R2 settings missing. Building without the shared compiler cache."
+          exit 0
+        fi
+        if "$SCCACHE_PATH" --start-server; then
+          echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
+          echo 'SCCACHE_IGNORE_SERVER_IO_ERROR=1' >> "$GITHUB_ENV"
+        else
+          echo "::warning::Could not start sccache. Building without the shared compiler cache."
+        fi
