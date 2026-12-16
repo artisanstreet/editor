@@ -1,6 +1,6 @@
 # Development
 
-The engineering rules live in `AGENTS.md`; this page covers how to build, run and test.
+See [AGENTS.md](../AGENTS.md) for the PR and release workflow.
 
 ## Prerequisites
 
@@ -69,7 +69,11 @@ cargo nextest run --manifest-path vendor/highlighting/validation/Cargo.toml --lo
 cargo run --manifest-path vendor/highlighting/validation/Cargo.toml --locked --release --bin check_patterns
 ```
 
-CI (`.github/workflows/ci.yml`) runs these checks plus the workspace-wide clippy and test jobs. It runs when a version bump on master starts the release workflow, or by hand from the Actions tab.
+## Release checks
+
+After the user approves a release, land the version bump on development and keep the release PR in draft. From a clean Linux checkout at its head, run `python3 src/preflight.py PR_NUMBER`. This requires GitHub CLI access to manage the repository variable RELEASE_PREFLIGHT. The command checks the version and PR, runs formatting, repository rules, dependency checks, Clippy, workspace tests and tooling tests, checks both revisions again, records the PR number, head, base and title, and marks the PR ready. The Rust suite excludes live provider contracts and performance budgets. Only this transition with matching verification starts CI.
+
+A failed check or a changed revision requires another local pass. Return the PR to draft before repeating the command. Never use Actions reruns. Confirm the release run built the current commit successfully before merging with a merge commit within seven days. Publication checks the merge parents and tree, then signs and publishes the stored artifacts. If artifacts expire, refresh the candidate before merging.
 
 ## Terms in user-facing copy
 
