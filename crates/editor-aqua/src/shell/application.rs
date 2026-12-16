@@ -1500,7 +1500,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 self.drain(ctx, id, rebuild);
             }
             WindowEvent::ScaleChanged(..) => self.drain(ctx, id, true),
-            WindowEvent::ThemeChanged(..) => {
+            WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
                 let system =
                     editor_ui::preferences::SystemAccess::from_os(ctx.system_preferences());
                 if self.shell.preferences.system != system {
