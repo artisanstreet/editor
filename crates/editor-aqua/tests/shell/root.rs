@@ -1,5 +1,7 @@
 #[path = "root/computers.rs"]
 mod computers;
+#[path = "root/transcript.rs"]
+mod transcript;
 
 use artisan_api::ItemId;
 use editor_aqua::conversation::fold::{Row, Slot};

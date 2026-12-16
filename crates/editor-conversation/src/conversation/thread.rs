@@ -687,8 +687,9 @@ impl ThreadView {
     }
 
     fn trim_window(&mut self, growth: Growth) {
-        let keep = self.density.page() as usize * 3;
-        let maximum = self.density.page() as usize * 4;
+        let page = self.density.page() as usize;
+        let keep = page * 3;
+        let maximum = page * 4;
         if self.entries() <= maximum {
             return;
         }
@@ -719,15 +720,21 @@ impl ThreadView {
             self.items.range(later).count() + self.work.range(later).count()
         });
         let (mut older, mut newer) = (false, false);
-        let (left, right) = (before, after);
         let visible_limit = if self.compact() && shown.is_some() {
             maximum + PAGE as usize
         } else {
             maximum
         };
+        let visible = self.entries() - before - after;
+        let reserve = if visible < maximum {
+            page.min(visible_limit - visible)
+        } else {
+            page
+        };
+        let (left, right) = (before.min(reserve), after.min(reserve));
         match growth {
-            Growth::Earlier if shown.is_some() => before = 0,
-            Growth::Later => after = 0,
+            Growth::Earlier if shown.is_some() => before -= left,
+            Growth::Later => after -= right,
             Growth::Earlier | Growth::Update => {}
         }
         while self.entries() > keep {

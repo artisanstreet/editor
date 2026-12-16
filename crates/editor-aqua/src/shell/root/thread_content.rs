@@ -316,7 +316,9 @@ impl RootViews {
                 })
             })),
         );
-        let viewport = factory.viewport_callback().map_err(BuildError::Rows)?;
+        let viewport = factory
+            .viewport_callback(&workspace.conversation)
+            .map_err(BuildError::Rows)?;
         self.navigation_views.transcript_landing = Some(workspace.conversation.is_landing());
         if transcript_only {
             let revisions = Rc::clone(&factory);

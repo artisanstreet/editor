@@ -388,6 +388,7 @@ impl SectionViews for RootViews {
     fn glide_active(&self) -> bool {
         self.sidebar_views.sidebar.resizing()
             || self.scroll.wheel.active()
+            || self.transcript.observations.has_deferred_scroll()
             || self.scroll.smooth_scroll.active()
     }
 
@@ -438,6 +439,8 @@ impl SectionViews for RootViews {
 
     fn reader_moved_transcript(&mut self) {
         self.transcript.observations.note_reader_move();
+        self.scroll.wheel.cancel_transcript();
+        self.scroll.scroll_request = None;
         self.scroll.smooth_scroll.cancel();
     }
     fn pre_input(

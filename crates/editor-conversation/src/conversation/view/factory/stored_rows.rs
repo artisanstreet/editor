@@ -41,7 +41,10 @@ pub(super) fn plain_block(text: &str, block: usize) -> Option<&str> {
 impl RowFactory {
     fn pending_text(&self, text: &str) -> aqua_ui::element::Element {
         self.preparation.set(super::Preparation::Layout);
-        TextRole::Label.text(&self.theme, text.to_owned()).build()
+        TextRole::Label
+            .text(&self.theme, text.to_owned())
+            .build()
+            .with_key(super::super::transcript::LOADING_TEXT)
     }
 
     #[expect(

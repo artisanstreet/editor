@@ -27,13 +27,14 @@ impl RowFactory {
 
     pub fn viewport_callback(
         &self,
+        conversation: &crate::conversation::controller::Conversation,
     ) -> Result<Rc<dyn Fn(aqua_ui::collection_runtime::CollectionViewport)>, ConfigureRowsError>
     {
         let observations = self
             .observations
             .as_ref()
             .ok_or(ConfigureRowsError::NoObservations)?;
-        Ok(observations.viewport_callback(Rc::clone(&self.active)))
+        Ok(observations.viewport_callback(Rc::clone(&self.active), conversation))
     }
 
     pub fn publish_projections(

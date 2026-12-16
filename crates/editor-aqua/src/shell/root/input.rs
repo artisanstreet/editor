@@ -63,6 +63,8 @@ impl RootViews {
         if !crate::shell::wheel::targets_transcript(ui, at, delta_y) {
             return;
         }
+        self.take_scroll_request(conversation);
+        self.scroll.scroll_request = None;
         self.scroll.smooth_scroll.cancel();
         if !toward_end {
             if edge.is_some_and(|viewport| viewport.distance_from_end <= 0.5) {
@@ -184,7 +186,31 @@ impl RootViews {
         if let Some(consumed) = self.offer_thread_turn(shell, ui, input) {
             return Some(consumed);
         }
+        self.offer_wheel(ui, input, now)
+    }
+
+    fn offer_wheel(
+        &mut self,
+        ui: &mut UiApp,
+        input: &InputEvent,
+        now: aqua::Instant,
+    ) -> Option<bool> {
         let _tm = crate::shell::application::Tm::new("pre.wheel");
+        if matches!(
+            input,
+            InputEvent::PointerDown(..)
+                | InputEvent::PointerCancel { .. }
+                | InputEvent::Focused(false)
+        ) {
+            self.transcript.observations.cancel_deferred_scroll();
+            self.scroll.wheel.cancel_transcript();
+        }
+        if let Some(distance) = self.scroll.wheel.beyond_transcript(ui, input)
+            && self.transcript.observations.defer_if_loading(ui, distance)
+        {
+            self.scroll.wheel.cancel_transcript();
+            return Some(true);
+        }
         self.scroll.wheel.offer(ui, input, now).map(|_| true)
     }
 
@@ -265,7 +291,7 @@ impl RootViews {
         if let Some(dialog) = &self.dialogs.resource_dialog {
             dialog.sync(ui);
         }
-        if self.scroll.wheel.active() {
+        if self.scroll.wheel.active() || self.transcript.observations.has_deferred_scroll() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         let palette = {

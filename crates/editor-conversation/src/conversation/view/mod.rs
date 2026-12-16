@@ -170,7 +170,8 @@ fn row_frame_with_body_observer(
         )
         .child(spacer(top));
     if let Some(content) = content {
-        column = column.child(guttered(content));
+        column =
+            column.child(guttered(content).with_key(transcript::content_key(&model.row.key())));
     }
     column = column.child(spacer(tail));
     if let Some(observer) = body_observer {
