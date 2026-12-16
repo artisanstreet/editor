@@ -109,6 +109,7 @@ struct ObservationState {
     rendered: Option<reading::Rows>,
     reading: Option<reading::Position>,
     waiting: Option<f32>,
+    subpixel_remainder: f32,
     layout: Option<LayoutCheck>,
     #[cfg(feature = "qualification")]
     paint_serial: u64,
@@ -253,11 +254,14 @@ impl TranscriptObservations {
     pub fn note_reader_move(&self) {
         let mut state = self.0.borrow_mut();
         state.waiting = None;
+        state.subpixel_remainder = 0.0;
         state.reader = Some(ReaderMove::Unspecified);
     }
 
     pub fn cancel_deferred_scroll(&self) {
-        self.0.borrow_mut().waiting = None;
+        let mut state = self.0.borrow_mut();
+        state.waiting = None;
+        state.subpixel_remainder = 0.0;
     }
 
     pub fn note_wheel_glide(&self) {

@@ -64,9 +64,20 @@ impl Screen {
 
 impl Reader {
     fn open(page: ItemsPage, motion: Motion) -> Self {
+        Self::at_scale(page, motion, 1.0)
+    }
+
+    fn at_scale(page: ItemsPage, motion: Motion, scale: f32) -> Self {
         let clock = ManualClock::starting_at(1_700_000_000_000);
         let mut opened = ThreadShell::open_at("host", "thread", motion, clock.clock());
-        let window = wide(&mut opened, 1120.0);
+        let mut window = wide(&mut opened, 1120.0);
+        window.scale_factor = f64::from(scale);
+        opened
+            .resources
+            .ui
+            .tree_mut()
+            .set_layout_pixel_scale(Some(scale));
+        opened.resources.ui.set_viewport(1120.0, 700.0, scale);
         let forge = opened.forge.take().unwrap();
         forge.take("GET", HISTORY).respond(page);
         wait_until("the latest messages", LIVENESS, || {
@@ -319,6 +330,68 @@ fn reversing_fast_scrolls_returns_to_the_same_line_in_a_cold_transcript() {
         }
         start.moved_by(&reader.screen(), 0.0);
     }
+}
+
+#[test]
+fn a_return_to_the_same_text_lines_up_at_fractional_display_scales() {
+    for scale in [1.5, 1.25, 1.75, 1.2] {
+        let mut reader = Reader::at_scale(messages(1), Motion::Full, scale);
+        check_pixel_alignment(&mut reader, scale);
+    }
+}
+
+#[test]
+fn changing_the_display_scale_retains_the_top_message_and_its_position_on_return() {
+    for scale in [1.5, 1.2, 4.0 / 3.0] {
+        let mut reader = Reader::open(messages(1), Motion::Reduced);
+        let original = reader.scroll(-538.0);
+        let (key, bounds) = original.rows.first().unwrap();
+        let top = bounds.y - original.clip.y;
+        let id = window_id();
+        reader.runtime.dispatch_window_event(
+            &mut reader.app,
+            id,
+            &WindowEvent::ScaleChanged(id, f64::from(scale)),
+        );
+        for _ in 0..3 {
+            let next = reader.draw(Duration::from_millis(16));
+            let actual = next.rows.iter().find(|(id, _)| id == key);
+            assert!(
+                actual.is_some_and(|(_, rect)| (rect.y - next.clip.y - top).abs() < 0.05),
+                "at scale {scale}, expected {key:?} at {top} within the clip, got {next:?}"
+            );
+        }
+        check_pixel_alignment(&mut reader, scale);
+    }
+}
+
+fn check_pixel_alignment(reader: &mut Reader, scale: f32) {
+    let start = reader.scroll(-117.0);
+    for distance in [-1581.0, -1769.0, -1489.0, 1489.0, 1769.0, 1581.0] {
+        reader.wheel(distance);
+        reader.draw(Duration::ZERO);
+        reader.draw(Duration::from_millis(120));
+    }
+    let finish = reader.screen();
+    start.moved_by(&finish, 0.0);
+    for (key, initial) in start.rows {
+        let (_, actual) = finish.rows.iter().find(|(id, _)| *id == key).unwrap();
+        assert_eq!(
+            (initial.y * scale).round(),
+            (actual.y * scale).round(),
+            "{scale}x {key:?} {initial:?} {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn tiny_trackpad_inputs_cross_a_half_pixel_without_being_lost() {
+    let mut reader = Reader::at_scale(messages(1), Motion::Full, 1.5);
+    let before = reader.scroll(-117.0);
+    for _ in 0..128 {
+        reader.scroll(1.0 / 128.0);
+    }
+    before.moved_by(&reader.screen(), 1.0);
 }
 
 #[test]

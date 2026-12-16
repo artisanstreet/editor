@@ -39,11 +39,7 @@ pub(super) fn at_edge(app: &UiApp) -> bool {
     let Some(offset) = tree.scroll_offset(list) else {
         return false;
     };
-    offset.y <= 0.0
-        || tree
-            .content_size(list)
-            .zip(tree.rect(list))
-            .is_some_and(|(content, clip)| offset.y >= content.h - clip.h)
+    offset.y <= 0.0 || offset.y >= tree.scroll_limit(list).y
 }
 
 pub(super) fn reading(conversation: &Conversation) -> bool {
@@ -165,6 +161,27 @@ struct Measurement {
 }
 
 impl super::ObservationState {
+    fn align_scroll(&mut self, app: &UiApp, target: f32) -> f32 {
+        let remainder = std::mem::take(&mut self.subpixel_remainder);
+        let tree = app.tree();
+        let list = tree
+            .sole_node_with_key(hash_key(Key::from(LIST)))
+            .expect("invariant: the measured conversation-transcript is still mounted");
+        if target <= 0.0 || target >= tree.scroll_limit(list).y {
+            return target;
+        }
+        let requested = target + remainder;
+        let scale = app.scale();
+        let pixels = requested * scale;
+        let subpixel = (pixels * f32::EPSILON * 2.0).clamp(1.0 / 64.0, 0.5);
+        if (pixels.fract() - 0.5).abs() >= subpixel {
+            return requested;
+        }
+        let aligned = (pixels.floor() + 0.5 - subpixel) / scale;
+        self.subpixel_remainder = requested - aligned;
+        aligned
+    }
+
     fn rebase(&mut self, shift: f32) {
         if let Some(previous) = &mut self.previous {
             previous.scroll_y += shift;
@@ -227,10 +244,11 @@ impl TranscriptObservations {
         let mut state = self.0.borrow_mut();
         let origin = state.previous.map_or(measured.scroll_y, |v| v.scroll_y);
         let waiting = state.waiting.take();
-        if waiting.is_some() || (target.y - origin).abs() > f32::EPSILON {
+        let moved = waiting.is_some() || (target.y - origin).abs() > f32::EPSILON;
+        if moved {
             state.reading = None;
         }
-        if waiting.is_none()
+        if !moved
             && app.tree().find_by_key(loading_key()).is_none()
             && (measured.scroll_y - target.y).abs() <= f32::EPSILON
             && measured.visible.start >= measured.mounted.start
@@ -244,18 +262,23 @@ impl TranscriptObservations {
             self.note_wheel_glide();
         }
         let measurement = self.measure_to(app, measured, origin, target);
+        if !moved && measurement.is_none() {
+            return;
+        }
+        let mut state = self.0.borrow_mut();
         if let Some(Measurement { shift, limit }) = measurement {
             target.y += shift;
-            let mut state = self.0.borrow_mut();
             state.rebase(shift);
             if let Some(edge) = limit {
                 state.waiting = Some(target.y - edge);
                 target.y = edge;
             }
         }
-        if waiting.is_some() || measurement.is_some() {
-            app.scroll_collection_to(LIST, target);
+        if state.waiting.is_none() {
+            target.y = state.align_scroll(app, target.y);
         }
+        drop(state);
+        app.scroll_collection_to(LIST, target);
     }
 
     fn loading_edge(app: &UiApp, start: f32, target: f32) -> Option<f32> {
