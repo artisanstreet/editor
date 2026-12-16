@@ -127,6 +127,15 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         "items_awaiting_position",
         &["items_thread_seq"],
     ),
+    (
+        "state/settled_threads.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/settled_threads.sql")
+        ),
+        "threads_settled",
+        &["threads_activity", "SCAN threads\n"],
+    ),
 ];
 
 fn explain(conn: &Connection, sql: &str) -> Vec<String> {
@@ -180,4 +189,77 @@ fn hot_item_queries_keep_partial_indexes_without_and_with_analyze() {
 
     conn.execute_batch(include_str!("analyze.sql")).unwrap();
     assert_all_plans(&conn, "with ANALYZE");
+}
+
+fn settled_threads_uses_partial_index(conn: &Connection) -> Result<Vec<String>, Vec<String>> {
+    let details = explain(
+        conn,
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/settled_threads.sql")
+        ),
+    );
+    let uses_index = details
+        .iter()
+        .any(|detail| detail.contains("SCAN threads USING") && detail.contains("threads_settled"));
+    let falls_back = details
+        .iter()
+        .any(|detail| detail == "SCAN threads" || detail.contains("threads_activity"));
+    if uses_index && !falls_back {
+        Ok(details)
+    } else {
+        Err(details)
+    }
+}
+
+#[test]
+fn settled_threads_query_uses_partial_index_and_fails_when_dropped() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    crate::schema::migrate(
+        &mut conn,
+        &crate::schema::Upgrade::of(&crate::Environment::system()),
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO projects(id, seq, body) VALUES ('p1', 1, '{\"id\":\"p1\",\"path\":\"/work\",\"name\":\"work\",\"archived\":false}')",
+        [],
+    )
+    .unwrap();
+    for i in 0..64 {
+        let settled_seq = if i % 8 == 0 { 10 } else { 0 };
+        conn.execute(
+            "INSERT INTO threads(id, seq, body) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                format!("t{i}"),
+                i + 2,
+                format!(
+                    "{{\"id\":\"t{i}\",\"project_id\":\"p1\",\"archived\":false,\"parent_thread_id\":null,\"settled_seq\":{settled_seq},\"activity_seq\":5}}"
+                ),
+            ],
+        )
+        .unwrap();
+    }
+
+    let plan_before_analyze = settled_threads_uses_partial_index(&conn)
+        .expect("settled_threads.sql must scan threads_settled before ANALYZE");
+    assert!(
+        plan_before_analyze
+            .iter()
+            .any(|detail| detail.contains("threads_settled")),
+        "{plan_before_analyze:?}"
+    );
+
+    conn.execute_batch(include_str!("analyze.sql")).unwrap();
+    settled_threads_uses_partial_index(&conn)
+        .expect("settled_threads.sql must scan threads_settled after ANALYZE");
+
+    conn.execute("DROP INDEX threads_settled", []).unwrap();
+    let dropped_plan = settled_threads_uses_partial_index(&conn)
+        .expect_err("dropping threads_settled must fail the query plan check");
+    assert!(
+        !dropped_plan
+            .iter()
+            .any(|detail| detail.contains("threads_settled")),
+        "{dropped_plan:?}"
+    );
 }

@@ -60,6 +60,7 @@ fn router(launcher: Recorder) -> axum::Router {
         folders: Arc::default(),
         browsers,
         updates: Arc::new(Updates::new(launcher)),
+        settled: Arc::default(),
     })
 }
 
