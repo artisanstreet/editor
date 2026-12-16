@@ -511,7 +511,11 @@ impl<V: Clone + Eq + 'static> Select<V> {
             .fill(carve.well.to_paint())
             .style(
                 Style::new()
-                    .min_width(Length::Px(148.0))
+                    .min_width(Length::Px(if theme.form == super::form::Form::Narrow {
+                        96.0
+                    } else {
+                        148.0
+                    }))
                     .padding_insets(aqua_core::Insets {
                         left: 13.0,
                         right: 11.0,

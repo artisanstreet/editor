@@ -4,6 +4,7 @@ use crate::ui::chrome::card::{
     POLAR_BLUE, POLAR_EDGE, POLAR_HAZE, POLAR_HIGHLIGHT, POLAR_INK, POLAR_NAVY, POLAR_SHADE,
     POLAR_SKY, hex,
 };
+use crate::ui::form::Form;
 use crate::ui::kit::surface::{self, Tone, tint};
 use crate::ui::kit::{
     Divider, HitArea, IconSize, Inset, Key as KitKey, KeyFace, KeySize, Radius, Space, Spaced,
@@ -20,7 +21,9 @@ use editor_assets::AssetId;
 use std::{rc::Rc, sync::Arc};
 use web_time::Instant;
 
-pub(crate) const WIDTH: f32 = 400.0;
+const WIDTH: f32 = 400.0;
+const SHORT_WIDTH: f32 = 560.0;
+
 const CARD: Surface = Surface::Card;
 const INNER: Surface = Surface::Inset;
 const FIELD: Surface = Surface::Field;
@@ -59,10 +62,16 @@ impl std::fmt::Debug for Props<'_> {
 #[must_use]
 pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     let header = header(AlignItems::START, vec![wordmark(theme)]);
+    let width = props.width;
     let inner = vec![pages(theme, props)];
+    let frame = if theme.form == Form::Short {
+        beside(theme, header, inner)
+    } else {
+        framed(theme, header, inner)
+    };
     Container::column()
-        .width(WIDTH)
-        .child(framed(theme, header, inner))
+        .width(width)
+        .child(frame)
         .build()
         .with_key("artisan-sign-in-card")
 }
@@ -89,6 +98,32 @@ pub(crate) fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>)
         .child(INNER.build(theme, inner))
         .build();
     CARD.build(theme, vec![stack])
+}
+
+fn beside(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
+    let row = Container::row()
+        .spaced(Space::from(CARD_GAP))
+        .child(header)
+        .child(
+            Container::column()
+                .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+                .child(INNER.build(theme, inner))
+                .build(),
+        )
+        .build();
+    CARD.build(theme, vec![row])
+}
+
+#[must_use]
+pub(crate) fn width(theme: &ArtisanTheme, window: f32) -> f32 {
+    let widest = if theme.form == Form::Short {
+        SHORT_WIDTH
+    } else {
+        WIDTH
+    };
+    widest
+        .min(2.0f32.mul_add(-Space::S12.px(), window))
+        .max(1.0)
 }
 
 #[must_use]
@@ -725,6 +760,22 @@ fn linked(
 
 #[must_use]
 pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> Element {
+    let balance = if theme.form == Form::Short {
+        Space::S12.px()
+    } else {
+        crate::ui::chrome::TITLEBAR_HEIGHT
+    };
+    let page = Container::column()
+        .style(
+            Style::new()
+                .min_height(Length::Pct(100.0))
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER)
+                .flex_shrink(0.0),
+        )
+        .child(card)
+        .child(Container::new().height(balance).build())
+        .build();
     Container::column()
         .style(
             surface::frame(theme)
@@ -733,22 +784,9 @@ pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> 
         )
         .style(TextRole::Label.inherit(theme))
         .child(titlebar)
-        .child(
-            Container::column()
-                .style(
-                    Style::new()
-                        .flex_grow(1.0)
-                        .min_height(Length::Pct(0.0))
-                        .align(AlignItems::CENTER)
-                        .justify(JustifyContent::CENTER),
-                )
-                .child(card)
-                .child(
-                    Container::new()
-                        .height(crate::ui::chrome::TITLEBAR_HEIGHT)
-                        .build(),
-                )
-                .build(),
-        )
+        .child(crate::settings::view::scroll_page(
+            "artisan-sign-in".to_owned(),
+            page,
+        ))
         .build()
 }

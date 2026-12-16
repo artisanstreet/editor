@@ -144,9 +144,14 @@ impl RootViews {
         let menu = *self.sidebar_views.sidebar.menu();
         let emit = self.sidebar_views.sidebar.emit();
         let dismissed = Rc::clone(&emit);
-        let width = crate::frame::sidebar::OPEN_WIDTH
-            - crate::frame::view::FOOTER_LEFT
-            - crate::frame::view::SHEET_PADDING;
+        let sidebar = &self.sidebar_views.sidebar;
+        let open_width = if sidebar.form().phone() {
+            sidebar.width(shell.core.clock().now())
+        } else {
+            crate::frame::sidebar::OPEN_WIDTH
+        };
+        let width =
+            open_width - crate::frame::view::FOOTER_LEFT - crate::frame::view::SHEET_PADDING;
         let content = move || {
             crate::ui::chrome::account::menu(
                 &theme,

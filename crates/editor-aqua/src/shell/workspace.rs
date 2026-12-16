@@ -175,6 +175,11 @@ impl SidePanel {
     }
 }
 
+pub(crate) struct SettingsList {
+    pub(crate) results: Option<aqua_ui::element::Element>,
+    pub(crate) chosen: Rc<dyn Fn()>,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent dirty and pending flags for separate subsystems, each cleared on its own"
@@ -1691,18 +1696,29 @@ impl Workspace {
         viewport: aqua_core::Size,
         reduced_motion: bool,
         now: web_time::Instant,
+        list: SettingsList,
     ) -> aqua_ui::element::Element {
-        let navigation = crate::sidebar::view::build(
-            &self.settings_sidebar,
-            core,
-            theme,
-            viewport,
-            true,
-            now,
-            self.settings_sidebar
-                .thread_visual_factory(theme, reduced_motion),
-            &self.sidebar_emit(true),
-        );
+        let SettingsList { results, chosen } = list;
+        let emit = self.sidebar_emit(true);
+        let emit: Rc<dyn Fn(crate::sidebar::view::ViewAction)> = Rc::new(move |action| {
+            if matches!(action, crate::sidebar::view::ViewAction::Navigate(_)) {
+                chosen();
+            }
+            emit(action);
+        });
+        let navigation = results.unwrap_or_else(|| {
+            crate::sidebar::view::build(
+                &self.settings_sidebar,
+                core,
+                theme,
+                viewport,
+                true,
+                now,
+                self.settings_sidebar
+                    .thread_visual_factory(theme, reduced_motion),
+                &emit,
+            )
+        });
         crate::shell::settings_frame::settings_rail(
             theme,
             crate::settings::view::search_editor(&self.settings, theme, self.settings_emit()),

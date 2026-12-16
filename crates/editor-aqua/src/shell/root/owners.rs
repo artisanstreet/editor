@@ -13,6 +13,8 @@ pub(super) struct DialogHosts {
     pub(super) settings: Option<crate::ui::dialog::DialogHost>,
     pub(super) settings_panel: Option<Element>,
     pub(super) settings_dismissed: Rc<Cell<bool>>,
+    pub(super) settings_pane: Rc<Cell<crate::shell::settings_frame::Pane>>,
+    pub(super) settings_pane_shown: crate::shell::settings_frame::Pane,
     pub(super) palette: Option<crate::shell::palette::view::PaletteView>,
     pub(super) palette_dialog: Option<crate::ui::dialog::DialogHost>,
     pub(super) palette_content: Option<Element>,

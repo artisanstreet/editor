@@ -51,7 +51,10 @@ fn frame(progress: f32) -> UiApp {
                 Vec::new(),
                 Some(composer),
                 Some(panel),
-                WIDTH,
+                editor_aqua::conversation::view::Sheet {
+                    width: WIDTH,
+                    form: editor_aqua::ui::form::Form::Desktop,
+                },
                 1.0,
             ))
             .build()

@@ -53,6 +53,7 @@ fn the_engine_bar_switches_when_the_scaled_section_heading_reaches_the_top() {
         artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
+        form: editor_aqua::ui::form::Form::Desktop,
         system: SystemAccess {
             text_scale: 2.25,
             ..SystemAccess::default()

@@ -16,6 +16,10 @@ struct Placed {
 }
 
 fn layout(outline: Option<f32>) -> Placed {
+    layout_in(1200.0, "Open PR list", outline)
+}
+
+fn layout_in(width: f32, title: &'static str, outline: Option<f32>) -> Placed {
     let fonts = SharedFonts::new();
     editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
     let mut app = UiApp::new(fonts, SharedRuns::new());
@@ -24,7 +28,7 @@ fn layout(outline: Option<f32>) -> Placed {
             id: ThreadId::new(),
             project: ProjectId::new(),
             trail: Vec::new(),
-            title: "Open PR list".to_owned(),
+            title: title.to_owned(),
             location: Some("artisanstreet".to_owned()),
             url: None,
             mark: Mark::default(),
@@ -34,7 +38,7 @@ fn layout(outline: Option<f32>) -> Placed {
         };
         let emit: Rc<dyn Fn(Event)> = Rc::new(|_| {});
         Container::row()
-            .width(1200.0)
+            .width(width)
             .children(strip::strip(
                 &ArtisanTheme::resolved(),
                 &[tab],
@@ -75,7 +79,7 @@ fn layout(outline: Option<f32>) -> Placed {
             let NodeKind::Text(text) = &tree.get(id)?.kind else {
                 return None;
             };
-            (text.text() == "Open PR list").then_some(tree.visual_rect(id)?.y)
+            (text.text() == title).then_some(tree.visual_rect(id)?.y)
         })
         .expect("the active tab title has a visual position");
     Placed {
@@ -120,4 +124,17 @@ fn opening_the_drawer_eases_the_header_down_without_reflow() {
     assert!(closed.title_y < midway.title_y && midway.title_y < open.title_y);
     assert_eq!(closed.labels, open.labels);
     assert_eq!(closed.chevron, open.chevron);
+}
+
+#[test]
+fn a_long_title_shortens_instead_of_running_past_a_narrow_strip() {
+    const WIDTH: f32 = 240.0;
+    const TITLE: &str = "Compare the glyph path with the reference renderer";
+    let placed = layout_in(WIDTH, TITLE, None);
+    let (_, _, right) = placed
+        .labels
+        .iter()
+        .find(|(text, ..)| text == TITLE)
+        .expect("the title is laid out");
+    assert!(*right < WIDTH, "{right}");
 }

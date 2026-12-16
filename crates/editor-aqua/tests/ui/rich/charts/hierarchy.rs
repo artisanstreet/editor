@@ -68,6 +68,7 @@ fn hierarchy_labels_grow_with_the_text_size() {
             artwork: editor_core::DisplayedArtwork::None,
             lower_frame_rate: false,
             vsync: true,
+            form: editor_aqua::ui::form::Form::Desktop,
             system: SystemAccess {
                 text_scale,
                 ..SystemAccess::default()

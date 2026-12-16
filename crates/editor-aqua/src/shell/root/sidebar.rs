@@ -172,7 +172,7 @@ impl RootViews {
     ) -> Rc<dyn Fn(crate::sidebar::view::ViewAction)> {
         use crate::sidebar::view::ViewAction;
         let emit = workspace.sidebar_emit(false);
-        if !self.sidebar_views.sidebar.searching() {
+        if !self.sidebar_views.sidebar.searching() && !self.sidebar_views.sidebar.form().phone() {
             return emit;
         }
         let close = self.sidebar_views.sidebar.emit();
@@ -247,6 +247,7 @@ impl RootViews {
                 indicator,
                 self.sidebar_views.sidebar.emit(),
                 local,
+                self.sidebar_views.sidebar.form(),
             )
         }
     }
@@ -308,6 +309,8 @@ impl RootViews {
         crate::frame::view::Sidebar {
             width: self.sidebar_views.sidebar.width(now),
             open: self.sidebar_views.sidebar.open(),
+            form: self.sidebar_views.sidebar.form(),
+            drawer: self.sidebar_views.sidebar.drawer(now),
             local: account.is_some_and(|a| {
                 matches!(
                     a.identity,

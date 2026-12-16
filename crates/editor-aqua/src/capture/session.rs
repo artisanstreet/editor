@@ -194,7 +194,7 @@ fn stage_speech(app: &mut ShellApplication<RootViews>) -> Result<(), SessionErro
 
 impl Session {
     fn start(options: Options) -> Result<Self, SessionError> {
-        if options.logical.0 < 480.0 || options.logical.1 < 420.0 {
+        if options.logical.0 < 320.0 || options.logical.1 < 320.0 {
             return Err(SessionError::Viewport {
                 width: options.logical.0,
                 height: options.logical.1,

@@ -371,6 +371,7 @@ fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
         artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
+        form: editor_aqua::ui::form::Form::Desktop,
         system: SystemAccess {
             text_scale: 2.25,
             ..SystemAccess::default()

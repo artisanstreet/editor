@@ -244,6 +244,7 @@ impl RowFactory {
                 let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
                 let width = super::super::reading_width(
                     cx.content_width.ok_or(RealizeRowError::Unmeasured)?,
+                    self.theme.form,
                 );
                 Ok(Some(self.system_card(item, notice, width, expanded)))
             }
@@ -671,8 +672,10 @@ impl RowFactory {
             let ItemKind::Image { blob, .. } = &item.kind else {
                 return Err(RealizeRowError::Changed(Part::Item));
             };
-            let width =
-                super::super::reading_width(content_width.ok_or(RealizeRowError::Unmeasured)?);
+            let width = super::super::reading_width(
+                content_width.ok_or(RealizeRowError::Unmeasured)?,
+                self.theme.form,
+            );
             if width.is_nan() || width <= 0.0 {
                 return Err(RealizeRowError::Unmeasured);
             }

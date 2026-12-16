@@ -1,5 +1,6 @@
 use crate::frame::sidebar::{Command, Event};
 use crate::sidebar::list::RowState;
+use crate::ui::form::Form;
 use crate::ui::kit::{
     HitArea, IconSize, Link, LinkTone, Radius, Row, RowItem, Space, Spaced, Surface, TextRole,
 };
@@ -100,7 +101,12 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                 .as_ref()
                 .map(|location_label| location(theme, tab, location_label, Rc::clone(&emit))),
         )
-        .children(tab.location.as_ref().map(|_| separator(theme)))
+        .children(
+            tab.location
+                .as_ref()
+                .filter(|_| theme.form != Form::Narrow)
+                .map(|_| separator(theme)),
+        )
         .child(thread(theme, tab, reduced, Rc::clone(&emit)))
         .children(agents(theme, tab, &emit))
         .children(
@@ -127,7 +133,12 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
         .child(
             Container::column()
                 .height(height(theme))
-                .style(Style::new().justify(JustifyContent::CENTER))
+                .style(
+                    Style::new()
+                        .flex_grow(1.0)
+                        .min_width(Length::Px(0.0))
+                        .justify(JustifyContent::CENTER),
+                )
                 .child(row)
                 .build(),
         )
@@ -192,7 +203,7 @@ fn location(
                 .min_width(Length::Pct(0.0)),
         )
         .child(tab.mark.view(theme.colors.text_muted))
-        .child(name)
+        .children((theme.form != Form::Narrow).then_some(name))
         .build()
 }
 
@@ -209,7 +220,12 @@ fn frame(text: Text, fill: bool) -> Element {
                 .min_width(Length::Pct(0.0))
                 .clip(true),
         )
-        .child(text.wrap(false).overflow(OverflowMode::EndEllipsis).build())
+        .child(
+            text.wrap(false)
+                .overflow(OverflowMode::EndEllipsis)
+                .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
+                .build(),
+        )
         .build()
 }
 

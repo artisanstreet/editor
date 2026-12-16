@@ -21,7 +21,7 @@ use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_ui::kit::{Divider, IconSize, Space};
-use editor_ui::theme::ArtisanTheme;
+use editor_ui::{form::Form, theme::ArtisanTheme};
 use std::rc::Rc;
 
 pub type Dispatch = Rc<dyn Fn(Action)>;
@@ -35,10 +35,18 @@ const STATUS_TAIL: Space = Space::S8;
 const EDGE_INSET: Space = Space::S2;
 const COMPOSER_LIFT: Space = Space::S24;
 const COMPOSER_LIFT_NARROW: Space = Space::S16;
+const GUTTER_NARROW: Space = Space::S12;
 const NARROW: f32 = 640.0;
 
-fn reading_width(viewport: f32) -> f32 {
-    2.0f32.mul_add(-GUTTER.px(), viewport.min(COLUMN_MAX))
+const fn gutter(form: Form) -> Space {
+    match form {
+        Form::Desktop | Form::Short => GUTTER,
+        Form::Narrow => GUTTER_NARROW,
+    }
+}
+
+fn reading_width(viewport: f32, form: Form) -> f32 {
+    2.0f32.mul_add(-gutter(form).px(), viewport.min(COLUMN_MAX))
 }
 
 fn strut(width: f32) -> Element {
@@ -73,12 +81,12 @@ fn filling(content: Element) -> Element {
         .build()
 }
 
-fn guttered(content: Element) -> Element {
+fn guttered(content: Element, form: Form) -> Element {
     Container::row()
         .width(Length::Pct(100.0))
-        .child(strut(GUTTER.px()))
+        .child(strut(gutter(form).px()))
         .child(filling(content))
-        .child(strut(GUTTER.px()))
+        .child(strut(gutter(form).px()))
         .build()
 }
 
@@ -170,7 +178,7 @@ fn row_frame_with_body_observer(
         )
         .child(spacer(top));
     if let Some(content) = content {
-        column = column.child(guttered(content));
+        column = column.child(guttered(content, theme.form));
     }
     column = column.child(spacer(tail));
     if let Some(observer) = body_observer {
@@ -240,12 +248,18 @@ pub fn composer_lift(viewport_width: f32) -> f32 {
     .px()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Sheet {
+    pub width: f32,
+    pub form: Form,
+}
+
 pub fn thread_frame(
     transcript: Element,
     overlays: Vec<Element>,
     composer: Option<Element>,
     drawer: Option<Element>,
-    viewport_width: f32,
+    sheet: Sheet,
     reveal: f32,
 ) -> Element {
     thread_layout(
@@ -253,7 +267,7 @@ pub fn thread_frame(
         overlays,
         composer,
         drawer,
-        viewport_width,
+        sheet,
         Some(reveal),
         None,
     )
@@ -271,7 +285,7 @@ fn thread_layout(
     overlays: Vec<Element>,
     composer: Option<Element>,
     drawer: Option<Element>,
-    viewport_width: f32,
+    sheet: Sheet,
     opacity: Option<f32>,
     contour: Option<TranscriptContour>,
 ) -> Element {
@@ -310,7 +324,7 @@ fn thread_layout(
         .height(Length::Pct(100.0))
         .child(body.build());
     if let Some(composer) = composer {
-        let bottom = composer_lift(viewport_width);
+        let bottom = composer_lift(sheet.width);
         let column = Container::new()
             .width(Length::Pct(100.0))
             .style(Style::new().max_width(Length::Px(COLUMN_MAX)))
@@ -323,9 +337,9 @@ fn thread_layout(
                     .justify(JustifyContent::CENTER)
                     .align(AlignItems::CENTER),
             )
-            .child(strut(GUTTER.px()))
+            .child(strut(gutter(sheet.form).px()))
             .child(column)
-            .child(strut(GUTTER.px()))
+            .child(strut(gutter(sheet.form).px()))
             .build();
         root = root.child(shell);
     }
@@ -353,7 +367,7 @@ pub fn layout_batched_thread_element(
     mut overlays: Vec<Element>,
     composer: Option<Element>,
     drawer: Option<Element>,
-    viewport_width: f32,
+    sheet: Sheet,
 ) -> Element {
     overlays.push(crate::conversation::announce::announcer(
         &crate::conversation::announce::current(conversation),
@@ -371,7 +385,7 @@ pub fn layout_batched_thread_element(
         overlays,
         composer,
         drawer,
-        viewport_width,
+        sheet,
         (!conversation.is_landing()).then(|| conversation.reveal(conversation.clock().now())),
         Some(contour),
     )

@@ -291,6 +291,10 @@ impl RootViews {
             shell.core.close_settings();
             return true;
         }
+        let pane_changed = self.dialogs.settings_pane.get() != self.dialogs.settings_pane_shown;
+        if pane_changed {
+            return true;
+        }
         if consumed || self.media_views.image_preview.is_some() {
             return palette_changed;
         }
@@ -415,7 +419,10 @@ impl RootViews {
             shell.core.close_settings();
             true
         } else {
-            palette_changed | link_changed | cache_expired
+            palette_changed
+                | link_changed
+                | cache_expired
+                | (self.dialogs.settings_pane.get() != self.dialogs.settings_pane_shown)
         }
     }
 }

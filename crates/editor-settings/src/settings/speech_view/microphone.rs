@@ -126,10 +126,14 @@ pub(super) fn panel(
         blocked,
         move || action(ViewAction::TestMicrophone),
     );
-    let controls = ui::inline(16.0)
-        .child(ui::grow(select))
-        .child(button)
-        .build();
+    let controls = if theme.form == editor_ui::form::Form::Narrow {
+        ui::stack_gap(10.0).child(select).child(button).build()
+    } else {
+        ui::inline(16.0)
+            .child(ui::grow(select))
+            .child(button)
+            .build()
+    };
     let mut rows = vec![ui::block(controls)];
     match &controller.microphone.preview {
         Preview::Idle => {
