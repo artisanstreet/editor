@@ -1,4 +1,4 @@
-use aqua_core::{InputEvent, Point, ScrollDelta, Size};
+use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, ScrollDelta, Size};
 use aqua_ui::element::Container;
 use editor_aqua::core::{Screen, SettingsPage};
 use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view};
@@ -296,7 +296,7 @@ fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
 }
 
 #[test]
-fn settings_stay_centered_when_zoom_changes_with_the_dialog_open() {
+fn settings_stay_centered_and_closable_when_zoom_changes_with_the_dialog_open() {
     use editor_aqua::shell::{layout, settings_frame};
     let mut resources = ShellResources::new(1.5).unwrap();
     let app = &mut resources.ui;
@@ -316,12 +316,16 @@ fn settings_stay_centered_when_zoom_changes_with_the_dialog_open() {
     app.build_frame().unwrap();
     let owner = app.tree().root().unwrap();
     let empty = || Container::new().build();
-    let dismiss: Rc<dyn Fn()> = Rc::new(|| {});
+    let closes = Rc::new(std::cell::Cell::new(0));
+    let dismiss: Rc<dyn Fn()> = Rc::new({
+        let closes = Rc::clone(&closes);
+        move || closes.set(closes.get() + 1)
+    });
     let dialog =
         settings_frame::settings_dialog(&theme, start, empty(), empty(), Rc::clone(&dismiss));
     let host = DialogHost::open(app, owner, dialog).unwrap();
     app.build_frame().unwrap();
-    for scale in [1.0, 1.25, 2.0, 1.5] {
+    for (press, scale) in (1..).zip([1.0, 1.25, 2.0, 1.5]) {
         let viewport = layout::Size {
             width: 1440.0 / scale,
             height: 900.0 / scale,
@@ -347,5 +351,14 @@ fn settings_stay_centered_when_zoom_changes_with_the_dialog_open() {
             button.right() <= bounds.right(),
             "{scale} {button:?} {bounds:?}"
         );
+        let pointer = PointerEvent {
+            contact: 1,
+            kind: PointerKind::Mouse,
+            position: button.center(),
+            buttons: 1,
+        };
+        app.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Primary));
+        app.handle_input(&InputEvent::PointerUp(pointer, PointerButton::Primary));
+        assert_eq!(closes.get(), press, "the X closes Settings at {scale}");
     }
 }
