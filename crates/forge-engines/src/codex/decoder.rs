@@ -407,13 +407,16 @@ impl Decoder {
                     tracing::warn!(thread, "skipping a Codex reroute with blank turn or models");
                     return;
                 }
-                let text = crate::safety::rerouted(&reroute.from_model, &reroute.reason, None);
+                let (kind, text) = crate::safety::rerouted(
+                    &reroute.from_model,
+                    &reroute.to_model,
+                    &reroute.reason,
+                    None,
+                );
                 self.notice(
                     &format!("reroute:{}", reroute.turn_id),
                     scope,
-                    NoticeKind::Reroute {
-                        model: reroute.to_model,
-                    },
+                    kind,
                     text,
                     out,
                 );

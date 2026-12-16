@@ -2,11 +2,13 @@ use super::RowFactory;
 use crate::conversation::adapter::Action;
 use crate::conversation::fold::{Diagnostic, GoalEvent, Recovery, SystemNotice, diagnostic};
 use aqua_core::LiveRegion;
+use aqua_text::{StyledSpan, TextStyle};
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Container, Element};
+use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind};
 use editor_assets::AssetId;
+use editor_ui::engine::engine_icon;
 use editor_ui::kit::surface::rimmed;
 use editor_ui::kit::{Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, TextRole};
 use editor_ui::theme::{ArtisanTheme, Oklch};
@@ -32,11 +34,56 @@ impl GoalEvent {
     }
 }
 
+enum Phrase {
+    Plain(String),
+    Code(String),
+}
+
+impl Phrase {
+    fn words(&self) -> &str {
+        match self {
+            Self::Plain(words) | Self::Code(words) => words,
+        }
+    }
+}
+
+fn plain(words: impl Into<String>) -> Vec<Phrase> {
+    vec![Phrase::Plain(words.into())]
+}
+
 struct Summary {
     title: String,
-    body: String,
+    body: Vec<Phrase>,
     color: Oklch,
     icon: AssetId,
+}
+
+fn engine_name(engine: Option<EngineId>) -> &'static str {
+    match engine {
+        Some(EngineId::Claude) => "Claude",
+        Some(engine) => engine.display_name(),
+        None => "The model",
+    }
+}
+
+fn flagged(theme: &ArtisanTheme, engine: Option<EngineId>, reason: Option<&str>) -> Summary {
+    Summary {
+        title: format!("{} flagged this request", engine_name(engine)),
+        body: reason.map_or_else(
+            || plain("Your message was flagged."),
+            |reason| {
+                vec![
+                    Phrase::Plain("Your message was flagged for ".to_owned()),
+                    Phrase::Code(reason.to_owned()),
+                    Phrase::Plain(".".to_owned()),
+                ]
+            },
+        ),
+        color: theme.colors.text,
+        icon: engine.map_or(AssetId::TABLER_SHIELD_LOCK, |engine| {
+            engine_icon(theme, engine)
+        }),
+    }
 }
 
 fn refusal_text(diagnostic: Diagnostic<'_>) -> (&str, Diagnostic<'_>) {
@@ -66,11 +113,7 @@ fn summary<'a>(
     diagnostic: Diagnostic<'a>,
 ) -> (Summary, Diagnostic<'a>) {
     let colors = &theme.colors;
-    let name = match engine {
-        Some(EngineId::Claude) => "Claude",
-        Some(engine) => engine.display_name(),
-        None => "The model",
-    };
+    let name = engine_name(engine);
     let (title, body, color) = match kind {
         ErrorKind::Api if retryable => (
             format!("{name} couldn’t finish this request"),
@@ -87,7 +130,7 @@ fn summary<'a>(
             return (
                 Summary {
                     title: format!("{name} refused this request"),
-                    body: body.to_owned(),
+                    body: plain(body),
                     color: colors.ansi.0[5],
                     icon: AssetId::TABLER_SHIELD_LOCK,
                 },
@@ -104,7 +147,7 @@ fn summary<'a>(
             return (
                 Summary {
                     title: "Usage limit reached".to_owned(),
-                    body,
+                    body: plain(body),
                     color: colors.amber.text,
                     icon: AssetId::TABLER_ALERT_CIRCLE,
                 },
@@ -130,12 +173,41 @@ fn summary<'a>(
     (
         Summary {
             title,
-            body: body.to_owned(),
+            body: plain(body),
             color,
             icon: AssetId::TABLER_ALERT_CIRCLE,
         },
         diagnostic,
     )
+}
+
+fn phrases(theme: &ArtisanTheme, body: &[Phrase]) -> Element {
+    let muted = theme.colors.text_muted.to_reference_text_color();
+    let label = TextRole::Label.style(theme);
+    let spans = body
+        .iter()
+        .map(|phrase| {
+            let (style, color) = match phrase {
+                Phrase::Plain(_) => (label.clone(), muted),
+                Phrase::Code(_) => (
+                    TextStyle {
+                        families: TextRole::Code.style(theme).families,
+                        letter_spacing_em: Some(0.0),
+                        ..label.clone()
+                    },
+                    theme.colors.text.to_reference_text_color(),
+                ),
+            };
+            StyledSpan::new(phrase.words(), style).hsl_color([
+                color.hue_degrees,
+                color.saturation,
+                color.lightness,
+                color.alpha,
+            ])
+        })
+        .collect::<Vec<_>>();
+    let sentence = body.iter().map(Phrase::words).collect::<String>();
+    Text::new(sentence).spans(spans).wrap(true).build()
 }
 
 pub(in crate::conversation::view) fn approval_card(
@@ -192,7 +264,7 @@ impl RowFactory {
         let color = self.theme.colors.amber.text;
         let summary = Summary {
             title: "The conversation couldn’t be summarized".into(),
-            body: "There may be less room for new messages in this conversation.".into(),
+            body: plain("There may be less room for new messages in this conversation."),
             color,
             icon: AssetId::TABLER_ALERT_CIRCLE,
         };
@@ -208,6 +280,7 @@ impl RowFactory {
     pub(super) fn system_card(
         &self,
         item: &Item,
+        engine: Option<EngineId>,
         notice: &SystemNotice,
         width: f32,
         expanded: bool,
@@ -217,15 +290,10 @@ impl RowFactory {
         };
         let details = diagnostic(text);
         let (title, body, details) = match notice {
-            SystemNotice::SwitchedModel(model) => {
-                let title = if model.is_empty() {
-                    "Model switched".to_owned()
-                } else {
-                    format!("Switched to {model}")
-                };
+            SystemNotice::Flagged { reason } => {
                 return self.status_card(
                     &item.id,
-                    Presentation::Inline(AssetId::TABLER_ARROW_RIGHT, title),
+                    Presentation::Card(flagged(&self.theme, engine, reason.as_deref())),
                     details,
                     expanded,
                 );
@@ -284,7 +352,7 @@ impl RowFactory {
         };
         let summary = Summary {
             title: title.to_owned(),
-            body,
+            body: plain(body),
             color: self.theme.colors.amber.text,
             icon: AssetId::TABLER_ALERT_CIRCLE,
         };
@@ -375,11 +443,7 @@ impl RowFactory {
             .hsl_color(theme.colors.text.to_reference_text_color())
             .wrap(true)
             .build();
-        let description = TextRole::Label
-            .text(theme, summary.body)
-            .hsl_color(theme.colors.text_muted.to_reference_text_color())
-            .wrap(true)
-            .build();
+        let description = phrases(theme, &summary.body);
         let lines = Container::column()
             .spaced(Space::S4)
             .style(

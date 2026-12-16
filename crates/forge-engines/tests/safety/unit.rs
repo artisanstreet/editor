@@ -1,20 +1,58 @@
-use super::{Policy, rerouted};
+use super::{Policy, is_downgrade, rerouted};
+use artisan_api::NoticeKind;
 
 #[test]
-fn codex_and_claude_reroutes_read_the_same() {
+fn codex_and_claude_flags_carry_a_readable_reason() {
+    let flagged = |from: &str, to: &str, reason: Option<&str>| NoticeKind::Reroute {
+        model: to.to_owned(),
+        from: Some(from.to_owned()),
+        reason: reason.map(str::to_owned),
+    };
     assert_eq!(
-        rerouted("gpt-6.2", "highRiskCyberActivity", None),
-        "gpt-6.2 handed this turn off (high risk cyber activity)."
+        rerouted("gpt-6.2", "gpt-5.6", "highRiskCyberActivity", None),
+        (
+            flagged("gpt-6.2", "gpt-5.6", Some("high risk cyber activity")),
+            "Stopped before gpt-5.6 could answer instead of gpt-6.2.".to_owned()
+        )
     );
     assert_eq!(
         rerouted(
             "claude-opus-5-5",
-            "cyber",
-            Some("Cyber safeguards flagged this message.")
+            "claude-fable-5-2",
+            "cryptanalysis",
+            Some(" Flagged by a classifier. ")
         ),
-        "claude-opus-5-5 handed this turn off (cyber). Cyber safeguards flagged this message."
+        (
+            flagged("claude-opus-5-5", "claude-fable-5-2", Some("cryptanalysis")),
+            "claude-fable-5-2 answered instead of claude-opus-5-5. Flagged by a classifier."
+                .to_owned()
+        )
     );
-    assert_eq!(rerouted("m", "", None), "m handed this turn off.");
+    assert_eq!(rerouted("m", "m", " ", None).0, flagged("m", "m", None));
+}
+
+#[test]
+fn only_a_model_that_keeps_up_is_not_a_downgrade() {
+    for (from, to) in [
+        ("claude-opus-5-5", "claude-opus-5"),
+        ("claude-opus-5-5", "claude-opus-4-8"),
+        ("claude-opus-5-5[1m]", "claude-sonnet-5-5"),
+        ("claude-fable-5-2", "claude-opus-5-5"),
+        ("claude-haiku-5-5", "claude-opus-4-8"),
+        ("gpt-6.2", "gpt-5.6"),
+        ("gpt-6.2", "gpt-6.2-mini"),
+        ("gpt-6.2", "something-else"),
+    ] {
+        assert!(is_downgrade(from, to), "{from} to {to}");
+    }
+    for (from, to) in [
+        ("claude-opus-5-5", "claude-fable-5-2"),
+        ("claude-opus-5-5", "claude-opus-5-5-20260901"),
+        ("claude-opus-4-8", "claude-opus-5"),
+        ("gpt-5.6", "gpt-6.2"),
+    ] {
+        assert!(!is_downgrade(from, to), "{from} to {to}");
+    }
 }
 
 #[test]

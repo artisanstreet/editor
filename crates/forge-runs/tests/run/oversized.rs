@@ -321,7 +321,11 @@ fn every_kind() -> Vec<ItemKind> {
             text: stuffed().into(),
         },
         ItemKind::Notice {
-            kind: artisan_api::NoticeKind::Reroute { model: stuffed() },
+            kind: artisan_api::NoticeKind::Reroute {
+                model: stuffed(),
+                from: Some(stuffed()),
+                reason: Some(stuffed()),
+            },
             text: stuffed().into(),
         },
     ]);
