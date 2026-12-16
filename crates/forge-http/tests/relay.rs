@@ -1179,3 +1179,438 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
         .unwrap()
         .expect("the direct listener stops cleanly");
 }
+
+fn direct_test_peer(core: &test_support::http::StubServer) -> Peer {
+    Peer {
+        machine_secret: FORGE_SECRET,
+        account: ACCOUNT.into(),
+        machine: MACHINE.into(),
+        core: crate::core::CoreClient::new(core.url()).unwrap(),
+        app: test_app(),
+        stun_server: NO_STUN.to_owned(),
+    }
+}
+
+async fn authenticate_direct_socket(
+    sink: &mut StubSink,
+    source: &mut StubSource,
+    channel: u16,
+    client: &[u8; 32],
+) -> NoiseChannel {
+    let send_frame = async |sink: &mut StubSink, kind: FrameKind, payload: Vec<u8>| {
+        let frame = Frame {
+            kind,
+            channel: ChannelId::new(channel).unwrap(),
+            payload,
+        };
+        sink.send(Ws::Binary(frame.encode().into())).await.unwrap();
+    };
+    let next_noise = async |source: &mut StubSource| loop {
+        let message = tokio::time::timeout(WAIT, source.next())
+            .await
+            .expect("Forge answered the handshake in time")
+            .expect("Forge kept the direct socket open during handshake")
+            .expect("reading Forge's direct frame");
+        match message {
+            Ws::Binary(bytes) => {
+                let frame = Frame::decode(&bytes).unwrap();
+                assert_eq!(
+                    (frame.kind, frame.channel.get()),
+                    (FrameKind::Noise, channel)
+                );
+                return frame.payload;
+            }
+            Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_) => {}
+            other @ (Ws::Text(_) | Ws::Close(_)) => {
+                panic!("unexpected WebSocket frame during handshake: {other:?}")
+            }
+        }
+    };
+
+    send_frame(sink, FrameKind::Open, Vec::new()).await;
+    let mut editor = NoiseChannel::initiator(&[0x11_u8; 32], None, ctx(channel)).unwrap();
+    let mut first = Vec::new();
+    editor.next_handshake_message(&mut first).unwrap();
+    send_frame(sink, FrameKind::Noise, first).await;
+    let second = next_noise(source).await;
+    editor.receive_handshake_message(&second).unwrap();
+    let mut third = Vec::new();
+    editor.next_handshake_message(&mut third).unwrap();
+    send_frame(sink, FrameKind::Noise, third).await;
+    let confirm = editor.emit_initiator_confirm(client).unwrap();
+    send_frame(sink, FrameKind::Noise, confirm).await;
+    let reply = next_noise(source).await;
+    editor
+        .receive_responder_confirm(&reply, &public_key(&FORGE_SECRET))
+        .expect("Forge proves its machine key on a direct connection");
+    editor
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadline() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let policy = DirectPolicy {
+        max_connections: 4,
+        per_peer: 2,
+        auth_deadline: std::time::Duration::from_millis(150),
+        ..DirectPolicy::DEFAULT
+    };
+    let serving = tokio::spawn(serve_direct_with(
+        listener,
+        direct_test_peer(&core),
+        shutdown.clone(),
+        policy,
+    ));
+
+    let (stream, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        .await
+        .expect("idle client upgrades its direct WebSocket");
+    let (_sink, mut source) = stream.split();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(3), source.next())
+        .await
+        .expect("Forge closes an idle unauthenticated direct WebSocket after auth_deadline");
+    assert!(
+        matches!(ended, None | Some(Ok(Ws::Close(_)) | Err(_))),
+        "expected closed direct WebSocket after auth deadline, got {ended:?}"
+    );
+
+    // After timeout frees the slot, a legitimate RelayClient still connects cleanly.
+    let client = tokio::time::timeout(
+        WAIT,
+        artisan_account::relay_client::RelayClient::connect(
+            artisan_account::relay_client::Carrier::Direct {
+                endpoint: artisan_account::endpoint::Endpoint {
+                    kind: artisan_account::endpoint::EndpointKind::Lan,
+                    address: address.ip(),
+                    port: address.port(),
+                },
+            },
+            ACCOUNT,
+            MACHINE,
+            "rtk_unused_on_direct",
+            &ADMITTED_CLIENT,
+            &b64u(&public_key(&FORGE_SECRET)),
+            artisan_account::relay_client::TicketIssuer::Person {
+                core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
+                session: artisan_account::SessionToken::new("session".into()),
+            },
+        ),
+    )
+    .await
+    .expect("direct handshake finishes in time")
+    .expect("a legitimate client connects after the idle peer timed out");
+    let engines = client
+        .raw_bytes("GET", "/engines", None, 1 << 20)
+        .await
+        .expect("Forge answers the legitimate client");
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&engines)
+            .unwrap()
+            .is_array()
+    );
+
+    client.close_all();
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )
+    .unwrap();
+    socket.set_only_v6(false).unwrap();
+    socket
+        .bind(&std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)).into())
+        .unwrap();
+    socket.listen(128).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(socket.into()).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let policy = DirectPolicy {
+        max_connections: 64,
+        per_peer: crate::handshakes::PER_PEER,
+        ..DirectPolicy::DEFAULT
+    };
+    let serving = tokio::spawn(serve_direct_with(
+        listener,
+        direct_test_peer(&core),
+        shutdown.clone(),
+        policy,
+    ));
+
+    // One peer (127.0.0.1) opens PER_PEER idle upgraded direct WebSockets.
+    let mut stalled = Vec::with_capacity(policy.per_peer);
+    for _ in 0..policy.per_peer {
+        let (stream, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+            .await
+            .expect("peer can open up to per_peer unauthenticated direct sockets");
+        stalled.push(stream);
+    }
+
+    // The next unauthenticated connection from the same peer is refused immediately.
+    let refused = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}")).await;
+    assert!(
+        refused.is_err(),
+        "a single peer must be capped at per_peer unauthenticated direct sockets"
+    );
+
+    // Another peer (::1) still connects via RelayClient over Carrier::Direct cleanly.
+    let client = tokio::time::timeout(
+        WAIT,
+        artisan_account::relay_client::RelayClient::connect(
+            artisan_account::relay_client::Carrier::Direct {
+                endpoint: artisan_account::endpoint::Endpoint {
+                    kind: artisan_account::endpoint::EndpointKind::Lan,
+                    address: std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+                    port,
+                },
+            },
+            ACCOUNT,
+            MACHINE,
+            "rtk_unused_on_direct",
+            &ADMITTED_CLIENT,
+            &b64u(&public_key(&FORGE_SECRET)),
+            artisan_account::relay_client::TicketIssuer::Person {
+                core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
+                session: artisan_account::SessionToken::new("session".into()),
+            },
+        ),
+    )
+    .await
+    .expect("the second peer connects in time")
+    .expect("one peer's unauthenticated flood must not exhaust DIRECT_CONNECTIONS");
+    let engines = client
+        .raw_bytes("GET", "/engines", None, 1 << 20)
+        .await
+        .expect("Forge answers the second peer over direct carrier");
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&engines)
+            .unwrap()
+            .is_array()
+    );
+
+    drop(stalled);
+    client.close_all();
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticating_a_direct_connection_releases_its_unauthenticated_peer_slot() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let policy = DirectPolicy {
+        max_connections: 4,
+        per_peer: 1,
+        ..DirectPolicy::DEFAULT
+    };
+    let serving = tokio::spawn(serve_direct_with(
+        listener,
+        direct_test_peer(&core),
+        shutdown.clone(),
+        policy,
+    ));
+
+    let (first, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        .await
+        .unwrap();
+    let (first_sink, first_source) = first.split();
+    let (mut first_sink, mut first_source): (StubSink, StubSource) =
+        (Box::pin(first_sink), Box::pin(first_source));
+    let _editor =
+        authenticate_direct_socket(&mut first_sink, &mut first_source, 1, &ADMITTED_CLIENT).await;
+
+    // Because the first connection verified, its per-peer unauthenticated slot is released,
+    // so the same peer can open a second connection even with per_peer == 1.
+    let (_second, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        .await
+        .expect("verified connection releases its unauthenticated per-peer slot");
+
+    // While the second connection remains unauthenticated, a third from the same peer is refused.
+    let third = tokio_tungstenite::connect_async(format!("ws://{address}")).await;
+    assert!(
+        third.is_err(),
+        "an unauthenticated connection still enforces the per-peer cap"
+    );
+
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let policy = DirectPolicy {
+        max_connections: 4,
+        per_peer: 4,
+        auth_deadline: std::time::Duration::from_secs(5),
+        ping_interval: std::time::Duration::from_millis(80),
+        pong_timeout: std::time::Duration::from_millis(120),
+        ..DirectPolicy::DEFAULT
+    };
+    let serving = tokio::spawn(serve_direct_with(
+        listener,
+        direct_test_peer(&core),
+        shutdown.clone(),
+        policy,
+    ));
+
+    let (dead, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        .await
+        .unwrap();
+    let (dead_sink, dead_source) = dead.split();
+    let (mut dead_sink, mut dead_source): (StubSink, StubSource) =
+        (Box::pin(dead_sink), Box::pin(dead_source));
+    let _dead_editor =
+        authenticate_direct_socket(&mut dead_sink, &mut dead_source, 1, &ADMITTED_CLIENT).await;
+
+    // Do not poll dead_source so no Ws::Pong is ever sent back to Forge.
+    tokio::time::sleep(
+        policy.ping_interval + policy.pong_timeout + std::time::Duration::from_millis(200),
+    )
+    .await;
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            match dead_source.next().await {
+                None | Some(Ok(Ws::Close(_)) | Err(_)) => return true,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await
+    .expect("Forge closes a direct connection that fails to answer pings");
+    assert!(closed);
+
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let policy = DirectPolicy {
+        max_connections: 4,
+        per_peer: 4,
+        auth_deadline: std::time::Duration::from_secs(5),
+        ping_interval: std::time::Duration::from_millis(80),
+        pong_timeout: std::time::Duration::from_millis(120),
+        ..DirectPolicy::DEFAULT
+    };
+    let serving = tokio::spawn(serve_direct_with(
+        listener,
+        direct_test_peer(&core),
+        shutdown.clone(),
+        policy,
+    ));
+
+    let (live, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        .await
+        .unwrap();
+    let (live_sink, live_source) = live.split();
+    let (mut live_sink, mut live_source): (StubSink, StubSource) =
+        (Box::pin(live_sink), Box::pin(live_source));
+    let _live_editor =
+        authenticate_direct_socket(&mut live_sink, &mut live_source, 2, &ADMITTED_CLIENT).await;
+    let close = Frame {
+        kind: FrameKind::Close,
+        channel: ChannelId::new(2).unwrap(),
+        payload: Vec::new(),
+    };
+    live_sink
+        .send(Ws::Binary(close.encode().into()))
+        .await
+        .unwrap();
+
+    // Answer at least two server pings while no channels are open.
+    let mut pongs_sent = 0_usize;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while pongs_sent < 2 {
+            let message = live_source
+                .next()
+                .await
+                .expect("live direct socket stays open while answering pings")
+                .expect("reading ping from Forge");
+            if let Ws::Ping(data) = message {
+                live_sink.send(Ws::Pong(data)).await.unwrap();
+                pongs_sent += 1;
+            }
+        }
+    })
+    .await
+    .expect("Forge sent at least two pings and kept the live connection open");
+
+    // Re-open a channel on the same authenticated direct connection and make a request.
+    let mut editor =
+        authenticate_direct_socket(&mut live_sink, &mut live_source, 3, &ADMITTED_CLIENT).await;
+    let request = artisan_api::TunnelRequest {
+        id: "alive-1".into(),
+        method: "GET".into(),
+        path: "/engines".into(),
+        body: None,
+    };
+    let sealed = editor.seal(&serde_json::to_vec(&request).unwrap()).unwrap();
+    let frame = Frame {
+        kind: FrameKind::Noise,
+        channel: ChannelId::new(3).unwrap(),
+        payload: sealed,
+    };
+    live_sink
+        .send(Ws::Binary(frame.encode().into()))
+        .await
+        .unwrap();
+    let answer = tokio::time::timeout(WAIT, async {
+        loop {
+            match live_source.next().await.unwrap().unwrap() {
+                Ws::Binary(bytes) => {
+                    let frame = Frame::decode(&bytes).unwrap();
+                    assert_eq!((frame.kind, frame.channel.get()), (FrameKind::Noise, 3));
+                    return frame.payload;
+                }
+                Ws::Ping(data) => {
+                    live_sink.send(Ws::Pong(data)).await.unwrap();
+                }
+                Ws::Text(_) | Ws::Pong(_) | Ws::Close(_) | Ws::Frame(_) => {}
+            }
+        }
+    })
+    .await
+    .expect("Forge answered on the live direct connection");
+    let response: artisan_api::TunnelResponse =
+        serde_json::from_slice(&editor.receive_data(&answer).unwrap()).unwrap();
+    assert_eq!((response.id.as_str(), response.status), ("alive-1", 200));
+
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
+}
