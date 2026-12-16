@@ -374,13 +374,20 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             match action {
                 MenuAction::Settle { observed_seq } => {
                     sidebar.edit(core, &target, ThreadEdit::Settle { observed_seq });
+                    sidebar.mark_dirty();
                 }
                 MenuAction::Rename => {
                     sidebar.rename_generation = sidebar.rename_generation.wrapping_add(1);
                     sidebar.rename = Some(target);
                 }
-                MenuAction::MarkUnread => sidebar.edit(core, &target, ThreadEdit::MarkUnread),
-                MenuAction::Archive => sidebar.edit(core, &target, ThreadEdit::Archive),
+                MenuAction::MarkUnread => {
+                    sidebar.edit(core, &target, ThreadEdit::MarkUnread);
+                    sidebar.mark_dirty();
+                }
+                MenuAction::Archive => {
+                    sidebar.edit(core, &target, ThreadEdit::Archive);
+                    sidebar.mark_dirty();
+                }
             }
         }
         ViewAction::SubmitRename(text) => sidebar.submit_rename(core, &text),
@@ -441,6 +448,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                 && picker.identity == identity
             {
                 picker.filter_changed(false);
+                sidebar.mark_dirty();
             }
         }
         ViewAction::ClearFolderFilter(identity) => {
@@ -448,6 +456,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                 && picker.identity == identity
             {
                 picker.filter_changed(true);
+                sidebar.mark_dirty();
             }
         }
         ViewAction::CreateProject(picker) => {
