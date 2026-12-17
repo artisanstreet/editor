@@ -35,7 +35,7 @@ Only the newest builds receive security fixes:
 | Channel | Supported |
 | --- | --- |
 | Latest release (`vMAJOR.MINOR.PATCH`) | Yes |
-| Older releases | No; update with `ae update` |
+| Older releases | No; update with `ae services update` |
 
 Fixes ship in a new patch release.
 

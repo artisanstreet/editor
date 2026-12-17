@@ -138,26 +138,16 @@ fn say(opening: Result<Opening, FirewallError>) -> Result<(), FirewallError> {
     }
 }
 
-pub(crate) fn run() -> Result<(), FirewallError> {
-    if !applies() {
-        crate::ui::info(
-            "Only Windows closes Forge's direct port by default; nothing to open here.",
-        );
-        return Ok(());
-    }
-    crate::ui::step(
-        "Allowing direct connections to Forge on private networks (Windows asks first)",
-    );
-    say(open())
-}
-
 pub(crate) fn run_after_install() {
     if !applies() {
         return;
     }
-    if let Err(error) = run() {
+    crate::ui::step(
+        "Allowing direct connections to Forge on private networks (Windows asks first)",
+    );
+    if let Err(error) = say(open()) {
         crate::ui::warning(format!(
-            "Other computers reach this Forge through ADR until its direct port is open: {}. Run `ae firewall` to try again.",
+            "Other computers reach this Forge through ADR until its direct port is open: {}. Run `ae services install` to try again.",
             diagnostics::chain(&error)
         ));
     }

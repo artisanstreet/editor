@@ -1125,6 +1125,7 @@ pub fn load_machine_identity(
             key,
             machine_id,
             account_id,
+            ..
         }) => Ok(Some(MachineIdentity {
             machine_id,
             account_id,

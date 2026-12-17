@@ -845,7 +845,7 @@ mod tests {
         let told = said(&blocked);
         assert!(!blocked.status.success(), "{told}");
         assert!(told.contains(&journal.display().to_string()), "{told}");
-        assert!(told.contains("ae uninstall forge"), "{told}");
+        assert!(told.contains("ae services uninstall forge"), "{told}");
 
         let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
 

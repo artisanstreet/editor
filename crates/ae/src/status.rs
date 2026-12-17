@@ -1,3 +1,4 @@
+use crate::account::AccountReport;
 use crate::{install, platform, service, wsl};
 use artisan_api::{EngineId, InstallState};
 use artisan_paths::App;
@@ -34,6 +35,8 @@ struct ForgeReport {
     log: Option<String>,
     devices: Option<usize>,
     #[serde(default)]
+    account: Option<AccountReport>,
+    #[serde(default)]
     engines: Vec<EngineReport>,
 }
 
@@ -46,7 +49,7 @@ struct EngineReport {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Remote {
-    Read(Report),
+    Read(Box<Report>),
     Unreadable { error: String },
 }
 
@@ -61,11 +64,66 @@ impl Report {
     pub(crate) fn has(&self, app: App) -> bool {
         self.apps.iter().any(|installed| installed.app == app.id())
     }
+
+    fn only_services(self) -> Self {
+        Self {
+            forge: None,
+            problems: Vec::new(),
+            ..self
+        }
+    }
 }
 
 pub(crate) fn status(json_output: bool) {
-    let report = local();
-    let wsl: BTreeMap<String, Remote> = if cfg!(windows) {
+    show(&local(), &in_wsl(), json_output);
+}
+
+pub(crate) fn services(json_output: bool) {
+    let mut problems = Vec::new();
+    let (apps, _) = installed(&mut problems);
+    let report = Report {
+        machine: machine_name(),
+        apps,
+        forge: None,
+        problems,
+    };
+    let wsl = in_wsl()
+        .into_iter()
+        .map(|(distro, remote)| {
+            let remote = match remote {
+                Remote::Read(report) => Remote::Read(Box::new(report.only_services())),
+                Remote::Unreadable { error } => Remote::Unreadable { error },
+            };
+            (distro, remote)
+        })
+        .collect();
+    show(&report, &wsl, json_output);
+}
+
+pub(crate) fn forge_status(json_output: bool) {
+    let mut problems = Vec::new();
+    let forge = forge(&mut problems);
+    let report = Report {
+        machine: machine_name(),
+        apps: Vec::new(),
+        forge: Some(forge),
+        problems,
+    };
+    if json_output {
+        print_json(&report);
+    } else {
+        print(&report, None);
+    }
+}
+
+fn print_json(report: &impl Serialize) {
+    crate::ui::print(
+        serde_json::to_string(report).expect("invariant: the status report serializes to JSON"),
+    );
+}
+
+fn in_wsl() -> BTreeMap<String, Remote> {
+    if cfg!(windows) {
         match wsl::probe_all() {
             Ok(probes) => probes
                 .into_iter()
@@ -75,7 +133,7 @@ pub(crate) fn status(json_output: bool) {
                         |error| Remote::Unreadable {
                             error: diagnostics::chain(&error),
                         },
-                        Remote::Read,
+                        |report| Remote::Read(Box::new(report)),
                     );
                     (probe.distro, remote)
                 })
@@ -89,20 +147,16 @@ pub(crate) fn status(json_output: bool) {
         }
     } else {
         BTreeMap::new()
-    };
+    }
+}
+
+fn show(report: &Report, wsl: &BTreeMap<String, Remote>, json_output: bool) {
     if json_output {
-        let everything = Everything {
-            local: &report,
-            wsl: &wsl,
-        };
-        crate::ui::print(
-            serde_json::to_string(&everything)
-                .expect("invariant: the status report serializes to JSON"),
-        );
+        print_json(&Everything { local: report, wsl });
         return;
     }
-    print(&report, None);
-    for (distro, remote) in &wsl {
+    print(report, None);
+    for (distro, remote) in wsl {
         crate::ui::print("");
         match remote {
             Remote::Read(report) => print(report, Some(distro)),
@@ -165,8 +219,7 @@ fn health(problems: &mut Vec<String>, log: Option<&str>) -> bool {
     }
 }
 
-fn local() -> Report {
-    let mut problems = Vec::new();
+fn installed(problems: &mut Vec<String>) -> (Vec<AppReport>, Vec<App>) {
     let mut apps = Vec::new();
     let mut present = Vec::new();
     for app in App::ALL {
@@ -186,11 +239,11 @@ fn local() -> Report {
         match &version {
             install::InstalledVersion::Known(_) => {}
             install::InstalledVersion::Missing => problems.push(format!(
-                "{} has no version file; run `ae install` to repair it",
+                "{} has no version file; run `ae services install` to repair it",
                 app.id()
             )),
             install::InstalledVersion::Unreadable { path, kind } => problems.push(format!(
-                "{}'s version file {} can't be read ({kind}); run `ae install` to repair it",
+                "{}'s version file {} can't be read ({kind}); run `ae services install` to repair it",
                 app.id(),
                 path.display()
             )),
@@ -212,7 +265,9 @@ fn local() -> Report {
         match platform::path_ok() {
             Ok(true) => {}
             Ok(false) => {
-                problems.push("`ae` isn't on PATH for new terminals; run `ae install`".to_owned());
+                problems.push(
+                    "`ae` isn't on PATH for new terminals; run `ae services install`".to_owned(),
+                );
             }
             Err(error) => problems.push(format!(
                 "Couldn't check whether `ae` is on PATH: {}",
@@ -220,11 +275,16 @@ fn local() -> Report {
             )),
         }
     }
-    let forge = present.contains(&App::Forge).then(|| forge(&mut problems));
-
     if present.is_empty() {
-        problems.push("Nothing is installed here; run `ae install`".to_owned());
+        problems.push("Nothing is installed here; run `ae services install`".to_owned());
     }
+    (apps, present)
+}
+
+fn local() -> Report {
+    let mut problems = Vec::new();
+    let (apps, present) = installed(&mut problems);
+    let forge = present.contains(&App::Forge).then(|| forge(&mut problems));
     Report {
         machine: machine_name(),
         apps,
@@ -275,6 +335,16 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         ));
     }
     let devices = paired_devices(problems);
+    let account = match AccountReport::read() {
+        Ok(account) => Some(account),
+        Err(error) => {
+            problems.push(format!(
+                "Couldn't read Forge's account: {}",
+                diagnostics::chain(&error)
+            ));
+            None
+        }
+    };
     let pid = match service::running_pid() {
         Ok(pid) => pid,
         Err(error) => {
@@ -321,6 +391,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         healthy,
         log,
         devices,
+        account,
         engines,
     }
 }
@@ -372,6 +443,9 @@ fn print(report: &Report, distro: Option<&str>) {
             "           log: {}",
             forge.log.as_deref().unwrap_or("unknown")
         ));
+        if let Some(account) = &forge.account {
+            crate::ui::print(format_args!("           account: {account}"));
+        }
         match forge.devices {
             Some(devices) => crate::ui::print(format_args!(
                 "           {}",
