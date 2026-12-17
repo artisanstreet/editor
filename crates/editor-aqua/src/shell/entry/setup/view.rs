@@ -6,8 +6,9 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
+    chrome::card::{POLAR_HAZE, POLAR_NAVY},
     kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
-    theme::{ArtisanTheme, Contrast, Opacity},
+    theme::{ArtisanTheme, Contrast, Opacity, ThemeMode},
 };
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -19,6 +20,7 @@ use std::sync::Arc;
 
 mod engines;
 mod pages;
+mod polar_sky;
 
 const FULL_CARD_WIDTH: f32 = 310.0;
 
@@ -30,7 +32,7 @@ fn account_heading_offset(roomy: bool, height: f32) -> f32 {
     }
 }
 
-fn artwork(svg: &'static str, style: Style, opacity: f32) -> Element {
+fn artwork(svg: &'static str, style: Style) -> Element {
     let source: Arc<str> = svg.into();
     Canvas::new()
         .style(style)
@@ -39,7 +41,7 @@ fn artwork(svg: &'static str, style: Style, opacity: f32) -> Element {
                 bounds,
                 source: Arc::clone(&source),
                 tint: None,
-                opacity,
+                opacity: 1.0,
             }]
         })
         .build()
@@ -67,7 +69,6 @@ fn account_frame(
                 Style::new()
                     .width(Length::Pct(100.0))
                     .height(Length::Px(84.0)),
-                1.0,
             )
         };
         ui::stack(Space::S8).child(landscape).child(title).build()
@@ -75,21 +76,12 @@ fn account_frame(
     if !cloud || contrast {
         return card::framed(theme, header, vec![body]);
     }
-    let dye = artwork(
-        include_str!("view/aurora.svg"),
-        Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
-        if theme.colors.mode.is_dark() && !compact {
-            1.0
-        } else {
-            0.36
-        },
-    );
     let glass = Surface::Inset
         .build(theme, vec![body])
-        .style(Depth::Recessed.style(theme, theme.colors.frame.at(Opacity::ScrollEdgeTint)));
+        .style(Depth::Recessed.style(theme, POLAR_NAVY.at(Opacity::Shade)));
     let stack = ui::stack(Space::S8).child(header).child(glass).build();
     Surface::Card
-        .build(theme, vec![dye, stack])
+        .build(theme, vec![polar_sky::backdrop(), stack])
         .style(Style::new().clip(true))
 }
 
@@ -226,6 +218,12 @@ impl Entry {
     }
 
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
+        let starlit = cloud && theme.colors.contrast != Contrast::High;
+        let night = ArtisanTheme {
+            typography: theme.typography,
+            ..*ArtisanTheme::for_mode(ThemeMode::Dark)
+        };
+        let theme = if starlit { &night } else { theme };
         let carve = Carve::of(theme);
         let compact = width < FULL_CARD_WIDTH;
         let (title, id, label, action) = if cloud {
@@ -293,11 +291,12 @@ impl Entry {
             ),
             (Icon::Plug, "Use your computer anywhere, anytime", cloud),
         ];
+        let icon_ink = if starlit { POLAR_HAZE } else { carve.ink_dim };
         let list = Container::column()
             .children(rows.map(|(icon, label, available)| {
                 let row = ui::inline(Row::Key.gap().px())
                     .style(Style::new().min_height(Length::Px(Row::Key.height(theme))))
-                    .child(glyph(icon, 16.0, carve.ink_dim).aria_hidden())
+                    .child(glyph(icon, 16.0, icon_ink).aria_hidden())
                     .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
                     .build();
                 if available {
