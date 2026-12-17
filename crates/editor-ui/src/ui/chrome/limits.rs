@@ -1,8 +1,9 @@
-use crate::ui::hint_card::Phrase;
+use crate::ui::{hint_card::Phrase, locale};
 use artisan_api::{
     Capacity, EngineId, EngineStatus, PlanReading, SignInState, SpendLine, Timestamp, UsageCadence,
     UsageLimits, UsageWindow,
 };
+use chrono::TimeDelta;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limit {
@@ -325,8 +326,30 @@ fn limit(window: &UsageWindow) -> Limit {
     }
 }
 
+fn time_until(at: Timestamp, now: Timestamp) -> String {
+    let left = TimeDelta::milliseconds(at - now);
+    let days = (left.num_days(), "day", "days");
+    let hours = (left.num_hours() % 24, "hour", "hours");
+    let minutes = (left.num_minutes() % 60, "minute", "minutes");
+    let units = if left.num_days() > 0 {
+        [days, hours]
+    } else {
+        [hours, minutes]
+    };
+    let shown: Vec<String> = units
+        .into_iter()
+        .filter(|(amount, ..)| *amount > 0)
+        .map(|(amount, one, other)| locale::count(amount, one, other))
+        .collect();
+    if shown.is_empty() {
+        "in under a minute".to_owned()
+    } else {
+        format!("in {}", shown.join(" "))
+    }
+}
+
 #[must_use]
-pub(crate) fn pool_explanation(pool: &Pool, when: impl Fn(Timestamp) -> String) -> Vec<Phrase> {
+pub fn pool_explanation(pool: &Pool, now: Timestamp) -> Vec<Phrase> {
     let muted = |words: String| Phrase::Muted(words);
     let mut phrases = vec![
         muted("You have used up ".to_owned()),
@@ -345,10 +368,10 @@ pub(crate) fn pool_explanation(pool: &Pool, when: impl Fn(Timestamp) -> String) 
         )),
         muted(".".to_owned()),
     ];
-    if let Some(next) = pool.refills.first() {
+    if let Some(next) = pool.refills.iter().find(|refill| refill.at > now) {
         phrases.extend([
             muted(" The next account resets ".to_owned()),
-            Phrase::Strong(when(next.at)),
+            Phrase::Strong(time_until(next.at, now)),
             muted(" and gives back ".to_owned()),
             Phrase::Strong(format!("{:.0}%", next.percent.round())),
             muted(".".to_owned()),
@@ -367,12 +390,7 @@ pub(crate) fn pool_explanation(pool: &Pool, when: impl Fn(Timestamp) -> String) 
 }
 
 #[must_use]
-pub fn explanation(
-    limit: &Limit,
-    engine: EngineId,
-    now: Timestamp,
-    when: impl Fn(Timestamp) -> String,
-) -> Vec<Phrase> {
+pub fn explanation(limit: &Limit, engine: EngineId, now: Timestamp) -> Vec<Phrase> {
     let allowance = match (limit.cadence, &limit.scope) {
         (UsageCadence::Other, None) => "usage".to_owned(),
         (UsageCadence::Other, Some(scope)) => format!("{scope} usage"),
@@ -391,7 +409,7 @@ pub fn explanation(
     if let Some(reset) = limit.resets_at.filter(|at| *at > now) {
         phrases.extend([
             Phrase::Muted(" It resets ".to_owned()),
-            Phrase::Strong(when(reset)),
+            Phrase::Strong(time_until(reset, now)),
             Phrase::Muted(".".to_owned()),
         ]);
     }
