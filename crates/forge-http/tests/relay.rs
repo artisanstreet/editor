@@ -498,41 +498,51 @@ async fn account_core() -> test_support::http::StubServer {
 }
 
 async fn admit_side(listener: &tokio::net::TcpListener, role: &str) -> (StubSink, StubSource) {
-    let stream = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
-        .await
-        .unwrap();
+    loop {
+        let (connection, _) = listener.accept().await.unwrap();
+        match authenticate_side(connection, role).await {
+            Ok(side) => return side,
+            Err(error) => tracing::warn!(role, %error, "a side left before it was admitted"),
+        }
+    }
+}
+
+async fn authenticate_side(
+    connection: tokio::net::TcpStream,
+    role: &str,
+) -> Result<(StubSink, StubSource), tokio_tungstenite::tungstenite::Error> {
+    let stream = tokio_tungstenite::accept_async(connection).await?;
     let (sink, source) = stream.split();
     let (mut sink, mut source): (StubSink, StubSource) = (Box::pin(sink), Box::pin(source));
     let next_text = async |source: &mut StubSource| loop {
         let message = tokio::time::timeout(WAIT, source.next())
             .await
             .unwrap()
-            .unwrap()
-            .unwrap();
+            .ok_or(tokio_tungstenite::tungstenite::Error::ConnectionClosed)??;
         if let Ws::Text(text) = message
             && text.as_str() != RELAY_PING
         {
-            return serde_json::from_str::<serde_json::Value>(&text).unwrap();
+            return Ok::<_, tokio_tungstenite::tungstenite::Error>(
+                serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            );
         }
     };
-    let hello = next_text(&mut source).await;
+    let hello = next_text(&mut source).await?;
     assert_eq!(hello["t"].as_str().unwrap_or("hello"), "hello", "{hello}");
     sink.send(Ws::Text(
         serde_json::json!({"v": 1, "t": "challenge", "nonce": "bm9uY2U", "timeout_ms": 10_000})
             .to_string()
             .into(),
     ))
-    .await
-    .unwrap();
-    assert_eq!(next_text(&mut source).await["t"], "authenticate");
+    .await?;
+    assert_eq!(next_text(&mut source).await?["t"], "authenticate");
     sink.send(Ws::Text(
         serde_json::json!({"v": 1, "t": "ready", "role": role, "forge_online": true, "quota_remaining_bytes": 1_000_000})
             .to_string()
             .into(),
     ))
-    .await
-    .unwrap();
-    (sink, source)
+    .await?;
+    Ok((sink, source))
 }
 
 async fn bridge(listener: tokio::net::TcpListener) {
