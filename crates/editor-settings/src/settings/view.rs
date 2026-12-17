@@ -58,6 +58,7 @@ pub enum ViewAction {
     AccountEdited,
     AccountPresentationChanged,
     AccountRequestLink,
+    AccountProvider(editor_core::account::Provider),
     AccountFinish,
     AccountDismiss,
     AccountRefresh,
@@ -158,6 +159,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::EngineEdited
             | ViewAction::AccountEdited
             | ViewAction::McpEdited
+            | ViewAction::AccountProvider(_)
             | ViewAction::OpenUrl(_)
             | ViewAction::ExportDiagnostics
             | ViewAction::CopyText(_)
@@ -345,6 +347,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::EngineEdited
         | ViewAction::EnginePresentationChanged
         | ViewAction::AccountEdited
+        | ViewAction::AccountProvider(_)
         | ViewAction::AccountPresentationChanged
         | ViewAction::McpEdited
         | ViewAction::McpPresentationChanged

@@ -69,7 +69,9 @@ impl Entry {
             if matches!(action, crate::settings::view::ViewAction::SetTheme(_)) {
                 self.setup.theme_changed();
             }
-            effects.extend(crate::shell::workspace::SettingsPlatformEffect::of(&action));
+            effects.extend(crate::shell::workspace::SettingsPlatformEffect::of(
+                core, &action,
+            ));
             changed |= crate::settings::view::dispatch(&mut self.controller, core, action);
         }
         if matches!(self.setup.page, setup::Page::SignIn | setup::Page::Start) {

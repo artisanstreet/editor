@@ -4,6 +4,7 @@ use super::{
     view::ViewAction,
 };
 use aqua_ui::element::{Container, Element};
+use editor_core::account::Provider;
 use editor_core::{AccountLink, AccountMachine, AccountPhase, Core, ForgePath, LocalForge};
 use editor_ui::{
     carved::{
@@ -565,6 +566,89 @@ fn stacked_pair(theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element 
     ui::overlap(38.0, 64.0, vec![(26.0, bottom), (0.0, top)])
 }
 
+fn upgrade(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let providers = matches!(
+        core.account().phase(),
+        AccountPhase::SignedOut | AccountPhase::Error { .. }
+    )
+    .then(|| {
+        ui::actions()
+            .children(Provider::ALL.map(|provider| {
+                button(
+                    theme,
+                    format!("upgrade-{}", provider.name()),
+                    &format!("Continue with {}", provider.name()),
+                    ButtonTone::Neutral,
+                    false,
+                    ViewAction::AccountProvider(provider),
+                    Rc::clone(emit),
+                )
+            }))
+            .build()
+    });
+    let cancel = button(
+        theme,
+        "upgrade-cancel",
+        "Cancel",
+        ButtonTone::Neutral,
+        false,
+        ViewAction::AccountSignOut,
+        Rc::clone(emit),
+    );
+    ui::section(
+        theme,
+        "Upgrade to Artisan Cloud",
+        None,
+        ui::card(
+            theme,
+            vec![
+                ui::row(
+                    theme,
+                    "Sign in or create an account",
+                    "Your threads, engines and settings on this computer come with you.",
+                    Some(cancel),
+                ),
+                ui::block(
+                    ui::stack(Space::S16)
+                        .child(sign_in(controller, core, theme, emit))
+                        .children(providers)
+                        .build(),
+                ),
+                agreement(theme, emit),
+            ],
+        ),
+    )
+}
+
+fn agreement(theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+    let links = [
+        ("upgrade-terms", "Terms of Service", AccountLink::Terms),
+        ("upgrade-privacy", "Privacy Policy", AccountLink::Privacy),
+    ]
+    .map(|(id, label, link)| {
+        button(
+            theme,
+            id,
+            label,
+            ButtonTone::Quiet,
+            false,
+            ViewAction::OpenUrl(link.url()),
+            Rc::clone(emit),
+        )
+    });
+    ui::row(
+        theme,
+        "Terms and privacy",
+        "By continuing, you agree to both.",
+        Some(ui::actions().children(links).build()),
+    )
+}
+
 fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     let upgrade = button(
         theme,
@@ -614,7 +698,11 @@ pub(crate) fn page(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     if core.account().is_local() {
-        return local(core, theme, emit);
+        return if core.account().upgrading() {
+            upgrade(controller, core, theme, emit)
+        } else {
+            local(core, theme, emit)
+        };
     }
     let Some(profile) = core.account().profile() else {
         return ui::section(

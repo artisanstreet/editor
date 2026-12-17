@@ -264,7 +264,7 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
     core.account_mut().upgrade();
     core.drain();
     entry.sync(core);
-    assert_eq!(entry.setup.page, Page::SignIn);
+    assert_eq!(entry.setup.page, Page::Workspace);
     core.account_mut().request_link(&email, "Studio".into());
     wait_until(
         "publish the existing Local setup to a new Cloud account",
@@ -288,6 +288,8 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
                 core.account().last_error()
             );
             entry.setup.page == Page::Workspace
+                && !core.account().upgrading()
+                && !core.account().publishing_fleet()
         },
     );
     let fleet = core.account().fleet().unwrap();

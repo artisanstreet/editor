@@ -81,9 +81,17 @@ fn local_reopens_only_the_same_device_and_can_back_out_of_an_upgrade() {
     assert!(core.account().marketplace_allowed());
     core.account_mut().upgrade();
     core.drain();
-    assert_eq!(core.entry_gate(), &EntryGate::SignedOut);
+    assert_eq!(core.entry_gate(), &EntryGate::Local);
     assert!(core.account().upgrading());
-    assert!(core.hosts().next().is_none());
+    assert!(core.account().marketplace_allowed());
+    wait_until(
+        "keep the Local Forge open while signing in",
+        LIVENESS,
+        || {
+            core.drain();
+            core.host(&local.id).is_some()
+        },
+    );
     core.account_mut().sign_out();
     core.drain();
     assert_eq!(core.entry_gate(), &EntryGate::Local);

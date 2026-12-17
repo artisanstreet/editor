@@ -59,8 +59,11 @@ impl Account {
     }
 
     pub fn setup_complete(&self) -> bool {
-        if self.is_local() || self.upgrading() {
-            return matches!(self.local, Some(super::LocalAccount::Active { .. }));
+        match self.local {
+            Some(super::LocalAccount::Active { .. }) => return true,
+            Some(super::LocalAccount::SettingUp) => return false,
+            Some(super::LocalAccount::Upgrading { .. }) => return self.is_local(),
+            None => {}
         }
         self.replica
             .saved
