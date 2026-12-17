@@ -37,6 +37,7 @@ fn mounted(sign_in: &SignIn, now: Instant, view: &View, emit: Rc<dyn Fn(Event)>)
             width: 480.0,
             now,
             emit,
+            leave: None,
         },
     );
     app.mount(|_| element).expect("mount sign-in");

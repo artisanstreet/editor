@@ -160,13 +160,6 @@ fn covers_mark(window_width: f32, width: f32) -> bool {
     (window_width - width) / 2.0 < left + mark_width + Space::S16.px()
 }
 
-fn center(children: Vec<Element>) -> Element {
-    ui::stack(Space::S24)
-        .style(Style::new().align(AlignItems::CENTER))
-        .children(children)
-        .build()
-}
-
 impl Entry {
     fn choose(&self, action: Action) -> impl Fn() + 'static {
         let target = Rc::clone(&self.setup.action);
@@ -197,7 +190,7 @@ impl Entry {
     }
 
     fn back_button(&self, theme: &ArtisanTheme) -> Element {
-        self.control(theme, "Back", Action::Back, ButtonTone::Quiet)
+        self.control(theme, "Back", Action::Back, ButtonTone::Neutral)
     }
 
     fn footer(&self, theme: &ArtisanTheme, label: &str) -> Element {
@@ -207,26 +200,21 @@ impl Entry {
         )
     }
 
-    pub(in crate::shell::entry) fn sign_in_navigation(
+    pub(in crate::shell::entry) fn leave_sign_in(
         &self,
         core: &Core,
         theme: &ArtisanTheme,
-        card: Element,
-    ) -> Element {
+    ) -> Option<Element> {
         if cfg!(target_arch = "wasm32")
             || matches!(core.account().phase(), crate::core::AccountPhase::Restoring)
         {
-            return card;
+            return None;
         }
-        let label = if core.account().upgrading() {
-            "Keep using Local"
+        Some(if core.account().upgrading() {
+            self.control(theme, "Keep using Local", Action::Back, ButtonTone::Neutral)
         } else {
-            "Back"
-        };
-        center(vec![
-            card,
-            self.control(theme, label, Action::Back, ButtonTone::Quiet),
-        ])
+            self.back_button(theme)
+        })
     }
 
     fn welcome(&self, theme: &ArtisanTheme, window_width: f32) -> Element {
@@ -358,6 +346,21 @@ impl Entry {
             .build()
     }
 
+    fn leave_computer(&self, core: &Core, theme: &ArtisanTheme) -> Element {
+        let account = core.account();
+        let button = if account.is_local() && account.setup_complete() {
+            self.control(
+                theme,
+                "Use Artisan Cloud",
+                Action::Back,
+                ButtonTone::Neutral,
+            )
+        } else {
+            self.back_button(theme)
+        };
+        Container::row().child(button).build()
+    }
+
     fn computer(&self, core: &Core, theme: &ArtisanTheme) -> Element {
         let account = core.account();
         let busy = account.pairing();
@@ -452,11 +455,7 @@ impl Entry {
                 false,
             ))
             .child(ui::card(theme, rows))
-            .child(if account.is_local() && account.setup_complete() {
-                self.control(theme, "Use Artisan Cloud", Action::Back, ButtonTone::Quiet)
-            } else {
-                self.back_button(theme)
-            })
+            .child(self.leave_computer(core, theme))
             .build()
     }
 

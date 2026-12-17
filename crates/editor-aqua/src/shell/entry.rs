@@ -266,9 +266,9 @@ impl Entry {
                 width: card::WIDTH,
                 now: core.clock().now(),
                 emit,
+                leave: self.leave_sign_in(core, theme),
             },
         );
-        let card = self.sign_in_navigation(core, theme, card);
         card::screen(theme, titlebar.entry(theme, window), card)
     }
 

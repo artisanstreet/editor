@@ -48,6 +48,7 @@ pub struct Props<'a> {
     pub width: f32,
     pub now: Instant,
     pub emit: Rc<dyn Fn(Event)>,
+    pub leave: Option<Element>,
 }
 
 impl std::fmt::Debug for Props<'_> {
@@ -57,8 +58,13 @@ impl std::fmt::Debug for Props<'_> {
 }
 
 #[must_use]
-pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
-    let header = header(AlignItems::START, vec![wordmark(theme)]);
+pub fn card(theme: &ArtisanTheme, mut props: Props<'_>) -> Element {
+    let header = header(
+        AlignItems::START,
+        std::iter::once(wordmark(theme))
+            .chain(props.leave.take())
+            .collect(),
+    );
     let inner = vec![pages(theme, props)];
     Container::column()
         .width(WIDTH)
