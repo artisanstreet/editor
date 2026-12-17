@@ -41,7 +41,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TITLE: ${{ github.event.pull_request.title }}
         run: |
-          python3 src/release.py key > /dev/null
+          key="$(python3 src/release.py key)"
+          echo "ARTISAN_RELEASE_PUBLIC_KEY_HEX=$key" >> "$GITHUB_ENV"
           python3 src/release.py plan --repository "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
           grep -Fxq 'skip=false' "$GITHUB_OUTPUT"
           grep -Fxq "version=${TITLE#Release }" "$GITHUB_OUTPUT"
