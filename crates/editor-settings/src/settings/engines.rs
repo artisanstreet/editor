@@ -108,7 +108,7 @@ impl EnginesForm {
         let key = field.borrow().text().trim().to_owned();
         if key.is_empty() {
             self.errors
-                .insert(EngineId::Codex, Problem::new("Enter a Codex API key."));
+                .insert(EngineId::Codex, Problem::new("Enter a ChatGPT API key."));
             return None;
         }
         self.api_key = None;

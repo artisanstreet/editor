@@ -207,7 +207,7 @@ fn codex_offers_its_fast_tier_and_says_what_each_effort_does() {
             ("standard", "Standard", None, true),
             ("priority", "Fast", Some("2x speed, increased usage"), false),
         ],
-        "Fast sends the tier id Codex advertises"
+        "Fast sends the tier id ChatGPT advertises"
     );
     let note = |effort: &str| {
         sol.effort_notes

@@ -215,13 +215,13 @@ impl EngineBehaviour {
                 "codex_code_mode",
                 "Code mode",
                 "false",
-                "Let Codex call tools from JavaScript.",
+                "Let ChatGPT call tools from JavaScript.",
             ),
             Self::CodexBackgroundCompaction => (
                 "codex_background_compaction",
                 "Background compaction",
                 "false",
-                "Let Codex summarise context while it works.",
+                "Let ChatGPT summarise context while it works.",
             ),
             Self::OpenCodeCodeMode => (
                 "opencode_code_mode",
@@ -269,7 +269,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         kind: SettingKind::Bool,
         default: "true",
         label: "Hide bad model options",
-        description: "Hide Max and Ultra for Claude and Codex, plus Light and Extra High for Opus 5.5. Existing selections remain visible.",
+        description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. Existing selections remain visible.",
         needs_approval: false,
     },
     SettingDecl {
@@ -379,7 +379,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         kind: SettingKind::Bool,
         default: "false",
         label: "Show all models",
-        description: "List every Claude and Codex model in the model picker, not only the latest of each class.",
+        description: "List every Claude and ChatGPT model in the model picker, not only the latest of each class.",
         needs_approval: false,
     },
     SettingDecl {

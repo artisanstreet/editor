@@ -48,7 +48,7 @@ expression: "replay(\"notices\")"
             kind: Notice {
                 kind: Safety,
                 text: Inline(
-                    "Codex is holding this reply for a safety check.",
+                    "ChatGPT is holding this reply for a safety check.",
                 ),
             },
         },

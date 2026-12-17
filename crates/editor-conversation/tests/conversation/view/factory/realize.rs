@@ -361,7 +361,7 @@ fn a_refusal_explains_the_policy_without_exposing_the_engine_diagnostic() {
     let shown = show(refusal);
     let text = shown.transcript.texts().join(" ");
     assert!(
-        text.contains("Codex refused this request"),
+        text.contains("ChatGPT refused this request"),
         "the title identifies the engine that refused the turn"
     );
     assert!(

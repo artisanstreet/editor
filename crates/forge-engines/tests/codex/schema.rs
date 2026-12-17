@@ -178,7 +178,7 @@ impl Examples<'_> {
 }
 
 fn messages(source: &str) -> Vec<(String, Value)> {
-    let schema: Value = serde_json::from_str(source).expect("Codex schema is JSON");
+    let schema: Value = serde_json::from_str(source).expect("ChatGPT schema is JSON");
     let definitions = schema["definitions"]
         .as_object()
         .expect("schema definitions");
@@ -235,7 +235,7 @@ fn complaints(events: &[EngineEvent]) -> Vec<String> {
             | EngineEvent::InputAccepted { .. }
             | EngineEvent::Parked { .. } => None,
         })
-        .filter(|message| message.contains("Codex"))
+        .filter(|message| message.contains("ChatGPT"))
         .collect()
 }
 

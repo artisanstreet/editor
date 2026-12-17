@@ -24,17 +24,17 @@ const RUN_BACKLOG_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AttachError {
-    #[error("the old Codex server didn't release thread {thread} in {}s", INITIALIZE_TIMEOUT.as_secs())]
+    #[error("the old ChatGPT server didn't release thread {thread} in {}s", INITIALIZE_TIMEOUT.as_secs())]
     ReleaseTimedOut { thread: String },
-    #[error("the old Codex server couldn't release thread {thread}")]
+    #[error("the old ChatGPT server couldn't release thread {thread}")]
     Release {
         thread: String,
         #[source]
         source: ReleaseError,
     },
-    #[error("start the Codex app-server")]
+    #[error("start the ChatGPT app-server")]
     Start(#[source] StartError),
-    #[error("the Codex app-server ended while run {run} attached")]
+    #[error("the ChatGPT app-server ended while run {run} attached")]
     Ended { run: u64 },
 }
 
@@ -42,7 +42,7 @@ pub enum AttachError {
 pub enum ReleaseError {
     #[error("a run is still attached to the thread")]
     StillAttached,
-    #[error("Codex refused thread/unsubscribe")]
+    #[error("ChatGPT refused thread/unsubscribe")]
     Refused(#[source] crate::rpc::RpcError),
 }
 
@@ -72,14 +72,14 @@ pub enum InitializeError {
     Send(#[source] SendError),
     #[error("read the answer to initialize")]
     Read(#[source] ReadError),
-    #[error("Codex refused initialize")]
+    #[error("ChatGPT refused initialize")]
     Refused(#[source] crate::rpc::RpcError),
-    #[error("Codex exited before answering initialize")]
+    #[error("ChatGPT exited before answering initialize")]
     Exited,
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("the Codex app-server has ended")]
+#[error("the ChatGPT app-server has ended")]
 pub struct Ended;
 
 #[derive(Default)]
@@ -230,7 +230,7 @@ fn launch_key(turn: &Turn) -> u64 {
             "signed out".hash(&mut hasher);
         }
         Err(error) => {
-            tracing::warn!(path = %auth.display(), %error, "read the Codex login modification time");
+            tracing::warn!(path = %auth.display(), %error, "read the ChatGPT login modification time");
             error.kind().hash(&mut hasher);
         }
     }
@@ -239,7 +239,7 @@ fn launch_key(turn: &Turn) -> u64 {
         Ok(bytes) => bytes.hash(&mut hasher),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".hash(&mut hasher),
         Err(error) => {
-            tracing::warn!(path = %config.display(), %error, "read the Codex config for the launch key; the key counts it as unreadable");
+            tracing::warn!(path = %config.display(), %error, "read the ChatGPT config for the launch key; the key counts it as unreadable");
             error.kind().to_string().hash(&mut hasher);
         }
     }
@@ -354,7 +354,7 @@ impl Server {
 
     fn retire(&self) {
         if !self.retired.swap(true, Ordering::Relaxed) {
-            tracing::info!("retiring a Codex app-server; it ends once its runs have");
+            tracing::info!("retiring a ChatGPT app-server; it ends once its runs have");
             let _server_stopped = self.commands.send(Command::Check);
         }
     }
@@ -366,9 +366,9 @@ impl Server {
 
 #[derive(Debug, thiserror::Error)]
 enum WriteError {
-    #[error("write to the Codex app-server")]
+    #[error("write to the ChatGPT app-server")]
     Send(#[source] SendError),
-    #[error("the Codex app-server took no input for {}s", WRITE_TIMEOUT.as_secs())]
+    #[error("the ChatGPT app-server took no input for {}s", WRITE_TIMEOUT.as_secs())]
     Stalled,
 }
 
@@ -635,13 +635,13 @@ impl Actor {
                         self.route(line);
                         self.flush();
                     }
-                    Ok(None) => break "Codex app-server exited".to_owned(),
-                    Err(error) => break format!("reading the Codex app-server: {}", diagnostics::chain(&error)),
+                    Ok(None) => break "ChatGPT app-server exited".to_owned(),
+                    Err(error) => break format!("reading the ChatGPT app-server: {}", diagnostics::chain(&error)),
                 },
                 written = &mut self.writer => break match written {
-                    Ok(Ok(())) => "the Codex app-server writer stopped".to_owned(),
+                    Ok(Ok(())) => "the ChatGPT app-server writer stopped".to_owned(),
                     Ok(Err(error)) => diagnostics::chain(&error),
-                    Err(error) => format!("the Codex app-server writer ended: {}", diagnostics::chain(&error)),
+                    Err(error) => format!("the ChatGPT app-server writer ended: {}", diagnostics::chain(&error)),
                 },
                 command = self.commands.recv() => {
                     let Some(command) = command else { break "every handle is gone".to_owned() };
@@ -682,23 +682,27 @@ impl Actor {
         match reading {
             Reading::PausedFor(run) => tracing::debug!(
                 run,
-                "Forge stopped reading Codex until run {run} catches up on its unread output"
+                "Forge stopped reading ChatGPT until run {run} catches up on its unread output"
             ),
-            Reading::Codex => tracing::debug!("Forge reads Codex again"),
+            Reading::Codex => tracing::debug!("Forge reads ChatGPT again"),
         }
         self.reading = reading;
     }
 
     fn write(&self, outgoing: impl Into<Outgoing>) {
         if self.writes.send(outgoing.into()).is_err() {
-            tracing::debug!("the Codex app-server writer has ended; its failure ends the server");
+            tracing::debug!("the ChatGPT app-server writer has ended; its failure ends the server");
         }
     }
 
     async fn end(&mut self, why: &str) {
         let stderr = self.process.stderr();
         let ended = format!("{why}; {stderr}");
-        tracing::info!(why, stderr_bytes = stderr.bytes(), "Codex app-server ended");
+        tracing::info!(
+            why,
+            stderr_bytes = stderr.bytes(),
+            "ChatGPT app-server ended"
+        );
         *self
             .server
             .ended
@@ -817,7 +821,7 @@ impl Actor {
         let head = match serde_json::from_str::<Head>(&line) {
             Ok(head) => head,
             Err(error) => {
-                tracing::warn!(%error, "Codex app-server wrote a frame Artisan can't read");
+                tracing::warn!(%error, "ChatGPT app-server wrote a frame Artisan can't read");
                 self.deliver_all(&line);
                 return;
             }
@@ -839,13 +843,13 @@ impl Actor {
             .and_then(Value::as_u64)
             .and_then(|id| self.pending.remove(&id))
         else {
-            tracing::debug!(?id, "Codex answered a request nobody is waiting for");
+            tracing::debug!(?id, "ChatGPT answered a request nobody is waiting for");
             return;
         };
         if run == SERVER_RUN {
             if let Some(id) = id.and_then(Value::as_u64) {
                 let frame: Value = serde_json::from_str(line)
-                    .expect("invariant: a Codex frame that parsed as a head parses as JSON");
+                    .expect("invariant: a ChatGPT frame that parsed as a head parses as JSON");
                 if frame["result"]["status"] == "notLoaded" {
                     if let Some(release) = self.releasing.get(&id) {
                         let thread = release.thread.clone();
@@ -877,7 +881,7 @@ impl Actor {
         let mut frame = match serde_json::from_str::<Value>(line) {
             Ok(frame) => frame,
             Err(error) => {
-                tracing::warn!(run, %error, "dropped a Codex answer that isn't JSON");
+                tracing::warn!(run, %error, "dropped a ChatGPT answer that isn't JSON");
                 return;
             }
         };
@@ -908,7 +912,7 @@ impl Actor {
         }
         let Some(&run) = self.owners.get(&thread) else {
             if self.server.loaded().contains_key(&thread) {
-                tracing::debug!(method, thread, "dropping a frame of an idle Codex thread");
+                tracing::debug!(method, thread, "dropping a frame of an idle ChatGPT thread");
             } else {
                 self.hold(thread, line);
             }
@@ -967,7 +971,7 @@ impl Actor {
         } else {
             tracing::debug!(
                 method,
-                "declining a Codex request made with no run attached"
+                "declining a ChatGPT request made with no run attached"
             );
             let message = format!("no Artisan run is attached to answer {method}");
             self.outbox.push(json!({ "id": id, "error": { "code": crate::rpc::METHOD_NOT_FOUND, "message": message } }));
@@ -1001,7 +1005,7 @@ impl Actor {
                 thread = oldest,
                 frames = frames.len(),
                 bytes,
-                "dropping frames of a Codex thread no run claimed"
+                "dropping frames of a ChatGPT thread no run claimed"
             );
         }
     }

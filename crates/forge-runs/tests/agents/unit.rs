@@ -68,7 +68,7 @@ fn another_harness_without_a_model_gets_its_default_and_says_so() {
     );
     assert_eq!(
         warnings,
-        ["No model given for Codex; using gpt-a (its default)."]
+        ["No model given for ChatGPT; using gpt-a (its default)."]
     );
 }
 
@@ -89,7 +89,7 @@ fn what_the_model_lacks_falls_back_with_a_warning_and_permissions_cap() {
     assert_eq!(
         warnings,
         [
-            "Codex has no model claude-opus; using gpt-b.",
+            "ChatGPT has no model claude-opus; using gpt-b.",
             "gpt-b has no effort max; using low.",
             "Permissions capped at auto (the parent's).",
         ]

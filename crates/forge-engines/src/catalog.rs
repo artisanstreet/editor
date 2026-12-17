@@ -48,7 +48,7 @@ pub(crate) enum ListModelsError {
     CodexNoData,
     #[error("codex model/list timed out after {}s", DEADLINE.as_secs())]
     CodexTimedOut,
-    #[error("read the Codex model cache")]
+    #[error("read the ChatGPT model cache")]
     CodexCache(#[source] tokio::task::JoinError),
     #[error("read the models.dev cache")]
     ModelsDevCache(#[source] tokio::task::JoinError),

@@ -63,7 +63,7 @@ impl Fixture {
 
     async fn release_slow_once_read(&self, needle: &str) {
         test_support::wait::eventually(
-            &format!("Codex to read {needle}"),
+            &format!("ChatGPT to read {needle}"),
             test_support::wait::LIVENESS,
             || std::future::ready(self.input().contains(needle)),
         )
@@ -166,7 +166,7 @@ fn session(events: &[EngineEvent]) -> String {
             | EngineEvent::InputAccepted { .. }
             | EngineEvent::Parked { .. } => None,
         })
-        .expect("the run reports its Codex thread")
+        .expect("the run reports its ChatGPT thread")
 }
 
 #[tokio::test]

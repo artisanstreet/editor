@@ -14,12 +14,12 @@ fn the_model_picker_says_why_no_engine_can_run_and_offers_the_fix() {
                 .is_some()
         })
     );
-    editor.click(Role::Button, "Codex");
+    editor.click(Role::Button, "ChatGPT");
     insta::assert_snapshot!(
         "codex",
-        editor.settle_part("the Codex tab", Role::Menu, None, |view| {
+        editor.settle_part("the ChatGPT tab", Role::Menu, None, |view| {
             view.focused().is_some_and(|focused| {
-                focused.role == Role::Button && focused.label.as_deref() == Some("Codex")
+                focused.role == Role::Button && focused.label.as_deref() == Some("ChatGPT")
             })
         })
     );

@@ -1650,7 +1650,7 @@ async fn startup_refresh_starts_codex_while_claude_probe_is_still_waiting() {
     .await
     .unwrap();
     test_support::wait::eventually(
-        "Codex's startup refresh to begin while slow Claude is still probing",
+        "ChatGPT's startup refresh to begin while slow Claude is still probing",
         test_support::wait::LIVENESS,
         || async { marker(&claude, ".started").exists() && marker(&codex, ".started").exists() },
     )
@@ -1869,7 +1869,7 @@ impl forge_engines::Harness for CachedCodexServer {
             .iter()
             .find(|(name, _)| name == "artisan")
             .map(|(_, url)| url.clone())
-            .expect("a Codex thread is launched with the Artisan MCP");
+            .expect("a ChatGPT thread is launched with the Artisan MCP");
         let url = self
             .addresses
             .lock()
@@ -2093,7 +2093,7 @@ async fn a_thread_recalls_another_thread_and_runs_a_codex_agent_over_the_gateway
     }
     assert!(
         waited.contains("child heard: say hi"),
-        "the Codex agent's reply comes back: {waited}"
+        "the ChatGPT agent's reply comes back: {waited}"
     );
 
     let items = store

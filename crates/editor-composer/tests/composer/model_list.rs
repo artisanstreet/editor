@@ -34,7 +34,7 @@ fn a_jump_to_a_middle_engine_that_cannot_reach_the_top_keeps_that_engine_selecte
     assert_eq!(
         anchor,
         layout.max_scroll(VIEWPORT),
-        "Codex's section can only scroll as far as the end of the list"
+        "ChatGPT's section can only scroll as far as the end of the list"
     );
     assert_eq!(
         spied_after_jump(&rows, EngineId::Codex, false),

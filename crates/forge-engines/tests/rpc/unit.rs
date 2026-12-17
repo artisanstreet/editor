@@ -41,7 +41,7 @@ fn an_engine_refusal_logs_its_code_but_never_what_the_engine_wrote() {
     assert!(logged.contains("-32000"), "{logged}");
     assert!(
         told(&refused).contains(reflected),
-        "the run's failure no longer tells the user why Codex refused"
+        "the run's failure no longer tells the user why ChatGPT refused"
     );
 }
 
