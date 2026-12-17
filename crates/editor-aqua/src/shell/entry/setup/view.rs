@@ -110,7 +110,7 @@ impl Page {
             Self::Engines => Some("Choose your engines"),
             Self::Features => Some("Make Artisan Editor yours"),
             Self::Speech => Some("Let’s hear your voice"),
-            Self::Defaults => Some("How should Artisan feel?"),
+            Self::Defaults => Some("How should Artisan Editor feel?"),
             Self::Start | Self::Welcome | Self::SignIn | Self::Connecting | Self::Workspace => None,
         }
     }
