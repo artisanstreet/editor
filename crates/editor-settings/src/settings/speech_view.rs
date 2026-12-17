@@ -15,7 +15,6 @@ use editor_ui::{
     select::{Select, SelectEntry, SelectMenu},
     theme::ArtisanTheme,
 };
-mod flags;
 #[cfg(not(target_arch = "wasm32"))]
 mod microphone;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,7 +35,6 @@ struct Signals {
 #[derive(Default)]
 pub(crate) struct SpeechCache {
     prediction: RefCell<Option<(Signals, Option<Language>)>>,
-    banner: Option<flags::Banner>,
 }
 
 impl SpeechCache {
@@ -178,16 +176,11 @@ fn tongue(
         Some(chosen) if Some(chosen) == predicted => "Is that correct?",
         Some(_) => "Because you said so.",
     };
-    ui::language_card(
-        theme,
-        select,
-        body,
-        controller
-            .speech
-            .banner
-            .as_ref()
-            .map(|banner| (&banner.field, banner.aspect)),
-    )
+    #[cfg(not(target_arch = "wasm32"))]
+    let input = Some(microphone::picker(controller, core, theme, emit));
+    #[cfg(target_arch = "wasm32")]
+    let input = None;
+    ui::language_card(theme, select, language.is_some(), body, input)
 }
 
 fn detail(theme: &ArtisanTheme, model: Model, tongue: Option<Language>) -> Element {
@@ -339,7 +332,12 @@ pub(super) fn body(
     }
     let content = ui::column().child(tongue(controller, core, theme, language, emit));
     #[cfg(not(target_arch = "wasm32"))]
-    let content = content.child(microphone::panel(controller, core, theme, emit));
+    let content = content.children(
+        controller
+            .microphone
+            .input_problem()
+            .map(|problem| ui::typed(theme, ui::DESC, Ink::Danger, problem)),
+    );
     content
         .child(ui::section(theme, "Models", None, ui::card(theme, rows)))
         .build()

@@ -71,11 +71,6 @@ impl Downloads {
         }
     }
 
-    #[cfg(all(windows, feature = "test-support"))]
-    pub(super) fn stage_model(&mut self, id: ModelId) {
-        self.states.insert(id, Status::Downloaded);
-    }
-
     pub(super) fn invalidate(&mut self) {
         self.inventory.take();
     }

@@ -117,7 +117,6 @@ pub enum ViewAction {
     #[cfg(not(target_arch = "wasm32"))]
     ChooseMicrophone(editor_speech::input::Input),
     #[cfg(not(target_arch = "wasm32"))]
-    TestMicrophone,
     SetVoice(bool),
     SetTelemetry(bool),
     Speak(editor_speech::Language),
@@ -396,11 +395,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.choose_input(core, &input);
             return true;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        ViewAction::TestMicrophone => {
-            controller.toggle_preview(core);
-            return true;
-        }
         ViewAction::SetVoice(enabled) => {
             controller.set_editor_setting(core, "voice_enabled", enabled.into());
             return true;
@@ -419,8 +413,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 language.code()
             };
             controller.set_editor_setting(core, "speech_language", preference.into());
-            #[cfg(not(target_arch = "wasm32"))]
-            controller.refresh_preview(core);
             return true;
         }
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
