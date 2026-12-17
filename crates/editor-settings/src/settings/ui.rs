@@ -452,40 +452,106 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
     Surface::Callout(tone).build(theme, vec![words])
 }
 
-pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OtpCell {
+    Dash,
+    Filled(char),
+    Empty,
+    Next,
+}
+
+const OTP_HEIGHT: f32 = 44.0;
+
+fn otp_cell(theme: &ArtisanTheme, width: f32, cell: OtpCell) -> Element {
     const DIGIT: Type = Type::mono(20.0, 24.0, 500);
     let carve = Carve::of(theme);
-    let width = if code.len() > 9 { 25.0 } else { 38.0 };
-    let cells = code.chars().map(|character| {
-        let text = DIGIT.text(theme, carve.ink, character.to_string()).build();
-        let cell = Container::new().height(44.0);
-        if character == '-' {
-            cell.width(12.0)
-                .style(
-                    Style::new()
-                        .align(AlignItems::CENTER)
-                        .justify(JustifyContent::CENTER),
-                )
-                .child(text)
-                .build()
-        } else {
-            cell.width(width)
-                .style(
-                    editor_ui::carved::well::sunken(&carve, RADIUS_MD)
-                        .min_width(Length::Px(0.0))
-                        .align(AlignItems::CENTER)
-                        .justify(JustifyContent::CENTER),
-                )
-                .child(text)
-                .child(outline_layer(&carve, RADIUS_MD))
-                .build()
-        }
-    });
+    let centered = |style: Style| {
+        style
+            .align(AlignItems::CENTER)
+            .justify(JustifyContent::CENTER)
+    };
+    let digit = |character: char| DIGIT.text(theme, carve.ink, character.to_string()).build();
+    let well = || {
+        Container::new().height(OTP_HEIGHT).width(width).style(
+            centered(editor_ui::carved::well::sunken(&carve, RADIUS_MD)).min_width(Length::Px(0.0)),
+        )
+    };
+    match cell {
+        OtpCell::Dash => Container::new()
+            .height(OTP_HEIGHT)
+            .width(12.0)
+            .style(centered(Style::new()))
+            .child(digit('-'))
+            .build(),
+        OtpCell::Filled(character) => well()
+            .child(digit(character))
+            .child(outline_layer(&carve, RADIUS_MD))
+            .build(),
+        OtpCell::Empty => well().child(outline_layer(&carve, RADIUS_MD)).build(),
+        OtpCell::Next => well()
+            .style(Style::new().border_of(1.5, theme.colors.ring.to_paint()))
+            .build(),
+    }
+}
+
+fn otp_cells(theme: &ArtisanTheme, width: f32, cells: impl Iterator<Item = OtpCell>) -> Container {
     inline(4.0)
         .style(Style::new().justify(JustifyContent::CENTER))
-        .children(cells)
+        .children(cells.map(|cell| otp_cell(theme, width, cell)))
+}
+
+pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
+    let width = if code.len() > 9 { 25.0 } else { 38.0 };
+    let cells = code.chars().map(|character| match character {
+        '-' => OtpCell::Dash,
+        character => OtpCell::Filled(character),
+    });
+    otp_cells(theme, width, cells)
         .build()
         .aria_label(format!("Pairing code {code}"))
+}
+
+pub(crate) fn otp_input(
+    theme: &ArtisanTheme,
+    typed: &str,
+    length: usize,
+    field: Element,
+) -> Element {
+    let filled = typed.chars().count();
+    let slots = typed
+        .chars()
+        .map(OtpCell::Filled)
+        .chain((filled..length).map(|slot| {
+            if slot == filled {
+                OtpCell::Next
+            } else {
+                OtpCell::Empty
+            }
+        }));
+    let cells = slots.enumerate().flat_map(|(index, cell)| {
+        (index == length / 2)
+            .then_some(OtpCell::Dash)
+            .into_iter()
+            .chain([cell])
+    });
+    let shown = otp_cells(theme, 38.0, cells)
+        .build()
+        .exclude_from_hit_testing()
+        .aria_hidden();
+    let typing = Container::column()
+        .style(
+            Style::new()
+                .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .justify(JustifyContent::CENTER)
+                .opacity(0.0),
+        )
+        .child(field)
+        .build();
+    Container::column()
+        .width(Length::Pct(100.0))
+        .child(shown)
+        .child(typing)
+        .build()
 }
 
 pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {

@@ -307,6 +307,17 @@ impl StubbedHost {
 }
 
 impl StubbedHost {
+    pub fn approve_computer(&self, id: &str, name: &str) {
+        let config = stub_host(id, name, &self.forge);
+        let account = &self
+            .core
+            .account()
+            .profile()
+            .expect("invariant: a component-test Core is signed in")
+            .account_id;
+        add_machine(account, machine(id, name), client(&self.core, &config));
+    }
+
     pub fn apply_published(&mut self) {
         let seq = self.forge.publish_barrier();
         self.settle("the Editor to apply the published events", |core, host| {

@@ -575,18 +575,25 @@ impl RootViews {
         })
     }
 
-    fn mount_browser_pairing(&mut self, shell: &Shell, ui: &mut UiApp) {
+    fn mount_pairing(&mut self, shell: &Shell, ui: &mut UiApp) {
         if let Some(workspace) = shell.entry.workspace()
             && matches!(shell.core.screen(), Screen::Settings(_))
         {
-            self.dialogs.browser_pairing.mount(
+            let theme = shell.preferences.theme();
+            let emit = workspace.settings_emit();
+            self.dialogs
+                .browser_pairing
+                .mount(ui, &shell.core, &theme, &emit);
+            self.dialogs.computer_pairing.mount(
                 ui,
+                &workspace.settings,
                 &shell.core,
-                &shell.preferences.theme(),
-                &workspace.settings_emit(),
+                &theme,
+                &emit,
             );
         } else {
             self.dialogs.browser_pairing.dispose(ui);
+            self.dialogs.computer_pairing.dispose(ui);
         }
     }
 
@@ -658,7 +665,7 @@ impl RootViews {
                 }
             }
         })();
-        self.mount_browser_pairing(shell, ui);
+        self.mount_pairing(shell, ui);
         self.mount_palette(shell, ui);
         self.mount_resource(shell, ui);
         shell.failures.mount(ui, &shell.preferences.theme());

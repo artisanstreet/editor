@@ -284,6 +284,7 @@ impl RootViews {
             | self.noted.note(Cause::ConversationInput, conversation)
             | self.noted.note(Cause::SidebarInput, sidebar);
         self.dialogs.browser_pairing.sync(ui);
+        self.dialogs.computer_pairing.sync(ui);
         if let Some(dialog) = &self.dialogs.settings {
             dialog.sync(ui);
         }

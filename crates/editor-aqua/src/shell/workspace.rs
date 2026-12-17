@@ -82,6 +82,7 @@ impl SettingsPlatformEffect {
             | ViewAction::ForgeConfirm
             | ViewAction::ForgeRefresh
             | ViewAction::ForgeClaim
+            | ViewAction::Computer(_)
             | ViewAction::SubagentMenu(_)
             | ViewAction::RetentionMenu(_)
             | ViewAction::SubagentLimit(..)

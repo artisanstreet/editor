@@ -1,4 +1,5 @@
 pub use super::browser_view::PairingDialog;
+pub use super::computers_view::{ComputerAction, ComputerDialog};
 #[cfg(not(target_arch = "wasm32"))]
 pub use super::microphone::VoiceSetup;
 #[cfg(not(target_arch = "wasm32"))]
@@ -74,6 +75,7 @@ pub enum ViewAction {
     ForgeConfirm,
     ForgeRefresh,
     ForgeClaim,
+    Computer(ComputerAction),
     SubagentLimit(
         editor_core::HostId,
         editor_core::HostInstance,
@@ -297,6 +299,10 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::ForgeConfirm => core.account_mut().confirm_forge(),
         ViewAction::ForgeRefresh => core.account_mut().refresh_local_forge(),
         ViewAction::ForgeClaim => controller.claim_forge(core),
+        ViewAction::Computer(action) => {
+            controller.computer_action(core, action);
+            return true;
+        }
         ViewAction::SubagentMenu(open) => controller.reported_menus.report(Menu::Subagents, open),
         ViewAction::SubagentLimit(host, instance, limit) => controller.set_host_setting_for(
             core,
@@ -706,7 +712,7 @@ pub fn build_with_account(
         }
         (SettingsPage::About, _) => about(controller, theme, build_info, &emit),
         (SettingsPage::Speech, _) => super::speech_view::page(controller, core, theme, &emit),
-        (SettingsPage::Hosts, _) => hosts(controller, theme, core, &emit),
+        (SettingsPage::Hosts, _) => hosts(theme, core, &emit),
         _ => ui::section(
             theme,
             page.label(),
@@ -1307,51 +1313,17 @@ fn relay_bytes(bytes: u64) -> String {
     format!("{}.{} {name}", tenths / 10, tenths % 10)
 }
 
-fn hosts(
-    controller: &SettingsController,
-    theme: &ArtisanTheme,
-    core: &Core,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+fn hosts(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     let relay = ui::section(
         theme,
         "Artisan Datagram Relay",
         None,
         ui::card(theme, relay_rows(theme, core, emit)),
     );
-    let enrolled = core.account().machines();
-    let open: Vec<_> = core
-        .hosts()
-        .filter(|(config, _)| !enrolled.iter().any(|machine| machine.id == config.id.0))
-        .map(|(config, host)| {
-            let (status, ink) = match &host.status {
-                editor_core::ConnectionStatus::Live => ("Connected", Ink::Success),
-                editor_core::ConnectionStatus::Connecting
-                | editor_core::ConnectionStatus::Reconnecting { .. } => ("Connecting…", Ink::Muted),
-                editor_core::ConnectionStatus::Offline { .. } => ("Disconnected", Ink::Danger),
-            };
-            ui::row(
-                theme,
-                config.name.clone(),
-                "",
-                Some(ui::line(theme, TextRole::Label, ink, status)),
-            )
-        })
-        .collect();
-    let mut content = ui::column()
+    ui::column()
         .child(relay)
-        .children(super::account_view::computers(
-            controller, core, theme, emit,
-        ));
-    if !open.is_empty() {
-        content = content.child(ui::section(
-            theme,
-            "Open Forges",
-            None,
-            ui::card(theme, open),
-        ));
-    }
-    content.build()
+        .child(super::computers_view::section(core, theme, emit))
+        .build()
 }
 
 fn notifications(theme: &ArtisanTheme, core: &Core, emit: Rc<dyn Fn(ViewAction)>) -> Element {
@@ -2392,6 +2364,8 @@ struct ViewSnapshot {
     account: editor_core::AccountPhase,
     account_error: Option<Problem>,
     local_forge: editor_core::LocalForge,
+    computer_pairing: editor_core::ComputerPairing,
+    computer_code: String,
     machine_connections: Vec<(String, bool, bool)>,
     device_settings: ShownPreferences,
     device_settings_error: (bool, Option<Problem>),
@@ -2488,6 +2462,8 @@ impl ViewSnapshot {
             account: core.account().phase().clone(),
             account_error: core.account().last_error().cloned(),
             local_forge: core.account().local_forge(),
+            computer_pairing: core.account().computer_pairing().clone(),
+            computer_code: controller.computer_code.borrow().text().to_owned(),
             machine_connections: if matches!(core.screen(), Screen::Settings(SettingsPage::Hosts)) {
                 core.account()
                     .machines()

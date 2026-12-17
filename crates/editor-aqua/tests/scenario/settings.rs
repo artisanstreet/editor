@@ -63,7 +63,7 @@ fn settings_move_between_pages_and_close_back_to_the_thread() {
         "the Computers page",
         Role::Dialog,
         Some("Settings"),
-        |view| view.shows("Enroll Computer"),
+        |view| view.find(Role::Button, "Add new").is_some(),
     ));
     editor.click(Role::Button, "Claude Code");
     drop(editor.settle_part(
