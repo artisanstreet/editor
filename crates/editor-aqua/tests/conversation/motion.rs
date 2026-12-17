@@ -101,6 +101,60 @@ fn a_settled_transcript_glides_as_the_tail_grows_and_yields_to_the_reader() {
 }
 
 #[test]
+fn a_transcript_pushed_off_its_end_by_a_width_change_returns_in_one_frame() {
+    use editor_aqua::conversation::scroll::{apply_step, following_tail};
+
+    let mut app = transcript();
+    let root = app.tree().root().unwrap();
+    let mut scroll = SmoothScroll::default();
+    let start = aqua::Instant::ZERO;
+    let frame = |app: &mut aqua::UiApp, scroll: &mut SmoothScroll, ms| {
+        let step = scroll.step(
+            true,
+            false,
+            false,
+            false,
+            following_tail(app),
+            -app.tree().scroll_offset(root).unwrap().y,
+            300.0,
+            start + Duration::from_millis(ms),
+        );
+        apply_step(app, step, 0.0);
+        app.build_frame().unwrap();
+        app.tree().scroll_offset(root).unwrap().y
+    };
+
+    app.scroll_collection_to("conversation-transcript", aqua_core::Point::new(0.0, 120.0));
+    app.build_frame().unwrap();
+    assert!(scroll.reflow());
+    test_support::assert_near!(frame(&mut app, &mut scroll, 0), 300.0);
+    assert!(following_tail(&app));
+    test_support::assert_near!(frame(&mut app, &mut scroll, 200), 300.0);
+    assert!(scroll.active());
+    test_support::assert_near!(frame(&mut app, &mut scroll, 400), 300.0);
+    assert!(!scroll.active());
+}
+
+#[test]
+fn a_width_change_leaves_a_reader_and_a_jump_to_a_row_alone() {
+    let start = aqua::Instant::ZERO;
+    let mut reading = SmoothScroll::default();
+    assert!(reading.reflow());
+    assert_eq!(
+        reading.step(false, false, false, false, false, -120.0, 300.0, start),
+        Step::Idle
+    );
+    assert!(!reading.active());
+
+    let mut jumping = SmoothScroll::Row {
+        destination: -40.0,
+        frame: start,
+    };
+    assert!(!jumping.reflow());
+    assert!(matches!(jumping, SmoothScroll::Row { .. }));
+}
+
+#[test]
 fn automatic_following_stops_requesting_frames_and_restarts_after_rest() {
     let mut scroll = SmoothScroll::default();
     let mut current = -100.0;

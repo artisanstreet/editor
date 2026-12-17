@@ -59,11 +59,33 @@ pub(crate) fn settings_margin(form: Form) -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SettingsLayout {
-    pub(crate) size: Size,
-    pub(crate) navigation_width: f32,
+    pub size: Size,
+    pub navigation_width: f32,
+    pub fold_gap: f32,
 }
 
-pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
+impl SettingsLayout {
+    #[must_use]
+    pub fn page_form(self, window: Form) -> Form {
+        if self.fold_gap > 0.0 {
+            Form::of(
+                self.size.width - self.navigation_width - self.fold_gap,
+                self.size.height,
+            )
+        } else {
+            window
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingsSpace {
+    pub window: Size,
+    pub fold: Option<crate::shell::duo::Span>,
+}
+
+#[must_use]
+pub fn settings_layout(SettingsSpace { window, fold }: SettingsSpace) -> SettingsLayout {
     let form = window.form();
     let block_margin = if form.phone() {
         SETTINGS_PHONE_BLOCK_MARGIN
@@ -78,6 +100,13 @@ pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
             .mul_add(-block_margin, window.height)
             .clamp(1.0, 880.0),
     };
+    if let Some(fold) = fold {
+        return SettingsLayout {
+            size,
+            navigation_width: fold.start - settings_margin(form),
+            fold_gap: fold.end - fold.start,
+        };
+    }
     SettingsLayout {
         size,
         navigation_width: match form {
@@ -85,6 +114,7 @@ pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
             Form::Short => SETTINGS_SHORT_RAIL_WIDTH,
             Form::Narrow => size.width,
         },
+        fold_gap: 0.0,
     }
 }
 

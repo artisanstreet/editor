@@ -59,7 +59,10 @@ pub fn settings_panel(
 ) -> Element {
     settings_panel_with_title(
         theme,
-        viewport,
+        layout::SettingsSpace {
+            window: viewport,
+            fold: None,
+        },
         Pane::default(),
         sidebar,
         page,
@@ -440,7 +443,7 @@ fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) 
 
 pub(crate) fn settings_panel_with_title(
     theme: &ArtisanTheme,
-    viewport: Size,
+    space: layout::SettingsSpace,
     facing: Pane,
     sidebar: Element,
     page: Element,
@@ -448,8 +451,8 @@ pub(crate) fn settings_panel_with_title(
     dismiss: &std::rc::Rc<dyn Fn()>,
 ) -> Element {
     let carve = Carve::of(theme);
-    let dimensions = layout::settings_layout(viewport);
-    let narrow = viewport.form() == Form::Narrow;
+    let dimensions = layout::settings_layout(space);
+    let narrow = space.window.form() == Form::Narrow;
     let frame = Container::row()
         .width(Length::Pct(100.0))
         .height(dimensions.size.height)
@@ -502,6 +505,12 @@ pub(crate) fn settings_panel_with_title(
                 .height(Length::Pct(100.0))
                 .style(Style::new().flex_shrink(0.0))
                 .child(sidebar)
+                .build()
+        }))
+        .children((dimensions.fold_gap > 0.0).then(|| {
+            Container::new()
+                .width(dimensions.fold_gap)
+                .style(Style::new().flex_shrink(0.0))
                 .build()
         }))
         .child(

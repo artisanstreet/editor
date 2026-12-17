@@ -143,3 +143,96 @@ fn closing_the_sidebar_keeps_a_frame_due_until_the_rail_is_in_place() {
     assert!((width(app.ui.ui()) - COLLAPSED_WIDTH).abs() < 1.0);
     assert!(!app.views.glide_active());
 }
+
+#[test]
+fn folding_and_closing_the_duo_keep_the_open_thread_and_its_reply_box_in_place() {
+    use aqua::prelude::WindowEvent;
+    use aqua_protocol::{Band, BarEdge, Bend, ControlBar, Fold, Posture, ViewInsets};
+    use editor_aqua::core::EditorFiles;
+    use editor_aqua::shell::application::{SectionViews, ShellApplication};
+    use editor_aqua::shell::root::RootViews;
+    use std::time::Duration;
+    use test_support::clock::ManualClock;
+    use test_support::editor::shell::{Motion, ThreadShell, headless};
+
+    let posture = |bend| Posture {
+        bar: Some(ControlBar {
+            edge: BarEdge::Right,
+            width: 84.0,
+            clear: Band {
+                start: 124.0,
+                end: 635.0,
+            },
+        }),
+        fold: Some(Fold::Upright(
+            Band {
+                start: 455.5,
+                end: 495.5,
+            },
+            bend,
+        )),
+    };
+    let closed = Posture {
+        fold: None,
+        ..posture(Bend::Flat)
+    };
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let mut opened = ThreadShell::open_at("host", "thread", Motion::Full, clock.clock());
+    opened.workspace().conversation_mut().landing = None;
+    let mut window = opened.window("duo");
+    window.inner_size.width = 951.0;
+    window.inner_size.height = 669.0;
+    opened.resources.ui.set_viewport(951.0, 669.0, 1.0);
+    let mut runtime = headless(window.clone());
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.shell = opened.shell;
+    let ui = app.ui.ui_mut();
+    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+    app.mounted = true;
+    runtime.dispatch_window_event(
+        &mut app,
+        window.id,
+        &WindowEvent::InsetsChanged(
+            window.id,
+            ViewInsets {
+                right: 84.0,
+                bottom: 34.0,
+                ..ViewInsets::NONE
+            },
+        ),
+    );
+    let mut frame = runtime.clock();
+    let mut pose = |posture| {
+        runtime.dispatch_window_event(
+            &mut app,
+            window.id,
+            &WindowEvent::PostureChanged(window.id, posture),
+        );
+        let step = Duration::from_millis(16);
+        clock.advance(step);
+        frame += step;
+        runtime.draw_ready(&mut app, frame);
+        app.build_scene(&window, frame);
+        ["thread-workspace", "composer-prompt-scroll"].map(|key| {
+            let node = editor_aqua::shell::wheel::keyed_node(app.ui.ui(), key)
+                .unwrap_or_else(|| panic!("{key} is on screen"));
+            (node, app.ui.ui().tree().rect(node).unwrap().w)
+        })
+    };
+    let flat = pose(posture(Bend::Flat));
+    let bent = pose(posture(Bend::Bent));
+    let shut = pose(closed);
+    for ((flat, bent), shut) in flat.into_iter().zip(bent).zip(shut) {
+        assert_eq!(flat.0, bent.0);
+        assert_eq!(flat.0, shut.0);
+        assert!(bent.1 < flat.1);
+    }
+}

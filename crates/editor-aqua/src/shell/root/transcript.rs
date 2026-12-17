@@ -78,13 +78,30 @@ impl RootViews {
                 }
             }
         }
-        if !self.scroll.smooth_scroll.active() {
+        if !self.scroll.smooth_scroll.active() || self.scroll.smooth_scroll.reflowing() {
             changed |= self.advance_scroll(conversation, ui, node);
         }
         if self.scroll.smooth_scroll.active() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         } else if changed {
             ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
+        }
+    }
+
+    pub(super) fn hold_transcript_end(
+        &mut self,
+        conversation: &crate::conversation::controller::Conversation,
+        ui: &mut UiApp,
+        card_width: f32,
+    ) {
+        let previous = self.scroll.card_width.replace(card_width);
+        let reflowed = previous.is_some_and(|previous| (previous - card_width).abs() >= 0.5);
+        let following = conversation
+            .view
+            .as_ref()
+            .is_some_and(|view| view.viewport.state().is_following());
+        if reflowed && following && self.scroll.smooth_scroll.reflow() {
+            crate::conversation::scroll::enter_tail(ui);
         }
     }
 

@@ -291,6 +291,7 @@ pub(crate) fn new_conversation(
     theme: &ArtisanTheme,
     parts: ComposerParts,
     docked: Option<f32>,
+    clearance: crate::shell::duo::Clearance,
 ) -> Result<Element, BuildError> {
     let card = measured_composer(workspace, core, theme, parts)?;
     let body = match docked {
@@ -305,7 +306,7 @@ pub(crate) fn new_conversation(
             },
             1.0,
         ),
-        None => centered_conversation(theme, card),
+        None => centered_stage(theme, card, clearance),
     };
     Ok(Container::new()
         .width(Length::Pct(100.0))
@@ -342,10 +343,22 @@ pub(crate) fn thread_workspace(content: Element) -> Element {
         .build()
 }
 
-fn centered_conversation(theme: &ArtisanTheme, content: Element) -> Element {
-    Container::column()
+fn centered_stage(
+    theme: &ArtisanTheme,
+    content: Element,
+    clearance: crate::shell::duo::Clearance,
+) -> Element {
+    let strut = |height| {
+        (height > 0.0).then(|| {
+            Container::new()
+                .height(height)
+                .style(Style::new().flex_shrink(0.0))
+                .build()
+        })
+    };
+    let stage = Container::column()
         .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
+        .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
         .padded(if theme.form == crate::ui::form::Form::Narrow {
             Space::S12
         } else {
@@ -364,10 +377,23 @@ fn centered_conversation(theme: &ArtisanTheme, content: Element) -> Element {
                 .build(),
         )
         .build()
+        .with_key("centered-stage");
+    Container::column()
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .children(strut(clearance.above))
+        .child(stage)
+        .children(strut(clearance.below))
+        .build()
 }
 
-pub(crate) fn home(theme: &ArtisanTheme, forges: Element) -> Element {
+pub(crate) fn home(
+    theme: &ArtisanTheme,
+    forges: Element,
+    clearance: crate::shell::duo::Clearance,
+) -> Element {
     let content = Container::column()
+        .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
         .child(
@@ -377,21 +403,21 @@ pub(crate) fn home(theme: &ArtisanTheme, forges: Element) -> Element {
                 .role(aqua_core::Role::Heading(1)),
         )
         .child(
-            Container::new()
+            Container::column()
                 .width(Length::Pct(100.0))
-                .style(Style::new().max_width(Length::Px(FORGES_WIDTH)))
-                .child(forges)
+                .style(
+                    Style::new()
+                        .max_width(Length::Px(FORGES_WIDTH))
+                        .align(AlignItems::CENTER),
+                )
+                .child(
+                    Container::new()
+                        .style(Style::new().max_width(Length::Pct(100.0)))
+                        .child(forges)
+                        .build(),
+                )
                 .build(),
         )
         .build();
-    Container::column()
-        .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER),
-        )
-        .child(content)
-        .build()
+    centered_stage(theme, content, clearance)
 }

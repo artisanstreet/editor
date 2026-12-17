@@ -1,6 +1,7 @@
 use crate::frame::scramble::Rows;
 use crate::frame::view::{INK_X, WORDMARK_INK_LEFT, WORDMARK_WIDTH};
 use crate::frame::wordmark::Wordmark;
+use crate::shell::duo::Duo;
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::chrome::menu::{self, Effect, Menu};
 use crate::ui::form::Form;
@@ -57,6 +58,8 @@ pub enum Command {
     Marketplace,
     Computers,
     Usage,
+    Settings,
+    Threads,
 }
 
 #[derive(Debug)]
@@ -64,6 +67,8 @@ pub struct Sidebar {
     open: bool,
     forced: bool,
     form: Form,
+    duo: Option<Duo>,
+    gap: f32,
     drawer: Glide,
     drawer_width: f32,
     width_limit: f32,
@@ -85,6 +90,8 @@ impl Default for Sidebar {
             open: true,
             forced: false,
             form: Form::Desktop,
+            duo: None,
+            gap: 0.0,
             drawer: Glide::Resting(0.0),
             drawer_width: OPEN_WIDTH,
             width_limit: OPEN_WIDTH,
@@ -120,6 +127,33 @@ impl Sidebar {
     }
 
     #[must_use]
+    pub const fn duo(&self) -> Option<Duo> {
+        self.duo
+    }
+
+    #[must_use]
+    pub fn list_page(&self) -> crate::frame::control_bar::ListPage {
+        use crate::frame::control_bar::ListPage;
+        if !self.form.phone() {
+            ListPage::Docked
+        } else if self.drawer.target() > 0.5 {
+            ListPage::Shown
+        } else {
+            ListPage::Hidden
+        }
+    }
+
+    #[must_use]
+    pub fn has_control_bar(&self) -> bool {
+        self.duo.is_some_and(|duo| duo.bar().is_some())
+    }
+
+    #[must_use]
+    pub const fn gap(&self) -> f32 {
+        self.gap
+    }
+
+    #[must_use]
     pub fn width(&self, now: Instant) -> f32 {
         if self.form.phone() {
             self.drawer_width
@@ -129,11 +163,30 @@ impl Sidebar {
     }
 
     #[must_use]
+    pub fn blend(&self, now: Instant) -> f32 {
+        if self.form.phone() || self.duo.is_some() {
+            return 1.0;
+        }
+        let progress = (self.width(now) - COLLAPSED_WIDTH) / (OPEN_WIDTH - COLLAPSED_WIDTH);
+        progress.mul_add(2.0, -1.0).clamp(-1.0, 1.0)
+    }
+
+    #[must_use]
     pub fn sheet_width(&self, window_width: f32, now: Instant) -> f32 {
         let beside = if self.form.phone() {
             2.0 * crate::frame::view::PHONE_PADDING
         } else {
-            self.width(now) + crate::frame::view::SHEET_PADDING
+            self.width(now) + self.gap + crate::frame::view::SHEET_PADDING
+        };
+        (window_width - beside).max(0.0)
+    }
+
+    #[must_use]
+    pub fn resting_sheet_width(&self, window_width: f32) -> f32 {
+        let beside = if self.form.phone() {
+            2.0 * crate::frame::view::PHONE_PADDING
+        } else {
+            self.width.target().min(self.width_limit) + self.gap + crate::frame::view::SHEET_PADDING
         };
         (window_width - beside).max(0.0)
     }
@@ -143,6 +196,12 @@ impl Sidebar {
         self.form.phone().then(|| self.drawer.value(now, RESIZE))
     }
 
+    pub(crate) fn show_list(&mut self, now: Instant, reduced: bool) {
+        if self.form.phone() {
+            self.show_drawer(true, now, reduced);
+        }
+    }
+
     fn show_drawer(&mut self, shown: bool, now: Instant, reduced: bool) {
         let target = f32::from(u8::from(shown));
         if self.drawer.target().total_cmp(&target).is_ne() {
@@ -150,10 +209,27 @@ impl Sidebar {
         }
     }
 
-    pub fn fit(&mut self, window: crate::shell::layout::Size, now: Instant, reduced: bool) {
+    pub fn fit(
+        &mut self,
+        window: crate::shell::layout::Size,
+        duo: Option<Duo>,
+        now: Instant,
+        reduced: bool,
+    ) {
         let window_width = window.width;
-        self.form = window.form();
-        self.drawer_width = (window_width - DRAWER_REVEAL).clamp(0.0, OPEN_WIDTH);
+        self.duo = duo;
+        self.gap = 0.0;
+        if let Some(columns) = duo.and_then(|duo| duo.columns(crate::frame::view::SHEET_PADDING)) {
+            self.dock(columns);
+            return;
+        }
+        (self.form, self.drawer_width) = match duo {
+            Some(duo) => (duo.page_form(window, window_width), window_width),
+            None => (
+                window.form(),
+                (window_width - DRAWER_REVEAL).clamp(0.0, OPEN_WIDTH),
+            ),
+        };
         if self.form.phone() {
             self.search = Glide::Resting(0.0);
             return;
@@ -182,6 +258,17 @@ impl Sidebar {
             }
             self.width = self.width.retarget(target, now, RESIZE, reduced);
         }
+    }
+
+    fn dock(&mut self, columns: crate::shell::duo::Columns) {
+        self.form = Form::Desktop;
+        self.forced = false;
+        self.open = true;
+        self.drawer = Glide::Resting(0.0);
+        self.search = Glide::Resting(0.0);
+        self.gap = columns.gap;
+        self.width_limit = columns.list;
+        self.width = Glide::Resting(columns.list);
     }
 
     #[must_use]
@@ -295,6 +382,7 @@ impl Sidebar {
             Event::Toggle if self.form.phone() => {
                 self.show_drawer(self.drawer.target() < 0.5, now, reduced);
             }
+            Event::Toggle if self.duo.is_some() => {}
             Event::Toggle if !self.forced => {
                 self.open = !self.open;
                 self.search = Glide::Resting(0.0);

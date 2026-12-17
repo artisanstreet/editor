@@ -1766,10 +1766,12 @@ impl Workspace {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
+        clearance: crate::shell::duo::Clearance,
     ) -> aqua_ui::element::Element {
         crate::shell::view::home(
             theme,
             crate::settings::account_view::forges(&self.home, core, theme, &self.home_emit()),
+            clearance,
         )
     }
 
@@ -1984,7 +1986,8 @@ impl Workspace {
     }
 
     pub(crate) fn sync_marketplace_ui(&mut self, ui: &mut aqua::UiApp) {
-        self.marketplace_focus_pending |= self.marketplace.take_focus_request();
+        let requested = self.marketplace.take_focus_request();
+        self.marketplace_focus_pending |= requested && !cfg!(target_os = "ios");
         if self.marketplace_focus_pending && ui.focus_key("marketplace-search") {
             self.marketplace_focus_pending = false;
         }

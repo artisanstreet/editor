@@ -201,6 +201,15 @@ impl RootViews {
 }
 
 impl SectionViews for RootViews {
+    fn control_bar(
+        &self,
+        shell: &Shell,
+        place: crate::frame::control_bar::Place,
+    ) -> Option<Element> {
+        (!matches!(shell.core.screen(), Screen::Settings(_)))
+            .then(|| self.duo_controls(shell, place))
+            .flatten()
+    }
     fn refresh_transcript(
         &mut self,
         shell: &mut Shell,

@@ -44,6 +44,7 @@ pub struct Shell {
     images: ImageAssets,
     window_active: bool,
     pub(crate) insets: aqua_protocol::ViewInsets,
+    pub(crate) posture: aqua_protocol::Posture,
 }
 
 impl std::fmt::Debug for Shell {
@@ -92,17 +93,57 @@ fn running_build() -> BuildInfo {
     }
 }
 
+fn window_size(window: &aqua::prelude::ObservedWindowState) -> crate::shell::layout::Size {
+    crate::shell::layout::Size {
+        width: crate::measure::narrow(window.inner_size.width),
+        height: crate::measure::narrow(window.inner_size.height),
+    }
+}
+
 impl Shell {
     pub(crate) fn page(
         &self,
         window: &aqua::prelude::ObservedWindowState,
     ) -> aqua::prelude::ObservedWindowState {
+        let insets = self.page_insets(window);
         let mut page = window.clone();
         page.inner_size.width =
-            (page.inner_size.width - self.insets.left - self.insets.right).max(0.0);
+            (page.inner_size.width - f64::from(insets.left) - f64::from(insets.right)).max(0.0);
         page.inner_size.height =
-            (page.inner_size.height - self.insets.top - self.insets.bottom_edge()).max(0.0);
+            (page.inner_size.height - f64::from(insets.top) - f64::from(insets.bottom)).max(0.0);
         page
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the safe area comes from the platform, not from a spacing token"
+    )]
+    pub(crate) fn page_insets(
+        &self,
+        window: &aqua::prelude::ObservedWindowState,
+    ) -> aqua_core::Insets {
+        let safe = crate::shell::application::page_insets(self.insets);
+        match self.duo() {
+            Some(duo) if self.entry.workspace().is_none() => {
+                crate::shell::duo::entry_insets(safe, window_size(window), duo)
+            }
+            duo => crate::shell::duo::workspace_insets(safe, duo),
+        }
+    }
+
+    pub(crate) fn overlay_insets(
+        &self,
+        window: &aqua::prelude::ObservedWindowState,
+    ) -> crate::shell::duo::OverlayInsets {
+        let safe = crate::shell::application::page_insets(self.insets);
+        if matches!(self.core.screen(), Screen::Settings(_)) {
+            return crate::shell::duo::OverlayInsets::whole(safe);
+        }
+        crate::shell::duo::overlay_insets(safe, window_size(window), self.duo())
+    }
+
+    pub(crate) fn duo(&self) -> Option<crate::shell::duo::Duo> {
+        crate::shell::duo::Duo::of(self.posture, self.insets)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -190,6 +231,7 @@ impl Shell {
                 images,
                 window_active: false,
                 insets: aqua_protocol::ViewInsets::NONE,
+                posture: aqua_protocol::Posture::PLAIN,
             },
             ShellUpdates {
                 notifications,
