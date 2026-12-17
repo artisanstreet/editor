@@ -236,15 +236,7 @@ impl Session {
         if options.route == Route::Local(super::scenario::LocalScreen::Welcome) {
             app.shell.entry.setup.start_here();
         } else if let Route::Setup(page) = &options.route {
-            app.shell.entry.setup.preview(
-                *page,
-                !matches!(page, crate::shell::entry::setup::Page::Welcome),
-            );
-        } else if options.route == Route::FirstComputer {
-            app.shell
-                .entry
-                .setup
-                .preview(crate::shell::entry::setup::Page::Welcome, true);
+            app.shell.entry.setup.preview(*page);
         }
         stage_speech(&mut app)?;
         let tap = app.tap_render();

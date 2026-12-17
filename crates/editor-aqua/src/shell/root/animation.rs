@@ -193,6 +193,24 @@ impl RootViews {
         self.sync_edges(shell, ui, ctx, window);
     }
 
+    fn play_intro(
+        shell: &mut Shell,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+        reduced: bool,
+    ) -> bool {
+        use crate::shell::entry::setup::Wake;
+        let (changed, wake) = shell.entry.setup.play_intro(ctx.now(), reduced);
+        match wake {
+            Some(Wake::NextFrame) => {
+                ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+            }
+            Some(Wake::After(wait)) => ctx.request_animation_deadline(window, ctx.now() + wait),
+            None => {}
+        }
+        changed
+    }
+
     pub(super) fn step_animation(
         &mut self,
         shell: &mut Shell,
@@ -236,6 +254,7 @@ impl RootViews {
         if signing_in && shell.entry.sign_in.animating() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
+        let introducing = Self::play_intro(shell, ctx, window, reduced);
         let sidebar_resizing = self.sidebar_views.sidebar.resizing();
         let revealing = self.advance_reveal(shell, ui);
         if revealing != reveal::Progress::Idle {
@@ -270,6 +289,7 @@ impl RootViews {
             (Cause::CacheExpiry, cache_expired),
             (sidebar, sidebar_moved),
             (Cause::Signing, signing),
+            (Cause::Introduction, introducing),
             (Cause::Artwork, imprinted),
         ];
         let mut changed = false;

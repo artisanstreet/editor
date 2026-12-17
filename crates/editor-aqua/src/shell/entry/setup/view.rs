@@ -1,4 +1,6 @@
-use super::{Action, Core, Destination, Entry, LocalForge, Page, Rc, save::Progress};
+use super::{
+    Action, Core, Destination, Entry, LocalForge, Page, Rc, intro::Presence, save::Progress,
+};
 use crate::frame::sign_in::card;
 use crate::settings::ui;
 use crate::ui::{
@@ -124,6 +126,40 @@ fn between(left: Element, right: Element) -> Element {
         .build()
 }
 
+fn present(content: Element, presence: Presence) -> Element {
+    Container::column()
+        .style(
+            Style::new()
+                .opacity(presence.opacity)
+                .transform(aqua_core::Transform2D::translate(0.0, presence.shift)),
+        )
+        .child(content)
+        .build()
+}
+
+fn mark(core: &Core, theme: &ArtisanTheme) -> Element {
+    let (left, top) = crate::frame::view::wordmark_origin();
+    let (width, height) = crate::frame::view::wordmark_size();
+    let rows = crate::frame::wordmark::Wordmark::default().shown(core.clock().now());
+    Container::new()
+        .width(width)
+        .height(height)
+        .style(Style::new().absolute_at(Some(left), Some(top), None, None))
+        .child(crate::frame::view::wordmark_ink(
+            theme,
+            &rows,
+            theme.colors.text,
+        ))
+        .build()
+        .with_key("setup-wordmark")
+}
+
+fn covers_mark(window_width: f32, width: f32) -> bool {
+    let (left, _) = crate::frame::view::wordmark_origin();
+    let (mark_width, _) = crate::frame::view::wordmark_size();
+    (window_width - width) / 2.0 < left + mark_width + Space::S16.px()
+}
+
 fn center(children: Vec<Element>) -> Element {
     ui::stack(Space::S24)
         .style(Style::new().align(AlignItems::CENTER))
@@ -193,17 +229,21 @@ impl Entry {
         ])
     }
 
-    fn welcome(&self, theme: &ArtisanTheme) -> Element {
-        let greeting = if self.setup.returning {
-            "Welcome back. We found Artisan activity on this computer."
-        } else {
-            "It looks like you’re new here. Let’s make Artisan yours."
-        };
-        center(vec![
-            card::wordmark(theme),
-            heading(theme, "Welcome to Artisan Editor", greeting, true),
-            self.primary(theme, "Get started", Action::Next),
-        ])
+    fn welcome(&self, theme: &ArtisanTheme, window_width: f32) -> Element {
+        let mut title_theme = *theme;
+        title_theme.typography.scale *= (window_width / 400.0).clamp(1.2, 3.0);
+        let title = TextRole::Heading
+            .text(&title_theme, "Welcome to Artisan Editor")
+            .wrap(true)
+            .build()
+            .role(aqua_core::Role::Heading(1));
+        present(
+            Container::column()
+                .style(Style::new().align(AlignItems::CENTER))
+                .child(title)
+                .build(),
+            self.setup.scene.greeting,
+        )
     }
 
     fn comparison(&self, theme: &ArtisanTheme, width: f32) -> Element {
@@ -427,15 +467,12 @@ impl Entry {
             Progress::Applying { .. } | Progress::Idle => None,
         };
         match error {
-            None => center(vec![
-                card::wordmark(theme),
-                heading(
-                    theme,
-                    "Preparing your workspace",
-                    "Saving your preferences…",
-                    true,
-                ),
-            ]),
+            None => heading(
+                theme,
+                "Preparing your workspace",
+                "Saving your preferences…",
+                true,
+            ),
             Some(problem) => ui::stack(Space::S20)
                 .child(ui::problem(theme, "setup-save-error", problem).build())
                 .child(self.primary(theme, "Try again", Action::Retry))
@@ -448,17 +485,17 @@ impl Entry {
         core: &Core,
         theme: &ArtisanTheme,
         titlebar: Element,
-        width: f32,
+        window_width: f32,
         height: f32,
     ) -> Element {
         let choice = matches!(self.setup.page, Page::Choice);
         let max_width = if choice { 656.0 } else { 788.0 };
-        let width = (width - 64.0).clamp(280.0, max_width);
+        let width = (window_width - 64.0).clamp(280.0, max_width);
         let roomy = (width - Space::S16.px()) / 2.0 >= FULL_CARD_WIDTH;
         let header_offset = account_heading_offset(roomy, height);
         let body = match self.setup.page {
-            Page::Welcome => self.welcome(theme),
-            Page::Choice => self.comparison(theme, width),
+            Page::Welcome => self.welcome(theme, window_width),
+            Page::Choice => present(self.comparison(theme, width), self.setup.scene.choice),
             Page::Computer => self.computer(core, theme),
             Page::Engines => self.engines(core, theme, false, width),
             Page::Restore => self.engines(core, theme, true, width),
@@ -490,6 +527,8 @@ impl Entry {
                     .build()
             }))
             .build();
+        let banded = !matches!(self.setup.page, Page::Welcome | Page::Choice | Page::Saving)
+            && covers_mark(window_width, width);
         let viewport =
             crate::settings::view::scroll_page(format!("setup-{:?}", self.setup.page), page);
         Container::column()
@@ -517,7 +556,7 @@ impl Entry {
                         .justify(JustifyContent::CENTER)
                         .flex_shrink(0.0),
                 );
-                if width < 400.0 {
+                let header = if width < 400.0 {
                     header
                         .child(Container::new().height(band).build())
                         .child(title)
@@ -528,25 +567,18 @@ impl Entry {
                         .child(Container::new().height(header_offset).build())
                         .child(title)
                         .build()
-                }
+                };
+                present(header, self.setup.scene.choice).style(Style::new().flex_shrink(0.0))
+            }))
+            .children(banded.then(|| {
+                let (_, height) = crate::frame::view::wordmark_size();
+                Container::new()
+                    .height(height + crate::frame::view::WORDMARK_INK_RISE)
+                    .style(Style::new().flex_shrink(0.0))
+                    .build()
             }))
             .child(viewport)
-            .children(choice.then(|| {
-                let (left, top) = crate::frame::view::wordmark_origin();
-                let (width, height) = crate::frame::view::wordmark_size();
-                let rows = crate::frame::wordmark::Wordmark::default().shown(core.clock().now());
-                Container::new()
-                    .width(width)
-                    .height(height)
-                    .style(Style::new().absolute_at(Some(left), Some(top), None, None))
-                    .child(crate::frame::view::wordmark_ink(
-                        theme,
-                        &rows,
-                        theme.colors.text,
-                    ))
-                    .build()
-                    .with_key("setup-wordmark")
-            }))
+            .child(mark(core, theme))
             .build()
     }
 }

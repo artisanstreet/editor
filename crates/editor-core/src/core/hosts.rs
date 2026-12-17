@@ -145,25 +145,6 @@ pub enum IdentityError {
 }
 
 impl EditorFiles {
-    pub(crate) fn has_forge_activity(&self) -> bool {
-        use artisan_paths::App;
-        let Some(root) = self.dir.parent().and_then(std::path::Path::parent) else {
-            return false;
-        };
-        if self.dir != App::Editor.dir_under(root).join("data") {
-            return false;
-        }
-        let forge = App::Forge.dir_under(root).join("data");
-        forge.join("ast_account.json").is_file()
-            || artisan_api::EngineId::ALL.into_iter().any(|engine| {
-                forge
-                    .join("engines")
-                    .join(engine.as_str())
-                    .join("current")
-                    .is_file()
-            })
-    }
-
     pub fn default_location() -> Result<Self, DataDirError> {
         let dir = match std::env::var_os("ARTISAN_EDITOR_DATA") {
             Some(dir) => PathBuf::from(dir),

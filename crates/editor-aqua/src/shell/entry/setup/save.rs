@@ -269,7 +269,7 @@ impl Entry {
     }
 
     pub(super) fn finish_setup(&mut self, core: &mut Core, destination: Destination) {
-        if self.setup.preview_returning.is_none() {
+        if !self.setup.previewing {
             core.account_mut().finish_setup();
             if !core.account().setup_complete() {
                 let problem = core

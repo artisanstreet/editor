@@ -342,7 +342,7 @@ impl Entry {
             self.held_drafts = Some(held);
             effects
         });
-        self.setup = setup::Setup::begin(core);
+        self.setup = self.setup.begin_again(core);
         self.landed = false;
         let mounted = ready.map(|account| {
             let (mut workspace, effects) =
