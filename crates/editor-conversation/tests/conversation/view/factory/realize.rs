@@ -375,6 +375,36 @@ fn a_refusal_explains_the_policy_without_exposing_the_engine_diagnostic() {
 }
 
 #[test]
+fn a_flagged_message_names_the_engine_and_the_reason() {
+    let mut notice = item(
+        "flag",
+        "bounded-thread",
+        2,
+        ItemKind::Notice {
+            kind: artisan_api::NoticeKind::Reroute {
+                model: "gpt-5.6".into(),
+                from: Some("gpt-6.2".into()),
+                reason: Some("high risk cyber activity".into()),
+            },
+            text: "Stopped before gpt-5.6 could answer instead of gpt-6.2.".into(),
+        },
+    );
+    notice.run_id = Some(RunId("bounded-run".into()));
+    let shown = show(notice);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("Codex flagged this request"), "{words}");
+    assert!(
+        words.contains("Your message was flagged for high risk cyber activity."),
+        "{words}"
+    );
+    assert!(!words.contains("gpt-5.6"), "{words}");
+    assert!(
+        !shown.transcript.shows_key("failure-details-flag"),
+        "a flagged message has nothing to expand"
+    );
+}
+
+#[test]
 fn disk_details_are_hidden_until_the_reader_opens_the_notice() {
     let path = "/home/user/projects/editor";
     let mut notice = item(
@@ -393,6 +423,7 @@ fn disk_details_are_hidden_until_the_reader_opens_the_notice() {
     for open in [false, true, false] {
         let words = shown.transcript.texts().join(" ");
         assert!(words.contains("9.6 GiB"));
+        assert!(shown.transcript.shows_key("failure-details-disk"));
         assert_eq!(words.contains(path), open);
         let mut actions = shown.transcript.click("failure-details-disk");
         assert_eq!(actions.len(), 1);

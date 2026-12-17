@@ -868,9 +868,14 @@ async fn execute(
                         tracing::warn!(thread = %run.thread_id, run = %run.id, key, "couldn't approve under Full access; it waits for the user");
                         approvals_lock(&approvals).waiting.insert(key);
                     }
+                    let downgraded = hands_to_weaker_model(&event);
                     if let Err(error) = apply(hub, run, items, event).await {
                         cancel.cancel();
                         break Ending::Finished(Outcome::failed(format!("persist engine event: {}", diagnostics::chain(&error))));
+                    }
+                    if downgraded {
+                        items.halted = true;
+                        break Ending::Finished(Outcome::Refused);
                     }
                 },
                 () = &mut forwarding, if !forwarding_done => { forwarding_done = true; },
@@ -952,6 +957,42 @@ async fn execute(
         };
     }
     Ok(ending)
+}
+
+fn hands_to_weaker_model(event: &EngineEvent) -> bool {
+    matches!(
+        event,
+        EngineEvent::Item {
+            parent: None,
+            kind: ItemKind::Notice {
+                kind: artisan_api::NoticeKind::Reroute {
+                    model,
+                    from: Some(from),
+                    ..
+                },
+                ..
+            },
+            ..
+        } if forge_engines::is_downgrade(from, model)
+    )
+}
+
+fn adds_to_the_transcript(event: &EngineEvent, items: &Work) -> bool {
+    match event {
+        EngineEvent::Item { key, .. } | EngineEvent::Image { key, .. } => {
+            !items.by_key.contains_key(key)
+        }
+        EngineEvent::Live { .. } => true,
+        EngineEvent::Session { .. }
+        | EngineEvent::SessionGone
+        | EngineEvent::Model { .. }
+        | EngineEvent::Title { .. }
+        | EngineEvent::Status { .. }
+        | EngineEvent::Usage(..)
+        | EngineEvent::Commands(..)
+        | EngineEvent::InputAccepted { .. }
+        | EngineEvent::Parked { .. } => false,
+    }
 }
 
 struct Approvals {
@@ -1297,6 +1338,7 @@ struct Work {
     weighed: crate::side::Work,
     hidden: Recent<()>,
     errored: bool,
+    halted: bool,
     early_title: Option<Box<(artisan_api::Thread, Vec<artisan_api::Item>)>>,
 }
 
@@ -1560,6 +1602,9 @@ async fn apply(
 ) -> Result<(), ApplyError> {
     let store = hub.store();
     let thread_id = run.thread_id.clone();
+    if items.halted && adds_to_the_transcript(&event, items) {
+        return Ok(());
+    }
     match event {
         EngineEvent::Session { id } => {
             if run.session_id.as_deref() != Some(&id) {

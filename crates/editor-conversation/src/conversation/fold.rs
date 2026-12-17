@@ -336,7 +336,7 @@ pub enum SystemNotice {
     ImageUnavailable,
     UnsupportedInput,
     ProviderWarning,
-    SwitchedModel(String),
+    Flagged { reason: Option<String> },
     Goal(GoalEvent),
 }
 
@@ -370,7 +370,14 @@ impl SystemNotice {
             NoticeKind::UnsupportedInput => Some(Self::UnsupportedInput),
             NoticeKind::ProviderWarning => Some(Self::ProviderWarning),
             NoticeKind::Info => Self::legacy(text.inline()?),
-            NoticeKind::Reroute { model } => Some(Self::SwitchedModel(model.trim().to_owned())),
+            NoticeKind::Reroute { reason, .. } => Some(Self::Flagged {
+                reason: reason
+                    .as_deref()
+                    .or_else(|| unlabelled_flag(text.inline()?))
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .map(str::to_owned),
+            }),
             NoticeKind::Goal { state } => Some(Self::Goal(match state.as_str() {
                 "active" => GoalEvent::Set,
                 "complete" | "completed" => GoalEvent::Complete,
@@ -407,6 +414,11 @@ impl SystemNotice {
         (valid && rest.contains(". Asked the agent to free space; runs stop below "))
             .then(|| Self::DiskLow(format!("{amount} GiB")))
     }
+}
+
+fn unlabelled_flag(text: &str) -> Option<&str> {
+    let (_, rest) = text.split_once(" handed this turn off (")?;
+    Some(rest.split_once(").")?.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

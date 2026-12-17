@@ -245,7 +245,13 @@ impl RowFactory {
                 let width = super::super::reading_width(
                     cx.content_width.ok_or(RealizeRowError::Unmeasured)?,
                 );
-                Ok(Some(self.system_card(item, notice, width, expanded)))
+                Ok(Some(self.system_card(
+                    item,
+                    row.model.author,
+                    notice,
+                    width,
+                    expanded,
+                )))
             }
             Row::Failure(id, state) => {
                 let item = row

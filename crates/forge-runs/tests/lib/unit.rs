@@ -19,6 +19,8 @@ mod durability;
 mod engine_failures;
 #[path = "../extensions/skills.rs"]
 mod extensions_tests;
+#[path = "../run/flagged.rs"]
+mod flagged;
 #[path = "../gateway/calls.rs"]
 mod gateway_calls;
 #[path = "../images/copies.rs"]
