@@ -22,6 +22,8 @@ const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
 const RELAY_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
 const DIRECT_CONNECTIONS: usize = 64;
 const DIRECT_UPGRADE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const DIRECT_AUTH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const DIRECT_PONG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const PUNCH_ACCEPT_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 const RELAY_PING: &str = "ping";
 const RELAY_PONG: &str = "pong";
@@ -72,6 +74,10 @@ pub(crate) enum ServeChannelError {
     LocalControl,
     #[error("a direct client sent a Relay control frame")]
     DirectControl,
+    #[error("a direct client did not authenticate in time")]
+    DirectAuthTimeout,
+    #[error("a direct client stopped answering pings")]
+    DirectPongTimeout,
     #[error("decode a binary Relay frame")]
     Decode(#[source] artisan_account::FrameError),
     #[error("Relay refused the tunnel: {code:?} {message}")]
@@ -145,6 +151,63 @@ enum Carrier {
     Relay,
     LocalClient,
     Direct,
+    Punched,
+}
+
+#[derive(Clone, Copy)]
+struct DirectPolicy {
+    max_connections: usize,
+    per_peer: usize,
+    upgrade_deadline: std::time::Duration,
+    auth_deadline: std::time::Duration,
+    ping_interval: std::time::Duration,
+    pong_timeout: std::time::Duration,
+}
+
+impl DirectPolicy {
+    const DEFAULT: Self = Self {
+        max_connections: DIRECT_CONNECTIONS,
+        per_peer: crate::handshakes::PER_PEER,
+        upgrade_deadline: DIRECT_UPGRADE_DEADLINE,
+        auth_deadline: DIRECT_AUTH_DEADLINE,
+        ping_interval: RELAY_PING_INTERVAL,
+        pong_timeout: DIRECT_PONG_TIMEOUT,
+    };
+}
+
+struct DirectGuard {
+    unauthenticated: Option<(crate::handshakes::Slot, tokio::time::Instant)>,
+    ping_interval: std::time::Duration,
+    pong_timeout: std::time::Duration,
+    pong_deadline: Option<tokio::time::Instant>,
+}
+
+impl DirectGuard {
+    fn new(slot: crate::handshakes::Slot, policy: DirectPolicy) -> Self {
+        Self {
+            unauthenticated: Some((slot, tokio::time::Instant::now() + policy.auth_deadline)),
+            ping_interval: policy.ping_interval,
+            pong_timeout: policy.pong_timeout,
+            pong_deadline: None,
+        }
+    }
+
+    fn auth_deadline(&self) -> Option<tokio::time::Instant> {
+        self.unauthenticated.as_ref().map(|(_, until)| *until)
+    }
+
+    fn mark_authenticated(&mut self) {
+        self.unauthenticated = None;
+    }
+
+    fn expect_pong(&mut self) {
+        self.pong_deadline
+            .get_or_insert_with(|| tokio::time::Instant::now() + self.pong_timeout);
+    }
+
+    fn saw_pong(&mut self) {
+        self.pong_deadline = None;
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -323,7 +386,7 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
         },
     )
     .await?;
-    serve_frames(sink, Box::pin(source), tunnel.peer, Carrier::Relay).await
+    serve_frames(sink, Box::pin(source), tunnel.peer, Carrier::Relay, None).await
 }
 
 pub(crate) async fn serve_direct(
@@ -331,7 +394,18 @@ pub(crate) async fn serve_direct(
     peer: Peer,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<(), ServeDirectError> {
-    let slots = Arc::new(tokio::sync::Semaphore::new(DIRECT_CONNECTIONS));
+    serve_direct_with(listener, peer, shutdown, DirectPolicy::DEFAULT).await
+}
+
+async fn serve_direct_with(
+    listener: tokio::net::TcpListener,
+    peer: Peer,
+    shutdown: tokio_util::sync::CancellationToken,
+    policy: DirectPolicy,
+) -> Result<(), ServeDirectError> {
+    let slots = Arc::new(tokio::sync::Semaphore::new(policy.max_connections));
+    let unauthenticated =
+        crate::handshakes::Handshakes::new(policy.max_connections, policy.per_peer);
     let mut connections = tokio::task::JoinSet::new();
     loop {
         let (stream, address) = tokio::select! {
@@ -339,15 +413,26 @@ pub(crate) async fn serve_direct(
             Some(_) = connections.join_next(), if !connections.is_empty() => continue,
             accepted = listener.accept() => accepted.map_err(ServeDirectError::Accept)?,
         };
+        let unauthenticated_slot = match unauthenticated.admit(address.ip()) {
+            Ok(slot) => slot,
+            Err(crate::handshakes::Refused::Peer { peer, in_flight }) => {
+                tracing::warn!(%address, %peer, in_flight, limit = policy.per_peer, "refused an unauthenticated direct connection over the per-peer limit");
+                continue;
+            }
+            Err(crate::handshakes::Refused::Full { in_flight }) => {
+                tracing::warn!(%address, in_flight, limit = policy.max_connections, "refused an unauthenticated direct connection over the limit");
+                continue;
+            }
+        };
         let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
-            tracing::warn!(%address, limit = DIRECT_CONNECTIONS, "refused a direct connection over the limit");
+            tracing::warn!(%address, limit = policy.max_connections, "refused a direct connection over the limit");
             continue;
         };
         let peer = peer.clone();
         connections.spawn(async move {
             let _slot = slot;
             let upgraded = tokio::time::timeout(
-                DIRECT_UPGRADE_DEADLINE,
+                policy.upgrade_deadline,
                 tokio_tungstenite::accept_async(stream),
             )
             .await;
@@ -363,7 +448,16 @@ pub(crate) async fn serve_direct(
                 }
             };
             let (sink, source) = stream.split();
-            if let Err(error) = serve_frames(Box::pin(sink), Box::pin(source), peer, Carrier::Direct).await {
+            let guard = DirectGuard::new(unauthenticated_slot, policy);
+            if let Err(error) = serve_frames(
+                Box::pin(sink),
+                Box::pin(source),
+                peer,
+                Carrier::Direct,
+                Some(guard),
+            )
+            .await
+            {
                 tracing::debug!(%address, error = diagnostics::chain(&error), "direct connection ended");
             }
         });
@@ -407,7 +501,7 @@ where
         },
     )
     .await?;
-    serve_frames(sink, Box::pin(source), peer, Carrier::LocalClient).await
+    serve_frames(sink, Box::pin(source), peer, Carrier::LocalClient, None).await
 }
 
 async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
@@ -419,11 +513,69 @@ async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
     }
 }
 
+async fn next_deadline(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+enum InboundAction {
+    Continue,
+    Close,
+}
+
+async fn handle_ws_message(
+    message: Ws,
+    carrier: Carrier,
+    sink: &mut WsSink,
+    connection: &mut Connection,
+    direct: &mut Option<DirectGuard>,
+) -> Result<InboundAction, ServeChannelError> {
+    match message {
+        Ws::Text(text) => match carrier {
+            Carrier::Relay if text.as_str() == RELAY_PONG => {}
+            Carrier::Relay => handle_control(&text, sink, connection).await?,
+            Carrier::LocalClient if text.as_str() == RELAY_PING => {
+                sink.send(Ws::Text(RELAY_PONG.into()))
+                    .await
+                    .map_err(|source| ServeChannelError::Send {
+                        frame: "pong",
+                        source: Box::new(source),
+                    })?;
+            }
+            Carrier::LocalClient => return Err(ServeChannelError::LocalControl),
+            Carrier::Direct | Carrier::Punched => return Err(ServeChannelError::DirectControl),
+        },
+        Ws::Binary(bytes) => {
+            let frame = Frame::decode(&bytes).map_err(ServeChannelError::Decode)?;
+            handle_frame(frame, sink, connection).await?;
+        }
+        Ws::Ping(data) => {
+            sink.send(Ws::Pong(data))
+                .await
+                .map_err(|source| ServeChannelError::Send {
+                    frame: "pong",
+                    source: Box::new(source),
+                })?;
+        }
+        Ws::Close(_) => return Ok(InboundAction::Close),
+        Ws::Pong(_) => {
+            if let Some(guard) = direct.as_mut() {
+                guard.saw_pong();
+            }
+        }
+        Ws::Frame(_) => {}
+    }
+    Ok(InboundAction::Continue)
+}
+
 async fn serve_frames(
     mut sink: WsSink,
     mut source: WsSource,
     peer: Peer,
     carrier: Carrier,
+    mut direct: Option<DirectGuard>,
 ) -> Result<(), ServeChannelError> {
     let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<(ChannelId, StreamMsg)>(256);
     let mut connection = Connection {
@@ -442,51 +594,51 @@ async fn serve_frames(
         app: peer.app,
         stun_server: peer.stun_server,
     };
-    let mut pings = match carrier {
-        Carrier::Relay | Carrier::Direct => {
-            let mut pings = tokio::time::interval(RELAY_PING_INTERVAL);
+    let ping_interval = match carrier {
+        Carrier::Relay => Some(RELAY_PING_INTERVAL),
+        Carrier::Direct => Some(
+            direct
+                .as_ref()
+                .map_or(RELAY_PING_INTERVAL, |guard| guard.ping_interval),
+        ),
+        Carrier::LocalClient | Carrier::Punched => None,
+    };
+    let mut pings = match ping_interval {
+        Some(interval) => {
+            let mut pings = tokio::time::interval(interval);
             pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             pings.tick().await;
             Some(pings)
         }
-        Carrier::LocalClient => None,
+        None => None,
     };
 
     loop {
+        let auth_deadline = direct.as_ref().and_then(DirectGuard::auth_deadline);
+        let pong_deadline = direct.as_ref().and_then(|guard| guard.pong_deadline);
         tokio::select! {
+            () = next_deadline(auth_deadline) => return Err(ServeChannelError::DirectAuthTimeout),
+            () = next_deadline(pong_deadline) => return Err(ServeChannelError::DirectPongTimeout),
             message = source.next() => {
                 let Some(message) = message else { break };
-                match message.map_err(|source| ServeChannelError::Read(Box::new(source)))? {
-                    Ws::Text(text) => match carrier {
-                        Carrier::Relay if text.as_str() == RELAY_PONG => {}
-                        Carrier::Relay => handle_control(&text, &mut sink, &connection).await?,
-                        Carrier::LocalClient if text.as_str() == RELAY_PING => {
-                            sink.send(Ws::Text(RELAY_PONG.into())).await.map_err(|source| ServeChannelError::Send {
-                                frame: "pong",
-                                source: Box::new(source),
-                            })?;
-                        }
-                        Carrier::LocalClient => return Err(ServeChannelError::LocalControl),
-                        Carrier::Direct => return Err(ServeChannelError::DirectControl),
-                    },
-                    Ws::Binary(bytes) => {
-                        let frame = Frame::decode(&bytes).map_err(ServeChannelError::Decode)?;
-                        handle_frame(frame, &mut sink, &mut connection).await?;
-                    }
-                    Ws::Ping(data) => {
-                        sink.send(Ws::Pong(data)).await.map_err(|source| ServeChannelError::Send {
-                            frame: "pong",
-                            source: Box::new(source),
-                        })?;
-                    }
-                    Ws::Close(_) => break,
-                    Ws::Pong(_) | Ws::Frame(_) => {}
+                let message = message.map_err(|source| ServeChannelError::Read(Box::new(source)))?;
+                if matches!(
+                    handle_ws_message(message, carrier, &mut sink, &mut connection, &mut direct).await?,
+                    InboundAction::Close
+                ) {
+                    break;
                 }
             }
             () = next_ping(&mut pings) => {
                 let ping = match carrier {
                     Carrier::Relay | Carrier::LocalClient => Ws::Text(RELAY_PING.into()),
-                    Carrier::Direct => Ws::Ping(Vec::new().into()),
+                    Carrier::Direct => {
+                        if let Some(guard) = direct.as_mut() {
+                            guard.expect_pong();
+                        }
+                        Ws::Ping(Vec::new().into())
+                    }
+                    Carrier::Punched => continue,
                 };
                 sink.send(ping).await.map_err(|source| ServeChannelError::Send {
                     frame: "ping",
@@ -502,9 +654,17 @@ async fn serve_frames(
             Some(admitted) = connection.admissions.join_next(), if !connection.admissions.is_empty() => {
                 let admission = admitted.expect("invariant: client verification never panics and is only aborted with its connection");
                 let channel = admission.channel;
-                if let Err(error) = admit(admission, &mut connection, &mut sink).await {
-                    tracing::warn!(%channel, error = diagnostics::chain(&error), "Relay channel refused");
-                    close_channel(channel, "unauthorized", &mut connection, &mut sink).await?;
+                match admit(admission, &mut connection, &mut sink).await {
+                    Ok(true) => {
+                        if let Some(guard) = direct.as_mut() {
+                            guard.mark_authenticated();
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(%channel, error = diagnostics::chain(&error), "Relay channel refused");
+                        close_channel(channel, "unauthorized", &mut connection, &mut sink).await?;
+                    }
                 }
             }
         }
@@ -711,7 +871,7 @@ async fn admit(
     admission: Admission,
     connection: &mut Connection,
     sink: &mut WsSink,
-) -> Result<(), ChannelError> {
+) -> Result<bool, ChannelError> {
     let id = admission.channel;
     let Some(channel) = connection
         .channels
@@ -719,7 +879,7 @@ async fn admit(
         .filter(|channel| channel.instance == admission.instance)
     else {
         tracing::debug!(channel = %id, "Relay channel closed while Core confirmed its client");
-        return Ok(());
+        return Ok(false);
     };
     let peer = admission.verified?;
     if peer.account_id != connection.account {
@@ -737,7 +897,7 @@ async fn admit(
         account: peer.account_id,
     };
     send_frame(sink, id, FrameKind::Noise, reply).await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn dispatch_app_bytes(
@@ -927,7 +1087,7 @@ fn serve_punched(
             let peer = peer.clone();
             streams.spawn(async move {
                 let (sink, source) = quic_frames(send, recv);
-                if let Err(error) = serve_frames(sink, source, peer, Carrier::Direct).await {
+                if let Err(error) = serve_frames(sink, source, peer, Carrier::Punched, None).await {
                     tracing::debug!(%address, error = diagnostics::chain(&error), "punched channel ended");
                 }
             });

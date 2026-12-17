@@ -1,4 +1,5 @@
 pub mod fleet;
+pub mod passkeys;
 pub mod settings;
 
 use serde::{Deserialize, Serialize};
@@ -164,11 +165,13 @@ pub struct RelayQuota {
 
 impl RelayQuota {
     #[must_use]
-    pub fn used_percent(&self) -> u64 {
+    pub fn used_percent(&self) -> u8 {
         self.bytes_used
             .saturating_mul(100)
             .checked_div(self.bytes_limit)
-            .map_or(100, |percent| percent.min(100))
+            .map_or(100, |percent| {
+                u8::try_from(percent.min(100)).expect("invariant: a percentage is at most 100")
+            })
     }
 }
 
@@ -567,6 +570,16 @@ impl CoreSessionClient {
         .await
     }
 
+    pub async fn machines(
+        &self,
+        session: &SessionToken,
+    ) -> Result<Vec<MachineEntry>, NetworkError> {
+        let list: MachineList = self
+            .get("/v1/machines", Some(session), "list the account's machines")
+            .await?;
+        Ok(list.machines)
+    }
+
     pub async fn revoke_machine(
         &self,
         session: &SessionToken,
@@ -676,8 +689,8 @@ impl CoreMachineClient {
         body: &[u8],
         action: &'static str,
     ) -> Result<reqwest::RequestBuilder, NetworkError> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |elapsed| {
                 i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
             });
@@ -716,6 +729,24 @@ impl CoreMachineClient {
                 key_x: machine.public_key.x,
             })
             .collect())
+    }
+
+    pub async fn leave_account(&self) -> Result<(), NetworkError> {
+        let action = "take this machine off its account";
+        let path = "/v1/machines/self/revoke";
+        let request = self.signed(
+            self.core.http.post(self.core.url(path)),
+            "POST",
+            path,
+            b"",
+            action,
+        )?;
+        CoreSessionClient::read::<serde::de::IgnoredAny>(
+            CoreSessionClient::send(request, action).await?,
+            action,
+        )
+        .await?;
+        Ok(())
     }
 
     pub(crate) async fn dial_ticket(

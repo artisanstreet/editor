@@ -74,6 +74,12 @@ pub enum ServerError {
         #[source]
         source: artisan_paths::private::PrivateFileError,
     },
+    #[error("write Forge's OpenCode shell plugin to {}", path.display())]
+    WritePlugin {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("start OpenCode")]
     Spawn(#[source] SpawnError),
     #[error("OpenCode did not start within {} s", READY_TIMEOUT.as_secs())]
@@ -1001,6 +1007,9 @@ fn remove_leftover(path: &Path) -> std::io::Result<()> {
     }
 }
 
+const SHELL_ENVIRONMENT: &str = "shell-environment";
+const SHELL_ENVIRONMENT_SOURCE: &str = include_str!("opencode/shell_environment.ts");
+
 fn write_agents(
     home: &Path,
     readable: &[PathBuf],
@@ -1048,7 +1057,21 @@ fn write_agents(
             "permission": { "*": "deny" },
         }),
     );
-    let config = json!({ "$schema": "https://opencode.ai/config.json", "agent": agents });
+    let plugin = dir.path().join(SHELL_ENVIRONMENT);
+    std::fs::create_dir(&plugin)
+        .and_then(|()| std::fs::write(plugin.join("index.ts"), SHELL_ENVIRONMENT_SOURCE))
+        .map_err(|source| ServerError::WritePlugin {
+            path: plugin.clone(),
+            source,
+        })?;
+    let config = json!({
+        "$schema": "https://opencode.ai/config.json",
+        "agent": agents,
+        "plugins": [{
+            "package": format!("./{SHELL_ENVIRONMENT}"),
+            "options": crate::engines::user_directories(),
+        }],
+    });
     let bytes = serde_json::to_vec_pretty(&config).map_err(ServerError::EncodeAgents)?;
     let path = dir.path().join("opencode.json");
     artisan_paths::private::write_file(&path, &bytes)

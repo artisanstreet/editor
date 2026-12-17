@@ -38,14 +38,6 @@ pub enum SessionError {
     Layout { scale: f64 },
     #[error("render the window")]
     Surface(#[source] SurfaceError),
-    #[error("read speech test audio at {}", path.display())]
-    ReadAudio {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("incomplete 16 kHz mono floating-point samples at {}", path.display())]
-    InvalidAudio { path: PathBuf },
     #[error("the window did not settle within {timeout:?}")]
     Unsettled { timeout: Duration },
     #[error("the capture path {} has no file name", path.display())]
@@ -168,33 +160,9 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
     }
 }
 
-fn stage_speech(app: &mut ShellApplication<RootViews>) -> Result<(), SessionError> {
-    let Some(model) = std::env::var_os("ARTISAN_TEST_SPEECH_MODEL") else {
-        return Ok(());
-    };
-    let Some(clip) = std::env::var_os("ARTISAN_TEST_SPEECH_CLIP") else {
-        return Ok(());
-    };
-    let path = PathBuf::from(clip);
-    let data = std::fs::read(&path).map_err(|source| SessionError::ReadAudio {
-        path: path.clone(),
-        source,
-    })?;
-    let (frames, trailing) = data.as_chunks::<4>();
-    if !trailing.is_empty() || frames.is_empty() {
-        return Err(SessionError::InvalidAudio { path });
-    }
-    let samples = frames.iter().copied().map(f32::from_le_bytes).collect();
-    app.shell
-        .entry
-        .controller
-        .stage_recording(model.into(), samples);
-    Ok(())
-}
-
 impl Session {
     fn start(options: Options) -> Result<Self, SessionError> {
-        if options.logical.0 < 480.0 || options.logical.1 < 420.0 {
+        if options.logical.0 < 320.0 || options.logical.1 < 320.0 {
             return Err(SessionError::Viewport {
                 width: options.logical.0,
                 height: options.logical.1,
@@ -236,17 +204,8 @@ impl Session {
         if options.route == Route::Local(super::scenario::LocalScreen::Welcome) {
             app.shell.entry.setup.start_here();
         } else if let Route::Setup(page) = &options.route {
-            app.shell.entry.setup.preview(
-                *page,
-                !matches!(page, crate::shell::entry::setup::Page::Welcome),
-            );
-        } else if options.route == Route::FirstComputer {
-            app.shell
-                .entry
-                .setup
-                .preview(crate::shell::entry::setup::Page::Welcome, true);
+            app.shell.entry.setup.preview(*page);
         }
-        stage_speech(&mut app)?;
         let tap = app.tap_render();
         let id = AquaWindowId::new(1).expect("invariant: window id 1 is nonzero");
         let mut size = aqua::prelude::WindowOptions::default().inner_size;
@@ -460,9 +419,6 @@ impl Session {
     }
 
     fn film_frame(&mut self) -> Result<(), SessionError> {
-        let frame = self.film.as_ref().ok_or(SessionError::NoFilm)?.cursor.len();
-        let samples = (frame + 1) * 16_000 / 60 - frame * 16_000 / 60;
-        self.app.shell.entry.controller.advance_recording(samples);
         self.frame()?;
         let pixels = self.surface.read().map_err(SessionError::Surface)?;
         let at = self.pointer;

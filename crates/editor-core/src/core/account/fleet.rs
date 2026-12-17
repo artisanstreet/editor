@@ -26,7 +26,7 @@ impl Account {
             .profile()
             .expect("invariant: fleet settings belong to a signed-in account")
             .account_id;
-        access::onboarding_path(&self.files.dir, &self.base_url, id).with_extension("fleet.json")
+        access::account_path(&self.files.dir, &self.base_url, id).with_extension("fleet.json")
     }
 
     pub(super) fn reset_fleet(&mut self) {
@@ -59,8 +59,11 @@ impl Account {
     }
 
     pub fn setup_complete(&self) -> bool {
-        if self.is_local() || self.upgrading() {
-            return matches!(self.local, Some(super::LocalAccount::Active { .. }));
+        match self.local {
+            Some(super::LocalAccount::Active { .. }) => return true,
+            Some(super::LocalAccount::SettingUp) => return false,
+            Some(super::LocalAccount::Upgrading { .. }) => return self.is_local(),
+            None => {}
         }
         self.replica
             .saved
@@ -135,9 +138,9 @@ impl Account {
     }
 
     pub(crate) fn publish_preference(&mut self, key: &str, value: &serde_json::Value) {
-        if self.fleet().is_some_and(|fleet| {
-            fleet.revision > 0 && !self.effective_preferences().matches(key, value)
-        }) {
+        let shared =
+            self.publishing_fleet() || self.fleet().is_some_and(|fleet| fleet.revision > 0);
+        if shared && !self.effective_preferences().matches(key, value) {
             let mut changes = Preferences::default();
             changes.record(key, value);
             self.publish_fleet(changes, false);
@@ -180,10 +183,11 @@ impl Account {
         let update = self.replica.saved.pending.clone();
         self.replica.writing = update.is_some() && delay.is_zero();
         self.replica.task = Some(AbortOnDropHandle::new(runtime().spawn(async move {
-            if !delay.is_zero() {
-                artisan_runtime::sleep(delay)
-                    .await
-                    .expect("invariant: fleet timer remains available");
+            if !delay.is_zero()
+                && let Err(error) = artisan_runtime::sleep(delay).await
+            {
+                tracing::warn!(generation, %error, "couldn't schedule fleet sync");
+                return;
             }
             let sync = match update.as_ref() {
                 Some(pending) => FleetSync::Write(pending),

@@ -3,13 +3,16 @@ mod fleet;
 mod local;
 use local::LocalAccount;
 pub mod management;
+pub mod passkeys;
+pub(crate) mod watch;
 use artisan_account::network::settings::Outcome;
 use management::Management;
+use passkeys::{AddPasskeyError, PasskeySignInError};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod vault;
 
 use crate::core::{
-    access::{self, EntryGate, OnboardingRecord},
+    access::{self, EntryGate},
     config_file,
     delivery::{AdmissionOrder, Delivery},
     hosts::EditorFiles,
@@ -29,6 +32,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]
 const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
+pub const HAS_LOCAL_FORGE: bool = !cfg!(any(target_arch = "wasm32", target_os = "ios"));
 pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
 
 #[must_use]
@@ -82,6 +86,7 @@ pub enum AccountPhase {
     Browser {
         provider: Provider,
     },
+    Passkey,
     Pending {
         request_id: String,
         request_secret: String,
@@ -245,6 +250,7 @@ enum Message {
         Result<(String, String, String), NetworkError>,
         tokio::sync::oneshot::Sender<()>,
     ),
+    PollFailed(u64, artisan_runtime::DeadlineError),
     Status(
         u64,
         String,
@@ -254,6 +260,8 @@ enum Message {
     ),
     Finalized(u64, Result<SessionToken, NetworkError>),
     BrowserFailed(u64, Provider, BrowserFailure),
+    PasskeyFailed(u64, PasskeySignInError),
+    PasskeyAdded(u64, Result<(), AddPasskeyError>),
     Synced(
         u64,
         Result<AccountProfile, NetworkError>,
@@ -263,6 +271,7 @@ enum Message {
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
     Request(u64, Result<(), NetworkError>, bool),
     Managed(u64, Result<Outcome, NetworkError>),
+    MachinesChanged(u64),
 }
 
 pub(crate) struct AccountEvents {
@@ -287,7 +296,7 @@ pub struct Account {
     base_url: String,
     phase: AccountPhase,
     session: Option<SessionToken>,
-    onboarding: Option<OnboardingRecord>,
+    watch: watch::MachineWatch,
     binding: Option<AeBinding>,
     last_error: Option<crate::core::Problem>,
     relay_enabled: bool,
@@ -437,7 +446,7 @@ impl Account {
             base_url,
             phase,
             session,
-            onboarding: None,
+            watch: watch::MachineWatch::default(),
             binding: None,
             last_error: None,
             relay_enabled: stored.relay_enabled,
@@ -463,7 +472,7 @@ impl Account {
             events: effects,
         };
         if this.profile().is_some() {
-            this.load_onboarding();
+            this.reset_fleet();
             this.refresh_local_forge();
         }
         if !matches!(this.phase, AccountPhase::Error { .. }) {
@@ -487,6 +496,7 @@ impl Account {
             | AccountPhase::Restoring
             | AccountPhase::Requesting
             | AccountPhase::Browser { .. }
+            | AccountPhase::Passkey
             | AccountPhase::Pending { .. }
             | AccountPhase::EmailApproved { .. }
             | AccountPhase::Finalizing { .. }
@@ -512,11 +522,6 @@ impl Account {
             (Some(binding), Some(profile)) => enrollment::local_forge(binding, profile),
             _ => LocalForge::Unknown,
         }
-    }
-    pub(crate) fn onboarded_machine(&self) -> Option<&str> {
-        self.onboarding
-            .as_ref()
-            .map(|record| record.machine_id.as_str())
     }
     pub fn reading_local_forge(&self) -> bool {
         self.binding.is_none() && self.forge.is_some()
@@ -592,23 +597,6 @@ impl Account {
             },
         )
     }
-    fn load_onboarding(&mut self) {
-        self.reset_fleet();
-        let Some(id) = self.profile().map(|p| p.account_id.clone()) else {
-            self.onboarding = None;
-            return;
-        };
-        match access::load_onboarding(&self.files.dir, &self.base_url, &id) {
-            Ok(record) => self.onboarding = record,
-            Err(error) => {
-                self.onboarding = None;
-                self.last_error = Some(crate::core::Problem::caused_by(
-                    "Couldn't read your account's setup progress.",
-                    &error,
-                ));
-            }
-        }
-    }
     pub(crate) fn report(&mut self, headline: &str, error: &dyn std::error::Error) {
         let problem = crate::core::Problem::caused_by(headline, error);
         tracing::warn!(error = ?problem.detail(), "account step failed");
@@ -636,7 +624,7 @@ impl Account {
         self.binding = None;
         self.phase = AccountPhase::SignedOut;
         self.reset_fleet();
-        self.onboarding = None;
+        self.stop_watching_machines();
         self.relay_quota = None;
         self.sign_in = None;
         self.sync = None;
@@ -703,9 +691,10 @@ impl Account {
                 return;
             }
             loop {
-                artisan_runtime::sleep(Duration::from_secs(3))
-                    .await
-                    .expect("invariant: Editor timers remain available");
+                if let Err(error) = artisan_runtime::sleep(Duration::from_secs(3)).await {
+                    sender.offer(Message::PollFailed(generation, error)).await;
+                    return;
+                }
                 let result = http.magic_status(&id, &secret).await.map(|status| {
                     match status.status.as_str() {
                         "pending" => SignInStatus::Waiting,
@@ -884,9 +873,10 @@ impl Account {
                 if !retry || acknowledged.await.is_err() {
                     return;
                 }
-                artisan_runtime::sleep(delay)
-                    .await
-                    .expect("invariant: Editor timers remain available");
+                if let Err(error) = artisan_runtime::sleep(delay).await {
+                    tracing::warn!(generation, %error, "couldn't schedule account refresh");
+                    return;
+                }
                 delay = (delay * 2).min(Duration::from_secs(60));
             }
         })));
@@ -930,10 +920,10 @@ impl Account {
                 .await;
         })));
     }
-    #[cfg(target_arch = "wasm32")]
-    pub fn refresh_local_forge(&mut self) {}
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_local_forge(&mut self) {
+        if !HAS_LOCAL_FORGE {
+            return;
+        }
         self.forge_generation += 1;
         let generation = self.forge_generation;
         let (ae, core, sender) = (
@@ -947,9 +937,6 @@ impl Account {
                 .offer(Message::Binding(generation, result, false))
                 .await;
         })));
-    }
-    pub fn enroll_this_forge(&mut self) {
-        self.enroll_named(None);
     }
     pub fn enroll_named(&mut self, label: Option<String>) {
         let Some(session) = self.session.clone() else {
@@ -978,33 +965,6 @@ impl Account {
                 let enrollment: enrollment::Enrollment =
                     serde_json::from_str(&printed).map_err(BindForgeError::ReadEnrollment)?;
                 let code = artisan_account::normalise_code(&enrollment.code);
-                http.claim_enrollment(&session, &code)
-                    .await
-                    .map_err(BindForgeError::Claim)?;
-                enrollment::read_status(&ae, &core_url).await
-            }
-            .await;
-            sender
-                .offer(Message::Binding(generation, result, false))
-                .await;
-        })));
-    }
-    pub fn claim_code(&mut self, code: &str) {
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        let code = artisan_account::normalise_code(code);
-        self.forge_generation += 1;
-        let generation = self.forge_generation;
-        let (ae, core_url, http, sender) = (
-            self.services.ae.clone(),
-            self.base_url.clone(),
-            self.http.clone(),
-            self.delivery.sender(),
-        );
-        self.last_error = None;
-        self.forge = Some(AbortOnDropHandle::new(runtime().spawn(async move {
-            let result = async {
                 http.claim_enrollment(&session, &code)
                     .await
                     .map_err(BindForgeError::Claim)?;
@@ -1077,6 +1037,15 @@ impl Account {
                 self.requested(email, result);
                 Some(applied)
             }
+            Message::PollFailed(generation, error) if generation == self.sign_generation => {
+                tracing::warn!(generation, %error, "couldn't schedule sign-in polling");
+                self.sign_in = None;
+                self.phase = AccountPhase::Error {
+                    message: "Couldn't check your sign-in. Request a new link.".to_owned(),
+                };
+                self.changed();
+                None
+            }
             Message::Status(generation, id, secret, result, applied)
                 if generation == self.sign_generation =>
             {
@@ -1095,6 +1064,16 @@ impl Account {
                     message: failure.message(provider),
                 };
                 self.changed();
+                None
+            }
+            Message::PasskeyFailed(generation, error) if generation == self.sign_generation => {
+                self.passkey_failed(&error);
+                None
+            }
+            Message::PasskeyAdded(generation, result)
+                if generation == self.management.generation =>
+            {
+                self.passkey_added(result);
                 None
             }
             Message::Synced(generation, result, quota, applied)
@@ -1126,11 +1105,18 @@ impl Account {
                 self.managed(result);
                 None
             }
+            Message::MachinesChanged(generation) => {
+                self.machines_changed(generation);
+                None
+            }
             Message::Managed(..)
             | Message::Requested(..)
+            | Message::PollFailed(..)
             | Message::Status(..)
             | Message::Finalized(..)
             | Message::BrowserFailed(..)
+            | Message::PasskeyFailed(..)
+            | Message::PasskeyAdded(..)
             | Message::Synced(..)
             | Message::Binding(..)
             | Message::Request(..) => None,
@@ -1234,7 +1220,7 @@ impl Account {
                 };
                 if switched {
                     self.management.close();
-                    self.load_onboarding();
+                    self.reset_fleet();
                 }
                 if let Err(error) = self.persist() {
                     self.last_error = Some(crate::core::Problem::caused_by(
@@ -1245,6 +1231,7 @@ impl Account {
                 if self.binding.is_none() && self.forge.is_none() {
                     self.refresh_local_forge();
                 }
+                self.keep_watching_machines();
                 self.events.account(AccountEvent::Synced);
                 self.changed();
             }
@@ -1340,6 +1327,7 @@ impl std::fmt::Debug for AccountPhase {
             Self::Restoring => "Restoring",
             Self::Requesting => "Requesting",
             Self::Browser { .. } => "Browser",
+            Self::Passkey => "Passkey",
             Self::Pending { .. } => "Pending",
             Self::EmailApproved { .. } => "EmailApproved",
             Self::Finalizing { .. } => "Finalizing",

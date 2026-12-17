@@ -41,7 +41,10 @@ pub(super) fn plain_block(text: &str, block: usize) -> Option<&str> {
 impl RowFactory {
     fn pending_text(&self, text: &str) -> aqua_ui::element::Element {
         self.preparation.set(super::Preparation::Layout);
-        TextRole::Label.text(&self.theme, text.to_owned()).build()
+        TextRole::Label
+            .text(&self.theme, text.to_owned())
+            .build()
+            .with_key(super::super::transcript::LOADING_TEXT)
     }
 
     #[expect(
@@ -147,7 +150,7 @@ impl RowFactory {
         order.push(block as u64);
         let media = if let (Some(width), Some(factory)) = (content_width, &self.media) {
             let width = media_width(
-                super::super::reading_width(width),
+                super::super::reading_width(width, self.theme.form),
                 slot,
                 leaf.context().lists.len(),
             );

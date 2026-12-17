@@ -177,5 +177,6 @@ pub(super) fn app_in(dir: std::path::PathBuf) -> crate::routes::App {
         folders: Arc::default(),
         browsers,
         updates: Arc::new(crate::update::Updates::new(crate::update::Detached)),
+        settled: Arc::default(),
     }
 }

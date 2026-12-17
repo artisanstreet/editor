@@ -219,10 +219,6 @@ let
             cargoCheckCommand = "true";
           }
         );
-        # The dependencies are cached; what is left ends in one fat-LTO link
-        # (the Editor's peaks near 5.5 GB), so one job at a time.
-        CARGO_BUILD_JOBS = 1;
-        # Only here: in the dependency cache they would rebuild it per commit.
         ARTISAN_COMMIT = commit;
         EDITOR_COMMIT = commit;
         doNotPostBuildInstallCargoBinaries = true;
@@ -262,15 +258,11 @@ let
       bin = "editor-aqua";
     };
   };
-  # Checks: clippy and the tests over the workspace, in the dev profile, on
-  # one shared dependency cache.
   checkBase = platforms.linux.environment // {
     inherit src version;
     pname = "artisan-workspace";
     strictDeps = true;
     CARGO_PROFILE = "dev";
-    CARGO_PROFILE_DEV_DEBUG = "0";
-    CARGO_PROFILE_TEST_DEBUG = "0";
     cargoExtraArgs = "--locked --offline --workspace --all-targets";
   };
   checkDeps = craneLib.buildDepsOnly (
@@ -322,7 +314,6 @@ let
       inherit (platforms.linux.environment) LIBCLANG_PATH;
       shellHook = ''
         export LD_LIBRARY_PATH="${libraryPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-        export CARGO_BUILD_JOBS="''${CARGO_BUILD_JOBS:-2}"
       '';
     };
   # Shells for the dev loop's Cargo builds (`nix develop .#cargo-<platform>`):

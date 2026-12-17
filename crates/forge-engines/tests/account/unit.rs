@@ -269,7 +269,7 @@ fn login_walks_from_signed_out_to_signed_in() {
         Event::Checked(SignInState::SignedOut),
         Event::Login,
         Event::LoginEnded {
-            error: Some("Codex sign-in failed: denied".into()),
+            error: Some("ChatGPT sign-in failed: denied".into()),
         },
     ] {
         machine.handle_with_context(&event, &mut effects);
@@ -295,8 +295,8 @@ fn codex_sign_in_names_the_chatgpt_account_and_plan_from_its_identity_token() {
         encode(claims.to_string().as_bytes()),
         encode(b"signature"),
     );
-    let home = tempfile::tempdir().expect("a temporary Codex home");
-    std::fs::create_dir_all(home.path().join(".codex")).expect("the Codex folder is created");
+    let home = tempfile::tempdir().expect("a temporary ChatGPT home");
+    std::fs::create_dir_all(home.path().join(".codex")).expect("the ChatGPT folder is created");
     std::fs::write(
         home.path().join(".codex/auth.json"),
         serde_json::json!({

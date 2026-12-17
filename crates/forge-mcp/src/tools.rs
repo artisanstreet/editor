@@ -449,7 +449,7 @@ fn host_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_host",
-            description: "Pairs the Editor with a Forge: kind this_computer, wsl (with distro), or remote (with address, code and fingerprint, which `ae pair` shows on the other machine; ask the user for them). Asks the user first.",
+            description: "Pairs the Editor with a Forge: kind this_computer, wsl (with distro), or remote (with address, code and fingerprint, which `ae pair --local` shows on the other machine; ask the user for them). Asks the user first.",
             properties: || {
                 json!({
                     "kind": { "type": "string", "enum": ["this_computer", "wsl", "remote"] },

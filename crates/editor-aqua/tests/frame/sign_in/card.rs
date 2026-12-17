@@ -4,6 +4,7 @@ use editor_aqua::frame::sign_in::card::{self, Props};
 use editor_aqua::frame::sign_in::model::{Feedback, Page, View};
 use editor_aqua::frame::sign_in::{Event, SignIn};
 use editor_aqua::shell::host::ShellResources;
+use editor_aqua::ui::form::Form;
 use editor_aqua::ui::theme::ArtisanTheme;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -34,6 +35,7 @@ fn mounted(sign_in: &SignIn, now: Instant, view: &View, emit: Rc<dyn Fn(Event)>)
             email: Container::new().build(),
             code: Container::new().build(),
             busy: true,
+            passkeys: false,
             width: 480.0,
             now,
             emit,
@@ -110,4 +112,39 @@ fn clicking_the_spinner_cancels_pending_sign_in_but_leaves_session_restore_alone
         app.handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
         assert_eq!(*events.borrow(), expected);
     }
+}
+
+#[test]
+fn turning_the_phone_keeps_the_email_field_focused() {
+    let sign_in = SignIn::default();
+    let now = Instant::now();
+    let form = |form: Form| {
+        card::card(
+            &ArtisanTheme {
+                form,
+                ..ArtisanTheme::resolved()
+            },
+            Props {
+                view: &View::Form { problem: None },
+                sign_in: &sign_in,
+                email: Container::new().build().with_key("email").focusable(true),
+                code: Container::new().build(),
+                busy: false,
+                passkeys: true,
+                width: 366.0,
+                now,
+                emit: Rc::new(|_| {}),
+            },
+        )
+    };
+    let mut app: UiApp = ShellResources::new(1.0).expect("sign-in resources").ui;
+    app.mount(|_| form(Form::Narrow)).expect("mount sign-in");
+    app.set_viewport(390.0, 844.0, 1.0);
+    app.build_frame().expect("lay out upright");
+    assert!(app.focus_key("email"), "the email field takes focus");
+    let focused = app.tree().focused();
+    app.refresh(vec![form(Form::Short)]).expect("turn sideways");
+    app.set_viewport(844.0, 390.0, 1.0);
+    app.build_frame().expect("lay out sideways");
+    assert_eq!(app.tree().focused(), focused);
 }

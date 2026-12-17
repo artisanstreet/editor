@@ -111,32 +111,32 @@ fn opencode_shows_its_session_and_unreadable_windows_are_skipped() {
 }
 
 #[test]
-fn account_usage_shows_the_actual_reset_even_with_a_forecast() {
+fn account_usage_counts_down_to_the_reset_even_with_a_forecast() {
     for (cadence, word) in [
         (UsageCadence::Week, "weekly"),
         (UsageCadence::Month, "monthly"),
         (UsageCadence::Session, "session"),
     ] {
+        let reset = 1_800_000_000_000;
         let mut report = window(cadence, None, 97.9);
         report.forecast = Some(UsageForecast::Lasts {
             basis: ForecastBasis::Pattern,
         });
-        report.resets_at = Some(2000);
+        report.resets_at = Some(reset);
         let limits = quick_view([(EngineId::Claude, &usage(vec![report]))]);
         let Gauge::Meters(meters) = &limits[0].gauge else {
             panic!("missing usage meter")
         };
-        let describe =
-            |now| explanation(&meters[0], EngineId::Claude, now, |at| format!("at {at}"));
+        let describe = |now| explanation(&meters[0], EngineId::Claude, now);
         let expected = [
             Phrase::Muted("You have used ".into()),
             Phrase::Strong("98%".into()),
             Phrase::Muted(format!(" of your {word} usage for Claude Code.")),
             Phrase::Muted(" It resets ".into()),
-            Phrase::Strong("at 2000".into()),
+            Phrase::Strong("in 4 days and 18 hours".into()),
             Phrase::Muted(".".into()),
         ];
-        assert_eq!(describe(1000), expected);
-        assert_eq!(describe(2000), expected[..3]);
+        assert_eq!(describe(reset - (4 * 24 + 18) * 3_600_000), expected);
+        assert_eq!(describe(reset), expected[..3]);
     }
 }

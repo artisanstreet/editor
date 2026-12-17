@@ -1,3 +1,4 @@
+use crate::ui::form::Form;
 use crate::ui::theme::{ArtisanTheme, Contrast, FontSet, Motion, ThemeMode, TypographyTokens};
 use aqua::AppCtx;
 use aqua::prelude::{AquaWindowId, WindowRequest};
@@ -126,6 +127,7 @@ pub struct Preferences {
     pub lower_frame_rate: bool,
     pub vsync: bool,
     pub system: SystemAccess,
+    pub form: Form,
 }
 
 impl Preferences {
@@ -152,6 +154,7 @@ impl Preferences {
             lower_frame_rate: chosen.lower_refresh_rate.on(),
             vsync: chosen.graphics_vsync.on(),
             system,
+            form: Form::default(),
         }
     }
 
@@ -177,6 +180,7 @@ impl Preferences {
         let mut theme = *ArtisanTheme::for_mode_and_contrast(self.theme, self.contrast());
         theme.typography = TypographyTokens::new(self.fonts).scaled(self.system.text_scale);
         theme.interaction.motion = self.motion();
+        theme.form = self.form;
         theme
     }
 

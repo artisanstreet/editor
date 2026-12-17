@@ -6532,5 +6532,4 @@ mod tests {
         assert!(svg.contains("q0,-0.00 0.00,-0.00"));
         assert!(svg.contains("h120.00"));
     }
-
 }

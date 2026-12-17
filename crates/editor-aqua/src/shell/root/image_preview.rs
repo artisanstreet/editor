@@ -1,8 +1,13 @@
 use super::{ImagePreview, PreviewOrigin, RootViews};
 use crate::core::Screen;
 use crate::shell::host::Shell;
+use crate::ui::backdrop::Backdrop;
 use aqua::prelude::AquaWindowId;
 use aqua::{AppCtx, UiApp};
+use aqua_core::{InputEvent, PointerButton};
+use aqua_ui::element::Container;
+use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
+use aqua_ui::style::Style;
 use std::rc::Rc;
 
 const LAYER: &str = "image-preview-layer";
@@ -126,25 +131,54 @@ impl RootViews {
         &mut self,
         theme: &crate::ui::theme::ArtisanTheme,
         window: &aqua::prelude::ObservedWindowState,
+        controls: aqua_core::Size,
         now: web_time::Instant,
         reduced: bool,
     ) -> Option<aqua_ui::element::Element> {
         let preview = self.media_views.image_preview.as_mut()?;
         preview.sampled_at = now;
         let events = Rc::clone(&self.media_views.preview_actions);
+        let closing = Rc::clone(&events);
+        let generation = preview.view.generation();
+        let presence = preview.view.presence(now, reduced);
+        let size = aqua_core::Size::new(
+            crate::measure::narrow(window.inner_size.width),
+            crate::measure::narrow(window.inner_size.height),
+        );
+        let content = crate::shell::titlebar::below_workspace_bar(theme, window, |size| {
+            preview.view.view(
+                theme,
+                size,
+                now,
+                reduced,
+                Rc::new(move |generation, action| {
+                    events.borrow_mut().push_back((generation, action));
+                }),
+            )
+        });
         Some(
-            crate::shell::titlebar::below_workspace_bar(theme, window, |size| {
-                preview.view.view(
-                    theme,
-                    size,
-                    now,
-                    reduced,
-                    Rc::new(move |generation, action| {
-                        events.borrow_mut().push_back((generation, action));
-                    }),
-                )
-            })
-            .with_key(LAYER),
+            Container::new()
+                .width(size.w)
+                .height(size.h)
+                .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
+                .children(Backdrop::viewer(theme, presence).panes(size, controls, None))
+                .child(content)
+                .build()
+                .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+                    if event.target == event.current_target
+                        && matches!(
+                            &event.input,
+                            RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
+                        )
+                    {
+                        closing
+                            .borrow_mut()
+                            .push_back((generation, crate::ui::media::preview::Action::Close));
+                        return InputResponse::handled();
+                    }
+                    InputResponse::default()
+                })
+                .with_key(LAYER),
         )
     }
 
@@ -172,7 +206,13 @@ impl RootViews {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         let Some(layer) = ctx.window_state(window).and_then(|state| {
-            self.image_preview_layer(&shell.preferences.theme(), state, now, reduced)
+            self.image_preview_layer(
+                &shell.preferences.theme(),
+                &shell.page(state),
+                crate::ui::backdrop::window_controls(ui),
+                now,
+                reduced,
+            )
         }) else {
             return true;
         };

@@ -10,39 +10,6 @@ use test_support::editor::{
 use test_support::wait::{LIVENESS, wait_until};
 
 #[test]
-fn a_managed_engine_counts_as_prior_use_even_if_the_editor_was_reinstalled() {
-    use artisan_paths::App;
-
-    let root = tempfile::tempdir().unwrap();
-    let editor = App::Editor.dir_under(root.path()).join("data");
-    let engines = App::Forge
-        .dir_under(root.path())
-        .join("data")
-        .join("engines");
-    let engine = engines.join(artisan_api::EngineId::Codex.as_str());
-    std::fs::create_dir_all(&engine).unwrap();
-    let open = |dir| {
-        Core::with_services(
-            EditorFiles { dir },
-            Services::new(
-                "http://127.0.0.1:1",
-                Ae::new(ScriptedAe::new(|args| {
-                    panic!("unexpected command {args:?}")
-                })),
-                RelayRoute::Off,
-                Clock::system(),
-                Wsl::new(RecordedWsl),
-            ),
-        )
-        .unwrap()
-    };
-    assert!(!open(editor.clone()).previous_activity());
-    std::fs::write(engine.join("current"), "1.0.0").unwrap();
-    assert!(open(editor).previous_activity());
-    assert!(!open(root.path().join("other/data")).previous_activity());
-}
-
-#[test]
 fn local_reopens_only_the_same_device_and_can_back_out_of_an_upgrade() {
     let directory = tempfile::tempdir().expect("temporary editor directory");
     let files = EditorFiles {
@@ -69,7 +36,6 @@ fn local_reopens_only_the_same_device_and_can_back_out_of_an_upgrade() {
         Wsl::new(RecordedWsl),
     );
     let open = || Core::with_services(files.clone(), services.clone()).expect("open editor");
-    assert!(!open().previous_activity());
     let local = HostConfig {
         id: HostId::local(),
         name: "Studio".to_owned(),
@@ -89,7 +55,6 @@ fn local_reopens_only_the_same_device_and_can_back_out_of_an_upgrade() {
         })
         .expect("save two previous connections");
     let mut core = open();
-    assert!(core.previous_activity());
     core.account_mut().use_local();
     core.drain();
     assert_eq!(core.entry_gate(), &EntryGate::Local);
@@ -116,9 +81,17 @@ fn local_reopens_only_the_same_device_and_can_back_out_of_an_upgrade() {
     assert!(core.account().marketplace_allowed());
     core.account_mut().upgrade();
     core.drain();
-    assert_eq!(core.entry_gate(), &EntryGate::SignedOut);
+    assert_eq!(core.entry_gate(), &EntryGate::Local);
     assert!(core.account().upgrading());
-    assert!(core.hosts().next().is_none());
+    assert!(core.account().marketplace_allowed());
+    wait_until(
+        "keep the Local Forge open while signing in",
+        LIVENESS,
+        || {
+            core.drain();
+            core.host(&local.id).is_some()
+        },
+    );
     core.account_mut().sign_out();
     core.drain();
     assert_eq!(core.entry_gate(), &EntryGate::Local);

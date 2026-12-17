@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use crate::{Evidence, Language};
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 mod linux;
 #[cfg(windows)]
 mod windows;
@@ -61,7 +61,7 @@ fn probe() -> Probe {
         .extend_tags(locales.iter().map(String::as_str));
     #[cfg(windows)]
     windows::probe(&mut probe);
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     linux::probe(&mut probe);
     probe
 }

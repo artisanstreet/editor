@@ -2,6 +2,8 @@
 mod card;
 #[path = "ui/dialog.rs"]
 mod dialog;
+#[path = "ui/carved/download.rs"]
+mod download;
 #[path = "ui/chrome/limits.rs"]
 mod limits;
 #[path = "ui/preferences.rs"]

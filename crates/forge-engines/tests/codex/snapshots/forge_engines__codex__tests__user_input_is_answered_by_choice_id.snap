@@ -27,7 +27,7 @@ expression: "replay(\"user-input\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex supplied malformed user-input prompts or options",
+                    "ChatGPT supplied malformed user-input prompts or options",
                 ),
                 retryable: false,
             },
@@ -38,7 +38,7 @@ expression: "replay(\"user-input\")"
             "id": Number(9),
             "error": Object {
                 "code": Number(-32602),
-                "message": String("Codex supplied malformed user-input prompts or options"),
+                "message": String("ChatGPT supplied malformed user-input prompts or options"),
             },
         },
     ),
@@ -50,7 +50,7 @@ expression: "replay(\"user-input\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex supplied duplicate user-input question IDs",
+                    "ChatGPT supplied duplicate user-input question IDs",
                 ),
                 retryable: false,
             },
@@ -61,7 +61,7 @@ expression: "replay(\"user-input\")"
             "id": Number(10),
             "error": Object {
                 "code": Number(-32602),
-                "message": String("Codex supplied duplicate user-input question IDs"),
+                "message": String("ChatGPT supplied duplicate user-input question IDs"),
             },
         },
     ),

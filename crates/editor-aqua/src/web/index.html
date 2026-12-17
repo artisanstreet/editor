@@ -41,8 +41,8 @@
       color-scheme: dark;
     }
 
-    html, body { height: 100%; margin: 0; }
-    canvas { display: block; width: 100%; height: 100%; touch-action: pinch-zoom; }
+    html, body { height: 100%; margin: 0; overflow: hidden; }
+    canvas { display: block; width: 100%; height: var(--visible-height, 100%); touch-action: pinch-zoom; }
     canvas:focus { outline: none; }
 
     .startup {
@@ -197,6 +197,17 @@
     </div>
   </div>
   <script type="module">
+    const visible = window.visualViewport;
+    if (visible) {
+      const fitVisible = () => {
+        if (Math.abs(visible.scale - 1) > 0.01) return;
+        document.documentElement.style.setProperty("--visible-height", `${visible.height}px`);
+        if (window.scrollY !== 0 || visible.offsetTop !== 0) window.scrollTo(0, 0);
+      };
+      visible.addEventListener("resize", fitVisible);
+      visible.addEventListener("scroll", fitVisible);
+      fitVisible();
+    }
     const canvas = document.querySelector("canvas");
     const startup = document.querySelector(".startup");
     const message = startup.querySelector(".startup-message");
@@ -232,7 +243,7 @@
       attributes: true,
       attributeFilter: ["data-startup-stage", "data-startup-ready"],
     });
-    import("./editor_aqua.js")
+    import(new URL("./editor_aqua.js", document.baseURI).href)
       .then(async ({ default: initialize, start }) => {
         await initialize();
         canvas.dataset.startupStage = "renderer";

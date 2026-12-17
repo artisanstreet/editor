@@ -9,9 +9,9 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub(crate) enum Mode {
     Browser,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     Local(std::path::PathBuf),
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     Remote(std::path::PathBuf),
 }
 
@@ -52,7 +52,7 @@ impl Request {
     ) -> Result<Option<Directory>, OperationError> {
         let location = match self {
             Self::Open(mode) => {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
                 if let Mode::Local(executable) = &mode {
                     match artisan_folders::pick_local(executable, &machine).await {
                         Ok(selected) => return Ok(selected.map(Directory::Local)),
@@ -61,7 +61,7 @@ impl Request {
                         }
                     }
                 }
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
                 let (Mode::Browser, _machine) = (mode, machine);
                 let opened = match client.open_folders().await {
                     Ok(opened) => opened?,
@@ -71,7 +71,7 @@ impl Request {
                     Err(error) => return Err(error.into()),
                 };
                 let session = Session::attach(opened, client.clone());
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
                 if let Mode::Remote(executable) = mode {
                     match super::native::pick(executable, client.clone(), machine, &session.opened)
                         .await

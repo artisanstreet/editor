@@ -1,16 +1,19 @@
 use super::{
-    controller::{Gear, SettingsController},
+    controller::SettingsController,
+    search::{Detail, Row, Section},
     ui::{self, Ink},
     view::ViewAction,
 };
+use aqua_core::TextPurpose;
 use aqua_ui::element::{Container, Element};
-use editor_core::{AccountLink, AccountMachine, AccountPhase, Core, ForgePath, LocalForge};
+use editor_core::account::Provider;
+use editor_core::{AccountLink, AccountPhase, Core};
 use editor_ui::{
     carved::{
-        Carve, RADIUS_MD, Type,
+        RADIUS_MD, Type,
         avatar::{Avatar, avatar},
         button::{CarvedButton, Content, Tone},
-        glyph::{Icon, glyph},
+        glyph::Icon,
     },
     kit::{ButtonTone, Space, TextRole},
     text::{
@@ -49,7 +52,7 @@ fn line(theme: &ArtisanTheme, title: impl Into<String>, detail: impl Into<String
 pub(super) fn editor(
     bare: bool,
     state: Rc<std::cell::RefCell<editor_ui::text::Editor>>,
-    key: &'static str,
+    (key, purpose): (&'static str, TextPurpose),
     placeholder: &'static str,
     submit: ViewAction,
     theme: &ArtisanTheme,
@@ -63,6 +66,7 @@ pub(super) fn editor(
         | EditorEvent::List(_)
         | EditorEvent::PastedFiles { .. } => {}
     })
+    .purpose(purpose)
     .element_with_notice_keyed(key, Mode::SingleLine, theme, placeholder, bare, false)
 }
 
@@ -93,17 +97,18 @@ fn sign_in(
         AccountPhase::SignedOut
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
+        | AccountPhase::Passkey
         | AccountPhase::Error { .. } => {
             let busy = matches!(
                 core.account().phase(),
-                AccountPhase::Requesting | AccountPhase::Browser { .. }
+                AccountPhase::Requesting | AccountPhase::Browser { .. } | AccountPhase::Passkey
             );
             body = body
                 .child(text(theme, "Email", false))
                 .child(editor(
                     false,
                     Rc::clone(&controller.sign_in.email),
-                    "sign-in-email",
+                    ("sign-in-email", TextPurpose::Email),
                     "you@example.com",
                     ViewAction::AccountRequestLink,
                     theme,
@@ -167,7 +172,7 @@ fn sign_in(
                 body = body.child(editor(
                     false,
                     Rc::clone(&controller.sign_in.second_factor),
-                    "sign-in-second-factor",
+                    ("sign-in-second-factor", TextPurpose::OneTimeCode),
                     "6-digit code",
                     ViewAction::AccountFinish,
                     theme,
@@ -195,223 +200,8 @@ fn sign_in(
     body.build()
 }
 
-fn local_forge(
-    forge: &LocalForge,
-    email: &str,
-) -> (String, Option<(&'static str, &'static str, ViewAction)>) {
-    match forge {
-        LocalForge::Unknown => ("Its Forge hasn't answered yet.".to_owned(), None),
-        LocalForge::Unenrolled => (
-            "Its Forge isn't on the account.".to_owned(),
-            Some(("forges-pair", "Pair this machine", ViewAction::ForgeEnroll)),
-        ),
-        LocalForge::Pending => (
-            "Its Forge waits for its enrollment code to be claimed below.".to_owned(),
-            None,
-        ),
-        LocalForge::Claimed { email: claimed } => (
-            format!(
-                "Its Forge is claimed for {}.",
-                claimed.as_deref().unwrap_or(email)
-            ),
-            Some(("forges-confirm", "Confirm", ViewAction::ForgeConfirm)),
-        ),
-        LocalForge::Enrolled { .. } => (
-            "Its Forge is on the account and connects directly.".to_owned(),
-            None,
-        ),
-        LocalForge::Revoked { .. } => (
-            "Its Forge was removed from the account.".to_owned(),
-            Some(("forges-pair", "Pair it again", ViewAction::ForgeEnroll)),
-        ),
-        LocalForge::OtherAccount => ("Its Forge belongs to another account.".to_owned(), None),
-    }
-}
-
-pub fn forges(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    machines(controller, core, theme, emit)
-}
-
-fn machine_row(
-    core: &Core,
-    theme: &ArtisanTheme,
-    machine: AccountMachine,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let carve = Carve::of(theme);
-    let id = machine.id;
-    let live = core.machine_live(&id);
-    let connecting = core.machine_connecting(&id);
-    let connection = match (core.machine_path(&id), connecting) {
-        (Some(ForgePath::SameMachine), _) => "Connected directly",
-        (Some(ForgePath::Lan), _) => "Connected directly on your network",
-        (Some(ForgePath::Overlay), _) => "Connected directly over a private network",
-        (Some(ForgePath::Public), _) => "Connected directly over the internet",
-        (Some(ForgePath::Relay), _) => "Connected via ADR",
-        (None, true) => "Connecting…",
-        (None, false) => "Disconnected",
-    };
-    let reconnect = (!live).then(|| {
-        let send = Rc::clone(emit);
-        let target = id.clone();
-        ui::carved(
-            theme,
-            format!("forges-connect-{id}"),
-            Tone::Horizon,
-            Content::Icon(
-                if connecting {
-                    Icon::Spinner
-                } else {
-                    Icon::Refresh
-                },
-                format!("Reconnect {}", machine.label),
-            ),
-            connecting,
-            move || send(ViewAction::ForgeConnect(target.clone())),
-        )
-    });
-    let gear = Gear::Computer(id);
-    let send = Rc::clone(emit);
-    let open = gear.clone();
-    let controls = ui::actions()
-        .children(reconnect)
-        .child(ui::gear(
-            theme,
-            gear.key(),
-            format!("{} options", machine.label),
-            move || send(ViewAction::Gear(Some(open.clone()))),
-        ))
-        .build();
-    ui::machine_row(
-        Some(ui::tile(glyph(Icon::Laptop, 20.0, carve.ink_dim))),
-        ui::titled(theme, ui::label(theme, machine.label), Some(connection)),
-        Some(controls),
-        true,
-    )
-}
-
-pub(crate) fn computers(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Vec<Element> {
+pub fn forges(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     let account = core.account();
-    let email = account
-        .profile()
-        .map_or_default(|profile| profile.email.as_str());
-    let mut machines: Vec<Element> = account
-        .machines()
-        .into_iter()
-        .map(|machine| machine_row(core, theme, machine, emit))
-        .collect();
-    if machines.is_empty() {
-        machines.push(ui::row(theme, "No computers on this account yet", "", None));
-    }
-    let mut enroll = Vec::new();
-    let (detail, action) = local_forge(&account.local_forge(), email);
-    if let Some((id, label, action)) = action {
-        let send = Rc::clone(emit);
-        let check = Rc::clone(emit);
-        enroll.push(ui::row(
-            theme,
-            "This computer",
-            &detail,
-            Some(
-                ui::actions()
-                    .child(ui::carved(
-                        theme,
-                        "forges-check",
-                        Tone::Secondary,
-                        Content::Icon(Icon::Refresh, "Check again".to_owned()),
-                        false,
-                        move || check(ViewAction::ForgeRefresh),
-                    ))
-                    .child(ui::button(
-                        theme,
-                        id,
-                        label,
-                        ButtonTone::Neutral,
-                        false,
-                        move || send(action.clone()),
-                    ))
-                    .build(),
-            ),
-        ));
-    }
-    let claim = Rc::clone(emit);
-    enroll.push(ui::block(
-        ui::stack_gap(12.0)
-            .width(aqua_ui::style::Length::Pct(100.0))
-            .child(
-                ui::inline(5.0)
-                    .child(ui::typed(theme, ui::DESC, Ink::Muted, "Run"))
-                    .child(ui::code_pill(theme, "ae account enroll"))
-                    .child(ui::typed(
-                        theme,
-                        ui::DESC,
-                        Ink::Muted,
-                        "on the other machine and paste the code below.",
-                    ))
-                    .build(),
-            )
-            .child(
-                ui::inline(10.0)
-                    .width(aqua_ui::style::Length::Pct(100.0))
-                    .child(ui::input(
-                        theme,
-                        editor(
-                            true,
-                            Rc::clone(&controller.forge_code),
-                            "forges-code",
-                            "ART-8K2P-9X4M",
-                            ViewAction::ForgeClaim,
-                            theme,
-                            Rc::clone(emit),
-                        ),
-                    ))
-                    .child(ui::button(
-                        theme,
-                        "forges-claim",
-                        "Claim",
-                        ButtonTone::Primary,
-                        false,
-                        move || claim(ViewAction::ForgeClaim),
-                    ))
-                    .build(),
-            )
-            .build(),
-    ));
-    if let Some(error) = account.last_error() {
-        enroll.push(ui::block(
-            ui::problem(theme, "account-error", error).build(),
-        ));
-    }
-    vec![
-        ui::section(theme, "Computers", None, ui::card(theme, machines)),
-        ui::section(theme, "Enroll Computer", None, ui::card(theme, enroll)),
-    ]
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the Forges page lays out its enrollment states in one top-to-bottom column"
-)]
-fn machines(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let account = core.account();
-    let email = account
-        .profile()
-        .map_or_default(|profile| profile.email.as_str());
     let machines = account.machines();
     let mut rows = ui::stack(Space::S12);
     if machines.is_empty() {
@@ -471,65 +261,6 @@ fn machines(
                 .build(),
         );
     }
-    let (detail, action) = local_forge(&account.local_forge(), email);
-    let mut local_actions = ui::actions().child(button(
-        theme,
-        "forges-check",
-        "Check again",
-        ButtonTone::Neutral,
-        false,
-        ViewAction::ForgeRefresh,
-        Rc::clone(emit),
-    ));
-    if let Some((id, label, action)) = action {
-        local_actions = local_actions.child(button(
-            theme,
-            id,
-            label,
-            ButtonTone::Primary,
-            false,
-            action,
-            Rc::clone(emit),
-        ));
-    }
-    rows = rows.child(
-        line(theme, "This machine", detail)
-            .child(local_actions.build())
-            .build(),
-    );
-    rows = rows.child(
-        ui::stack(Space::S4)
-            .child(text(theme, "Another machine", false))
-            .child(ui::markdown(
-                theme,
-                ui::DESC,
-                Ink::Muted,
-                "Run `ae account enroll` on it, then claim the code it printed.",
-            ))
-            .child(
-                ui::actions()
-                    .child(ui::grow(editor(
-                        false,
-                        Rc::clone(&controller.forge_code),
-                        "forges-code",
-                        "Code from another machine",
-                        ViewAction::ForgeClaim,
-                        theme,
-                        Rc::clone(emit),
-                    )))
-                    .child(button(
-                        theme,
-                        "forges-claim",
-                        "Claim",
-                        ButtonTone::Primary,
-                        false,
-                        ViewAction::ForgeClaim,
-                        Rc::clone(emit),
-                    ))
-                    .build(),
-            )
-            .build(),
-    );
     if let Some(error) = account.last_error() {
         rows = rows.child(ui::problem(theme, "account-error", error).build());
     }
@@ -565,7 +296,89 @@ fn stacked_pair(theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element 
     ui::overlap(38.0, 64.0, vec![(26.0, bottom), (0.0, top)])
 }
 
-fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+fn upgrade(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Section<Element> {
+    let providers = matches!(
+        core.account().phase(),
+        AccountPhase::SignedOut | AccountPhase::Error { .. }
+    )
+    .then(|| {
+        ui::actions()
+            .children(Provider::ALL.map(|provider| {
+                button(
+                    theme,
+                    format!("upgrade-{}", provider.name()),
+                    &format!("Continue with {}", provider.name()),
+                    ButtonTone::Neutral,
+                    false,
+                    ViewAction::AccountProvider(provider),
+                    Rc::clone(emit),
+                )
+            }))
+            .build()
+    });
+    let cancel = button(
+        theme,
+        "upgrade-cancel",
+        "Cancel",
+        ButtonTone::Neutral,
+        false,
+        ViewAction::AccountSignOut,
+        Rc::clone(emit),
+    );
+    Section::whole(
+        "Upgrade to Artisan Cloud",
+        "sign in account",
+        ui::card(
+            theme,
+            vec![
+                ui::row(
+                    theme,
+                    "Sign in or create an account",
+                    "Your threads, engines and settings on this computer come with you.",
+                    Some(cancel),
+                ),
+                ui::block(
+                    ui::stack(Space::S16)
+                        .child(sign_in(controller, core, theme, emit))
+                        .children(providers)
+                        .build(),
+                ),
+                agreement(theme, emit),
+            ],
+        ),
+    )
+}
+
+fn agreement(theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+    let links = [
+        ("upgrade-terms", "Terms of Service", AccountLink::Terms),
+        ("upgrade-privacy", "Privacy Policy", AccountLink::Privacy),
+    ]
+    .map(|(id, label, link)| {
+        button(
+            theme,
+            id,
+            label,
+            ButtonTone::Quiet,
+            false,
+            ViewAction::OpenUrl(link.url()),
+            Rc::clone(emit),
+        )
+    });
+    ui::row(
+        theme,
+        "Terms and privacy",
+        "By continuing, you agree to both.",
+        Some(ui::actions().children(links).build()),
+    )
+}
+
+fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Section<Element> {
     let upgrade = button(
         theme,
         "local-upgrade",
@@ -585,25 +398,27 @@ fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> El
     .on_change(move |allow| marketplace(ViewAction::MarketplaceAccess(allow)))
     .build();
     let mut rows = vec![
-        ui::row(
-            theme,
+        Row::described(
             "Local account",
+            "cloud",
             "Your workspace stays on this computer. Upgrade to keep your work and connect more computers.",
+            Detail::Shown,
             Some(upgrade),
         ),
-        ui::row(
-            theme,
+        Row::described(
             "Marketplace",
+            "",
             "Allow online searches and downloads without an Artisan account.",
+            Detail::Shown,
             Some(toggle),
         ),
     ];
     if let Some(problem) = core.account().last_error() {
-        rows.push(ui::block(
+        rows.push(Row::Accompanying(ui::block(
             ui::problem(theme, "local-account-error", problem).build(),
-        ));
+        )));
     }
-    ui::section(theme, "Account", None, ui::card(theme, rows))
+    Section::rows("Account", rows)
 }
 
 pub(crate) fn page(
@@ -612,23 +427,26 @@ pub(crate) fn page(
     theme: &ArtisanTheme,
     account: Option<&editor_ui::chrome::account::Account>,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Vec<Section<Element>> {
     if core.account().is_local() {
-        return local(core, theme, emit);
+        return vec![if core.account().upgrading() {
+            upgrade(controller, core, theme, emit)
+        } else {
+            local(core, theme, emit)
+        }];
     }
     let Some(profile) = core.account().profile() else {
-        return ui::section(
-            theme,
+        return vec![Section::whole(
             "Sign in",
-            None,
+            "login email",
             ui::card(
                 theme,
                 vec![ui::block(sign_in(controller, core, theme, emit))],
             ),
-        );
+        )];
     };
     if let Some(edit) = super::management::editing(controller, core, theme, emit) {
-        return edit;
+        return vec![edit];
     }
     let username = profile
         .username
@@ -680,33 +498,22 @@ pub(crate) fn page(
             Rc::clone(emit),
         ))
         .build();
-    ui::column()
-        .child(ui::section(
-            theme,
-            "Profile",
-            None,
-            ui::card(
-                theme,
-                super::management::profile_rows(controller, core, theme, emit, hero),
-            ),
-        ))
-        .children(super::management::sections(controller, core, theme, emit))
-        .child(ui::section(
-            theme,
-            "Privacy and policies",
-            None,
-            ui::card(
-                theme,
-                vec![
-                    telemetry_row(core, theme, emit),
-                    ui::row(theme, "Legal", "", Some(policies)),
-                ],
-            ),
-        ))
-        .build()
+    let mut sections = vec![Section::rows(
+        "Profile",
+        super::management::profile_rows(controller, core, theme, emit, hero),
+    )];
+    sections.extend(super::management::sections(controller, core, theme, emit));
+    sections.push(Section::rows(
+        "Privacy and policies",
+        vec![
+            telemetry_row(core, theme, emit),
+            Row::setting("Legal", "terms service privacy policy", policies),
+        ],
+    ));
+    sections
 }
 
-fn telemetry_row(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+fn telemetry_row(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Row<Element> {
     let telemetry = artisan_api::switch_decl("telemetry");
     let change = Rc::clone(emit);
     let share = editor_ui::switch::Switch::new(
@@ -717,5 +524,11 @@ fn telemetry_row(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)
     )
     .on_change(move |allow| change(ViewAction::SetTelemetry(allow)))
     .build();
-    ui::row(theme, telemetry.label, telemetry.description, Some(share))
+    Row::described(
+        telemetry.label,
+        "telemetry analytics",
+        telemetry.description,
+        Detail::Shown,
+        Some(share),
+    )
 }

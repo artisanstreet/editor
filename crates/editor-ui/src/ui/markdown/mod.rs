@@ -26,7 +26,7 @@ mod source_index;
 pub mod stored;
 mod table;
 mod table_view;
-pub use crate::ui::rich::narrative::callout::GlyphFactory;
+pub use crate::ui::rich::kit::GlyphFactory;
 pub use mentions::MessageMarks;
 pub use projected::ShapedSource;
 use source_index::normalize_record;
@@ -974,8 +974,6 @@ fn push_span_merge(target: &mut Vec<Span>, span: Span) {
         _ => target.push(span),
     }
 }
-
-pub mod terminal;
 
 pub(crate) mod inline;
 pub mod presenter;

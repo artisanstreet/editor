@@ -19,6 +19,8 @@ mod durability;
 mod engine_failures;
 #[path = "../extensions/skills.rs"]
 mod extensions_tests;
+#[path = "../run/flagged.rs"]
+mod flagged;
 #[path = "../gateway/calls.rs"]
 mod gateway_calls;
 #[path = "../images/copies.rs"]
@@ -31,6 +33,8 @@ mod live_snapshot;
 mod maintenance_tests;
 #[path = "../run/mcp_auth.rs"]
 mod mcp_auth_tests;
+#[path = "../run/mcp_issues.rs"]
+mod mcp_issues_tests;
 #[path = "../run/mcp_reach.rs"]
 mod mcp_reach_tests;
 #[path = "../run/oversized.rs"]
@@ -463,7 +467,7 @@ async fn clients_catch_up_on_engine_statuses_after_a_burst_of_changes() {
         }
     })
     .await
-    .expect("Codex's status reaches clients despite the burst after it");
+    .expect("ChatGPT's status reaches clients despite the burst after it");
     fixture.hub.shutdown();
 }
 
@@ -4262,7 +4266,7 @@ async fn a_failed_run_says_why_once() {
                 })
                 .await;
             }
-            Outcome::failed("Codex thread/resume: no rollout found for thread id t")
+            Outcome::failed("ChatGPT thread/resume: no rollout found for thread id t")
         })
     }))
     .await;
@@ -4289,7 +4293,7 @@ async fn a_failed_run_says_why_once() {
     assert_eq!(
         errors,
         [
-            "Codex thread/resume: no rollout found for thread id t",
+            "ChatGPT thread/resume: no rollout found for thread id t",
             "rate limited"
         ]
     );

@@ -154,7 +154,7 @@ const SETTINGS_LABELS: [&str; 21] = [
     "Computers",
     "About",
     "Claude Code",
-    "Codex",
+    "ChatGPT",
     "OpenCode",
     "Antigravity",
 ];

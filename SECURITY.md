@@ -35,7 +35,7 @@ Only the newest builds receive security fixes:
 | Channel | Supported |
 | --- | --- |
 | Latest release (`vMAJOR.MINOR.PATCH`) | Yes |
-| Older releases | No; update with `ae update` |
+| Older releases | No; update with `ae services update` |
 
 Fixes ship in a new patch release.
 
@@ -62,7 +62,7 @@ In scope:
   sign-in service, the relay, configuration sync and the release feed.
 
 Out of scope: vulnerabilities in the coding engines Forge runs (Claude Code,
-Codex, OpenCode, Antigravity) or in third-party services; report those to their
+ChatGPT, OpenCode, Antigravity) or in third-party services; report those to their
 vendors.
 Known vulnerabilities in Rust dependencies are tracked by the `cargo deny`
 advisories check in CI; report one here only if it is exploitable through

@@ -1,5 +1,9 @@
-use super::{Action, Destination, Enrollment, Entry, Feature, LocalForge, Page, Setup};
-use crate::core::Clock;
+use super::{
+    Action, Enrollment, Entry, Feature, Page, Patience, Setup,
+    connecting::{Stage, Standing},
+    save::Progress,
+};
+use crate::core::{Clock, LocalForge};
 use test_support::editor::{core::StubbedHost, forge::empty_state};
 use test_support::wait::{LIVENESS, wait_until};
 
@@ -8,38 +12,17 @@ fn the_conditional_steps_follow_the_latest_choices_in_both_directions() {
     let directory = tempfile::tempdir().unwrap();
     let core = test_support::editor::core::test_core(directory.path());
     let mut setup = Setup::default();
-    for (voice, control, path) in [
-        (
-            true,
-            true,
-            vec![
-                Page::Features,
-                Page::Speech,
-                Page::ComputerUse,
-                Page::Defaults,
-            ],
-        ),
-        (
-            true,
-            false,
-            vec![Page::Features, Page::Speech, Page::Defaults],
-        ),
-        (
-            false,
-            true,
-            vec![Page::Features, Page::ComputerUse, Page::Defaults],
-        ),
-        (false, false, vec![Page::Features, Page::Defaults]),
+    for (voice, path) in [
+        (true, vec![Page::Features, Page::Speech, Page::Defaults]),
+        (false, vec![Page::Features, Page::Defaults]),
     ] {
         setup.features.insert(Feature::Voice, voice);
-        setup.features.insert(Feature::ComputerUse, control);
         setup.page = Page::Engines;
         for &page in &path {
             setup.page = setup.next(&core);
             assert_eq!(setup.page, page);
         }
-        setup.page = Page::Project;
-        for &page in path.iter().rev() {
+        for &page in path.iter().rev().skip(1) {
             setup.page = setup.previous(&core);
             assert_eq!(setup.page, page);
         }
@@ -63,7 +46,7 @@ fn only_the_request_started_by_this_setup_proceeds_without_another_confirmation(
 }
 
 #[test]
-fn new_accounts_publish_preferences_only_after_finishing_and_can_decline_computer_use() {
+fn new_accounts_open_the_workspace_and_publish_preferences_once_the_last_page_is_confirmed() {
     use axum::routing::get;
     let routes = axum::Router::new()
         .route(
@@ -78,7 +61,7 @@ fn new_accounts_publish_preferences_only_after_finishing_and_can_decline_compute
     let core = &mut stub.core;
     let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
     entry.sync(core);
-    entry.setup.page = Page::Computer;
+    entry.setup.page = Page::Connecting;
     wait_until("open engine setup for a new account", LIVENESS, || {
         core.drain();
         entry.drain(core);
@@ -89,36 +72,29 @@ fn new_accounts_publish_preferences_only_after_finishing_and_can_decline_compute
     for action in [
         Action::Next,
         Action::Feature(Feature::Notifications, false),
-        Action::Feature(Feature::ComputerUse, true),
         Action::Next,
     ] {
         entry.setup.action.replace(Some(action));
         entry.dispatch(core);
     }
-    assert_eq!(entry.setup.page, Page::ComputerUse);
-    entry.setup.action.replace(Some(Action::DeclineComputerUse));
-    entry.dispatch(core);
     assert_eq!(entry.setup.page, Page::Defaults);
-    assert_eq!(entry.setup.previous(core), Page::Features);
-    assert!(!entry.setup.feature(core, Feature::ComputerUse));
     assert!(!core.account().fleet().unwrap().preferences.setup_complete());
     entry.setup.action.replace(Some(Action::Next));
     entry.dispatch(core);
-    entry
-        .setup
-        .action
-        .replace(Some(Action::Open(Destination::Workspace)));
-    entry.dispatch(core);
-    assert_eq!(entry.setup.page, Page::Saving);
-    wait_until(
-        "publish preferences and open the workspace",
-        LIVENESS,
-        || {
-            core.drain();
-            entry.drain(core);
-            entry.setup.page == Page::Workspace
-        },
-    );
+    assert_eq!(entry.setup.page, Page::Defaults);
+    wait_until("open the workspace", LIVENESS, || {
+        core.drain();
+        entry.drain(core);
+        entry.setup.page == Page::Workspace
+    });
+    assert!(core.account().setup_complete());
+    wait_until("publish preferences", LIVENESS, || {
+        core.drain();
+        entry.sync(core);
+        entry.drain(core);
+        assert_eq!(entry.setup.page, Page::Workspace);
+        !core.account().publishing_fleet()
+    });
     assert!(entry.setup.take_reveal());
     assert!(!entry.setup.take_reveal());
     let fleet = core.account().fleet().unwrap();
@@ -150,12 +126,10 @@ fn already_configured_accounts_restore_without_answering_questions_or_republishi
     assert!(!core.account().setup_complete());
     let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
     entry.sync(core);
-    entry.setup.page = Page::Computer;
-    assert!(entry.drain(core));
-    assert_eq!(entry.setup.page, Page::Restore);
-    assert_eq!(core.settings().get("theme"), Some(&"light".into()));
+    entry.setup.page = Page::Connecting;
     assert!(entry.drain(core));
     assert_eq!(entry.setup.page, Page::Workspace);
+    assert_eq!(core.settings().get("theme"), Some(&"light".into()));
     assert!(core.account().setup_complete());
     assert!(!core.account().publishing_fleet());
     assert_eq!(core.account().fleet().unwrap().revision, 1);
@@ -248,7 +222,6 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
         Action::Feature(Feature::Notifications, false),
         Action::Next,
         Action::Next,
-        Action::Open(Destination::Workspace),
     ] {
         entry.setup.action.replace(Some(action));
         entry.dispatch(core);
@@ -264,7 +237,11 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
     core.account_mut().upgrade();
     core.drain();
     entry.sync(core);
-    assert_eq!(entry.setup.page, Page::SignIn);
+    assert_eq!(entry.setup.page, Page::Workspace);
+    assert!(
+        core.active_host()
+            .is_some_and(crate::core::HostData::is_live)
+    );
     core.account_mut().request_link(&email, "Studio".into());
     wait_until(
         "publish the existing Local setup to a new Cloud account",
@@ -277,7 +254,7 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
             assert!(
                 matches!(
                     entry.setup.page,
-                    Page::SignIn | Page::Computer | Page::Saving | Page::Workspace
+                    Page::SignIn | Page::Connecting | Page::Workspace
                 ),
                 "{:?}",
                 entry.setup.page
@@ -288,6 +265,8 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
                 core.account().last_error()
             );
             entry.setup.page == Page::Workspace
+                && !core.account().upgrading()
+                && !core.account().publishing_fleet()
         },
     );
     let fleet = core.account().fleet().unwrap();
@@ -303,4 +282,177 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
     assert!(core.host(&HostId::local()).is_none());
     assert!(!core.account().upgrading());
     assert!(core.account().setup_complete());
+}
+
+#[test]
+fn an_approved_sign_in_finishes_without_waiting_for_another_input() {
+    use crate::core::{AccountPhase, EntryGate};
+    use crate::shell::application::ShellApplication;
+    let stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut app = ShellApplication::new(
+        crate::core::EditorFiles {
+            dir: stub.directory.path().to_owned(),
+        },
+        crate::shell::host::ShellResources::new(1.0).unwrap(),
+        crate::shell::root::RootViews::default(),
+    );
+    app.shell.core = stub.core;
+    let account = app
+        .shell
+        .core
+        .account()
+        .profile()
+        .unwrap()
+        .account_id
+        .clone();
+    app.shell.core.account_mut().sign_out();
+    wait_until("the account to sign out", LIVENESS, || {
+        app.shell.drain(true, app.ui.ui_mut());
+        matches!(app.shell.core.entry_gate(), EntryGate::SignedOut)
+    });
+    app.shell.entry.setup.page = Page::SignIn;
+    app.shell.core.account_mut().request_link(
+        &test_support::editor::account::email_of(&account),
+        "Test".into(),
+    );
+    wait_until("the sign-in to finish", LIVENESS, || {
+        app.shell.drain(true, app.ui.ui_mut());
+        assert!(
+            !matches!(
+                app.shell.core.account().phase(),
+                AccountPhase::EmailApproved { .. }
+            ),
+            "the approval is waiting for another input"
+        );
+        matches!(app.shell.core.entry_gate(), EntryGate::Ready { .. })
+    });
+}
+
+#[test]
+fn the_welcome_gives_way_to_the_account_choice_without_input() {
+    use std::time::Duration;
+    let start = aqua::Instant::ZERO;
+    let at = |ms| start + Duration::from_millis(ms);
+    for reduced in [false, true] {
+        let mut setup = Setup {
+            page: Page::Welcome,
+            ..Setup::default()
+        };
+        let (_, mut wake) = setup.play_intro(at(0), reduced);
+        assert!(wake.is_some());
+        setup.play_intro(at(1_000), reduced);
+        assert_eq!(setup.page, Page::Welcome);
+        test_support::assert_near!(setup.scene.greeting.opacity, 1.0);
+        let mut now = at(1_000);
+        while let Some(next) = wake {
+            assert!(now < at(10_000), "the welcome never finished");
+            now += match next {
+                super::Wake::NextFrame => Duration::from_millis(16),
+                super::Wake::After(wait) => wait,
+            };
+            wake = setup.play_intro(now, reduced).1;
+        }
+        assert_eq!(setup.page, Page::Choice);
+        test_support::assert_near!(setup.scene.choice.opacity, 1.0);
+        assert!(!setup.play_intro(now, reduced).0);
+    }
+}
+
+#[test]
+fn a_stalled_frame_still_brings_the_welcome_to_full_strength() {
+    use std::time::Duration;
+    let start = aqua::Instant::ZERO;
+    let mut setup = Setup {
+        page: Page::Welcome,
+        ..Setup::default()
+    };
+    setup.play_intro(start, false);
+    setup.play_intro(start + Duration::from_millis(100), false);
+    assert!(setup.scene.greeting.opacity < 1.0);
+    let (changed, _) = setup.play_intro(start + Duration::from_millis(900), false);
+    assert!(changed);
+    test_support::assert_near!(setup.scene.greeting.opacity, 1.0);
+}
+
+#[test]
+fn connecting_stays_quiet_then_explains_the_wait_and_finally_offers_a_retry() {
+    use std::time::Duration;
+    let start = aqua::Instant::ZERO;
+    let mut patience = Patience::Fresh.wait(start);
+    let mut now = start;
+    let mut seen = vec![patience.stage()];
+    while let Some(super::Wake::After(wait)) = patience.wake(now) {
+        assert!(wait > Duration::ZERO, "the wait never advances");
+        now += wait;
+        patience = patience.wait(now);
+        seen.push(patience.stage());
+    }
+    assert_eq!(seen, [Stage::Quiet, Stage::Waiting, Stage::Stuck]);
+}
+
+#[test]
+fn a_failed_save_stays_on_the_last_page_and_continue_tries_again() {
+    use axum::{
+        http::StatusCode,
+        routing::{get, put},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let broken = Arc::new(AtomicBool::new(true));
+    let failing = Arc::clone(&broken);
+    let routes = axum::Router::new()
+        .route(
+            "/prompt",
+            get(|| async { axum::Json(artisan_api::GlobalPrompt::default()) }).merge(put(
+                move || {
+                    let failing = failing.load(Ordering::SeqCst);
+                    async move {
+                        if failing {
+                            Err(StatusCode::INTERNAL_SERVER_ERROR)
+                        } else {
+                            Ok(axum::Json(artisan_api::GlobalPrompt::default()))
+                        }
+                    }
+                },
+            )),
+        )
+        .route(
+            "/skills/catalog",
+            get(|| async { axum::Json(Vec::<artisan_api::CatalogSkill>::new()) }),
+        );
+    let mut stub = StubbedHost::start_on_this_computer(empty_state(), routes, Clock::system());
+    let core = &mut stub.core;
+    let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
+    entry.sync(core);
+    entry.setup.page = Page::Connecting;
+    wait_until("open engine setup", LIVENESS, || {
+        core.drain();
+        entry.drain(core);
+        entry.setup.page == Page::Engines
+    });
+    entry.setup.page = Page::Defaults;
+    entry
+        .setup
+        .instructions
+        .borrow_mut()
+        .set_text("Explain trade-offs");
+    entry.setup.action.replace(Some(Action::Next));
+    entry.dispatch(core);
+    wait_until("report the failed save", LIVENESS, || {
+        core.drain();
+        entry.drain(core);
+        matches!(entry.setup.save, Progress::Failed(_))
+    });
+    assert_eq!(entry.setup.page, Page::Defaults);
+    assert!(matches!(entry.standing(core), Standing::Problem(_)));
+    broken.store(false, Ordering::SeqCst);
+    entry.setup.action.replace(Some(Action::Next));
+    entry.dispatch(core);
+    wait_until("open the workspace", LIVENESS, || {
+        core.drain();
+        entry.drain(core);
+        entry.setup.page == Page::Workspace
+    });
 }

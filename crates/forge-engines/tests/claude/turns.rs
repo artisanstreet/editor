@@ -105,7 +105,7 @@ fn a_refusal_answered_by_the_fallback_model_is_one_reroute_notice_and_a_finished
         (
             _,
             ItemKind::Notice {
-                kind: NoticeKind::Reroute { model },
+                kind: NoticeKind::Reroute { model, reason, .. },
                 text,
             },
         ),
@@ -114,10 +114,11 @@ fn a_refusal_answered_by_the_fallback_model_is_one_reroute_notice_and_a_finished
         panic!("expected one reroute notice, got {shown:?}");
     };
     assert_eq!(model, "claude-opus-4-8");
+    assert_eq!(reason.as_deref(), Some("cyber"));
     assert_eq!(
         text.inline(),
         Some(
-            "claude-opus-5-5 handed this turn off (cyber). Cyber safeguards flagged this message."
+            "Stopped before claude-opus-4-8 could answer instead of claude-opus-5-5. Cyber safeguards flagged this message."
         )
     );
     assert_eq!(outcome, Outcome::Done);

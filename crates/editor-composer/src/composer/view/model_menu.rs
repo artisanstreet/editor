@@ -9,10 +9,11 @@ use aqua_core::{CursorIcon, DisplayItem, Insets, Oklch, Point, Role, Transform2D
 use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button, Canvas, Container, Element, Scroll, Text},
+    element::{Canvas, Container, Element, Scroll, Text},
     style::{Axis as LayoutAxis, Length, Style},
 };
 use editor_assets::{AssetId, Presentation};
+use editor_ui::kit::bare_button;
 use editor_ui::{
     carved::{Carve, lamp::Lamp, tabs::selection, well::sunken},
     chrome::glide::{CubicBezier, Glide, Transition},
@@ -46,6 +47,13 @@ const ENG_BAR_SPACE: f32 = ENG_BAR_INSET + ENG_BAR_HEIGHT + ENG_BAR_GAP;
 const MODEL_LIST_HEIGHT: f32 = 286.0;
 const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
 const SHELL_MIN_HEIGHT: f32 = 2.0f32.mul_add(SHELL_PADDING, LEFT_HEIGHT);
+
+const MODEL_LIST_LEAST: f32 = 150.0;
+
+pub(super) fn shortfall(viewport_height: f32) -> f32 {
+    (SHELL_MIN_HEIGHT + MENU_VIEWPORT_MARGIN - viewport_height)
+        .clamp(0.0, MODEL_LIST_HEIGHT - MODEL_LIST_LEAST)
+}
 
 const RIGHT_WIDTH: f32 = 170.0;
 const RIGHT_PADDING: f32 = 10.0;
@@ -379,10 +387,16 @@ fn axis_uses_vertical_track(
         || options.iter().any(|option| option.label.len() > 14)
 }
 
+fn engine_tab_width(list_width: f32, engines: usize) -> f32 {
+    let strip = 2.0f32.mul_add(-(ENG_BAR_INSET + ENG_BAR_PADDING), list_width);
+    (strip / super::rows(engines.max(1))).clamp(0.0, ENG_BTN_WIDTH)
+}
+
 fn model_engine_bar(
     theme: &ArtisanTheme,
     palette: PickerPalette,
     engines: &[&artisan_api::EngineStatus],
+    tab_width: f32,
     spied: Option<artisan_api::EngineId>,
     tooltip_target: (editor_core::HostInstance, u64),
     dispatch: &Dispatch,
@@ -405,7 +419,7 @@ fn model_engine_bar(
     for (index, status) in engines.iter().enumerate() {
         let engine = status.engine;
         if spied == Some(engine) {
-            let center = ENG_BTN_WIDTH.mul_add(super::rows(index) + 0.5, ENG_BAR_PADDING);
+            let center = tab_width.mul_add(super::rows(index) + 0.5, ENG_BAR_PADDING);
             bar = bar.child(Lamp::Top.layer(theme, 0.0, center, engine));
         }
         let tooltip_action = Rc::clone(dispatch);
@@ -430,7 +444,9 @@ fn model_engine_bar(
                 }
             }
         });
-        bar = bar.child(engine_tab(theme, engine, spied, reason, explain, dispatch));
+        bar = bar.child(engine_tab(
+            theme, engine, tab_width, spied, reason, explain, dispatch,
+        ));
     }
     bar.child(outline.layer(ENG_BAR_RADIUS)).build()
 }
@@ -442,6 +458,7 @@ pub(super) fn engine_reason(status: &artisan_api::EngineStatus) -> Option<String
 pub(super) fn engine_tab(
     theme: &ArtisanTheme,
     engine: artisan_api::EngineId,
+    width: f32,
     spied: Option<artisan_api::EngineId>,
     reason: Option<String>,
     explain: Rc<dyn Fn(bool)>,
@@ -458,12 +475,13 @@ pub(super) fn engine_tab(
     } else {
         0.65
     };
-    let button = Button::builder()
-        .width(ENG_BTN_WIDTH)
+    let button = bare_button()
+        .width(width)
         .height(ENG_BTN_HEIGHT)
         .style(
             Style::new()
-                .flex_shrink(0.0)
+                .flex_shrink(1.0)
+                .min_width(Length::Px(0.0))
                 .radius(Length::Px(ENG_BTN_RADIUS))
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER)
@@ -531,7 +549,7 @@ fn model_list_pane(
     host: &editor_core::HostData,
     picker: &super::super::picker::PickerState,
     current: Option<&artisan_api::EngineConfig>,
-    scroll: f32,
+    frame: &ModelMenuFrame,
     dispatch: &Dispatch,
 ) -> Element {
     use super::super::model_list::{
@@ -629,7 +647,7 @@ fn model_list_pane(
                     },
                     to_hsla(palette.ink_faint),
                 );
-                let toggle = Button::builder()
+                let toggle = bare_button()
                     .height(group_row_height(theme))
                     .style(
                         Style::new()
@@ -705,7 +723,7 @@ fn model_list_pane(
                     .column_gap(10.0)
                     .radius(Length::Px(8.0))
                     .align(AlignItems::CENTER);
-                let mut button = Button::builder()
+                let mut button = bare_button()
                     .height(model_row_height(theme))
                     .style(row_style)
                     .child(live::layer(Hover::Neutral, theme, 8.0, false))
@@ -749,13 +767,13 @@ fn model_list_pane(
         .style(
             Style::new()
                 .margin(Length::Px(-SHELL_PADDING))
-                .height(Length::Px(SHELL_MIN_HEIGHT))
+                .height(Length::Px(SHELL_MIN_HEIGHT - frame.shortfall))
                 .flex_grow(1.0)
                 .flex_shrink(0.0),
         )
         .child(
             Scroll::new()
-                .offset(Point::new(0.0, scroll))
+                .offset(Point::new(0.0, frame.scroll))
                 .style(Style::new().column().height(Length::Pct(100.0)))
                 .child(rows.build())
                 .build()
@@ -834,7 +852,7 @@ fn vertical_track(
         } else {
             palette.ink_dim
         };
-        let button = Button::builder()
+        let button = bare_button()
             .height(OPT_HEIGHT)
             .style(
                 Style::new()
@@ -965,7 +983,7 @@ fn horizontal_track(
             .filter(|_| compact)
             .and_then(artisan_api::SpeedLevel::from_native);
         let anchor = format!("composer-tuning-{axis:?}-{index}");
-        let button = Button::builder()
+        let button = bare_button()
             .width(col_width)
             .height(OPT_HEIGHT)
             .style(
@@ -1034,8 +1052,10 @@ impl TuningHeight {
         self.0 += RIGHT_GAP + CTRL_LABEL_HEIGHT + CTRL_GAP + track;
     }
 
-    pub(super) fn list_height(&self) -> f32 {
-        MODEL_LIST_HEIGHT + (self.0 - RIGHT_GAP - RIGHT_INNER_HEIGHT).max(0.0)
+    pub(super) fn list_height(&self, viewport_height: f32) -> f32 {
+        let shortfall = shortfall(viewport_height);
+        MODEL_LIST_HEIGHT - shortfall
+            + (self.0 - RIGHT_GAP - (RIGHT_INNER_HEIGHT - shortfall)).max(0.0)
     }
 }
 
@@ -1094,13 +1114,39 @@ fn tuning_control(
     Some(control)
 }
 
+fn change_notes(
+    theme: &ArtisanTheme,
+    palette: PickerPalette,
+    picker: &super::super::picker::PickerState,
+    config: &artisan_api::EngineConfig,
+    model: &artisan_api::Model,
+) -> Vec<Element> {
+    model
+        .resolve_config(config, &picker.customizations)
+        .changes
+        .into_iter()
+        .map(|change| {
+            picker_text(
+                theme,
+                format!("{}: {}", change.axis.title(), change.reason),
+                11.5,
+                15.0,
+                false,
+                palette.ink_faint,
+            )
+            .wrap(true)
+            .build()
+        })
+        .collect()
+}
+
 fn right_pane(
     theme: &ArtisanTheme,
     palette: PickerPalette,
     host: &editor_core::HostData,
     picker: &super::super::picker::PickerState,
     current: Option<&artisan_api::EngineConfig>,
-    axis_thumbs: &[(super::super::picker::Axis, f32)],
+    frame: &ModelMenuFrame,
     actions: &TuningActions<'_>,
 ) -> Option<Element> {
     let config = picker.pane_config(host, current.cloned())?;
@@ -1114,7 +1160,8 @@ fn right_pane(
 
     for axis in TUNING_AXES {
         let options = picker.axis_options(axis, &config, model);
-        let thumb = axis_thumbs
+        let thumb = frame
+            .axis_thumbs
             .iter()
             .find(|(existing, _)| *existing == axis)
             .map(|(_, value)| *value)
@@ -1128,26 +1175,8 @@ fn right_pane(
             theme, palette, axis, &options, thumb, actions,
         ));
     }
-    let notes: Vec<Element> = model.map_or_default(|model| {
-        model
-            .resolve_config(&config, &picker.customizations)
-            .changes
-            .into_iter()
-            .map(|change| {
-                picker_text(
-                    theme,
-                    format!("{}: {}", change.axis.title(), change.reason),
-                    11.5,
-                    15.0,
-                    false,
-                    palette.ink_faint,
-                )
-                .wrap(true)
-                .build()
-            })
-            .collect()
-    });
-    controls.extend(notes);
+    controls
+        .extend(model.map_or_default(|model| change_notes(theme, palette, picker, &config, model)));
     let body = if controls.len() >= 3 {
         let mut controls = controls.into_iter();
         let lead = controls
@@ -1161,7 +1190,7 @@ fn right_pane(
             .style(
                 Style::new()
                     .width(Length::Pct(100.0))
-                    .min_height(Length::Px(RIGHT_INNER_HEIGHT))
+                    .min_height(Length::Px(RIGHT_INNER_HEIGHT - frame.shortfall))
                     .row_gap(RIGHT_GAP)
                     .justify(JustifyContent::SPACE_BETWEEN),
             )
@@ -1222,39 +1251,36 @@ pub(crate) fn model_menu(
 ) -> Element {
     let palette = PickerPalette::of(theme);
     let engines = super::super::picker::offered_engines(host);
-    let left = Container::column()
-        .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-        .child(model_list_pane(
-            theme,
-            palette,
-            host,
-            picker,
-            current,
-            frame.scroll,
-            dispatch,
-        ))
-        .child(model_engine_bar(
-            theme,
-            palette,
-            &engines,
-            frame.spied,
-            tooltip_target,
-            dispatch,
-        ))
-        .build();
     let right = right_pane(
         theme,
         palette,
         host,
         picker,
         current,
-        &frame.axis_thumbs,
+        frame,
         &TuningActions {
             dispatch,
             target: tooltip_target,
         },
     );
     let width = SHELL_MAX_WIDTH.min((viewport.w - MENU_VIEWPORT_MARGIN).max(SHELL_MIN_WIDTH));
+    let beside = right.as_ref().map_or(0.0, |_| RIGHT_WIDTH + SHELL_GAP);
+    let list_width = 2.0f32.mul_add(-SHELL_PADDING, width) - beside;
+    let left = Container::column()
+        .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+        .child(model_list_pane(
+            theme, palette, host, picker, current, frame, dispatch,
+        ))
+        .child(model_engine_bar(
+            theme,
+            palette,
+            &engines,
+            engine_tab_width(list_width, engines.len()),
+            frame.spied,
+            tooltip_target,
+            dispatch,
+        ))
+        .build();
     let content = Container::row()
         .style(
             Style::new()
@@ -1287,6 +1313,7 @@ pub(crate) fn model_menu(
         )
         .build();
     Container::column()
+        .fill(Oklch::TRANSPARENT)
         .style(
             Style::new()
                 .width(Length::Px(width))

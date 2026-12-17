@@ -245,9 +245,6 @@ impl MarkdownPresenter {
             self.image_comparisons.borrow_mut().remove(key);
         });
         remove(&self.stats_ids, "stats", &|key| self.stats.remove(key));
-        remove(&self.callout_ids, "callout", &|key| {
-            self.callouts.remove(key);
-        });
         remove(&self.heatmap_ids, "heatmap", &|key| {
             self.heatmaps.remove(key);
         });

@@ -2,12 +2,15 @@ pub mod picture;
 mod view;
 pub(crate) use view::{editing, profile_rows, sections};
 
-use artisan_account::network::settings::{Change, Method, SessionId};
-use editor_core::{Core, Problem, Screen, SettingsPage};
+use artisan_account::network::{
+    passkeys::PasskeyId,
+    settings::{Change, Method, SessionId},
+};
+use editor_core::{Core, Problem};
 use editor_ui::text::{Editor, Mode};
 use std::{cell::RefCell, rc::Rc};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Edit {
     Name,
     Username,
@@ -16,6 +19,8 @@ pub enum Edit {
     Enroll,
     TurnOff,
     Unlink(Method),
+    AddPasskey,
+    RemovePasskey(PasskeyId),
     Disable,
     Delete,
     SignOutAll,
@@ -31,6 +36,8 @@ pub enum Action {
     Revoke(SessionId),
     Keep,
     Crop(i32, i32, i32),
+    #[cfg(target_os = "ios")]
+    Picked(Result<Option<std::path::PathBuf>, Problem>),
 }
 
 #[derive(Default)]
@@ -45,11 +52,8 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    pub(super) fn sync(&mut self, core: &mut Core) {
-        let profile = core
-            .account()
-            .profile()
-            .filter(|_| matches!(core.screen(), Screen::Settings(SettingsPage::Account)));
+    pub(super) fn sync(&mut self, core: &mut Core, shown: bool) {
+        let profile = core.account().profile().filter(|_| shown);
         let id = profile.map(|p| p.account_id.as_str());
         if self.account.as_deref() != id {
             *self = Self {
@@ -77,11 +81,16 @@ impl Form {
         self.preview = None;
     }
 
-    fn open(&mut self, core: &mut Core, edit: Edit, wake: aqua::mailbox::Sender<()>) {
+    fn open(&mut self, core: &mut Core, edit: &Edit, wake: aqua::mailbox::Sender<()>) {
         self.reset();
         let Some(profile) = core.account().profile() else {
             return;
         };
+        if *edit == Edit::AddPasskey && !profile.totp_enrolled {
+            let name = core.device_name().to_owned();
+            core.account_mut().add_passkey(name, None);
+            return;
+        }
         let initial = match edit {
             Edit::Name => Some(profile.display_name.as_str()),
             Edit::Username => Some(profile.username.as_deref().unwrap_or("")),
@@ -92,19 +101,24 @@ impl Form {
                     .and_then(|s| s.phone.as_deref())
                     .unwrap_or(""),
             ),
-            Edit::Unlink(_) | Edit::Delete if profile.totp_enrolled => Some(""),
-            Edit::TurnOff | Edit::Enroll => Some(""),
-            Edit::Picture | Edit::Disable | Edit::Delete | Edit::Unlink(_) | Edit::SignOutAll => {
-                None
+            Edit::Unlink(_) | Edit::RemovePasskey(_) | Edit::Delete if profile.totp_enrolled => {
+                Some("")
             }
+            Edit::TurnOff | Edit::Enroll | Edit::AddPasskey => Some(""),
+            Edit::Picture
+            | Edit::Disable
+            | Edit::Delete
+            | Edit::Unlink(_)
+            | Edit::RemovePasskey(_)
+            | Edit::SignOutAll => None,
         };
         self.field =
             initial.map(|value| Rc::new(RefCell::new(Editor::new(value, Mode::SingleLine))));
-        self.edit = Some(edit);
-        if edit == Edit::Enroll {
+        self.edit = Some(edit.clone());
+        if *edit == Edit::Enroll {
             core.account_mut().manage(Change::Enroll);
         }
-        if edit == Edit::Picture {
+        if *edit == Edit::Picture {
             match picture::choose(wake) {
                 Ok(Some(value)) => self.picture = value,
                 Ok(None) => self.reset(),
@@ -128,7 +142,7 @@ impl Form {
         }
         self.error = None;
         match action {
-            Action::Open(edit) => self.open(core, edit, wake),
+            Action::Open(edit) => self.open(core, &edit, wake),
             Action::Cancel | Action::Reload => {
                 let refresh = matches!(action, Action::Reload)
                     || self.edit == Some(Edit::Enroll)
@@ -149,11 +163,22 @@ impl Form {
                 }
             }
             Action::Save => self.save(core),
+            #[cfg(target_os = "ios")]
+            Action::Picked(chosen) => match chosen {
+                Ok(Some(path)) => self.picture = picture::Selection::load(path, wake),
+                Ok(None) => self.reset(),
+                Err(problem) => {
+                    self.reset();
+                    self.error = Some(problem);
+                }
+            },
         }
     }
 
     fn save(&mut self, core: &mut Core) {
-        let Some(edit) = self.edit else { return };
+        let Some(edit) = self.edit.clone() else {
+            return;
+        };
         let value = self
             .field
             .as_ref()
@@ -180,7 +205,12 @@ impl Form {
                 return;
             }
             Edit::Disable => Ok(Change::DisableAccount),
-            Edit::Enroll | Edit::TurnOff | Edit::Delete | Edit::Unlink(_)
+            Edit::Enroll
+            | Edit::TurnOff
+            | Edit::Delete
+            | Edit::Unlink(_)
+            | Edit::AddPasskey
+            | Edit::RemovePasskey(_)
                 if value.is_some()
                     && (text.len() != 6 || !text.bytes().all(|b| b.is_ascii_digit())) =>
             {
@@ -188,6 +218,12 @@ impl Form {
             }
             Edit::Enroll => Ok(Change::Confirm(text.to_owned())),
             Edit::TurnOff => Ok(Change::DisableTotp(text.to_owned())),
+            Edit::AddPasskey => {
+                let name = core.device_name().to_owned();
+                core.account_mut().add_passkey(name, value);
+                return;
+            }
+            Edit::RemovePasskey(id) => Ok(Change::RemovePasskey(id, value)),
             Edit::Delete => Ok(Change::Delete(value)),
             Edit::Unlink(method) => Ok(Change::Unlink(method, value)),
         };

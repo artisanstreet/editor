@@ -8,6 +8,7 @@ impl RootViews {
         conversation: &mut crate::conversation::controller::Conversation,
     ) {
         if let Some(latest) = conversation.scroll_actions().pop() {
+            self.transcript.observations.cancel_deferred_scroll();
             self.scroll.scroll_request = Some(latest);
         }
     }
@@ -75,6 +76,7 @@ impl RootViews {
         }
         let advance = self.scroll.wheel.advance(ui, now);
         if advance.transcript_moved {
+            self.transcript.observations.measure_scroll(ui);
             self.transcript.observations.note_wheel_glide();
         }
         if advance.threads_moved
@@ -82,6 +84,8 @@ impl RootViews {
         {
             workspace.sidebar.page_at_viewport(&mut shell.core, true);
         }
-        advance.active || self.scroll.smooth_scroll.active()
+        advance.active
+            || self.transcript.observations.has_deferred_scroll()
+            || self.scroll.smooth_scroll.active()
     }
 }

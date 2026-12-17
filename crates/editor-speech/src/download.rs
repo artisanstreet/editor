@@ -1,6 +1,10 @@
 use crate::{Model, ModelId};
 use sha2::{Digest, Sha256};
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, thiserror::Error)]
@@ -81,6 +85,23 @@ pub enum DownloadError {
     },
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum RemoveError {
+    #[error("Cannot locate {model:?}")]
+    Locate {
+        model: ModelId,
+        #[source]
+        source: DownloadError,
+    },
+    #[error("Cannot delete {model:?} at {path}")]
+    Delete {
+        model: ModelId,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
 fn directory() -> Result<PathBuf, DownloadError> {
     artisan_paths::App::Editor
         .data()
@@ -128,6 +149,27 @@ pub fn installed(model: Model) -> Result<bool, DownloadError> {
         Ok(meta) => Ok(meta.is_file() && meta.len() == model.bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(DownloadError::Inspect { path, source }),
+    }
+}
+
+pub async fn remove(model: Model) -> Result<(), RemoveError> {
+    let folder = directory().map_err(|source| RemoveError::Locate {
+        model: model.id,
+        source,
+    })?;
+    discard(model, &folder).await
+}
+
+pub async fn discard(model: Model, folder: &Path) -> Result<(), RemoveError> {
+    let path = folder.join(model.file);
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(RemoveError::Delete {
+            model: model.id,
+            path,
+            source,
+        }),
     }
 }
 

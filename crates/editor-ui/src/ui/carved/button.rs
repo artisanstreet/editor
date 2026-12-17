@@ -1,5 +1,6 @@
+use crate::ui::kit::bare_button;
 use aqua_core::{CursorIcon, Insets};
-use aqua_ui::element::{Button as UiButton, Container, Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -27,13 +28,17 @@ pub enum Tone {
 pub enum Content {
     Label(String),
     IconLabel(Icon, String),
+    LabelIcon(String, Icon),
     Icon(Icon, String),
 }
 
 impl Content {
     fn name(&self) -> &str {
         match self {
-            Self::Label(name) | Self::IconLabel(_, name) | Self::Icon(_, name) => name,
+            Self::Label(name)
+            | Self::IconLabel(_, name)
+            | Self::LabelIcon(name, _)
+            | Self::Icon(_, name) => name,
         }
     }
 }
@@ -101,6 +106,12 @@ impl CarvedButton {
     pub const fn size(mut self, width: f32, height: f32) -> Self {
         self.width = Some(width);
         self.height = height;
+        self
+    }
+
+    #[must_use]
+    pub const fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
         self
     }
 
@@ -177,6 +188,7 @@ impl CarvedButton {
         match &self.content {
             Content::Label(name) => vec![words(name)],
             Content::IconLabel(icon, name) => vec![glyph(*icon, 15.0, ink), words(name)],
+            Content::LabelIcon(name, icon) => vec![words(name), glyph(*icon, 15.0, ink)],
             Content::Icon(icon, _) => vec![glyph(
                 *icon,
                 if self.height < 36.0 { 16.0 } else { 15.0 },
@@ -210,7 +222,7 @@ impl CarvedButton {
         if let Some(width) = self.width {
             style = style.width(Length::Px(width));
         }
-        let mut root = UiButton::builder().gap(8.0).style(style);
+        let mut root = bare_button().gap(8.0).style(style);
         if let Some(face) = self.face(&carve) {
             root = root.child(face.layer());
         }

@@ -1,3 +1,4 @@
+use crate::frame::seam::outline::{EDGE, LIFT};
 use crate::shell::application::BuildError;
 use crate::ui::kit::surface::frame;
 use crate::ui::kit::{Corners, Radius, Space, Spaced, TextRole, concentric};
@@ -8,7 +9,6 @@ use aqua_ui::{
     style::{Length, Style},
 };
 
-const EDGE_INSET: f32 = 2.0;
 const CONVERSATION_WIDTH: f32 = 768.0;
 const FORGES_WIDTH: f32 = 560.0;
 
@@ -16,7 +16,6 @@ pub(crate) struct WorkspaceElements {
     pub body: Element,
     pub settings_dialog: Option<Element>,
     pub palette: Option<Element>,
-    pub resource_preview: Option<Element>,
     pub copy_menu: Option<Element>,
     pub image_preview: Option<Element>,
 }
@@ -35,7 +34,6 @@ pub(crate) fn workspace(
     for overlay in [
         elements.settings_dialog,
         elements.palette,
-        elements.resource_preview,
         elements.copy_menu,
         elements.image_preview,
     ]
@@ -107,7 +105,10 @@ pub(crate) fn conversation_virtual(
         overlays,
         card,
         drawer,
-        viewport_width,
+        crate::conversation::view::Sheet {
+            width: viewport_width,
+            form: theme.form,
+        },
     ))
 }
 
@@ -203,7 +204,10 @@ pub(crate) fn conversation_body(
         overlays,
         card,
         None,
-        viewport_width,
+        crate::conversation::view::Sheet {
+            width: viewport_width,
+            form: theme.form,
+        },
         1.0,
     ))
 }
@@ -264,19 +268,16 @@ pub(crate) fn under_cover(
 }
 
 pub(crate) fn conversation_edge_style(edge: crate::ui::scroll_edge::Edge) -> Style {
-    let radius = concentric(Radius::Shell.px(), EDGE_INSET);
-    let (top, bottom, corners) = match edge {
-        crate::ui::scroll_edge::Edge::Top => (
-            Some(EDGE_INSET - crate::frame::seam::outline::LIFT),
-            None,
-            Corners::Top,
-        ),
-        crate::ui::scroll_edge::Edge::Bottom => (None, Some(EDGE_INSET), Corners::Bottom),
+    let placed = |top, bottom| {
+        Style::new()
+            .width(Length::Auto)
+            .absolute_at(Some(EDGE), top, Some(EDGE), bottom)
     };
-    Style::new()
-        .width(Length::Auto)
-        .absolute_at(Some(EDGE_INSET), top, Some(EDGE_INSET), bottom)
-        .with(&corners.style(radius))
+    match edge {
+        crate::ui::scroll_edge::Edge::Top => placed(Some(EDGE - LIFT), None),
+        crate::ui::scroll_edge::Edge::Bottom => placed(None, Some(EDGE))
+            .with(&Corners::Bottom.style(concentric(Radius::Shell.px(), EDGE))),
+    }
 }
 
 pub(crate) fn new_conversation(
@@ -285,6 +286,7 @@ pub(crate) fn new_conversation(
     theme: &ArtisanTheme,
     parts: ComposerParts,
     docked: Option<f32>,
+    clearance: crate::shell::duo::Clearance,
 ) -> Result<Element, BuildError> {
     let card = measured_composer(workspace, core, theme, parts)?;
     let body = match docked {
@@ -293,10 +295,13 @@ pub(crate) fn new_conversation(
             Vec::new(),
             Some(card),
             None,
-            width,
+            crate::conversation::view::Sheet {
+                width,
+                form: theme.form,
+            },
             1.0,
         ),
-        None => centered_conversation(card),
+        None => centered_stage(theme, card, clearance),
     };
     Ok(Container::new()
         .width(Length::Pct(100.0))
@@ -308,19 +313,18 @@ pub(crate) fn new_conversation(
 }
 
 pub(crate) fn thread_workspace(content: Element) -> Element {
-    let lift = crate::frame::seam::outline::LIFT;
     Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .child(
             Container::new()
-                .style(Style::new().absolute_at(Some(0.0), Some(-lift), Some(0.0), Some(0.0)))
+                .style(Style::new().absolute_at(Some(0.0), Some(-LIFT), Some(0.0), Some(0.0)))
                 .clip(true)
                 .child(
                     Container::new()
                         .style(Style::new().absolute_at(
                             Some(0.0),
-                            Some(lift),
+                            Some(LIFT),
                             Some(0.0),
                             Some(0.0),
                         ))
@@ -333,15 +337,35 @@ pub(crate) fn thread_workspace(content: Element) -> Element {
         .build()
 }
 
-fn centered_conversation(content: Element) -> Element {
-    Container::column()
+fn centered_stage(
+    theme: &ArtisanTheme,
+    content: Element,
+    clearance: crate::shell::duo::Clearance,
+) -> Element {
+    let strut = |height| {
+        (height > 0.0).then(|| {
+            Container::new()
+                .height(height)
+                .style(Style::new().flex_shrink(0.0))
+                .build()
+        })
+    };
+    let stage = Container::column()
         .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
-        .padded(Space::S24)
+        .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
+        .padded(if theme.form == crate::ui::form::Form::Narrow {
+            Space::S12
+        } else {
+            Space::S24
+        })
         .style(
             Style::new()
                 .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER),
+                .justify(if clearance.above > 0.0 {
+                    JustifyContent::START
+                } else {
+                    JustifyContent::CENTER
+                }),
         )
         .child(
             Container::new()
@@ -351,10 +375,23 @@ fn centered_conversation(content: Element) -> Element {
                 .build(),
         )
         .build()
+        .with_key("centered-stage");
+    Container::column()
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .children(strut(clearance.above))
+        .child(stage)
+        .children(strut(clearance.below))
+        .build()
 }
 
-pub(crate) fn home(theme: &ArtisanTheme, forges: Element) -> Element {
+pub(crate) fn home(
+    theme: &ArtisanTheme,
+    forges: Element,
+    clearance: crate::shell::duo::Clearance,
+) -> Element {
     let content = Container::column()
+        .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
         .child(
@@ -364,21 +401,21 @@ pub(crate) fn home(theme: &ArtisanTheme, forges: Element) -> Element {
                 .role(aqua_core::Role::Heading(1)),
         )
         .child(
-            Container::new()
+            Container::column()
                 .width(Length::Pct(100.0))
-                .style(Style::new().max_width(Length::Px(FORGES_WIDTH)))
-                .child(forges)
+                .style(
+                    Style::new()
+                        .max_width(Length::Px(FORGES_WIDTH))
+                        .align(AlignItems::CENTER),
+                )
+                .child(
+                    Container::new()
+                        .style(Style::new().max_width(Length::Pct(100.0)))
+                        .child(forges)
+                        .build(),
+                )
                 .build(),
         )
         .build();
-    Container::column()
-        .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER),
-        )
-        .child(content)
-        .build()
+    centered_stage(theme, content, clearance)
 }

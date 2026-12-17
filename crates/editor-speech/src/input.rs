@@ -1,14 +1,19 @@
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_vendor = "apple"))]
 mod cpal;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 mod pulse;
+mod recovery;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_vendor = "apple"))]
 use self::cpal as platform;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 use self::pulse as platform;
+#[cfg(any(windows, target_vendor = "apple"))]
+pub use platform::ends_recording;
 pub(crate) use platform::record;
 pub use platform::{CaptureError, ListError, devices};
+pub(crate) use recovery::{Interruption, supervise, until_interrupted};
+pub use recovery::{Microphone, Recovery};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum Input {

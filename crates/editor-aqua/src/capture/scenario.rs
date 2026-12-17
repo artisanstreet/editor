@@ -78,7 +78,6 @@ pub enum Route {
     Marketplace,
     Computers,
     Usage,
-    FirstComputer,
     Local(LocalScreen),
     Dictation,
     Setup(crate::shell::entry::setup::Page),
@@ -105,19 +104,14 @@ impl Route {
             ("local", Some("marketplace")) => Ok(Self::Local(LocalScreen::Marketplace)),
             ("local", Some("workspace")) => Ok(Self::Local(LocalScreen::Workspace)),
             ("setup", Some("dictation")) => Ok(Self::Dictation),
-            ("setup", Some("first")) => Ok(Self::FirstComputer),
             ("setup", Some("welcome")) => Ok(Self::Setup(Page::Welcome)),
             ("setup", Some("choice")) => Ok(Self::Setup(Page::Choice)),
             ("setup", Some("sign-in")) => Ok(Self::Setup(Page::SignIn)),
-            ("setup", Some("computer")) => Ok(Self::Setup(Page::Computer)),
-            ("setup", Some("restore")) => Ok(Self::Setup(Page::Restore)),
+            ("setup", Some("connecting")) => Ok(Self::Setup(Page::Connecting)),
             ("setup", Some("engines")) => Ok(Self::Setup(Page::Engines)),
             ("setup", Some("features")) => Ok(Self::Setup(Page::Features)),
             ("setup", Some("speech")) => Ok(Self::Setup(Page::Speech)),
-            ("setup", Some("computer-use")) => Ok(Self::Setup(Page::ComputerUse)),
             ("setup", Some("defaults")) => Ok(Self::Setup(Page::Defaults)),
-            ("setup", Some("project")) => Ok(Self::Setup(Page::Project)),
-            ("setup", Some("saving")) => Ok(Self::Setup(Page::Saving)),
             ("thread", thread) => Ok(Self::Thread(thread.map(str::to_owned))),
             ("new-thread", project) => Ok(Self::NewThread(project.map(str::to_owned))),
             ("marketplace", None) => Ok(Self::Marketplace),
@@ -361,13 +355,12 @@ impl Scenario {
                 crate::core::Screen::Marketplace
             }
             Route::Local(LocalScreen::Welcome) => crate::core::Screen::Home,
-            Route::Local(LocalScreen::Workspace)
-            | Route::Dictation
-            | Route::FirstComputer
-            | Route::Setup(_) => crate::core::Screen::NewThread {
-                host: self.host.clone(),
-                project: None,
-            },
+            Route::Local(LocalScreen::Workspace) | Route::Dictation | Route::Setup(_) => {
+                crate::core::Screen::NewThread {
+                    host: self.host.clone(),
+                    project: None,
+                }
+            }
             Route::Thread(thread) => {
                 let thread = match thread {
                     Some(thread) => thread.clone(),

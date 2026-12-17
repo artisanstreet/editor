@@ -1,4 +1,5 @@
 use crate::Launch;
+use crate::engines::UserDirectories;
 use artisan_api::{EngineBehaviour, EngineId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -695,6 +696,10 @@ pub const COMPUTER_MCP: &str = "computer";
 
 pub const BROWSER_MCP: &str = "artisan_browser";
 
+pub(crate) fn is_gateway_mcp(name: &str) -> bool {
+    [ARTISAN_MCP, COMPUTER_MCP, BROWSER_MCP].contains(&name)
+}
+
 pub fn with_gateway_mcp(engine: EngineId, launch: &mut Launch, name: &str, url: &str) {
     launch.mcp_servers.push(McpServer {
         name: name.to_owned(),
@@ -728,7 +733,11 @@ fn claude_servers(servers: &[McpServer]) -> Map<String, Value> {
         .collect()
 }
 
-fn opencode_servers(servers: &[McpServer], enabled: bool) -> Map<String, Value> {
+fn opencode_servers(
+    servers: &[McpServer],
+    enabled: bool,
+    directories: &UserDirectories,
+) -> Map<String, Value> {
     servers
         .iter()
         .map(|server| {
@@ -737,7 +746,12 @@ fn opencode_servers(servers: &[McpServer], enabled: bool) -> Map<String, Value> 
                     let command: Vec<&str> = std::iter::once(server.command.as_str())
                         .chain(server.args.iter().map(String::as_str))
                         .collect();
-                    json!({ "type": "local", "command": command, "environment": server.env, "codemode": enabled })
+                    let mut environment: Map<String, Value> = directories
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), json!(value.as_deref().unwrap_or_default())))
+                        .collect();
+                    environment.extend(server.env.iter().map(|(name, value)| (name.clone(), json!(value))));
+                    json!({ "type": "local", "command": command, "environment": environment, "codemode": enabled })
                 },
                 |url| {
                     let mut value = json!({ "type": "remote", "url": url, "codemode": enabled });
@@ -753,7 +767,12 @@ fn opencode_servers(servers: &[McpServer], enabled: bool) -> Map<String, Value> 
 }
 
 impl Launch {
-    pub fn apply_behaviour(&mut self, behaviour: EngineBehaviour, enabled: bool) {
+    pub fn apply_behaviour(
+        &mut self,
+        behaviour: EngineBehaviour,
+        enabled: bool,
+        directories: &UserDirectories,
+    ) {
         match behaviour {
             EngineBehaviour::ClaudeCodeMode => self.env.push((
                 "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE".to_owned(),
@@ -768,7 +787,7 @@ impl Launch {
             ]),
             EngineBehaviour::OpenCodeCodeMode => {
                 if !self.mcp_servers.is_empty() {
-                    let servers = opencode_servers(&self.mcp_servers, enabled);
+                    let servers = opencode_servers(&self.mcp_servers, enabled, directories);
                     let config = json!({ "mcp": { "servers": servers } });
                     self.env
                         .push(("OPENCODE_CONFIG_CONTENT".to_owned(), config.to_string()));

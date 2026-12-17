@@ -8,7 +8,6 @@ pub struct ResourceScope {
 pub struct OpenReference {
     pub scope: Option<ResourceScope>,
     pub path: String,
-    pub line: Option<u32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

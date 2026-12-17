@@ -1,5 +1,7 @@
 use artisan_api::{EngineId, SpendLine, UsageCadence, UsageLimits, UsageSpend, UsageWindow};
-use editor_ui::chrome::limits::{Gauge, Refill, pool, resolve, spend_explanation};
+use editor_ui::chrome::limits::{
+    Accounts, Gauge, Limit, Pool, explanation, pool, pool_explanation, resolve, spend_explanation,
+};
 use editor_ui::hint_card::Phrase;
 
 fn line(label: &str, cost_usd: f64) -> SpendLine {
@@ -187,16 +189,10 @@ fn a_pro_beside_an_ultra_weighs_a_twentieth_of_it_in_the_pooled_week() {
     assert!((mixed.used_credits - 136.0).abs() < 1e-9);
     assert!((mixed.used_percent() - 13_600.0 / 420.0).abs() < 1e-9);
     assert_eq!(
-        mixed
-            .refills
-            .iter()
-            .map(|refill| refill.at)
-            .collect::<Vec<_>>(),
+        mixed.resets,
         [2_000, 7_000],
         "the soonest reset comes first"
     );
-    let Refill { percent, .. } = mixed.refills[0];
-    assert!((percent - 1_600.0 / 420.0).abs() < 1e-9);
 
     let twin = plan(ClaudeUltra);
     let twins = pool([(&ultra, Some(&ultra_week)), (&twin, Some(&pro_week))]).unwrap();
@@ -273,4 +269,62 @@ fn an_account_switched_out_of_the_pool_leaves_the_accumulated_bar() {
     assert_eq!(counted(&status), Some((2, 0, 420)));
     status.primary_pooling = Pooling::Excluded;
     assert_eq!(counted(&status), None, "one account left is no pool");
+}
+
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+#[test]
+fn a_reset_counts_down_in_its_two_largest_units() {
+    let now = 1_800_000_000_000;
+    let shown = |left: i64| {
+        let limit = Limit {
+            label: "Weekly".into(),
+            cadence: UsageCadence::Week,
+            scope: None,
+            used_percent: 11.0,
+            resets_at: Some(now + left),
+            accounts: Accounts::One,
+        };
+        match explanation(&limit, EngineId::Claude, now).as_slice() {
+            [.., Phrase::Strong(when), Phrase::Muted(_)] => when.clone(),
+            phrases => panic!("no reset in {phrases:?}"),
+        }
+    };
+    for (left, expected) in [
+        (4 * DAY + 12 * HOUR, "in 4 days and 12 hours"),
+        (5 * DAY - 1, "in 4 days and 23 hours"),
+        (5 * DAY + 59 * MINUTE, "in 5 days"),
+        (DAY + HOUR, "in 1 day and 1 hour"),
+        (DAY - 1, "in 23 hours and 59 minutes"),
+        (3 * HOUR, "in 3 hours"),
+        (HOUR + MINUTE, "in 1 hour and 1 minute"),
+        (HOUR - 1, "in 59 minutes"),
+        (MINUTE - 1, "in under a minute"),
+    ] {
+        assert_eq!(shown(left), expected, "{left} ms left");
+    }
+}
+
+#[test]
+fn a_pool_counts_down_to_the_next_reset_still_ahead() {
+    let now = 1_800_000_000_000;
+    let pooled = Pool {
+        counted: 2,
+        uncounted: 0,
+        used_credits: 20.0,
+        total_credits: 40,
+        resets: vec![now - HOUR, now + 2 * DAY + 6 * HOUR],
+    };
+    let text: String = pool_explanation(&pooled, now)
+        .into_iter()
+        .map(|phrase| match phrase {
+            Phrase::Muted(text) | Phrase::Strong(text) => text,
+        })
+        .collect();
+    assert_eq!(
+        text,
+        "You have used 50% of the weekly pooled usage. Your next reset lands in 2 days and 6 hours."
+    );
 }

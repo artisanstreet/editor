@@ -133,7 +133,7 @@ pub(crate) async fn set_key(
     match engine {
         EngineId::Claude | EngineId::Antigravity => files::save(home, &Login::parse(engine, key)?),
         EngineId::OpenCode => opencode::set_key(binary, home, &key).await,
-        EngineId::Codex => unreachable!("Codex reads the API key from standard input"),
+        EngineId::Codex => unreachable!("ChatGPT reads the API key from standard input"),
     }
 }
 

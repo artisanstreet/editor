@@ -165,7 +165,7 @@ impl Palette {
         let sender = self.delivery.sender();
         self.request = Some(AbortOnDropHandle::new(
             crate::core::runtime::runtime().spawn(async move {
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                editor_core::runtime::defer(Duration::from_millis(150)).await;
                 let mut responses = futures::stream::iter(hosts.into_iter().map(|host| {
                     let query = query.clone();
                     async move {

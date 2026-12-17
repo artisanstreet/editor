@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub(crate) enum ForgeDataError {
     #[error(transparent)]
     Locate(#[from] LocateError),
-    #[error("Forge isn't installed here; run `ae install`")]
+    #[error("Forge isn't installed here; run `ae services install`")]
     NotInstalled,
 }
 

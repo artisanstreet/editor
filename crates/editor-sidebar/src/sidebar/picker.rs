@@ -1,5 +1,5 @@
 mod browse;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 mod native;
 
 use super::controller::PickerIdentity;
@@ -61,9 +61,9 @@ pub(super) enum Directory {
         folders: Vec<Folder>,
     },
     Legacy(DirListing),
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     Local(String),
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     Selected {
         session: Arc<Session>,
         folder: artisan_folders::FolderId,
@@ -74,7 +74,7 @@ impl Directory {
     pub(super) fn selected(&self) -> bool {
         match self {
             Self::Forge { .. } | Self::Legacy(_) => false,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Self::Local(_) | Self::Selected { .. } => true,
         }
     }
@@ -85,9 +85,9 @@ impl Directory {
                 !location.trail.is_empty() || location.session.opened.root == Root::Directory
             }
             Self::Legacy(_) => true,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Self::Local(_) => true,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Self::Selected { session, folder } => {
                 *folder != artisan_folders::FolderId::ROOT || session.opened.root == Root::Directory
             }
@@ -102,9 +102,9 @@ impl Directory {
                 .map(|folder| folder.name.as_str())
                 .collect(),
             Self::Legacy(listing) => vec![&listing.path],
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Self::Local(path) => vec![path],
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Self::Selected { .. } => Vec::new(),
         }
     }
@@ -113,7 +113,7 @@ impl Directory {
         match self {
             Self::Forge { location, .. } => !location.trail.is_empty(),
             Self::Legacy(listing) => listing.parent.is_some(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Self::Local(_) | Self::Selected { .. } => false,
         }
     }
@@ -128,7 +128,7 @@ impl Directory {
                 .iter()
                 .map(|entry| entry.name.as_str())
                 .collect(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Self::Local(_) | Self::Selected { .. } => Vec::new(),
         }
     }
@@ -156,7 +156,7 @@ impl Directory {
                 Destination::Child(index) => Some(listing.entries.get(index)?.path.clone()),
                 Destination::Restart | Destination::Ancestor(_) => return None,
             })),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Self::Local(_) | Self::Selected { .. } => None,
         }
     }
@@ -194,9 +194,9 @@ impl Page {
         let selection = match &self.directory {
             Directory::Forge { location, .. } => location.selection(),
             Directory::Legacy(listing) => return self.create_path(client, &listing.path).await,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Directory::Local(path) => return self.create_path(client, path).await,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             Directory::Selected { session, folder } => Selection {
                 session: session.opened.session,
                 folder: *folder,

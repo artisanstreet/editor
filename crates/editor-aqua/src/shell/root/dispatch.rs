@@ -49,13 +49,11 @@ impl RootViews {
             changed |= Self::finish_source_dialog(shell, export, result);
         }
         let row_actions = std::mem::take(&mut *self.transcript.row_actions.borrow_mut());
-        if let Some((host, thread)) = row_actions
+        if let Some(screen) = row_actions
             .iter()
-            .find_map(crate::conversation::adapter::ScopedAction::thread_to_open)
+            .find_map(crate::conversation::adapter::ScopedAction::screen_to_open)
         {
-            shell
-                .core
-                .navigate(crate::core::Screen::Thread { host, thread });
+            shell.core.navigate(screen);
             changed = true;
         }
         if let Some(workspace) = shell.entry.workspace_mut() {
@@ -200,10 +198,7 @@ impl RootViews {
                     }
                 }
                 ConversationAction::Link(_, LinkAction::OpenReference(reference)) => {
-                    let scope = reference
-                        .scope
-                        .map(|scope| (crate::core::HostId(scope.host), scope.thread));
-                    shell.open_reference(ctx, window, reference.path, reference.line, scope);
+                    shell.open_reference(&reference);
                     changed = true;
                 }
                 ConversationAction::Link(_, LinkAction::OpenUrl(url)) => {

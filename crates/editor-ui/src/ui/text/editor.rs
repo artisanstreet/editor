@@ -1,3 +1,5 @@
+mod dictation;
+
 use crate::ui::text::slice::slice;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -93,6 +95,7 @@ pub struct Editor {
     reversed: bool,
     anchor: Option<usize>,
     composition: Option<Edit>,
+    dictation: Option<dictation::Dictation>,
     disabled: bool,
     limit_notice: bool,
     undo: Vec<Edit>,
@@ -101,6 +104,7 @@ pub struct Editor {
     tokenizer: Option<StyledTokenizer>,
     token_cache: RefCell<Option<Vec<StyledToken>>>,
     list_open: bool,
+    clears_on_escape: bool,
     suggestion: Option<String>,
     drag_origin: Option<(aqua_text::navigation::SelectionUnit, Range<usize>)>,
     vertical_goal_column: Option<usize>,
@@ -128,6 +132,7 @@ impl Editor {
             reversed: false,
             anchor: None,
             composition: None,
+            dictation: None,
             disabled: false,
             limit_notice: false,
             undo: Vec::new(),
@@ -136,6 +141,7 @@ impl Editor {
             tokenizer: None,
             token_cache: RefCell::new(None),
             list_open: false,
+            clears_on_escape: false,
             suggestion: None,
             drag_origin: None,
             vertical_goal_column: None,
@@ -180,6 +186,12 @@ impl Editor {
     pub fn caret(&self) -> Option<usize> {
         (self.selection.is_empty() && self.composition.is_none()).then_some(self.selection.end)
     }
+    #[must_use]
+    pub const fn clearing_on_escape(mut self) -> Self {
+        self.clears_on_escape = true;
+        self
+    }
+
     pub fn set_list_open(&mut self, open: bool) {
         self.list_open = open;
     }
@@ -272,6 +284,7 @@ impl Editor {
         self.reversed = false;
         self.anchor = None;
         self.composition = None;
+        self.dictation = None;
         self.typing_group_end = None;
         self.vertical_goal_column = None;
         self.undo.clear();
@@ -477,6 +490,9 @@ impl Editor {
                 self.record(self.inverse(&range, replacement.len()));
             }
         }
+        if changed {
+            self.follow_dictation(&range, replacement.len());
+        }
         self.text.replace_range(range.clone(), replacement);
         self.paint_revision = self.paint_revision.wrapping_add(1);
         *self.token_cache.get_mut() = None;
@@ -607,6 +623,9 @@ impl Editor {
             delta(edit.selection.start, &unmarked)..delta(edit.selection.end, &unmarked);
         if matches!(side, Side::Before) {
             edit.range = delta(edit.range.start, &range)..delta(edit.range.end, &range);
+        }
+        if changed {
+            self.follow_dictation(&range, text.len());
         }
         self.text.replace_range(range.clone(), text);
         self.selection = delta(self.selection.start, &range)..delta(self.selection.end, &range);
@@ -761,11 +780,14 @@ impl Editor {
         self.list_open
             .then_some(if up { ListKey::Up } else { ListKey::Down })
     }
-    pub(crate) fn dismiss(&self) -> CommandOutcome {
+    pub(crate) fn dismiss(&mut self) -> CommandOutcome {
         if self.disabled {
             CommandOutcome::Ignored
         } else if self.list_open {
             CommandOutcome::List(ListKey::Dismiss)
+        } else if self.clears_on_escape && !self.text.is_empty() {
+            self.select_all();
+            CommandOutcome::Edit(self.replace_input(None, "", None))
         } else {
             CommandOutcome::Propagate
         }
@@ -1031,6 +1053,7 @@ impl Editor {
         }
     }
     fn restore(&mut self, snapshot: Edit) {
+        self.follow_dictation(&snapshot.range, snapshot.text.len());
         self.text.replace_range(snapshot.range, &snapshot.text);
         self.limit_notice = false;
         self.paint_revision = self.paint_revision.wrapping_add(1);

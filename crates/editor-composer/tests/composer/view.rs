@@ -339,6 +339,7 @@ fn a_gated_engine_explains_itself_on_keyboard_focus_and_to_assistive_tech() {
         engine_tab(
             &ArtisanTheme::resolved(),
             signed_out.engine,
+            36.0,
             None,
             Some(reason.clone()),
             Rc::new(move |visible| sink.borrow_mut().push(visible)),
@@ -350,7 +351,7 @@ fn a_gated_engine_explains_itself_on_keyboard_focus_and_to_assistive_tech() {
         .tree()
         .emit_semantics()
         .into_iter()
-        .find(|node| node.label == "Codex")
+        .find(|node| node.label == "ChatGPT")
         .expect("the engine tab is named");
     assert_eq!(tab.description.as_deref(), Some(reason.as_str()));
     let key = KeyEvent {
@@ -375,6 +376,7 @@ fn largest_text() -> ArtisanTheme {
         artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
+        form: editor_ui::form::Form::Desktop,
         system: editor_ui::preferences::SystemAccess {
             text_scale: 2.25,
             ..editor_ui::preferences::SystemAccess::default()
@@ -574,6 +576,7 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
             aqua_core::Size::new(600.0, 600.0),
             &super::ModelMenuFrame {
                 scroll: 0.0,
+                shortfall: 0.0,
                 spied: Some(EngineId::Codex),
                 axis_thumbs: Vec::new(),
             },
@@ -896,15 +899,25 @@ fn mount_model_picker(
     current: &artisan_api::EngineConfig,
     height: f32,
 ) -> Mounted {
+    mount_model_picker_in(host, picker, current, aqua_core::Size::new(600.0, height))
+}
+
+fn mount_model_picker_in(
+    host: &editor_core::HostData,
+    picker: &crate::composer::picker::PickerState,
+    current: &artisan_api::EngineConfig,
+    viewport: aqua_core::Size,
+) -> Mounted {
     Mounted::new(|dispatch| {
         super::model_menu::model_menu(
             &ArtisanTheme::resolved(),
             host,
             picker,
             Some(current),
-            aqua_core::Size::new(600.0, height),
+            viewport,
             &super::ModelMenuFrame {
                 scroll: 0.0,
+                shortfall: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
                 axis_thumbs: Vec::new(),
             },
@@ -1142,20 +1155,152 @@ fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setu
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn dictation_replaces_selected_words_and_keeps_the_rest_of_the_draft() {
-    use editor_ui::text::editor::{Editor, Mode};
-    let text = "Gjør (dette) nå.";
-    let mut editor = Editor::new(text, Mode::Prompt);
-    assert!(editor.set_selection("Gjør (".len().."Gjør (dette".len(), true));
-    assert!(super::voice::insert(&mut editor, "   ").is_err());
-    assert_eq!(editor.text(), text);
-    super::voice::insert(&mut editor, "  det sånn  ").unwrap();
-    assert_eq!(editor.text(), "Gjør (det sånn) nå.");
-    let at = "Gjør (det".len();
-    assert!(editor.set_selection(at..at, false));
-    super::voice::insert(&mut editor, "akkurat").unwrap();
-    assert_eq!(editor.text(), "Gjør (det akkurat sånn) nå.");
+mod dictation {
+    use crate::composer::transcript::Transcript;
+    use crate::composer::view::voice::write;
+    use editor_speech::voice::Reading;
+    use editor_ui::text::editor::{EditOutcome, Editor, Mode};
+
+    struct Spoken {
+        editor: Editor,
+        transcript: Transcript,
+        reading: Reading,
+    }
+
+    impl Spoken {
+        fn into(text: &str, selection: std::ops::Range<usize>) -> Self {
+            let mut editor = Editor::new(text, Mode::Prompt);
+            assert!(editor.set_selection(selection, false));
+            editor.start_dictation();
+            Self {
+                editor,
+                transcript: Transcript::default(),
+                reading: Reading::default(),
+            }
+        }
+
+        fn hear(&mut self, words: &str) {
+            self.reading.passes += 1;
+            words.clone_into(&mut self.reading.current);
+            self.write();
+        }
+
+        fn pause(&mut self, words: &str) {
+            self.reading.passes += 1;
+            self.reading.current.clear();
+            self.reading.finished.push(words.into());
+            self.write();
+        }
+
+        fn write(&mut self) {
+            assert_ne!(
+                write(&mut self.editor, &mut self.transcript, &self.reading),
+                EditOutcome::LimitReached
+            );
+        }
+
+        fn dimmed(&self) -> &str {
+            self.editor
+                .provisional_range()
+                .and_then(|range| self.editor.text().get(range))
+                .unwrap_or("")
+        }
+    }
+
+    #[test]
+    fn words_appear_while_speaking_and_settle_once_heard_twice() {
+        let mut spoken = Spoken::into("", 0..0);
+        spoken.hear("Help me build a new");
+        assert_eq!(spoken.editor.text(), "Help me build a new");
+        assert_eq!(spoken.dimmed(), "Help me build a new");
+        spoken.hear("Help me build a beautiful web");
+        assert_eq!(spoken.editor.text(), "Help me build a beautiful web");
+        assert_eq!(spoken.dimmed(), " beautiful web");
+        spoken.pause("Help me build a beautiful website.");
+        spoken.hear("Thanks");
+        assert_eq!(
+            spoken.editor.text(),
+            "Help me build a beautiful website. Thanks"
+        );
+        assert_eq!(spoken.dimmed(), "Thanks");
+        spoken.pause("Thanks.");
+        assert_eq!(spoken.dimmed(), "");
+        assert_eq!(spoken.editor.caret(), Some(spoken.editor.text().len()));
+    }
+
+    #[test]
+    fn dictation_replaces_the_selection_and_keeps_the_rest_of_the_draft() {
+        let mut spoken = Spoken::into("Gjør (dette) nå.", "Gjør (".len().."Gjør (dette".len());
+        spoken.hear("");
+        assert_eq!(spoken.editor.text(), "Gjør (dette) nå.");
+        spoken.hear("det");
+        spoken.pause("det sånn");
+        assert_eq!(spoken.editor.text(), "Gjør (det sånn) nå.");
+        let at = "Gjør (det".len();
+        assert!(spoken.editor.set_selection(at..at, false));
+        spoken.pause("akkurat");
+        assert_eq!(spoken.editor.text(), "Gjør (det akkurat sånn) nå.");
+    }
+
+    #[test]
+    fn typing_into_the_spoken_words_keeps_the_edit_and_only_adds_later_words() {
+        let mut spoken = Spoken::into("", 0..0);
+        spoken.hear("Ship it on Monday");
+        assert!(spoken.editor.set_selection(11..17, false));
+        spoken.editor.replace_input(None, "Friday", None);
+        spoken.hear("Ship it on Monday, after lunch");
+        spoken.pause("Ship it on Monday, after lunch today.");
+        assert_eq!(spoken.editor.text(), "Ship it on Friday after lunch today.");
+    }
+
+    #[test]
+    fn typing_elsewhere_does_not_move_the_words_being_spoken() {
+        let mut spoken = Spoken::into("Note: ", 6..6);
+        spoken.hear("call the");
+        assert!(spoken.editor.set_selection(0..0, false));
+        spoken.editor.replace_input(None, "My ", None);
+        spoken.pause("Call the bank.");
+        assert_eq!(spoken.editor.text(), "My Note: Call the bank.");
+        assert_eq!(spoken.editor.caret(), Some(3));
+    }
+
+    #[test]
+    fn undo_removes_a_whole_spoken_phrase_at_a_time() {
+        let mut spoken = Spoken::into("Hi.", 3..3);
+        for words in ["One", "One two", "One two three"] {
+            spoken.hear(words);
+        }
+        spoken.pause("One two three.");
+        spoken.pause("Four.");
+        assert!(spoken.editor.undo());
+        assert_eq!(spoken.editor.text(), "Hi. One two three.");
+        assert!(spoken.editor.undo());
+        assert_eq!(spoken.editor.text(), "Hi.");
+        assert!(spoken.editor.redo());
+        assert_eq!(spoken.editor.text(), "Hi. One two three.");
+    }
+
+    #[test]
+    fn undoing_words_mid_phrase_does_not_bring_them_back() {
+        let mut spoken = Spoken::into("", 0..0);
+        spoken.hear("delete that");
+        assert!(spoken.editor.undo());
+        spoken.pause("delete that please");
+        assert_eq!(spoken.editor.text(), "please");
+    }
+
+    #[test]
+    fn languages_without_spaces_continue_after_an_edit() {
+        let mut spoken = Spoken::into("", 0..0);
+        spoken.hear("東京に行きます");
+        let end = spoken.editor.text().len();
+        assert!(spoken.editor.set_selection(end..end, false));
+        spoken.editor.replace_input(None, "！", None);
+        spoken.pause("東京に行きます明日");
+        assert!(spoken.editor.text().starts_with("東京に行きます！"));
+        assert!(spoken.editor.text().ends_with("明日"));
+        assert_eq!(spoken.editor.text().matches("東京").count(), 1);
+    }
 }
 
 #[test]
@@ -1568,5 +1713,45 @@ fn a_new_thread_ignores_cached_models_until_the_engine_can_offer_them() {
     assert_eq!(
         composer.effective_config(host).unwrap().engine,
         EngineId::OpenCode
+    );
+}
+
+#[test]
+fn every_engine_stays_inside_the_menu_on_half_a_folded_screen() {
+    use crate::composer::picker::{Menu, PickerState};
+    let mut fixture = ProjectsHost::with_projects(0);
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    for engine in artisan_api::EngineId::ALL {
+        host.engines.insert(
+            engine,
+            artisan_api::EngineStatus {
+                engine,
+                ..antigravity_with_two_models()
+            },
+        );
+    }
+    let current = artisan_api::EngineConfig {
+        model: Some("gpt-oss-120b-medium".into()),
+        ..artisan_api::EngineConfig::new(artisan_api::EngineId::Antigravity)
+    };
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Model);
+    picker.refresh(host, Some(&current));
+    let mounted =
+        mount_model_picker_in(host, &picker, &current, aqua_core::Size::new(371.5, 600.0));
+    let app = &mounted.app;
+    let rect = |key: &str| {
+        app.tree()
+            .visual_rect(editor_ui::scroll_edge::keyed(app, key).unwrap())
+            .unwrap()
+    };
+    let tuning = rect("composer-model-tuning");
+    let tabs = artisan_api::EngineId::ALL.map(|engine| rect(&format!("composer-engine-{engine}")));
+    for pair in tabs.windows(2) {
+        assert!(pair[0].right() <= pair[1].x + 0.5, "{tabs:?}");
+    }
+    assert!(
+        tabs[3].right() <= tuning.x - 8.0,
+        "{tabs:?} beside {tuning:?}"
     );
 }

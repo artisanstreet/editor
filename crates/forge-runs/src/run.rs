@@ -767,12 +767,21 @@ async fn execute(
         .await?;
         Ok::<_, ExecuteError>((prepared, initial_ids, initial_ack))
     };
-    let (Prepared { turn, gateway }, initial_ids, initial_ack) = tokio::select! {
+    let (
+        Prepared {
+            turn,
+            gateway,
+            mcp_issues,
+        },
+        initial_ids,
+        initial_ack,
+    ) = tokio::select! {
         biased;
         () = cancel.cancelled() => return Ok(Ending::Stopped(Cleanup::Confirmed)),
         () = hub.inner.shutdown.cancelled() => return Ok(Ending::Stopped(Cleanup::Confirmed)),
         prepared = preparing => prepared?,
     };
+    items.mcp_issues = mcp_issues;
     run.config = Some(turn.config.clone());
     hub.unpark_gateway(&run.thread_id);
     if let Some(live) = hub.lock().get_mut(&run.thread_id)
@@ -868,9 +877,14 @@ async fn execute(
                         tracing::warn!(thread = %run.thread_id, run = %run.id, key, "couldn't approve under Full access; it waits for the user");
                         approvals_lock(&approvals).waiting.insert(key);
                     }
+                    let downgraded = hands_to_weaker_model(&event);
                     if let Err(error) = apply(hub, run, items, event).await {
                         cancel.cancel();
                         break Ending::Finished(Outcome::failed(format!("persist engine event: {}", diagnostics::chain(&error))));
+                    }
+                    if downgraded {
+                        items.halted = true;
+                        break Ending::Finished(Outcome::Refused);
                     }
                 },
                 () = &mut forwarding, if !forwarding_done => { forwarding_done = true; },
@@ -883,7 +897,7 @@ async fn execute(
                     };
                 }
                 () = disk.due() => {
-                    if let Some(stopped) = guard_disk(hub, run, &mut disk).await {
+                    if let Some(stopped) = guard_disk(hub, run, items, &mut disk).await {
                         break stopped;
                     }
                 }
@@ -954,6 +968,42 @@ async fn execute(
     Ok(ending)
 }
 
+fn hands_to_weaker_model(event: &EngineEvent) -> bool {
+    matches!(
+        event,
+        EngineEvent::Item {
+            parent: None,
+            kind: ItemKind::Notice {
+                kind: artisan_api::NoticeKind::Reroute {
+                    model,
+                    from: Some(from),
+                    ..
+                },
+                ..
+            },
+            ..
+        } if forge_engines::is_downgrade(from, model)
+    )
+}
+
+fn adds_to_the_transcript(event: &EngineEvent, items: &Work) -> bool {
+    match event {
+        EngineEvent::Item { key, .. } | EngineEvent::Image { key, .. } => {
+            !items.by_key.contains_key(key)
+        }
+        EngineEvent::Live { .. } | EngineEvent::McpServers(..) => true,
+        EngineEvent::Session { .. }
+        | EngineEvent::SessionGone
+        | EngineEvent::Model { .. }
+        | EngineEvent::Title { .. }
+        | EngineEvent::Status { .. }
+        | EngineEvent::Usage(..)
+        | EngineEvent::Commands(..)
+        | EngineEvent::InputAccepted { .. }
+        | EngineEvent::Parked { .. } => false,
+    }
+}
+
 struct Approvals {
     full: bool,
     waiting: HashSet<String>,
@@ -990,6 +1040,7 @@ impl Approvals {
             | EngineEvent::Live { .. }
             | EngineEvent::Usage(..)
             | EngineEvent::Commands(..)
+            | EngineEvent::McpServers(..)
             | EngineEvent::InputAccepted { .. }
             | EngineEvent::Parked { .. } => return None,
         };
@@ -1021,48 +1072,65 @@ const fn allow_once(key: String) -> Input {
     }
 }
 
-async fn guard_disk(hub: &Hub, run: &Run, disk: &mut crate::disk::Watch) -> Option<Ending> {
-    match disk.check().await? {
-        crate::disk::Alarm::Full { path, free } => {
-            Some(Ending::DiskFull(crate::disk::stopped(&path, free)))
-        }
-        crate::disk::Alarm::Low {
-            path,
-            free,
-            stop_below,
-        } => {
-            if warn_disk_low(hub, run, &path, free, stop_below).await {
-                disk.warned();
-            }
-            None
-        }
-    }
-}
-
-async fn warn_disk_low(
+async fn guard_disk(
     hub: &Hub,
     run: &Run,
-    path: &std::path::Path,
-    free: u64,
-    stop_below: u64,
-) -> bool {
-    let Some(inbox) = hub
-        .lock()
-        .get(&run.thread_id)
-        .map(|live| live.inbox.clone())
-    else {
+    items: &Work,
+    disk: &mut crate::disk::Watch,
+) -> Option<Ending> {
+    use crate::disk::Finding;
+    for finding in disk.check().await {
+        match finding {
+            Finding::Full { path, free } => {
+                return Some(Ending::DiskFull(crate::disk::stopped(&path, free)));
+            }
+            Finding::Recovered(disk, reading) => hub.cleanups().recovered(&disk, reading),
+            Finding::Low(shortage) => {
+                if !items.awaiting_user() && request_cleanup(hub, run, &shortage) {
+                    show_disk_low(hub, run, shortage.free).await;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn request_cleanup(hub: &Hub, run: &Run, shortage: &crate::disk::Shortage) -> bool {
+    let older_forge_is_responsible = hub
+        .generation()
+        .is_some_and(|generation| !generation.foreign_threads().is_empty());
+    if older_forge_is_responsible {
         return false;
+    }
+    let mut cleanups = hub.cleanups();
+    let turns = hub.lock();
+    let is_live = |asked: &RunId| turns.iter().any(|(_, live)| live.id == *asked);
+    if !cleanups.needs_agent(shortage, is_live) {
+        return false;
+    }
+    let Some(live) = turns.get(&run.thread_id) else {
+        unreachable!(
+            "invariant: run {} of thread {} is live while it watches the disk",
+            run.id, run.thread_id
+        )
     };
+    let message = ItemId::new();
     let steer = Inbound::Steer(
         crate::images::Message::text_only(
-            ItemId::new(),
-            crate::disk::steer(path, free, stop_below),
+            message.clone(),
+            crate::disk::steer(shortage, turns.iter().count()),
         ),
         artisan_api::Steer::Queue,
     );
-    if inbox.try_send(steer).is_err() {
+    if let Err(error) = live.inbox.try_send(steer) {
+        tracing::debug!(thread = %run.thread_id, run = %run.id, "ask the agent to free disk space: {error}");
         return false;
     }
+    cleanups.sent(shortage, run.id.clone(), message);
+    true
+}
+
+async fn show_disk_low(hub: &Hub, run: &Run, free_bytes: u64) {
     let notice = new_item(
         ItemId::new(),
         &run.thread_id,
@@ -1071,8 +1139,8 @@ async fn warn_disk_low(
         None,
         Status::Done,
         ItemKind::Notice {
-            kind: artisan_api::NoticeKind::DiskLow { free_bytes: free },
-            text: crate::disk::notice(path, free, stop_below).into(),
+            kind: artisan_api::NoticeKind::DiskLow { free_bytes },
+            text: String::new().into(),
         },
     );
     if let Err(error) = hub.store().upsert_item(notice).await {
@@ -1083,12 +1151,49 @@ async fn warn_disk_low(
             diagnostics::chain(&error)
         );
     }
-    true
+}
+
+async fn show_mcp_issues(
+    hub: &Hub,
+    run: &Run,
+    servers: Vec<artisan_api::McpServerIssue>,
+) -> Result<(), ApplyError> {
+    let store = hub.store();
+    if servers.is_empty()
+        || store
+            .thread(&run.thread_id)
+            .await?
+            .is_none_or(|thread| thread.parent_thread_id.is_some())
+    {
+        return Ok(());
+    }
+    let id = crate::mcp_issues::notice_id(&run.thread_id, &servers);
+    if store.item(&id).await?.is_some() {
+        return Ok(());
+    }
+    let mut kind = ItemKind::Notice {
+        kind: artisan_api::NoticeKind::McpServers { servers },
+        text: String::new().into(),
+    };
+    crate::fit::item(&mut kind);
+    store
+        .upsert_item(new_item(
+            id,
+            &run.thread_id,
+            Some(&run.id),
+            None,
+            None,
+            Status::Done,
+            kind,
+        ))
+        .await?;
+    Ok(())
 }
 
 pub(crate) struct Prepared {
     pub(crate) turn: Turn,
     pub(crate) gateway: crate::gateway::GatewayPass,
+    pub(crate) mcp_issues: Vec<artisan_api::McpServerIssue>,
 }
 
 async fn image_folder(hub: &Hub, thread: &ThreadId) -> Result<Option<PathBuf>, PrepareError> {
@@ -1140,6 +1245,41 @@ async fn working_folder(
         })
 }
 
+async fn materialize(
+    hub: &Hub,
+    thread: &ThreadId,
+    engine: EngineId,
+    customisation: forge_engines::Customisation,
+) -> Result<(forge_engines::Launch, Vec<artisan_api::McpServerIssue>), PrepareError> {
+    let checks = hub
+        .mcp()
+        .reachability()
+        .join_first_checks(&customisation.mcp_servers, thread)
+        .await;
+    let owner = hub.clone();
+    let checked_for = thread.clone();
+    let configured = customisation.mcp_servers.clone();
+    let (launch, answering) = tokio::task::spawn_blocking(move || {
+        let _homes = owner.extensions().homes_lock()?;
+        let reachability = owner.mcp().reachability();
+        let mut answering = Vec::new();
+        let launch = owner
+            .engines()
+            .materialize(engine, &customisation, |servers| {
+                answering = reachability.answering(servers, &checks, &checked_for);
+                answering.clone()
+            })
+            .map_err(|source| PrepareError::Materialize {
+                engine,
+                source: Box::new(source),
+            })?;
+        Ok::<_, PrepareError>((launch, answering))
+    })
+    .await
+    .map_err(|source| PrepareError::HomeTask { engine, source })??;
+    Ok((launch, hub.mcp().issues(&configured, &answering).await))
+}
+
 pub(crate) async fn prepare(
     hub: &Hub,
     thread: &artisan_api::Thread,
@@ -1165,28 +1305,7 @@ pub(crate) async fn prepare(
                 engine,
                 source: Box::new(source),
             })?;
-    let checks = hub
-        .mcp()
-        .reachability()
-        .join_first_checks(&customisation.mcp_servers, &thread.id)
-        .await;
-    let owner = hub.clone();
-    let checked_for = thread.id.clone();
-    let mut launch = tokio::task::spawn_blocking(move || {
-        let _homes = owner.extensions().homes_lock()?;
-        let reachability = owner.mcp().reachability();
-        owner
-            .engines()
-            .materialize(engine, &customisation, |servers| {
-                reachability.answering(servers, &checks, &checked_for)
-            })
-            .map_err(|source| PrepareError::Materialize {
-                engine,
-                source: Box::new(source),
-            })
-    })
-    .await
-    .map_err(|source| PrepareError::HomeTask { engine, source })??;
+    let (mut launch, mcp_issues) = materialize(hub, &thread.id, engine, customisation).await?;
     launch.env.splice(
         0..0,
         forge_engines::Engines::launch_env(engine, &binary, &home),
@@ -1198,10 +1317,15 @@ pub(crate) async fn prepare(
     for (name, url) in gateway.servers() {
         forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
     }
+    let directories = forge_engines::user_directories();
     for &behaviour in engine.behaviours() {
         let setting = behaviour.declaration();
         let stored = hub.store().setting(setting.key).await?;
-        launch.apply_behaviour(behaviour, setting.switch(stored.as_ref()).on());
+        launch.apply_behaviour(
+            behaviour,
+            setting.switch(stored.as_ref()).on(),
+            &directories,
+        );
     }
     launch.subagent_limit = hub.store().subagent_limit().await?;
     launch.readable.extend(image_folder(hub, &thread.id).await?);
@@ -1240,6 +1364,7 @@ pub(crate) async fn prepare(
             trace_dir: Some(hub.trace_dir()),
         },
         gateway,
+        mcp_issues,
     })
 }
 
@@ -1297,10 +1422,18 @@ struct Work {
     weighed: crate::side::Work,
     hidden: Recent<()>,
     errored: bool,
+    halted: bool,
     early_title: Option<Box<(artisan_api::Thread, Vec<artisan_api::Item>)>>,
+    mcp_issues: Vec<artisan_api::McpServerIssue>,
 }
 
 impl Work {
+    fn awaiting_user(&self) -> bool {
+        self.by_key
+            .values()
+            .any(|tracked| tracked.status() == Some(Status::AwaitingUser))
+    }
+
     fn new(
         hub: &Hub,
         thread: &artisan_api::Thread,
@@ -1560,6 +1693,9 @@ async fn apply(
 ) -> Result<(), ApplyError> {
     let store = hub.store();
     let thread_id = run.thread_id.clone();
+    if items.halted && adds_to_the_transcript(&event, items) {
+        return Ok(());
+    }
     match event {
         EngineEvent::Session { id } => {
             if run.session_id.as_deref() != Some(&id) {
@@ -1571,6 +1707,9 @@ async fn apply(
             {
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);
+            }
+            if !forge_engines::capabilities(run.engine).reports_mcp_servers {
+                show_mcp_issues(hub, run, items.mcp_issues.clone()).await?;
             }
         }
         EngineEvent::SessionGone => {
@@ -1697,6 +1836,10 @@ async fn apply(
             };
             hub.publish_live(&thread_id, target, text, append);
         }
+        EngineEvent::McpServers(reported) => {
+            let issues = crate::mcp_issues::merged(reported, &items.mcp_issues);
+            show_mcp_issues(hub, run, issues).await?;
+        }
         EngineEvent::Commands(commands) => hub.engines().set_commands(run.engine, commands),
         EngineEvent::Usage(usage) => {
             let next = Usage {
@@ -1715,6 +1858,7 @@ async fn apply(
             items.lodging = Some(lodging);
         }
         EngineEvent::InputAccepted { id } => {
+            hub.cleanups().read(&id);
             let (ids, delivered) = items.initial.take_if(|(ack, _)| *ack == id).map_or_else(
                 || (vec![id], forge_store::Delivered::Steer),
                 |(_, ids)| (ids, forge_store::Delivered::Initial),

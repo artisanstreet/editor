@@ -10,7 +10,7 @@ fn computers_can_be_opened_directly_from_general_settings() {
     let sink = Rc::clone(&selected);
     let emit: Rc<dyn Fn(SettingsPage)> = Rc::new(move |page| sink.set(Some(page)));
     let theme = ArtisanTheme::resolved();
-    let nav = settings_nav::build(None, SettingsPage::General, &theme, &emit);
+    let nav = settings_nav::build(None, Some(SettingsPage::General), &theme, &emit);
     let mut app = mounted(276.0, 700.0, nav);
     click(&mut app, "sidebar-settings-computers");
     assert_eq!(selected.get(), Some(SettingsPage::Hosts));

@@ -289,7 +289,6 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
     app.set_viewport(viewport.w, viewport.h, 1.0);
     app.build_frame().unwrap();
     let scene = app.tree_mut().emit_scene();
-    assert!(scene.iter().any(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { background: aqua::style::BackgroundPaint::Solid(color), .. } if *color == theme.colors.background.at(Opacity::BackdropDense).to_reference_paint())));
     let transforms: Vec<_> = scene
         .iter()
         .filter_map(|(_, item)| match item {
@@ -590,6 +589,24 @@ fn preview_png(width: u32) -> std::sync::Arc<[u8]> {
     bytes.into_inner().into()
 }
 
+fn shown_images(preview: &Preview, now: Instant) -> usize {
+    let viewport = Size::new(800.0, 600.0);
+    let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
+    app.mount(|_| {
+        preview.view(
+            &ArtisanTheme::resolved(),
+            viewport,
+            now,
+            true,
+            Rc::new(|_, _| {}),
+        )
+    })
+    .expect("mount the preview");
+    app.set_viewport(viewport.w, viewport.h, 1.0);
+    app.build_frame().expect("draw the preview");
+    image_bounds(&mut app).len()
+}
+
 fn comparison_fixture() -> (tempfile::TempDir, Core, Preview, aqua::ImageAssets, Instant) {
     let (directory, core, config) = connected();
     let instance = core
@@ -626,10 +643,9 @@ fn comparison_fixture() -> (tempfile::TempDir, Core, Preview, aqua::ImageAssets,
         || {
             loader.drain(&assets);
             preview.refresh(&core);
-            assets.stats().images == 2 && assets.stats().pending_bytes == 0
+            shown_images(&preview, now) == 2
         },
     );
-    preview.refresh(&core);
     (directory, core, preview, assets, now)
 }
 

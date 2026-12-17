@@ -145,6 +145,6 @@ async fn a_forge_without_an_account_refuses_a_thread_on_another_machine_instead_
 
     let result = &reply["result"];
     assert_eq!(result["isError"], json!(true), "{reply}");
-    assert!(result.to_string().contains("ae pair"), "{reply}");
+    assert!(result.to_string().contains("ae account login"), "{reply}");
     assert_eq!(titles(&forge).await, vec!["Caller".to_owned()]);
 }

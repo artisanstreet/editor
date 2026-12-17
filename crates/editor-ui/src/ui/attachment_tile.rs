@@ -1,3 +1,4 @@
+use crate::ui::kit::bare_button;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -6,7 +7,7 @@ use aqua::gpu::{FragmentShader, ReferenceShader};
 use aqua_core::{DisplayItem, Role, Transform2D};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button as UiButton, Canvas, Container, Element, Key},
+    element::{Canvas, Container, Element, Key},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -203,7 +204,7 @@ impl AttachmentTile {
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0));
         if let Some(action) = self.activate.filter(|_| self.image.is_some()) {
-            let button = UiButton::builder()
+            let button = bare_button()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0))
                 .on_activate(move || action())

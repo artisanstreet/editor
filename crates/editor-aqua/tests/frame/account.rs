@@ -104,7 +104,7 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
         owner,
         content(),
         8.0,
-        PopupFocus::Preserve,
+        PopupFocus::Root,
         PickerEntrance::Scale {
             origin: Point::new(0.0, 1.0),
         },
@@ -211,4 +211,235 @@ fn every_entry_in_the_account_menu_leads_somewhere() {
             .collect::<Vec<_>>();
         assert_eq!(picked, [effect], "clicking {key}");
     }
+}
+
+#[test]
+fn account_trigger_exposes_expanded_state_and_opens_with_keyboard() {
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+    use editor_aqua::frame::account::{Account, TRIGGER, Trigger, trigger};
+    use editor_aqua::frame::menu::{Event, Menu, Spot};
+    use editor_aqua::ui::theme::ArtisanTheme;
+    use std::{cell::RefCell, rc::Rc};
+    use test_support::editor::ui::mounted;
+
+    let account = Account {
+        identity: Identity::of("Sander", "sander@example.com", None),
+        avatar: None,
+        limits: Vec::new(),
+    };
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&events);
+    let mut app = mounted(
+        400.0,
+        200.0,
+        trigger(
+            &ArtisanTheme::resolved(),
+            &Trigger {
+                account: &account,
+                menu: &Menu::Closed,
+                emit: Rc::new(move |event| sink.borrow_mut().push(event)),
+            },
+        ),
+    );
+    let node = app.find_debug_selector(TRIGGER).unwrap();
+    assert_eq!(app.tree().interaction_semantics(node).expanded, Some(false));
+    assert!(app.tree_mut().set_focused(Some(node)));
+
+    for key in [
+        Key::Named(NamedKey::Enter),
+        Key::Char(' '),
+        Key::Named(NamedKey::Down),
+        Key::Named(NamedKey::Up),
+    ] {
+        events.borrow_mut().clear();
+        assert!(app.handle_input(&InputEvent::KeyDown(KeyEvent {
+            key,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        })));
+        assert_eq!(
+            *events.borrow(),
+            vec![Event::Pick(Spot::Trigger)],
+            "key {key:?} should open the account menu"
+        );
+    }
+
+    let open_app = mounted(
+        400.0,
+        200.0,
+        trigger(
+            &ArtisanTheme::resolved(),
+            &Trigger {
+                account: &account,
+                menu: &Menu::Open,
+                emit: Rc::new(|_| {}),
+            },
+        ),
+    );
+    let open_node = open_app.find_debug_selector(TRIGGER).unwrap();
+    assert_eq!(
+        open_app.tree().interaction_semantics(open_node).expanded,
+        Some(true)
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end keyboard focus, navigation, activation, and restoration flow for account menu"
+)]
+fn account_menu_focus_entry_navigation_activation_and_restoration() {
+    use aqua::UiApp;
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point};
+    use aqua_text::{SharedFonts, SharedRuns};
+    use aqua_ui::{element::Container, popup::PopupFocus, style::Style};
+    use editor_aqua::frame::account::{Account, Sheet, menu};
+    use editor_aqua::frame::menu::{Event, Spot};
+    use editor_aqua::shell::menu_keys;
+    use editor_aqua::ui::{
+        picker_motion::DROPDOWN_CLOSE,
+        popover::{AnimatedPickerHost, PickerEntrance},
+        theme::ArtisanTheme,
+    };
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    let key_down = |key: Key| {
+        InputEvent::KeyDown(KeyEvent {
+            key,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        })
+    };
+
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        Container::new()
+            .width(800.0)
+            .height(900.0)
+            .child(
+                Container::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .style(Style::new().absolute_at(Some(0.0), Some(800.0), None, None))
+                    .build()
+                    .with_key("owner")
+                    .focusable(true),
+            )
+            .build()
+    })
+    .unwrap();
+    app.set_viewport(800.0, 900.0, 1.0);
+    app.build_frame().unwrap();
+    assert!(app.focus_key("owner"));
+    let owner = app.tree().focused().unwrap();
+
+    let account = Account {
+        identity: Identity::of("Sander", "sander@example.com", None),
+        avatar: None,
+        limits: Vec::new(),
+    };
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let open_menu = |app: &mut UiApp, events: &Rc<RefCell<Vec<Event>>>| {
+        let sink = Rc::clone(events);
+        AnimatedPickerHost::open_content(
+            app,
+            owner,
+            menu(
+                &ArtisanTheme::resolved(),
+                &Sheet {
+                    account: &account,
+                    width: 300.0,
+                    emit: Rc::new(move |event| sink.borrow_mut().push(event)),
+                },
+            ),
+            8.0,
+            PopupFocus::Root,
+            PickerEntrance::Scale {
+                origin: Point::new(0.0, 1.0),
+            },
+            Duration::from_millis(100),
+            DROPDOWN_CLOSE,
+            0.0,
+            |_| {},
+        )
+        .unwrap()
+    };
+
+    let focused_label = |app: &UiApp| {
+        app.tree()
+            .focused()
+            .and_then(|node| app.tree().get(node))
+            .map(|record| record.semantics.label.clone())
+    };
+
+    let mut host = open_menu(&mut app, &events);
+    assert_eq!(app.tree().focused(), host.root(&app));
+
+    assert!(menu_keys::cycle(
+        &mut app,
+        &key_down(Key::Named(NamedKey::Down))
+    ));
+    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
+    assert!(menu_keys::cycle(
+        &mut app,
+        &key_down(Key::Named(NamedKey::Down))
+    ));
+    assert_eq!(focused_label(&app).as_deref(), Some("Theme"));
+    assert!(menu_keys::cycle(
+        &mut app,
+        &key_down(Key::Named(NamedKey::End))
+    ));
+    assert_eq!(focused_label(&app).as_deref(), Some("Sign out"));
+    assert!(menu_keys::cycle(
+        &mut app,
+        &key_down(Key::Named(NamedKey::Down))
+    ));
+    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
+    assert!(menu_keys::cycle(
+        &mut app,
+        &key_down(Key::Named(NamedKey::Up))
+    ));
+    assert_eq!(focused_label(&app).as_deref(), Some("Sign out"));
+    assert!(menu_keys::cycle(
+        &mut app,
+        &key_down(Key::Named(NamedKey::Home))
+    ));
+    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
+
+    assert!(app.handle_input(&key_down(Key::Named(NamedKey::Enter))));
+    assert_eq!(*events.borrow(), vec![Event::Pick(Spot::Identity)]);
+
+    events.borrow_mut().clear();
+    assert!(menu_keys::cycle(
+        &mut app,
+        &key_down(Key::Named(NamedKey::Down))
+    ));
+    assert_eq!(focused_label(&app).as_deref(), Some("Theme"));
+    assert!(app.handle_input(&key_down(Key::Char(' '))));
+    assert_eq!(*events.borrow(), vec![Event::Pick(Spot::Theme)]);
+
+    events.borrow_mut().clear();
+    assert!(app.handle_input(&key_down(Key::Named(NamedKey::Tab))));
+    assert_eq!(*events.borrow(), vec![Event::Dismissed]);
+    host.begin_close(&mut app, 0.2).unwrap();
+    host.advance(&mut app, 0.2 + DROPDOWN_CLOSE.as_secs_f64() + 0.01)
+        .unwrap();
+    assert!(!host.is_open(&app));
+    assert_eq!(app.tree().focused(), Some(owner));
+
+    let mut host = open_menu(&mut app, &events);
+    host.advance(&mut app, 0.2).unwrap();
+    assert!(menu_keys::cycle(
+        &mut app,
+        &key_down(Key::Named(NamedKey::Down))
+    ));
+    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
+    assert!(
+        host.request_dismissal(&mut app, &key_down(Key::Named(NamedKey::Escape)), 0.3)
+            .unwrap()
+    );
+    host.advance(&mut app, 0.3 + DROPDOWN_CLOSE.as_secs_f64() + 0.01)
+        .unwrap();
+    assert!(!host.is_open(&app));
+    assert_eq!(app.tree().focused(), Some(owner));
 }

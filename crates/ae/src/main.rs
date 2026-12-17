@@ -45,92 +45,105 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(hide = true)]
-    Maintain,
-    #[command(about = "Install or reinstall the Editor and Forge (asks where)")]
-    Install(Box<install::InstallArgs>),
-    #[command(about = "Update what is installed to the newest release")]
-    Update {
-        #[arg(long, short, help = "Don't ask to confirm")]
-        yes: bool,
-    },
-    #[command(about = "Remove apps (asks which); their data stays unless --purge")]
-    Uninstall {
-        #[arg(help = "Only these apps")]
-        apps: Vec<AppArg>,
-        #[arg(
-            long,
-            help = "Also delete their data: threads, settings, paired devices"
-        )]
-        purge: bool,
-        #[arg(long, short, help = "Don't ask")]
-        yes: bool,
-    },
-    #[command(about = "What is installed, whether Forge runs, and problems")]
-    Status {
+    #[command(
+        about = "What is installed: list it, install, update or remove it",
+        args_conflicts_with_subcommands = true
+    )]
+    Services {
         #[arg(long)]
         json: bool,
+        #[command(subcommand)]
+        command: Option<ServicesCommand>,
     },
-    #[command(about = "Open the Editor, optionally on a folder")]
-    Open { path: Option<PathBuf> },
-    #[command(about = "Manage the installed Forge")]
+    #[command(
+        about = "Forge's engines: list them, install, update, sign in",
+        args_conflicts_with_subcommands = true
+    )]
+    Engines {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        command: Option<EngineCommand>,
+    },
+    #[command(about = "Start, stop and check Forge")]
     Forge {
         #[command(subcommand)]
         command: ForgeCommand,
     },
-    #[command(
-        about = "Put this machine on your Artisan account so your Editors can reach it from anywhere"
-    )]
-    Pair {
-        #[arg(long, help = "Name it shows under Computers (default: hostname)")]
-        label: Option<String>,
-        #[arg(
-            long,
-            short,
-            help = "Join the account that claims the code without asking"
-        )]
-        yes: bool,
-        #[arg(
-            long,
-            help = "Pair again after this machine was removed from its account"
-        )]
-        replace: bool,
-        #[arg(
-            long,
-            hide = true,
-            help = "Core base URL (else `AST_CORE_BASE_URL`, else production default)"
-        )]
-        core: Option<String>,
-        #[arg(
-            long,
-            hide = true,
-            help = "Print a one-time direct invite `{code, forge_certificate, forge_fingerprint, expires_at, address}` for the Editor on this machine"
-        )]
-        local: bool,
-        #[arg(long, hide = true, requires = "local", num_args = 0..=1, require_equals = true, default_missing_value = "invite")]
-        standalone: Option<Standalone>,
-    },
-    #[command(about = "List the devices paired with Forge, or unpair one")]
+    #[command(about = "Your Artisan account on this computer: see it, sign in, sign out")]
+    Account(account::AccountArgs),
+    #[command(about = "The devices paired with Forge: list them, or unpair one")]
     Devices {
         #[arg(long)]
         json: bool,
         #[command(subcommand)]
         command: Option<DevicesCommand>,
     },
-    #[command(
-        hide = true,
-        about = "The account steps behind `ae pair`, for the Editor"
-    )]
-    Account(account::AccountArgs),
-    #[command(about = "Forge's engines: list, install, sign in")]
+    #[command(hide = true)]
+    Maintain,
+    #[command(hide = true)]
+    Install(Box<install::InstallArgs>),
+    #[command(hide = true)]
+    Update {
+        #[arg(long, short)]
+        yes: bool,
+    },
+    #[command(hide = true)]
+    Uninstall(UninstallArgs),
+    #[command(hide = true)]
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(hide = true, about = "Open the Editor, optionally on a folder")]
+    Open { path: Option<PathBuf> },
+    #[command(hide = true)]
     Engine {
         #[command(subcommand)]
         command: EngineCommand,
     },
-    #[command(
-        about = "Let Editors on your private networks reach Forge directly instead of through ADR (Windows asks first)"
+    #[command(hide = true)]
+    Pair {
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long, short)]
+        yes: bool,
+        #[arg(long)]
+        core: Option<String>,
+        #[arg(
+            long,
+            help = "Print a one-time direct invite `{code, forge_certificate, forge_fingerprint, expires_at, address}` for the Editor on this machine"
+        )]
+        local: bool,
+        #[arg(long, requires = "local", num_args = 0..=1, require_equals = true, default_missing_value = "invite")]
+        standalone: Option<Standalone>,
+    },
+}
+
+#[derive(clap::Args)]
+struct UninstallArgs {
+    #[arg(help = "Only these apps")]
+    apps: Vec<AppArg>,
+    #[arg(
+        long,
+        help = "Also delete their data: threads, settings, paired devices"
     )]
-    Firewall,
+    purge: bool,
+    #[arg(long, short, help = "Don't ask")]
+    yes: bool,
+}
+
+#[derive(Subcommand)]
+enum ServicesCommand {
+    #[command(about = "Install or reinstall the Editor and Forge (asks where)")]
+    Install(Box<install::InstallArgs>),
+    #[command(about = "Remove apps (asks which); their data stays unless --purge")]
+    Uninstall(UninstallArgs),
+    #[command(about = "Update what is installed to the newest release")]
+    Update {
+        #[arg(long, short, help = "Don't ask to confirm")]
+        yes: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -158,13 +171,21 @@ impl From<AppArg> for App {
 
 #[derive(Subcommand)]
 enum ForgeCommand {
+    #[command(about = "Start Forge")]
     Start,
+    #[command(about = "Stop Forge")]
     Stop,
+    #[command(about = "Restart Forge")]
     Restart,
+    #[command(about = "Whether Forge runs, its account and engines, and any problems")]
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
     #[cfg(unix)]
     #[command(
         about = "Install Artisan Screen and request screen and input permissions on this Mac",
-        hide = !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        hide = true
     )]
     InstallScreen,
 }
@@ -181,13 +202,15 @@ enum DevicesCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum EngineCommand {
-    #[command(about = "Every engine, its version and account")]
+    #[command(hide = true, about = "Every engine, its version and account")]
     List {
         #[arg(long)]
         json: bool,
     },
-    #[command(about = "Install engines, or update them to the newest version (asks which)")]
+    #[command(about = "Install engines (asks which)")]
     Install { engines: Vec<EngineId> },
+    #[command(about = "Update installed engines to their newest version (all unless named)")]
+    Update { engines: Vec<EngineId> },
     #[command(about = "Sign an engine in to its account (asks which)")]
     Login {
         engine: Option<EngineId>,
@@ -263,11 +286,9 @@ enum AeError {
     #[error(transparent)]
     Account(#[from] account::AccountError),
     #[error(transparent)]
-    AccountPair(#[from] account::PairError),
+    Login(#[from] account::LoginError),
     #[error(transparent)]
     Engine(#[from] engine::EngineError),
-    #[error(transparent)]
-    Firewall(#[from] firewall::FirewallError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -276,7 +297,7 @@ enum ForgeServiceError {
     Locate(#[from] paths::LocateError),
     #[error("check whether Forge is running")]
     Running(#[source] service::RunningError),
-    #[error("Forge isn't installed here; run `ae install`")]
+    #[error("Forge isn't installed here; run `ae services install`")]
     NotInstalled,
     #[error(transparent)]
     Address(#[from] service::AddressError),
@@ -304,6 +325,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
             | Command::Devices { .. }
             | Command::Account(_)
             | Command::Engine { .. }
+            | Command::Engines { .. }
     );
     if forge_command && let Some(distro) = wsl::forge_target(cli.distro.as_deref())? {
         return Ok(wsl::forward(&distro)?);
@@ -314,8 +336,13 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
     let check = matches!(
         cli.command,
         Command::Status { .. }
+            | Command::Services { command: None, .. }
+            | Command::Forge {
+                command: ForgeCommand::Status { .. }
+            }
             | Command::Open { .. }
             | Command::Engine { .. }
+            | Command::Engines { .. }
             | Command::Account(_)
             | Command::Devices { .. }
             | Command::Pair {
@@ -323,15 +350,27 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
                 ..
             }
     );
+    let uninstall = |args: UninstallArgs| -> Result<(), AeError> {
+        Ok(install::uninstall(&apps(args.apps), args.purge, args.yes)?)
+    };
     let ran: Result<(), AeError> = match cli.command {
+        Command::Services { json, command } => match command {
+            None => {
+                install::recover_before("listing what is installed anyway");
+                status::services(json);
+                Ok(())
+            }
+            Some(ServicesCommand::Install(args)) => Ok(install::install(&args)?),
+            Some(ServicesCommand::Uninstall(args)) => uninstall(args),
+            Some(ServicesCommand::Update { yes }) => Ok(install::update(yes)?),
+        },
+        Command::Engines { json, command } => Ok(engine::run(
+            command.unwrap_or(EngineCommand::List { json }),
+        )?),
         Command::Maintain => Ok(install::automatic::check()?),
         Command::Install(args) => Ok(install::install(&args)?),
         Command::Update { yes } => Ok(install::update(yes)?),
-        Command::Uninstall {
-            apps: chosen,
-            purge,
-            yes,
-        } => Ok(install::uninstall(&apps(chosen), purge, yes)?),
+        Command::Uninstall(args) => uninstall(args),
         Command::Status { json } => {
             install::recover_before("showing the status anyway");
             status::status(json);
@@ -347,15 +386,12 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
         Command::Pair {
             label,
             yes,
-            replace,
             core,
             local: false,
             ..
-        } => Ok(account::pair(
+        } => Ok(account::login(
             core.as_deref(),
-            label.as_deref(),
-            yes,
-            replace,
+            &account::LoginArgs::labelled(label, yes),
         )?),
         Command::Devices { json, command } => match command {
             None => Ok(forge::devices(json)?),
@@ -363,7 +399,6 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
         },
         Command::Account(args) => Ok(account::run(&args)?),
         Command::Engine { command } => Ok(engine::run(command)?),
-        Command::Firewall => Ok(firewall::run()?),
     };
     if check {
         artisan_updates::on_cli_exit();
@@ -389,6 +424,7 @@ fn forge_service(command: &ForgeCommand) -> Result<(), ForgeServiceError> {
                 .exec();
             return Err(ForgeServiceError::InstallScreen { binary, source });
         }
+        ForgeCommand::Status { json } => status::forge_status(*json),
         ForgeCommand::Start => {
             let address = service::address()?;
             if service::is_running().map_err(ForgeServiceError::Running)?

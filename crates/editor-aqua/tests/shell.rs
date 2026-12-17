@@ -14,14 +14,14 @@ mod browser_paste;
 mod cache_banner;
 #[path = "shell/dialogs.rs"]
 mod dialogs;
+#[path = "shell/duo.rs"]
+mod duo;
 #[path = "shell/entry.rs"]
 mod entry;
 #[path = "shell/gating.rs"]
 mod gating;
 #[path = "shell/host.rs"]
 mod host;
-#[path = "shell/lifetime.rs"]
-mod lifetime;
 #[path = "shell/live_throttle.rs"]
 mod live_throttle;
 #[path = "shell/lost.rs"]
@@ -50,6 +50,8 @@ mod scroll_edge;
 mod settings_frame;
 #[path = "shell/settings_scroll.rs"]
 mod settings_scroll;
+#[path = "shell/shortcuts.rs"]
+mod shortcuts;
 #[path = "shell/stopwatch.rs"]
 mod stopwatch;
 #[path = "shell/wheel.rs"]

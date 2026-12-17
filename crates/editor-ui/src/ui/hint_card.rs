@@ -55,7 +55,7 @@ pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element 
                 .hsl_color(theme.colors.text.to_reference_text_color())
                 .build(),
         )
-        .child(phrase_text(theme, TextRole::Caption, body))
+        .child(phrase_text(theme, TextRole::Label, body))
         .build();
     Surface::Tooltip(Tooltip::Card)
         .build(theme, vec![content])

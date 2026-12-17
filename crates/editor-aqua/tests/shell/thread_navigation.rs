@@ -271,7 +271,10 @@ fn mounted_drawer(progress: f32) -> aqua::UiApp {
                 Vec::new(),
                 None,
                 Some(panel),
-                900.0,
+                crate::conversation::view::Sheet {
+                    width: 900.0,
+                    form: crate::ui::form::Form::Desktop,
+                },
                 1.0,
             ))
             .build()

@@ -11,11 +11,12 @@ use artisan_api::{
 
 use super::{
     controller::{Gear, SettingsController},
+    search::{Row, Section},
     ui::{self, Ink},
     view::ViewAction,
 };
 use editor_core::{
-    BrowserRemoval, Core, ForgeLocation, HostData, Problem, Screen, SettingsPage, SettingsSection,
+    BrowserRemoval, Core, ForgeLocation, HostData, Problem, SettingsPage, SettingsSection,
 };
 use editor_ui::{
     carved::{
@@ -28,17 +29,10 @@ use editor_ui::{
 
 const ADD: &str = "settings-browser-pair";
 
-fn browser_host(core: &Core) -> Option<&HostData> {
-    if matches!(
-        core.screen(),
-        Screen::Settings(
-            SettingsPage::Extensions | SettingsPage::Section(SettingsSection::Browser)
-        )
-    ) {
-        core.active_host()
-    } else {
-        None
-    }
+fn browser_host<'a>(controller: &SettingsController, core: &'a Core) -> Option<&'a HostData> {
+    let shown = controller.shows(core, SettingsPage::Extensions)
+        || controller.shows(core, SettingsPage::Section(SettingsSection::Browser));
+    core.active_host().filter(|_| shown)
 }
 
 #[derive(Default)]
@@ -46,7 +40,7 @@ pub(crate) struct Icons(HashMap<BrowserId, (BrowserIcon, ImageRef)>);
 
 impl SettingsController {
     pub fn prepare_browser_icons(&mut self, core: &Core, assets: &aqua::images::ImageAssets) {
-        let Some(browsers) = browser_host(core).and_then(HostData::browsers) else {
+        let Some(browsers) = browser_host(self, core).and_then(HostData::browsers) else {
             self.browser_icons.0.clear();
             return;
         };
@@ -176,6 +170,7 @@ fn browser_row(
     icons: &Icons,
     theme: &ArtisanTheme,
     host: &HostData,
+    open_gear: Option<&Gear>,
     browser: &PairedBrowser,
     now: Timestamp,
     emit: &Rc<dyn Fn(ViewAction)>,
@@ -202,6 +197,7 @@ fn browser_row(
                 theme,
                 gear.key(),
                 format!("{} options", browser.name),
+                open_gear == Some(&gear),
                 move || send(ViewAction::Gear(Some(open.clone()))),
             )
         }
@@ -236,7 +232,7 @@ pub(crate) fn section(
     theme: &ArtisanTheme,
     now: Timestamp,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let instance = host.instance();
     let send = Rc::clone(emit);
     let add = ui::button(
@@ -250,18 +246,32 @@ pub(crate) fn section(
         },
     );
     let paired = host.browsers().map_or(&[][..], Browsers::paired);
-    let mut rows: Vec<Element> = paired
+    let mut rows: Vec<Row<Element>> = paired
         .iter()
-        .flat_map(|browser| browser_row(&controller.browser_icons, theme, host, browser, now, emit))
+        .map(|browser| {
+            Row::custom(
+                browser.name.clone(),
+                "",
+                browser_row(
+                    &controller.browser_icons,
+                    theme,
+                    host,
+                    controller.gear.as_ref(),
+                    browser,
+                    now,
+                    emit,
+                ),
+            )
+        })
         .collect();
     if rows.is_empty() {
-        rows.push(ui::row(
+        rows.push(Row::Accompanying(ui::row(
             theme,
             "No browsers paired yet",
             "Open Artisan Editor for Browsers, then choose Add new here.",
             None,
-        ));
+        )));
     }
-    rows.extend(readiness(theme, host));
-    ui::section(theme, "Paired browsers", Some(add), ui::card(theme, rows))
+    rows.extend(readiness(theme, host).map(Row::Accompanying));
+    Section::rows("Paired browsers", rows).action(Some(add))
 }

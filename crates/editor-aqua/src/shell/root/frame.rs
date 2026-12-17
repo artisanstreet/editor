@@ -74,7 +74,6 @@ impl RootViews {
             .source_dialogs
             .retain(|export| Self::source_export_is_current(shell, export));
         self.bind_row_sources(ui, ctx, window);
-        self.sync_resource_jump(ui, ctx, window);
         self.sync_context(shell, ui, ctx, window);
         if let Some(owner) = shell
             .entry

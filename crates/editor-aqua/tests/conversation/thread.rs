@@ -190,6 +190,57 @@ fn a_live_thread_releases_old_history_and_stays_on_the_page_being_read() {
 }
 
 #[test]
+fn a_reader_who_turns_around_before_a_page_arrives_keeps_the_visible_messages() {
+    for earlier in [true, false] {
+        let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+        view.apply_page(Fetch::Tail, page(41..=200, 1, true));
+        let (request, incoming, end) = if earlier {
+            send(
+                &mut view,
+                &Input::ScrolledAway {
+                    anchor: 41,
+                    through: 47,
+                },
+            );
+            send(&mut view, &Input::TopReached);
+            (Fetch::Older { before: 41 }, 1..=40, 200)
+        } else {
+            send(
+                &mut view,
+                &Input::ScrolledAway {
+                    anchor: 194,
+                    through: 200,
+                },
+            );
+            send(&mut view, &Input::EvictedNewer { last: 200 });
+            send(&mut view, &Input::BottomReached);
+            (Fetch::Newer { after: 200 }, 201..=240, 240)
+        };
+        let response = page(incoming, 1, false);
+        for count in [1, 8, 40, 120, 121, 159] {
+            for anchor in 41..=201 - count {
+                let mut reader = view.clone();
+                let through = anchor + count - 1;
+                send(&mut reader, &Input::ScrolledAway { anchor, through });
+                reader.apply_page(request, response.clone());
+                let retained = positions(&reader);
+                let first = *retained.first().unwrap();
+                let last = *retained.last().unwrap();
+                assert!(
+                    first <= anchor && through <= last,
+                    "reading {anchor}..={through} after {request:?}, retained {first}..={last}"
+                );
+                assert!(retained.len() <= 160);
+                assert!(retained.windows(2).all(|pair| pair[0] + 1 == pair[1]));
+                assert!(!reader.viewport.in_flight);
+                assert_eq!(reader.viewport.oldest, Some(first));
+                assert_eq!(reader.viewport.gap, (last < end).then_some(last));
+            }
+        }
+    }
+}
+
+#[test]
 fn paging_through_one_large_folded_row_still_slides_the_window() {
     let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
     view.apply_page(Fetch::Tail, page(1961..=2000, 1, true));

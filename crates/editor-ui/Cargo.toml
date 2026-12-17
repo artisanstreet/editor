@@ -33,7 +33,7 @@ symphonia.workspace = true
 palette.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros", "io-util"] }
 url.workspace = true
 color.workspace = true
 base64.workspace = true
@@ -46,7 +46,6 @@ thiserror.workspace = true
 mermaid-rs-renderer.workspace = true
 skrifa = "0.46.2"
 usvg = { version = "0.48.1", default-features = false, features = ["text"] }
-vte.workspace = true
 unicode-bidi.workspace = true
 unicode-segmentation = "1.13"
 unicode-width.workspace = true
@@ -65,7 +64,7 @@ editor-core.workspace = true
 tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.2", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.3", path = "../workspace-hack" }
 ufbx.workspace = true
 tree-sitter.workspace = true
 tree-sitter-highlight.workspace = true
@@ -94,12 +93,12 @@ tree-sitter-toml-ng.workspace = true
 tree-sitter-typescript.workspace = true
 tree-sitter-yaml.workspace = true
 tree-sitter-zig.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "process", "net", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
 
-[target.'cfg(any(target_arch = "wasm32", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_arch = "wasm32", target_vendor = "apple"))'.dependencies]
 sys-locale = { workspace = true, features = ["js"] }
 
 [build-dependencies]
@@ -107,7 +106,17 @@ aqua-shader-build.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-[dev-dependencies]
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+chrono = { workspace = true, features = ["wasmbind"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[[test]]
+name = "browser"
+path = "tests/browser.rs"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aqua-gpu-ref.workspace = true
 reqwest.workspace = true
 artisan-paths.workspace = true

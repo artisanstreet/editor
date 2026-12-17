@@ -240,6 +240,24 @@ fn closer_scroller(ui: &UiApp, hit: Option<NodeId>, surface: NodeId, delta_y: f3
 }
 
 impl WheelGlides {
+    pub(super) fn beyond_transcript(&self, ui: &UiApp, input: &InputEvent) -> Option<f32> {
+        let InputEvent::Scroll { at, delta } = input else {
+            return None;
+        };
+        let wheel = WheelInput::classify(delta.y)?;
+        let metrics = Surface::metrics(ui, Surface::Transcript.node(ui)?)?;
+        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+        let distance = if reduced || delta.x != 0.0 {
+            delta.y
+        } else {
+            self.glides[Surface::Transcript.index()].distance_after(wheel)
+        };
+        let target = metrics.offset + distance;
+        let crosses_edge = (target < 0.0 && metrics.offset > 0.0)
+            || (target > metrics.max && metrics.offset < metrics.max);
+        (crosses_edge && targets_transcript(ui, *at, delta.y)).then_some(distance)
+    }
+
     fn glide(&mut self, surface: Surface) -> &mut WheelGlide {
         &mut self.glides[surface.index()]
     }

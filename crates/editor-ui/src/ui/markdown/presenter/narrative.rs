@@ -29,35 +29,4 @@ impl MarkdownPresenter {
         let content = stats.view(block_id, theme, &self.stats, glyph, &hint, invalidate);
         enveloped(theme, envelope, content)
     }
-
-    pub(super) fn render_callout(
-        &self,
-        callout: &rich::narrative::callout::Callout,
-        call: RichCall<'_>,
-    ) -> Element {
-        let RichCall {
-            entry,
-            envelope,
-            id,
-            theme,
-            invalidate,
-            ..
-        } = call;
-        let block_id = format!("{id}-rich-{}-callout", entry.id);
-        self.callout_ids
-            .borrow_mut()
-            .entry(id.to_owned())
-            .or_default()
-            .insert(block_id.clone());
-        callout.view(
-            block_id,
-            theme,
-            rich::narrative::callout::CalloutNotes {
-                subtitle: envelope.subtitle.as_deref(),
-                caption: envelope.caption.as_deref(),
-            },
-            self.callouts.clone(),
-            Rc::clone(invalidate),
-        )
-    }
 }

@@ -86,15 +86,6 @@ Branch totals come from their `children`. Use a Markdown table to compare option
 {"title":"Source files","name":"Repository","unit":"files","children":[{"name":"Editor","children":[{"name":"UI","value":42},{"name":"Core","value":28}]},{"name":"Server","value":30}]}
 ```
 
-### callout
-
-Supply a `body` and choose a `kind` from `note` (default), `tip`, `warning`,
-`risk`, `decision` or `assumption`. Set `collapsed` to true to start closed.
-
-```artisan-callout
-{ "kind": "warning", "title": "Breaking change", "body": "The CLI now rejects empty labels." }
-```
-
 ## Inline colours
 
 Write colour values directly in prose, tables or code. A standalone value

@@ -352,7 +352,7 @@ pub fn render_with_detailed_timing(
     input: &str,
     options: RenderOptions,
 ) -> Result<RenderDetailedResult, ParseMermaidError> {
-    use std::time::Instant;
+    use web_time::Instant;
 
     let t0 = Instant::now();
     let parsed = parse_mermaid(input)?;
@@ -375,7 +375,6 @@ pub fn render_with_detailed_timing(
         layout_stages,
     })
 }
-
 
 #[cfg(test)]
 mod tests {

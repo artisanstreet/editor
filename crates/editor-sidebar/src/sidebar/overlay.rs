@@ -66,7 +66,7 @@ struct Rename {
 }
 
 struct Picker {
-    viewport: aqua_core::Size,
+    space: editor_ui::dialog::DialogSpace,
     theme: ArtisanTheme,
     revision: u64,
     filter: EditorController,
@@ -78,32 +78,24 @@ struct Picker {
 
 fn picker_root(
     dialog: editor_ui::dialog::Dialog,
-    viewport: aqua_core::Size,
+    space: editor_ui::dialog::DialogSpace,
     theme: &ArtisanTheme,
     identity: PickerIdentity,
     creating: bool,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> aqua_ui::element::Element {
     use aqua_core::{InputEvent, PointerButton};
-    use aqua_ui::{
-        AlignItems, JustifyContent,
-        element::Container,
-        input::{EventPhase, InputKind, InputResponse, RoutedInput},
-        style::Style,
-    };
-    use editor_ui::kit::surface::backdrop;
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
     let pressed = Rc::new(std::cell::Cell::new(false));
     let down = Rc::clone(&pressed);
-    let panel = dialog.build_panel(viewport);
-    Container::new()
-        .width(viewport.w)
-        .height(viewport.h)
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER),
-        )
-        .style(backdrop(theme))
+    let panel = dialog.build_panel(space.area.size());
+    space
+        .root()
+        .children(editor_ui::backdrop::Backdrop::dialog(theme).panes(
+            space.window,
+            space.controls,
+            None,
+        ))
         .child(panel)
         .build()
         .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
@@ -185,9 +177,13 @@ impl SidebarOverlays {
             self.retiring.push(menu.popup);
         }
         if let Some(identity) = menu_identity {
-            if let Some((element, options)) =
-                view::thread_menu(sidebar, core, theme, app.viewport(), &Rc::clone(emit))
-            {
+            if let Some((element, options)) = view::thread_menu(
+                sidebar,
+                core,
+                theme,
+                app.overlay_area().size(),
+                &Rc::clone(emit),
+            ) {
                 if let Some(menu) = &mut self.menu {
                     menu.popup.refresh_content(app, element).map_err(|source| {
                         SyncOverlaysError::Menu {
@@ -262,42 +258,41 @@ impl SidebarOverlays {
         theme: &ArtisanTheme,
         emit: &Rc<dyn Fn(ViewAction)>,
     ) -> Result<(), SyncOverlaysError> {
-        let viewport = app.viewport();
-        let mut restore_focus = None;
+        let space = editor_ui::dialog::DialogSpace::of(app);
+        let editing = self
+            .picker
+            .as_ref()
+            .filter(|picker| model.is_some_and(|current| current.identity == picker.identity))
+            .and_then(|picker| picker.filter.text_key())
+            .filter(|key| {
+                app.tree()
+                    .focused()
+                    .and_then(|node| app.tree().get(node))
+                    .is_some_and(|record| record.key == Some(aqua_ui::tree::hash_key(key.clone())))
+            });
         if self.picker.as_ref().is_some_and(|picker| {
             model.is_none_or(|current| current.identity != picker.identity)
                 || !app.host().is_open(picker.overlay)
-                || picker.viewport != viewport
         }) && let Some(picker) = self.picker.take()
         {
-            if model.is_some_and(|current| current.identity == picker.identity) {
-                restore_focus = picker.filter.text_key().filter(|key| {
-                    app.tree().focused().is_some_and(|node| {
-                        app.tree().get(node).is_some_and(|record| {
-                            record.key == Some(aqua_ui::tree::hash_key(key.clone()))
-                        })
-                    })
-                });
-            }
             app.close_popup(picker.overlay);
         }
         let Some(model) = model else {
             return Ok(());
         };
         let revision = model.revision();
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.revision == revision && picker.theme == *theme)
-        {
+        if self.picker.as_ref().is_some_and(|picker| {
+            picker.revision == revision && picker.theme == *theme && picker.space == space
+        }) {
             return Ok(());
         }
-        let (dialog, filter) = view::project_picker_dialog(model, theme, viewport, Rc::clone(emit));
+        let (dialog, filter) =
+            view::project_picker_dialog(model, theme, space.area.size(), Rc::clone(emit));
         let identity = model.identity.clone();
         let creating = model.creating();
         let root = picker_root(
             dialog,
-            viewport,
+            space,
             theme,
             identity.clone(),
             creating,
@@ -318,10 +313,14 @@ impl SidebarOverlays {
             let mut options = editor_ui::dialog::popup_options();
             options.dismiss = aqua_ui::overlay::DismissPolicy::MANUAL;
             app.open_popup(owner, root, options)
-                .map_err(SyncOverlaysError::OpenPicker)?
+                .map_err(SyncOverlaysError::OpenPicker)
+                .inspect(|overlay| {
+                    app.set_popup_uncontained(*overlay, true)
+                        .expect("invariant: a picker that just opened is mounted");
+                })?
         };
         self.picker = Some(Picker {
-            viewport,
+            space,
             theme: *theme,
             revision,
             filter,
@@ -330,7 +329,7 @@ impl SidebarOverlays {
             creating,
             emit: Rc::clone(emit),
         });
-        if let Some(key) = restore_focus {
+        if let Some(key) = editing {
             app.focus_key(key);
         }
         Ok(())

@@ -10,6 +10,9 @@ expression: "(events, outcome)"
         Model {
             id: "claude-opus-5-5",
         },
+        McpServers(
+            [],
+        ),
         Usage(
             Usage {
                 input: 0,

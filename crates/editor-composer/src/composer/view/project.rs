@@ -8,6 +8,7 @@ use aqua_ui::{
 };
 use editor_assets::AssetId;
 use editor_ui::{
+    form::Form,
     kit::{Divider, IconSize, Lead, Picker, Row, RowItem, Space, Surface, Trigger, TriggerSize},
     theme::ArtisanTheme,
 };
@@ -126,6 +127,7 @@ pub(crate) fn project_tab(
             .style(
                 Style::new()
                     .min_width(Length::Pct(0.0))
+                    .flex_shrink(if theme.form == Form::Narrow { 3.0 } else { 1.0 })
                     .max_width(Length::Px(PROJECT_TAB_WIDTH)),
             )
             .child(element)
@@ -158,7 +160,14 @@ pub(crate) fn project_tab(
                 .as_ref()
                 .and_then(|id| host.projects.get(id))
                 .map_or_else(
-                    || "Choose a project".to_owned(),
+                    || {
+                        if theme.form == Form::Narrow {
+                            "Project"
+                        } else {
+                            "Choose a project"
+                        }
+                        .to_owned()
+                    },
                     |project| project.name.clone(),
                 );
             let lead = Lead::Avatar(project.as_ref().map_or_else(

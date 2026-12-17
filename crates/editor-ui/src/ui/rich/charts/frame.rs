@@ -1,5 +1,5 @@
 use crate::ui::kit::{Space, Spaced, Surface, TextRole, Tone, Tooltip};
-use crate::ui::rich::narrative::callout::{text, text_with_wrap};
+use crate::ui::rich::kit::{text, text_with_wrap};
 use crate::ui::theme::{ArtisanTheme, Opacity, RadiusStep, RadiusTokens};
 use aqua_core::{Hsla, Insets};
 use aqua_ui::element::{Element, ui};
@@ -290,13 +290,19 @@ pub(crate) fn readout_rows_at(
 pub(crate) fn tick_strip(theme: &ArtisanTheme, ticks: Vec<Tick>) -> Element {
     let mut strip = ui::Container::new().width(Length::Pct(100.0)).height(16.0);
     for tick in ticks {
+        let flush = theme.form == crate::ui::form::Form::Narrow && tick.at > 0.92;
+        let (offset, justify) = if flush {
+            (-88.0, aqua_ui::JustifyContent::END)
+        } else {
+            (-44.0, aqua_ui::JustifyContent::CENTER)
+        };
         let label = ui::Container::new()
             .width(88.0)
             .height(16.0)
             .style(
                 Style::new()
-                    .absolute_at(Some(-44.0), Some(0.0), None, None)
-                    .justify(aqua_ui::JustifyContent::CENTER)
+                    .absolute_at(Some(offset), Some(0.0), None, None)
+                    .justify(justify)
                     .clip(true),
             )
             .child(text_with_wrap(

@@ -266,17 +266,6 @@ pub fn tint(theme: &ArtisanTheme, tone: Tone) -> Oklch {
 }
 
 #[must_use]
-pub fn backdrop(theme: &ArtisanTheme) -> Style {
-    Style::new().background_paint(BackgroundPaint::Solid(
-        theme
-            .colors
-            .background
-            .at(Opacity::Backdrop)
-            .to_reference_paint(),
-    ))
-}
-
-#[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
     Style::new().background_paint(Depth::Frame.paint(theme, theme.colors.frame))
 }
@@ -286,6 +275,16 @@ pub fn floating_field(theme: &ArtisanTheme) -> Style {
     Style::new()
         .background_paint(Depth::Raised.paint(theme, Surfaces::of(theme).inner))
         .shadows(Elevation::Rest.shadows(theme))
+}
+
+#[must_use]
+pub fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
+    let stack = Container::column()
+        .spaced(Space::from(Inset::Frame))
+        .child(header)
+        .child(Surface::Inset.build(theme, inner))
+        .build();
+    Surface::Card.build(theme, vec![stack])
 }
 
 #[must_use]

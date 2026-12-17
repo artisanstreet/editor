@@ -29,6 +29,8 @@ pub enum DecodeError {
     Background(#[source] serde_json::Error),
     #[error("read Claude's refusal fallback")]
     Fallback(#[source] serde_json::Error),
+    #[error("read the MCP servers Claude reports")]
+    McpServers(#[source] serde_json::Error),
 }
 
 #[derive(serde::Deserialize)]
@@ -40,12 +42,17 @@ struct RefusalFallback {
 }
 
 impl RefusalFallback {
-    fn text(&self) -> String {
-        crate::safety::rerouted(
+    fn notice(&self) -> ItemKind {
+        let (kind, text) = crate::safety::rerouted(
             &self.original_model,
+            &self.fallback_model,
             self.api_refusal_category.as_deref().unwrap_or_default(),
             self.api_refusal_explanation.as_deref(),
-        )
+        );
+        ItemKind::Notice {
+            kind,
+            text: text.into(),
+        }
     }
 }
 
@@ -642,6 +649,7 @@ impl ClaudeDecoder {
                         id: model.to_owned(),
                     });
                 }
+                out.push(EngineEvent::McpServers(super::mcp::issues(frame)?));
             }
             "background_tasks_changed" => {
                 let snapshot =
@@ -1024,12 +1032,7 @@ impl ClaudeDecoder {
             key: key.clone(),
             parent: None,
             status: Status::Done,
-            kind: ItemKind::Notice {
-                kind: NoticeKind::Reroute {
-                    model: fallback.fallback_model.clone(),
-                },
-                text: fallback.text().into(),
-            },
+            kind: fallback.notice(),
         });
         self.turn = MainTurn::Active {
             refusal: Refusal::Rerouting {

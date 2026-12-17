@@ -12,7 +12,7 @@ use tokio::sync::broadcast::error::RecvError;
 pub(crate) enum EngineError {
     #[error(transparent)]
     Locate(#[from] LocateError),
-    #[error("Forge isn't installed here; run `ae install`")]
+    #[error("Forge isn't installed here; run `ae services install`")]
     ForgeNotInstalled,
     #[error("start the async runtime")]
     Runtime(#[source] std::io::Error),
@@ -77,14 +77,29 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                 } else {
                     chosen
                 };
-                for engine in chosen {
-                    let version = with_progress(&engines, engine, engines.update(engine))
-                        .await
-                        .map_err(|source| EngineError::Install { engine, source })?;
-                    ui::success(format!("{} {version} is installed", engine.display_name()));
-                }
+                install(&engines, chosen).await?;
                 forge_http::credentials::apply(&data, &engines, None).await;
                 Ok(())
+            }
+            EngineCommand::Update { engines: chosen } => {
+                let installed = |engine: &EngineId| {
+                    matches!(
+                        engines.status(*engine).install,
+                        InstallState::Installed { .. }
+                    )
+                };
+                if let Some(engine) = chosen.iter().copied().find(|engine| !installed(engine)) {
+                    return Err(NotInstalled { engine }.into());
+                }
+                let chosen: Vec<EngineId> = if chosen.is_empty() {
+                    EngineId::ALL.into_iter().filter(installed).collect()
+                } else {
+                    chosen
+                };
+                if chosen.is_empty() {
+                    ui::info("No engines are installed; run `ae engines install`.");
+                }
+                install(&engines, chosen).await
             }
             EngineCommand::Login {
                 engine,
@@ -119,6 +134,16 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
             }
         }
     })
+}
+
+async fn install(engines: &Engines, chosen: Vec<EngineId>) -> Result<(), EngineError> {
+    for engine in chosen {
+        let version = with_progress(engines, engine, engines.update(engine))
+            .await
+            .map_err(|source| EngineError::Install { engine, source })?;
+        ui::success(format!("{} {version} is installed", engine.display_name()));
+    }
+    Ok(())
 }
 
 fn pick_engine(
@@ -198,7 +223,7 @@ fn pick_engines(engines: &Engines) -> Result<Vec<EngineId>, AskError> {
             "engine names, e.g. `claude codex`",
         ));
     }
-    let mut select = cliclack::multiselect("Install or update").required(true);
+    let mut select = cliclack::multiselect("Install which engines?").required(true);
     let mut initial = Vec::new();
     for engine in EngineId::ALL {
         let install = engines.status(engine).install;

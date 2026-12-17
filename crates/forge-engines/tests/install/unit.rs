@@ -322,15 +322,3 @@ fn published_versions_are_the_followed_channel_newest_first() {
         ["0.0.0-beta-19271", "0.0.0-beta-9999"]
     );
 }
-
-#[test]
-fn a_release_feed_lists_its_tagged_builds() {
-    let releases = serde_json::json!([
-        { "tag_name": "artisan-v2.1.2", "draft": false },
-        { "tag_name": "artisan-v2.1.10", "draft": false },
-        { "tag_name": "artisan-v2.2.0", "draft": true },
-        { "tag_name": "v1.19.3", "draft": false },
-        { "tag_name": "artisan-v../2.1.1", "draft": false },
-    ]);
-    assert_eq!(tagged_versions(&releases), ["2.1.10", "2.1.2"]);
-}

@@ -126,7 +126,7 @@ fn mixed_inline_keeps_nested_styles_links_and_copy_substitutions() {
 }
 
 #[test]
-fn inline_actions_preserve_reference_lines_and_color_menu_values() {
+fn inline_actions_open_files_links_and_color_menus() {
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let prepared = prepare_inline(
         &[
@@ -149,7 +149,6 @@ fn inline_actions_preserve_reference_lines_and_color_menu_values() {
         panic!("expected file reference")
     };
     assert_eq!(reference.path, "docs/report.md");
-    assert_eq!(reference.line, Some(42));
     assert_eq!(
         prepared.link_action(1, None),
         Some(LinkAction::OpenUrl("https://example.com".into()))
@@ -170,7 +169,7 @@ fn inline_actions_preserve_reference_lines_and_color_menu_values() {
 }
 
 #[test]
-fn windows_drive_links_open_the_file_at_their_line() {
+fn windows_drive_links_open_the_file_without_its_line() {
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let prepared = prepare_inline(
         &[
@@ -191,12 +190,9 @@ fn windows_drive_links_open_the_file_at_their_line() {
     let Some(LinkAction::OpenReference(main)) = prepared.link_action(0, None) else {
         panic!("a backslash drive path opens as a file")
     };
-    assert_eq!(
-        (main.path.as_str(), main.line),
-        (r"C:\src\main.rs", Some(12))
-    );
+    assert_eq!(main.path, r"C:\src\main.rs");
     let Some(LinkAction::OpenReference(lib)) = prepared.link_action(1, None) else {
         panic!("a forward-slash drive path opens as a file")
     };
-    assert_eq!((lib.path.as_str(), lib.line), ("d:/src/lib.rs", None));
+    assert_eq!(lib.path, "d:/src/lib.rs");
 }

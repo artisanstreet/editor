@@ -197,6 +197,13 @@ impl Transcript {
         })
     }
 
+    pub(crate) fn shows_key(&self, key: &str) -> bool {
+        self.app
+            .tree()
+            .find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
+            .is_some()
+    }
+
     pub(crate) fn selector_bounds(&self, selector: &str) -> Option<aqua_core::Rect> {
         self.app
             .tree()

@@ -109,7 +109,7 @@ async fn messaging_a_finished_codex_agent_whose_session_is_held_elsewhere_fails_
         failed
             .error
             .as_deref()
-            .is_some_and(|error| error.contains("open in another Codex process")),
+            .is_some_and(|error| error.contains("open in another ChatGPT process")),
         "{failed:?}"
     );
     let child = fixture.items_of(&first.thread).await;
@@ -121,7 +121,7 @@ async fn messaging_a_finished_codex_agent_whose_session_is_held_elsewhere_fails_
     assert!(child.iter().any(|item| matches!(
         &item.kind,
         ItemKind::Error { message, .. }
-            if message.inline().is_some_and(|text| text.contains("open in another Codex process"))
+            if message.inline().is_some_and(|text| text.contains("open in another ChatGPT process"))
     )));
     let row = fixture
         .hub

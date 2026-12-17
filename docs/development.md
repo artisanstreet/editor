@@ -28,7 +28,7 @@ Other options: `--linux` builds Forge-only on Linux, `--dhat` enables Forge heap
 
 ## What a dev install touches
 
-There is one Artisan install per system. `run`, `forge` and `editor` stage the build into a fresh `target/dev/stage-*` directory and run `ae install --from <stage> --yes`, the same path a release update takes. The data folders (`%LOCALAPPDATA%\Artisan Street\<App>\data` on Windows, `$XDG_DATA_HOME/artisan-street/<app>/data` on Linux, `~/Library/Application Support/Artisan Street/<App>/data` on macOS) are kept. On macOS the Editor gets `~/Applications/Artisan Editor.app`, which launches the installed binary and is registered for `artisan://` links, and Forge gets a launch agent, `~/Library/LaunchAgents/com.artisanstreet.forge.plist`, that starts it at login. On systemd a Forge install runs as its own transient unit. With the same database schema and executable path, the current Forge keeps serving until the replacement is ready. The first update that relocates Forge to its XDG layout requires a restart.
+There is one Artisan install per system. `run`, `forge` and `editor` stage the build into a fresh `target/dev/stage-*` directory and run `ae services install --from <stage> --yes`, the same path a release update takes. The data folders (`%LOCALAPPDATA%\Artisan Street\<App>\data` on Windows, `$XDG_DATA_HOME/artisan-street/<app>/data` on Linux, `~/Library/Application Support/Artisan Street/<App>/data` on macOS) are kept. On macOS the Editor gets `~/Applications/Artisan Editor.app`, which launches the installed binary and is registered for `artisan://` links, and Forge gets a launch agent, `~/Library/LaunchAgents/com.artisanstreet.forge.plist`, that starts it at login. On systemd a Forge install runs as its own transient unit. With the same database schema and executable path, the current Forge keeps serving until the replacement is ready. The first update that relocates Forge to its XDG layout requires a restart.
 
 Each invocation stages into its own directory and deletes it when the installer finishes, also when it fails, so concurrent dev installs never read each other's files.
 
@@ -50,11 +50,11 @@ Crates with `cfg(windows)` code also need the Windows target:
 nix develop .#cargo-windows --command cargo clippy -p <crate> --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 ```
 
-Forge's end-to-end tests (`crates/forge-http/tests/replay`) replay engine transcripts through a real Forge: the `replay_engine` example stands in for Claude, Codex or OpenCode, plays the steps in `crates/forge-engines/transcripts/replay/<engine>/<case>.jsonl` and fails the run, naming both frames, when Forge sends something the transcript did not expect. A transcript is JSON lines: a `transcript` header saying whether it was `recorded` or written by hand (`synthetic`), then one `launch` per engine process, each holding `out` frames the engine writes, `in` frames it waits for, `closed` where Forge closed its input, `exit` where the engine dies with a code and, for OpenCode, `request` lines with the HTTP reply. To turn a bug report into a fixture, record it from its engine traces (`traces/<engine>-<thread>-<ms>.jsonl` in the Forge data folder, one file per launch, given in launch order): `cargo run -p test-support --features transcript --bin record -- <fixture.jsonl> <trace.jsonl>... [--scrub <text>=<replacement>]...`. The recorder replaces your home folder with `/home/user` and refuses traces that dropped or cut frames; read the fixture before committing it and scrub any other names, paths, tokens or message text that are personal, since streamed deltas can split them where no scrub reaches. OpenCode traces hold only the server's console, not its HTTP traffic, so OpenCode fixtures are written by hand.
+Forge's end-to-end tests (`crates/forge-http/tests/replay`) replay engine transcripts through a real Forge: the `replay_engine` example stands in for Claude, ChatGPT or OpenCode, plays the steps in `crates/forge-engines/transcripts/replay/<engine>/<case>.jsonl` and fails the run, naming both frames, when Forge sends something the transcript did not expect. A transcript is JSON lines: a `transcript` header saying whether it was `recorded` or written by hand (`synthetic`), then one `launch` per engine process, each holding `out` frames the engine writes, `in` frames it waits for, `closed` where Forge closed its input, `exit` where the engine dies with a code and, for OpenCode, `request` lines with the HTTP reply. To turn a bug report into a fixture, record it from its engine traces (`traces/<engine>-<thread>-<ms>.jsonl` in the Forge data folder, one file per launch, given in launch order): `cargo run -p test-support --features transcript --bin record -- <fixture.jsonl> <trace.jsonl>... [--scrub <text>=<replacement>]...`. The recorder replaces your home folder with `/home/user` and refuses traces that dropped or cut frames; read the fixture before committing it and scrub any other names, paths, tokens or message text that are personal, since streamed deltas can split them where no scrub reaches. OpenCode traces hold only the server's console, not its HTTP traffic, so OpenCode fixtures are written by hand.
 
 `crates/forge-http/tests/simulation.rs` drives the same replaying engine through seeded faults: a seed picks a session of messages, drafts, Forge restarts and kills, engines that die mid-turn, lost or cut requests, dropped event streams, failing disk commits and clock steps, then checks what a user would notice (no run left running, every acknowledged message delivered once, gap-free seq, the last draft kept, failures typed). CI runs a few fixed seeds; `SIMULATION_SWEEP=<count>` sweeps that many random ones. A failing seed prints its actions and `SIMULATION_SEED=<seed> cargo nextest run -p forge-http --test simulation --example replay_engine` to replay it. The disk faults and clock steps come from the `test-support` features of `forge-store` and `artisan-api`, which no shipped build enables.
 
-`crates/forge-http/tests/contract.rs` installs the newest Claude Code, Codex and OpenCode the way Forge does and checks Forge reads their status probes; with an API key in the environment it also runs one prompt and fails on frame shapes no recorded transcript has. It needs the network, so CI skips it; run it with `cargo nextest run -p forge-http --test contract`.
+`crates/forge-http/tests/contract.rs` installs the newest Claude Code, ChatGPT and OpenCode the way Forge does and checks Forge reads their status probes; with an API key in the environment it also runs one prompt and fails on frame shapes no recorded transcript has. It needs the network, so CI skips it; run it with `cargo nextest run -p forge-http --test contract`.
 
 Released data stays readable: `crates/forge-store/tests/fixtures/released/` holds a database written by the last released Forge (schema 26), which today's Forge must open, migrate, back up and roll back, and `crates/editor-core/tests/core/released_forge/` holds that Forge's answers, which today's Editor must read. Make new ones with the released source, never with today's code.
 
@@ -68,6 +68,29 @@ python3 vendor/mermaid-rs-renderer/verify.py
 cargo nextest run --manifest-path vendor/highlighting/validation/Cargo.toml --locked --cargo-profile release
 cargo run --manifest-path vendor/highlighting/validation/Cargo.toml --locked --release --bin check_patterns
 ```
+
+## iPhone and iPad
+
+The Editor also builds as a native iOS app. It connects to Forges through the account and never runs one, so everything that needs a local computer is left out.
+
+On a Mac with Xcode, rustup and CMake, boot a simulator and run:
+
+```sh
+scripts/ios.sh simulator
+```
+
+This builds, installs and opens the app. `scripts/ios.sh device --release` builds and signs it for a real device and needs `IOS_SIGNING_IDENTITY`, `IOS_TEAM_ID` and `IOS_PROVISIONING_PROFILE`.
+
+`AST_CORE_BASE_URL` and `AST_RELAY_URL` point the app at another Core and Relay. Pass them to the simulator with a `SIMCTL_CHILD_` prefix.
+
+Passkeys are bound to a domain. The app's entitlements name `artisan.st`, and that site must list the app under `webcredentials` in `/.well-known/apple-app-site-association`. To try passkeys against a local Core:
+
+1. Serve that file over HTTPS on port 443 of a host the simulator trusts, listing `ARTISANDEV.com.artisanstreet.editor`.
+2. Copy `crates/editor-aqua/ios/Editor.entitlements`, change the domain to `webcredentials:<host>?mode=developer`, and point `EDITOR_IOS_ENTITLEMENTS` at the copy.
+3. Set `CORE_PASSKEY_RP_ID` and `CORE_PASSKEY_ORIGINS` in Core to the same host.
+4. Enrol Face ID in the simulator under Features.
+
+iOS suspends the app soon after it leaves the screen, so a notification only arrives for work that finishes within that time.
 
 ## Release checks
 
@@ -85,5 +108,5 @@ Every user-visible string, the README and the docs use one word per concept. Int
 | machine | The computer a Forge runs on; "Pair this machine" adds its Forge to the account. | host, device |
 | device | The computer the Editor runs on, for Editor-only settings. | machine |
 | Artisan account | The account you sign in to; it lists your Forges. | AST account |
-| engine | Claude Code, Codex or OpenCode. | harness |
+| engine | Claude Code, ChatGPT or OpenCode. | harness |
 | Try again | The label of every recovery button. | Retry |
