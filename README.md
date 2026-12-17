@@ -1,6 +1,6 @@
 <img src="assets/repo-banner/lwq50comgxqmien3t3345tdp.png" alt="Artisan Editor" width="100%">
 
-**Artisan Editor** *by Artisan Street* is a native program for Windows, macOS, and Linux that brings your coding harnesses together, so you can switch between Claude and GPT in the same thread, run swarms of cooperating agents, and connect any computer for them to work on.
+**Artisan Editor by Artisan Street** is a native program for Windows, macOS, and Linux that brings your coding harnesses together, so you can switch between Claude and GPT in the same thread, run swarms of cooperating agents, and connect any computer for them to work on.
 
 <p><sub>Artisan Editor is distributed under either Artisan Editor EULA or the BSD-3 license. Artisan Datagram Relay and Remote Desktops are subject to usage limits and offer in-app purchases.</sub></p>
 
