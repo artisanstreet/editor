@@ -888,7 +888,7 @@ async fn execute(
                     };
                 }
                 () = disk.due() => {
-                    if let Some(stopped) = guard_disk(hub, run, &mut disk).await {
+                    if let Some(stopped) = guard_disk(hub, run, items, &mut disk).await {
                         break stopped;
                     }
                 }
@@ -1062,48 +1062,65 @@ const fn allow_once(key: String) -> Input {
     }
 }
 
-async fn guard_disk(hub: &Hub, run: &Run, disk: &mut crate::disk::Watch) -> Option<Ending> {
-    match disk.check().await? {
-        crate::disk::Alarm::Full { path, free } => {
-            Some(Ending::DiskFull(crate::disk::stopped(&path, free)))
-        }
-        crate::disk::Alarm::Low {
-            path,
-            free,
-            stop_below,
-        } => {
-            if warn_disk_low(hub, run, &path, free, stop_below).await {
-                disk.warned();
-            }
-            None
-        }
-    }
-}
-
-async fn warn_disk_low(
+async fn guard_disk(
     hub: &Hub,
     run: &Run,
-    path: &std::path::Path,
-    free: u64,
-    stop_below: u64,
-) -> bool {
-    let Some(inbox) = hub
-        .lock()
-        .get(&run.thread_id)
-        .map(|live| live.inbox.clone())
-    else {
+    items: &Work,
+    disk: &mut crate::disk::Watch,
+) -> Option<Ending> {
+    use crate::disk::Finding;
+    for finding in disk.check().await {
+        match finding {
+            Finding::Full { path, free } => {
+                return Some(Ending::DiskFull(crate::disk::stopped(&path, free)));
+            }
+            Finding::Recovered(disk) => hub.cleanups().recovered(&disk),
+            Finding::Low(shortage) => {
+                if !items.awaiting_user() && request_cleanup(hub, run, &shortage) {
+                    show_disk_low(hub, run, shortage.free).await;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn request_cleanup(hub: &Hub, run: &Run, shortage: &crate::disk::Shortage) -> bool {
+    let older_forge_is_responsible = hub
+        .generation()
+        .is_some_and(|generation| !generation.foreign_threads().is_empty());
+    if older_forge_is_responsible {
         return false;
+    }
+    let mut cleanups = hub.cleanups();
+    let turns = hub.lock();
+    let is_live = |asked: &RunId| turns.iter().any(|(_, live)| live.id == *asked);
+    if !cleanups.needs_agent(&shortage.disk, is_live) {
+        return false;
+    }
+    let Some(live) = turns.get(&run.thread_id) else {
+        unreachable!(
+            "invariant: run {} of thread {} is live while it watches the disk",
+            run.id, run.thread_id
+        )
     };
+    let message = ItemId::new();
     let steer = Inbound::Steer(
         crate::images::Message::text_only(
-            ItemId::new(),
-            crate::disk::steer(path, free, stop_below),
+            message.clone(),
+            crate::disk::steer(shortage, turns.iter().count()),
         ),
         artisan_api::Steer::Queue,
     );
-    if inbox.try_send(steer).is_err() {
+    if let Err(error) = live.inbox.try_send(steer) {
+        tracing::debug!(thread = %run.thread_id, run = %run.id, "ask the agent to free disk space: {error}");
         return false;
     }
+    cleanups.sent(&shortage.disk, run.id.clone(), message);
+    true
+}
+
+async fn show_disk_low(hub: &Hub, run: &Run, free_bytes: u64) {
     let notice = new_item(
         ItemId::new(),
         &run.thread_id,
@@ -1112,8 +1129,8 @@ async fn warn_disk_low(
         None,
         Status::Done,
         ItemKind::Notice {
-            kind: artisan_api::NoticeKind::DiskLow { free_bytes: free },
-            text: crate::disk::notice(path, free, stop_below).into(),
+            kind: artisan_api::NoticeKind::DiskLow { free_bytes },
+            text: String::new().into(),
         },
     );
     if let Err(error) = hub.store().upsert_item(notice).await {
@@ -1124,7 +1141,6 @@ async fn warn_disk_low(
             diagnostics::chain(&error)
         );
     }
-    true
 }
 
 pub(crate) struct Prepared {
@@ -1343,6 +1359,12 @@ struct Work {
 }
 
 impl Work {
+    fn awaiting_user(&self) -> bool {
+        self.by_key
+            .values()
+            .any(|tracked| tracked.status() == Some(Status::AwaitingUser))
+    }
+
     fn new(
         hub: &Hub,
         thread: &artisan_api::Thread,
@@ -1760,6 +1782,7 @@ async fn apply(
             items.lodging = Some(lodging);
         }
         EngineEvent::InputAccepted { id } => {
+            hub.cleanups().read(&id);
             let (ids, delivered) = items.initial.take_if(|(ack, _)| *ack == id).map_or_else(
                 || (vec![id], forge_store::Delivered::Steer),
                 |(_, ids)| (ids, forge_store::Delivered::Initial),

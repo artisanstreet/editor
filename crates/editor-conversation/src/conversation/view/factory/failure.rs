@@ -314,7 +314,7 @@ impl RowFactory {
             SystemNotice::DiskLow(free) => (
                 "Disk space is running low",
                 format!("{free} left. Artisan Editor asked the agent to free up space."),
-                details,
+                Diagnostic::Empty,
             ),
             SystemNotice::ImageUnavailable => {
                 use editor_ui::media_frame::MediaFrame;

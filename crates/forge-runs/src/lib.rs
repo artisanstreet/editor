@@ -130,6 +130,7 @@ struct Inner {
     agents: agents::AgentWatch,
     approvals: approvals::OwnApprovals,
     disk: disk::Probe,
+    cleanups: Mutex<disk::Cleanups>,
     stop_deadline: std::time::Duration,
     residency: forge_engines::Residency,
     parked_gateways: Mutex<HashMap<ThreadId, (forge_engines::Lodging, gateway::GatewayPass)>>,
@@ -319,6 +320,7 @@ impl Hub {
                 agents: agents::AgentWatch::default(),
                 approvals: approvals::OwnApprovals::default(),
                 disk,
+                cleanups: Mutex::new(disk::Cleanups::default()),
                 stop_deadline,
                 residency,
                 parked_gateways: Mutex::new(HashMap::new()),
@@ -1286,6 +1288,13 @@ impl Hub {
     fn lock(&self) -> std::sync::MutexGuard<'_, turns::Turns> {
         self.inner
             .turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn cleanups(&self) -> std::sync::MutexGuard<'_, disk::Cleanups> {
+        self.inner
+            .cleanups
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
