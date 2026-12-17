@@ -56,6 +56,13 @@ pub enum BuildError {
 }
 
 pub trait SectionViews {
+    fn control_bar(
+        &self,
+        _shell: &Shell,
+        _place: crate::frame::control_bar::Place,
+    ) -> Option<Element> {
+        None
+    }
     fn take_invalidation(&mut self) -> Invalidation {
         Invalidation::default()
     }
@@ -797,9 +804,15 @@ impl<V: SectionViews> ShellApplication<V> {
         let mut reasons = invalidation.labels();
         reasons.extend(notes.iter().copied());
         crate::core::diagnostics::rebuild_stats::record_rebuild(&reasons);
-        let Some(window) = ctx.window_state(id).map(|state| self.shell.page(state)) else {
+        let Some(observed) = ctx.window_state(id).cloned() else {
             return;
         };
+        let overlays = self.shell.overlay_insets(&observed);
+        self.ui
+            .ui_mut()
+            .set_overlay_insets_beside(overlays.resting, overlays.beside);
+        let insets = self.shell.page_insets(&observed);
+        let window = self.shell.page(&observed);
         tracing::trace!(
             target: crate::core::diagnostics::PROFILE_TARGET,
             window = id.raw(),
@@ -845,7 +858,18 @@ impl<V: SectionViews> ShellApplication<V> {
         drop(build_span);
         aqua_core::checkpoint::reach();
         let element = match built {
-            Ok(element) => window_root(element, self.shell.insets, &self.shell.preferences.theme()),
+            Ok(element) => window_root(
+                element,
+                self.views.control_bar(
+                    &self.shell,
+                    crate::frame::control_bar::Place {
+                        window_height: crate::measure::narrow(observed.inner_size.height),
+                        bottom: insets.bottom,
+                    },
+                ),
+                insets,
+                &self.shell.preferences.theme(),
+            ),
             Err(error) => {
                 let problem = crate::core::Problem::caused_by(
                     "Something went wrong drawing this view.",
@@ -985,7 +1009,11 @@ impl<V: SectionViews> ShellApplication<V> {
         id: AquaWindowId,
         reason: FrameReason,
     ) {
-        let card = failure_card(problem, self.shell.insets, &self.shell.preferences.theme());
+        let card = failure_card(
+            problem,
+            page_insets(self.shell.insets),
+            &self.shell.preferences.theme(),
+        );
         let shown = if self.mounted {
             self.ui.ui_mut().refresh(vec![card])
         } else {
@@ -1579,7 +1607,12 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             WindowEvent::InsetsChanged(_, insets) => {
                 if self.shell.insets != *insets {
                     self.shell.insets = *insets;
-                    self.ui.ui_mut().set_overlay_insets(page_insets(*insets));
+                    self.drain(ctx, id, true);
+                }
+            }
+            WindowEvent::PostureChanged(_, posture) => {
+                if self.shell.posture != *posture {
+                    self.shell.posture = *posture;
                     self.drain(ctx, id, true);
                 }
             }
@@ -1929,9 +1962,13 @@ fn fit_launch_to_display(ctx: &mut AppCtx<'_>, id: AquaWindowId) {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "the safe area comes from the platform, not from a spacing token"
+)]
 fn failure_card(
     problem: &crate::core::Problem,
-    insets: ViewInsets,
+    insets: aqua_core::Insets,
     theme: &crate::ui::theme::ArtisanTheme,
 ) -> Element {
     use crate::ui::kit::pane::sheet;
@@ -1956,6 +1993,7 @@ fn failure_card(
             .style(sheet(theme))
             .child(card)
             .build(),
+        None,
         insets,
         theme,
     )
@@ -1965,7 +2003,7 @@ fn failure_card(
     clippy::disallowed_types,
     reason = "the safe area comes from the platform, not from a spacing token"
 )]
-fn page_insets(insets: ViewInsets) -> aqua_core::Insets {
+pub(crate) fn page_insets(insets: ViewInsets) -> aqua_core::Insets {
     aqua_core::Insets {
         left: crate::measure::narrow(insets.left),
         right: crate::measure::narrow(insets.right),
@@ -1976,14 +2014,16 @@ fn page_insets(insets: ViewInsets) -> aqua_core::Insets {
 
 #[expect(
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "the safe area comes from the platform, not from a spacing token"
 )]
 fn window_root(
     element: Element,
-    insets: ViewInsets,
+    control_bar: Option<Element>,
+    insets: aqua_core::Insets,
     theme: &crate::ui::theme::ArtisanTheme,
 ) -> Element {
-    let page = if insets == ViewInsets::NONE {
+    let page = if insets == aqua_core::Insets::default() {
         element
     } else {
         Container::column()
@@ -1991,10 +2031,15 @@ fn window_root(
                 Style::new()
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0))
-                    .padding_insets(page_insets(insets)),
+                    .padding_insets(insets),
             )
             .style(crate::ui::kit::surface::frame(theme))
-            .child(element)
+            .child(element.style(
+                Style::new().background_paint(aqua_core::BackgroundPaint::Solid(
+                    theme.colors.frame.fade(0.0).to_reference_paint(),
+                )),
+            ))
+            .children(control_bar)
             .build()
     };
     page.role(aqua_core::Role::Group)

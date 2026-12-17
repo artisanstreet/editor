@@ -1,5 +1,5 @@
 use aqua_core::{Rect, Size};
-use editor_ui::dialog::blurred_areas;
+use editor_ui::dialog::{beside_strip, blurred_areas};
 
 #[test]
 fn soft_backdrop_blurs_the_title_strip_beside_the_window_controls() {
@@ -47,4 +47,39 @@ fn soft_backdrop_blurs_the_whole_window_without_drawn_controls() {
             h: 800.0
         }]
     );
+}
+
+#[test]
+fn the_backdrop_leaves_a_strip_beside_the_dialog_uncovered() {
+    let viewport = Size { w: 951.0, h: 669.0 };
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 951.0,
+        h: 669.0,
+    };
+    let strip = |left, right| aqua_core::Insets {
+        left,
+        right,
+        top: 0.0,
+        bottom: 0.0,
+    };
+    assert_eq!(
+        beside_strip(whole, viewport, strip(0.0, 84.0)),
+        Some(Rect { w: 867.0, ..whole })
+    );
+    assert_eq!(
+        beside_strip(whole, viewport, strip(84.0, 0.0)),
+        Some(Rect {
+            x: 84.0,
+            w: 867.0,
+            ..whole
+        })
+    );
+    let corner = Rect {
+        x: 900.0,
+        w: 51.0,
+        ..whole
+    };
+    assert_eq!(beside_strip(corner, viewport, strip(0.0, 84.0)), None);
 }

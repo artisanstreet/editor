@@ -339,6 +339,7 @@ fn a_gated_engine_explains_itself_on_keyboard_focus_and_to_assistive_tech() {
         engine_tab(
             &ArtisanTheme::resolved(),
             signed_out.engine,
+            36.0,
             None,
             Some(reason.clone()),
             Rc::new(move |visible| sink.borrow_mut().push(visible)),
@@ -898,13 +899,22 @@ fn mount_model_picker(
     current: &artisan_api::EngineConfig,
     height: f32,
 ) -> Mounted {
+    mount_model_picker_in(host, picker, current, aqua_core::Size::new(600.0, height))
+}
+
+fn mount_model_picker_in(
+    host: &editor_core::HostData,
+    picker: &crate::composer::picker::PickerState,
+    current: &artisan_api::EngineConfig,
+    viewport: aqua_core::Size,
+) -> Mounted {
     Mounted::new(|dispatch| {
         super::model_menu::model_menu(
             &ArtisanTheme::resolved(),
             host,
             picker,
             Some(current),
-            aqua_core::Size::new(600.0, height),
+            viewport,
             &super::ModelMenuFrame {
                 scroll: 0.0,
                 shortfall: 0.0,
@@ -1571,5 +1581,45 @@ fn a_new_thread_ignores_cached_models_until_the_engine_can_offer_them() {
     assert_eq!(
         composer.effective_config(host).unwrap().engine,
         EngineId::OpenCode
+    );
+}
+
+#[test]
+fn every_engine_stays_inside_the_menu_on_half_a_folded_screen() {
+    use crate::composer::picker::{Menu, PickerState};
+    let mut fixture = ProjectsHost::with_projects(0);
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    for engine in artisan_api::EngineId::ALL {
+        host.engines.insert(
+            engine,
+            artisan_api::EngineStatus {
+                engine,
+                ..antigravity_with_two_models()
+            },
+        );
+    }
+    let current = artisan_api::EngineConfig {
+        model: Some("gpt-oss-120b-medium".into()),
+        ..artisan_api::EngineConfig::new(artisan_api::EngineId::Antigravity)
+    };
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Model);
+    picker.refresh(host, Some(&current));
+    let mounted =
+        mount_model_picker_in(host, &picker, &current, aqua_core::Size::new(371.5, 600.0));
+    let app = &mounted.app;
+    let rect = |key: &str| {
+        app.tree()
+            .visual_rect(editor_ui::scroll_edge::keyed(app, key).unwrap())
+            .unwrap()
+    };
+    let tuning = rect("composer-model-tuning");
+    let tabs = artisan_api::EngineId::ALL.map(|engine| rect(&format!("composer-engine-{engine}")));
+    for pair in tabs.windows(2) {
+        assert!(pair[0].right() <= pair[1].x + 0.5, "{tabs:?}");
+    }
+    assert!(
+        tabs[3].right() <= tuning.x - 8.0,
+        "{tabs:?} beside {tuning:?}"
     );
 }

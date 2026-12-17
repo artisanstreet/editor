@@ -42,6 +42,7 @@ pub(crate) fn bar(
     emit: Rc<dyn Fn(Event)>,
     local: bool,
     form: Form,
+    beside_control_bar: bool,
 ) -> Element {
     let destinations = if form == Form::Short {
         Container::row()
@@ -54,7 +55,7 @@ pub(crate) fn bar(
         .style(Style::new().flex_shrink(0.0))
         .spaced(Space::S8)
         .child(input_row(editor, indicator, Layout::Expanded))
-        .child(destinations.build())
+        .children((!beside_control_bar).then(|| destinations.build()))
         .build()
 }
 

@@ -15,11 +15,13 @@ use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
 use std::rc::Rc;
 
-pub(crate) const SHEET_PADDING: f32 = Space::S12.px();
+pub const SHEET_PADDING: f32 = Space::S12.px();
 pub(crate) const PHONE_PADDING: f32 = Space::S4.px();
 pub const SIDEBAR: &str = "artisan-frame-sidebar";
 pub const MENU: &str = "artisan-frame-menu";
 const DRAWER: &str = "artisan-frame-drawer";
+const PAGE: &str = "artisan-frame-page";
+const PAGE_SHEET: &str = "artisan-frame-page-sheet";
 const DRAWER_DIM: f32 = 0.5;
 const TREE_GAP: f32 = Space::S24.px();
 const WORDMARK_FAMILY: &str = "Sigurd";
@@ -39,9 +41,12 @@ pub(crate) const WORDMARK_INK_RISE: f32 =
 
 pub(crate) struct Sidebar {
     pub width: f32,
+    pub blend: f32,
     pub open: bool,
     pub form: Form,
     pub drawer: Option<f32>,
+    pub sheet_lead: f32,
+    pub on_duo: bool,
     pub local: bool,
     pub wordmark: Rows,
     pub emit: Rc<dyn Fn(Event)>,
@@ -57,7 +62,7 @@ pub(crate) struct Sidebar {
 )]
 pub(crate) fn body(
     theme: &ArtisanTheme,
-    titlebar: Element,
+    titlebar: Option<Element>,
     sidebar: Sidebar,
     overlay: Element,
     content: Vec<Element>,
@@ -72,10 +77,21 @@ pub(crate) fn body(
         .children(content)
         .build()
         .debug_selector(crate::frame::seam::SHEET);
+    let lead = if titlebar.is_some() {
+        0.0
+    } else {
+        PHONE_PADDING
+    };
     let (gap, padding) = match sidebar.drawer {
         Some(_) => (PHONE_PADDING, PHONE_PADDING),
         None => (0.0, SHEET_PADDING),
     };
+    let header = (sidebar.sheet_lead > 0.0).then(|| {
+        Container::new()
+            .height(sidebar.sheet_lead)
+            .style(Style::new().flex_shrink(0.0))
+            .build()
+    });
     let (docked, drawer) = match sidebar.drawer {
         Some(progress) => (None, Some(drawer_view(theme, sidebar, progress))),
         None => (Some(sidebar_view(theme, sidebar)), None),
@@ -87,15 +103,18 @@ pub(crate) fn body(
             Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(crate::frame::seam::surface(theme, seam, reduced))
-                .child(titlebar)
+                .children(header)
+                .children(titlebar)
                 .child(
                     Container::new()
                         .style(grow())
-                        .child(placed(sheet, gap, 0.0, padding, padding))
-                        .build(),
+                        .child(placed(sheet, gap, lead, padding, padding))
+                        .build()
+                        .with_key(PAGE_SHEET),
                 )
                 .child(edge)
-                .build(),
+                .build()
+                .with_key(PAGE),
         )
         .child(overlay)
         .children(drawer)
@@ -135,6 +154,8 @@ pub(crate) fn menu_button(theme: &ArtisanTheme, emit: Rc<dyn Fn(Event)>) -> Elem
 fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32) -> Element {
     let cover = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let width = sidebar.width;
+    let on_duo = sidebar.on_duo;
+    let dim_strength = if on_duo { 0.0 } else { DRAWER_DIM };
     let dismiss = Rc::clone(&sidebar.emit);
     let escape = Rc::clone(&sidebar.emit);
     let dim = Container::new()
@@ -145,7 +166,7 @@ fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32) -> Element
                     h: 0.0,
                     s: 0.0,
                     l: 0.0,
-                    a: DRAWER_DIM,
+                    a: dim_strength,
                 })),
         )
         .build()
@@ -167,14 +188,14 @@ fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32) -> Element
                 .transform(Transform2D::translate(width * (progress - 1.0), 0.0)),
         )
         .child(sidebar_view(theme, sidebar))
-        .child(
+        .children((!on_duo).then(|| {
             crate::ui::kit::pane::split(theme).style(Style::new().absolute_at(
                 None,
                 Some(0.0),
                 Some(0.0),
                 Some(0.0),
-            )),
-        )
+            ))
+        }))
         .build();
     let layer = Container::new()
         .style(cover().clip(true))
@@ -226,7 +247,15 @@ fn placed(child: Element, left: f32, top: f32, right: f32, bottom: f32) -> Eleme
 }
 
 pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
-    let mark = wordmark(theme, &sidebar);
+    let mark = if sidebar.on_duo && sidebar.drawer.is_none() {
+        Container::new()
+            .width(WORDMARK_WIDTH)
+            .height(WORDMARK_HEIGHT)
+            .child(wordmark_ink(theme, &sidebar.wordmark, theme.colors.text))
+            .build()
+    } else {
+        wordmark(theme, &sidebar)
+    };
     let form = sidebar.form;
     let mark_top = match form {
         Form::Desktop => wordmark_origin().1,
@@ -269,11 +298,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                 .build()
         }))
         .child(tree_view(
-            if form.phone() {
-                OPEN_WIDTH
-            } else {
-                sidebar.width
-            },
+            sidebar.blend,
             if form == Form::Short {
                 Space::S12.px()
             } else {
@@ -283,7 +308,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
             sidebar.tree,
         ))
         .children(
-            (!form.phone()).then(|| rail_view(theme, sidebar.width, &sidebar.emit, sidebar.local)),
+            (!form.phone()).then(|| rail_view(theme, sidebar.blend, &sidebar.emit, sidebar.local)),
         )
         .child(
             Container::new()
@@ -304,8 +329,8 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
         .with_key(SIDEBAR)
 }
 
-fn tree_view(width: f32, gap: f32, search: Option<Element>, tree: Option<Element>) -> Element {
-    let reveal = sidebar_blend(width).max(0.0);
+fn tree_view(blend: f32, gap: f32, search: Option<Element>, tree: Option<Element>) -> Element {
+    let reveal = blend.max(0.0);
     let column = Container::column()
         .style(grow().opacity(reveal))
         .children((search.is_some() || tree.is_some()).then(|| {
@@ -330,8 +355,8 @@ fn tree_view(width: f32, gap: f32, search: Option<Element>, tree: Option<Element
     }
 }
 
-fn rail_view(theme: &ArtisanTheme, width: f32, emit: &Rc<dyn Fn(Event)>, local: bool) -> Element {
-    let shown = (-sidebar_blend(width)).max(0.0);
+fn rail_view(theme: &ArtisanTheme, blend: f32, emit: &Rc<dyn Fn(Event)>, local: bool) -> Element {
+    let shown = (-blend).max(0.0);
     let anchor = search_anchor();
     let rail = Container::new().style(
         Style::new()
@@ -344,11 +369,6 @@ fn rail_view(theme: &ArtisanTheme, width: f32, emit: &Rc<dyn Fn(Event)>, local: 
     } else {
         rail.build().exclude_from_hit_testing()
     }
-}
-
-fn sidebar_blend(width: f32) -> f32 {
-    let progress = (width - COLLAPSED_WIDTH) / (OPEN_WIDTH - COLLAPSED_WIDTH);
-    progress.mul_add(2.0, -1.0).clamp(-1.0, 1.0)
 }
 
 #[must_use]

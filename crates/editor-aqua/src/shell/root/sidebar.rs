@@ -248,6 +248,7 @@ impl RootViews {
                 self.sidebar_views.sidebar.emit(),
                 local,
                 self.sidebar_views.sidebar.form(),
+                self.sidebar_views.sidebar.has_control_bar(),
             )
         }
     }
@@ -298,6 +299,57 @@ impl RootViews {
         }
     }
 
+    pub(super) fn duo_controls(
+        &self,
+        shell: &Shell,
+        place: crate::frame::control_bar::Place,
+    ) -> Option<Element> {
+        let sidebar = &self.sidebar_views.sidebar;
+        let duo = sidebar.duo()?;
+        let bar = duo.bar()?;
+        self.workspace_key.is_some().then(|| {
+            crate::frame::control_bar::view(
+                &shell.preferences.theme(),
+                duo,
+                bar,
+                place,
+                shell.core.screen(),
+                sidebar.list_page(),
+                &sidebar.emit(),
+            )
+        })
+    }
+
+    pub(super) fn settings_companion(
+        &self,
+        shell: &Shell,
+        window_height: f32,
+    ) -> Option<crate::ui::dialog::Companion> {
+        use aqua_protocol::BarEdge;
+        let bar = self.sidebar_views.sidebar.duo()?.bar()?;
+        let bottom = crate::shell::application::page_insets(shell.insets).bottom;
+        let element = self.duo_controls(
+            shell,
+            crate::frame::control_bar::Place {
+                window_height,
+                bottom,
+            },
+        )?;
+        let (left, right) = match bar.edge {
+            BarEdge::Left => (bar.width, 0.0),
+            BarEdge::Right => (0.0, bar.width),
+        };
+        Some(crate::ui::dialog::Companion {
+            element,
+            strip: aqua_core::Insets {
+                left,
+                right,
+                top: 0.0,
+                bottom: 0.0,
+            },
+        })
+    }
+
     pub(super) fn sidebar_model(
         &self,
         theme: &crate::ui::theme::ArtisanTheme,
@@ -308,9 +360,16 @@ impl RootViews {
     ) -> crate::frame::view::Sidebar {
         crate::frame::view::Sidebar {
             width: self.sidebar_views.sidebar.width(now),
+            blend: self.sidebar_views.sidebar.blend(now),
             open: self.sidebar_views.sidebar.open(),
             form: self.sidebar_views.sidebar.form(),
             drawer: self.sidebar_views.sidebar.drawer(now),
+            sheet_lead: self
+                .sidebar_views
+                .sidebar
+                .duo()
+                .map_or(0.0, crate::shell::duo::Duo::sheet_lead),
+            on_duo: self.sidebar_views.sidebar.duo().is_some(),
             local: account.is_some_and(|a| {
                 matches!(
                     a.identity,

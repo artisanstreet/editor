@@ -14,6 +14,8 @@ mod browser_paste;
 mod cache_banner;
 #[path = "shell/dialogs.rs"]
 mod dialogs;
+#[path = "shell/duo.rs"]
+mod duo;
 #[path = "shell/entry.rs"]
 mod entry;
 #[path = "shell/gating.rs"]

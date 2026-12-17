@@ -46,7 +46,7 @@ const SETTINGS_PHONE_BLOCK_MARGIN: f32 = if cfg!(any(target_arch = "wasm32", tar
 } else {
     TITLEBAR_HEIGHT
 };
-const SETTINGS_RAIL_WIDTH: f32 = 276.0;
+pub(crate) const SETTINGS_RAIL_WIDTH: f32 = 276.0;
 const SETTINGS_SHORT_RAIL_WIDTH: f32 = 220.0;
 
 pub(crate) fn settings_margin(form: Form) -> f32 {
@@ -59,11 +59,18 @@ pub(crate) fn settings_margin(form: Form) -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SettingsLayout {
-    pub(crate) size: Size,
-    pub(crate) navigation_width: f32,
+    pub size: Size,
+    pub navigation_width: f32,
 }
 
-pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingsSpace {
+    pub window: Size,
+    pub rail: f32,
+}
+
+#[must_use]
+pub fn settings_layout(SettingsSpace { window, rail }: SettingsSpace) -> SettingsLayout {
     let form = window.form();
     let block_margin = if form.phone() {
         SETTINGS_PHONE_BLOCK_MARGIN
@@ -81,7 +88,7 @@ pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
     SettingsLayout {
         size,
         navigation_width: match form {
-            Form::Desktop => SETTINGS_RAIL_WIDTH.min(size.width * 0.4),
+            Form::Desktop => rail.min(size.width * 0.4),
             Form::Short => SETTINGS_SHORT_RAIL_WIDTH,
             Form::Narrow => size.width,
         },

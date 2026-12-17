@@ -35,6 +35,19 @@ enum Backdrop {
     Soft { controls: Size },
 }
 
+pub struct Companion {
+    pub element: Element,
+    pub strip: aqua_core::Insets,
+}
+
+impl std::fmt::Debug for Companion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Companion")
+            .field("strip", &self.strip)
+            .finish_non_exhaustive()
+    }
+}
+
 pub struct Dialog {
     id: Key,
     theme: ArtisanTheme,
@@ -47,6 +60,7 @@ pub struct Dialog {
     dismissible: bool,
     bare: bool,
     backdrop: Backdrop,
+    companion: Option<Companion>,
 }
 
 impl std::fmt::Debug for Dialog {
@@ -78,6 +92,7 @@ impl Dialog {
             dismissible: true,
             bare: false,
             backdrop: Backdrop::Shade,
+            companion: None,
         }
     }
     #[must_use]
@@ -93,6 +108,11 @@ impl Dialog {
     #[must_use]
     pub const fn soft_backdrop(mut self, controls: Size) -> Self {
         self.backdrop = Backdrop::Soft { controls };
+        self
+    }
+    #[must_use]
+    pub fn companion(mut self, companion: Option<Companion>) -> Self {
+        self.companion = companion;
         self
     }
     #[must_use]
@@ -213,7 +233,7 @@ impl std::fmt::Debug for DialogHost {
     }
 }
 
-type DialogRebuild = Rc<dyn Fn(Element, DialogSpace) -> Element>;
+type DialogRebuild = Rc<dyn Fn(Element, Option<Companion>, DialogSpace) -> Element>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DialogSpace {
@@ -287,7 +307,7 @@ impl DialogHost {
         let viewport_width = dialog.viewport_width;
         let render_pending = Rc::clone(&pending);
         let render_theme = Rc::clone(&theme);
-        let rebuild: DialogRebuild = Rc::new(move |content, space| {
+        let rebuild: DialogRebuild = Rc::new(move |content, companion, space| {
             let queue = Rc::clone(&render_pending);
             let dialog = Dialog {
                 id: id.clone(),
@@ -301,10 +321,11 @@ impl DialogHost {
                 dismissible,
                 bare,
                 backdrop,
+                companion,
             };
             dialog_root(dialog, space, Rc::clone(&render_pending))
         });
-        let root = rebuild(dialog.content, space);
+        let root = rebuild(dialog.content, dialog.companion, space);
         let reason = Rc::clone(&closing);
         let mut options = popup_options();
         options.dismiss = if dismissible {
@@ -351,8 +372,17 @@ impl DialogHost {
         app: &mut aqua::UiApp,
         content: Element,
     ) -> Result<(), DialogError> {
+        self.refresh_beside(app, content, None)
+    }
+
+    pub fn refresh_beside(
+        &self,
+        app: &mut aqua::UiApp,
+        content: Element,
+        companion: Option<Companion>,
+    ) -> Result<(), DialogError> {
         let space = DialogSpace::of(app);
-        app.refresh_popup(self.overlay, (self.rebuild)(content, space))
+        app.refresh_popup(self.overlay, (self.rebuild)(content, companion, space))
             .map_err(|source| DialogError::Refresh {
                 overlay: self.overlay,
                 source,
@@ -380,7 +410,7 @@ impl DialogHost {
 }
 
 fn dialog_root(
-    dialog: Dialog,
+    mut dialog: Dialog,
     space: DialogSpace,
     pending: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
 ) -> Element {
@@ -391,6 +421,10 @@ fn dialog_root(
     let backdrop = dialog.backdrop;
     let dismissible = dialog.dismissible;
     let viewport = space.window;
+    let companion = dialog.companion.take();
+    let strip = companion
+        .as_ref()
+        .map_or_else(aqua_core::Insets::default, |companion| companion.strip);
     let panel = dialog.build_panel(space.area.size());
     let shade = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
         theme
@@ -411,7 +445,10 @@ fn dialog_root(
                 .black
                 .at(super::theme::Opacity::SettingsBackdrop)
                 .to_paint();
-            for area in blurred_areas(viewport, controls) {
+            for area in blurred_areas(viewport, controls)
+                .into_iter()
+                .filter_map(|area| beside_strip(area, viewport, strip))
+            {
                 let pane = Canvas::new()
                     .style(Style::new().absolute_at(Some(area.x), Some(area.y), None, None))
                     .width(area.w)
@@ -441,7 +478,10 @@ fn dialog_root(
             }
         }
     }
-    let mut root = root.child(panel).build();
+    let mut root = root
+        .children(companion.map(|companion| companion.element))
+        .child(panel)
+        .build();
     if dismissible {
         root = backdrop_events(root, pending);
     }
@@ -470,6 +510,19 @@ pub fn blurred_areas(viewport: Size, controls: Size) -> Vec<aqua_core::Rect> {
         .into_iter()
         .filter(|area| area.w > 0.0 && area.h > 0.0)
         .collect()
+}
+
+#[must_use]
+pub fn beside_strip(
+    area: aqua_core::Rect,
+    viewport: Size,
+    strip: aqua_core::Insets,
+) -> Option<aqua_core::Rect> {
+    let x = area.x.max(strip.left);
+    let y = area.y.max(strip.top);
+    let w = area.right().min(viewport.w - strip.right) - x;
+    let h = area.bottom().min(viewport.h - strip.bottom) - y;
+    (w > 0.0 && h > 0.0).then_some(aqua_core::Rect { x, y, w, h })
 }
 
 fn backdrop_events(

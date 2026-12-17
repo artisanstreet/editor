@@ -23,7 +23,33 @@ impl RootViews {
             width: crate::measure::narrow(window.inner_size.width),
             height: crate::measure::narrow(window.inner_size.height),
         };
+        let duo = shell.duo();
+        let settings_space = layout::SettingsSpace {
+            window: layout::Size {
+                height: viewport.height - duo.map_or(0.0, crate::shell::duo::Duo::sheet_lead),
+                ..viewport
+            },
+            rail: duo
+                .and_then(crate::shell::duo::Duo::list_width)
+                .unwrap_or(layout::SETTINGS_RAIL_WIDTH),
+        };
         shell.preferences.form = viewport.form();
+        let window_theme = shell.preferences.theme();
+        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+        let now = shell.core.clock().now();
+        self.sidebar_views.sidebar.fit(viewport, duo, now, reduced);
+        if let Some(duo) = duo {
+            shell.preferences.form = if shell.entry.workspace().is_some() {
+                duo.page_form(
+                    viewport,
+                    self.sidebar_views
+                        .sidebar
+                        .resting_sheet_width(viewport.width),
+                )
+            } else {
+                duo.entry_form(viewport)
+            };
+        }
         let theme = shell.preferences.theme();
         let account = self.account(shell);
         if self.image_preview_stale(shell) {
@@ -58,8 +84,6 @@ impl RootViews {
         }
         let app_media = Self::app_media(shell, window);
         self.imprint_scale = crate::measure::narrow(window.scale_factor);
-        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let now = shell.core.clock().now();
         let phase = self.lost.advance(&shell.core, now, reduced);
         let cover = crate::shell::lost::Cover {
             theme: &theme,
@@ -92,11 +116,11 @@ impl RootViews {
                 workspace,
                 &shell.core,
                 &shell.build,
-                &theme,
+                &window_theme,
                 account.as_ref(),
                 &self.dialogs.settings_dismissed,
                 &self.dialogs.settings_pane,
-                viewport,
+                settings_space,
                 reduced,
                 now,
             );
@@ -129,7 +153,6 @@ impl RootViews {
             | Screen::RemoteDesktop { .. }
             | Screen::Usage) => screen.clone(),
         };
-        self.sidebar_views.sidebar.fit(viewport, now, reduced);
         aqua_core::checkpoint::reach();
         let card_width = self.sidebar_views.sidebar.sheet_width(viewport.width, now);
         self.resize_key = Some(ResizeKey::of(&screen, card_width, viewport));
@@ -148,8 +171,11 @@ impl RootViews {
         self.navigation_views
             .composer_glide
             .follow(route, lift, now, reduced);
+        let clearance = duo.map_or_else(crate::shell::duo::Clearance::default, |duo| {
+            duo.stage_clearance(viewport.height)
+        });
         let center = match &screen {
-            Screen::Home => workspace.home_view(&shell.core, &theme),
+            Screen::Home => workspace.home_view(&shell.core, &theme, clearance),
             Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
             Screen::Computers | Screen::RemoteDesktop { .. } => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -166,6 +192,9 @@ impl RootViews {
                 workspace.conversation.sync_screen(&mut shell.core);
                 if reduced {
                     workspace.conversation.skip_reveal();
+                }
+                if duo.is_some() {
+                    self.hold_transcript_end(&workspace.conversation, ui, card_width);
                 }
                 if workspace.conversation.host_is_current(&shell.core) {
                     self.thread_content(
@@ -216,6 +245,7 @@ impl RootViews {
                         .composer_glide
                         .launched()
                         .then_some(card_width),
+                    clearance,
                 )?
             }
             Screen::Settings(_) => {
@@ -295,11 +325,11 @@ impl RootViews {
             workspace,
             &shell.core,
             &shell.build,
-            &theme,
+            &window_theme,
             account.as_ref(),
             &self.dialogs.settings_dismissed,
             &self.dialogs.settings_pane,
-            viewport,
+            settings_space,
             reduced,
             now,
         );
@@ -431,8 +461,8 @@ impl RootViews {
             None => (None, Vec::new()),
         };
         let form = self.sidebar_views.sidebar.form();
-        let strip = form
-            .phone()
+        let untitled = tabs.is_empty() && self.sidebar_views.sidebar.has_control_bar();
+        let strip = (form.phone() && !self.sidebar_views.sidebar.has_control_bar())
             .then(|| crate::frame::view::menu_button(&theme, self.sidebar_views.sidebar.emit()))
             .into_iter()
             .chain(tabs)
@@ -480,7 +510,8 @@ impl RootViews {
         let image_preview = self.image_preview_layer(&theme, window, now, reduced);
         let body = {
             {
-                let titlebar = shell.titlebar.workspace(&theme, window, strip, None, None);
+                let titlebar = (!untitled)
+                    .then(|| shell.titlebar.workspace(&theme, window, strip, None, None));
                 crate::frame::view::body(
                     &theme,
                     titlebar,
@@ -550,13 +581,13 @@ impl RootViews {
         account: Option<&crate::ui::chrome::account::Account>,
         dismissed: &Rc<std::cell::Cell<bool>>,
         facing: &Rc<std::cell::Cell<settings_frame::Pane>>,
-        viewport: layout::Size,
+        space: layout::SettingsSpace,
         reduced: bool,
         now: web_time::Instant,
     ) -> Option<Element> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {
-            let settings_layout = layout::settings_layout(viewport);
+            let settings_layout = layout::settings_layout(space);
             let page = workspace.settings_view(core, theme, build, account);
             let narrow = theme.form == crate::ui::form::Form::Narrow;
             let (results, page) = if narrow && facing.get() == settings_frame::Pane::List {
@@ -603,7 +634,7 @@ impl RootViews {
             let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
             settings_frame::settings_panel_with_title(
                 theme,
-                viewport,
+                space,
                 facing.get(),
                 nav,
                 page,
@@ -670,10 +701,11 @@ impl RootViews {
             let Some(panel) = self.dialogs.settings_panel.take() else {
                 return;
             };
+            let controls = self.settings_companion(shell, ui.viewport().h);
             if let Some(dialog) = &self.dialogs.settings {
                 if dialog.is_open(ui) {
                     dialog.set_theme(shell.preferences.theme());
-                    if let Err(error) = dialog.refresh_content(ui, panel) {
+                    if let Err(error) = dialog.refresh_beside(ui, panel, controls) {
                         tracing::warn!(error = %diagnostics::chain(&error), "could not refresh settings dialog");
                     }
                     return;
@@ -689,7 +721,8 @@ impl RootViews {
                 &shell.preferences.theme(),
                 panel,
                 Rc::new(move || dismissed.set(true)),
-            );
+            )
+            .companion(controls);
             match crate::ui::dialog::DialogHost::open(ui, owner, dialog) {
                 Ok(dialog) => self.dialogs.settings = Some(dialog),
                 Err(error) => {

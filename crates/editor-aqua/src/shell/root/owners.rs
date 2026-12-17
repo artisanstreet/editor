@@ -69,6 +69,7 @@ pub(super) struct SidebarViews {
 pub(super) struct ScrollState {
     pub(super) frame_time: aqua::Instant,
     pub(super) smooth_scroll: crate::conversation::scroll::SmoothScroll,
+    pub(super) card_width: Option<f32>,
     pub(super) wheel: crate::shell::wheel::WheelGlides,
     pub(super) picker_pan: crate::shell::wheel::PickerPan,
     pub(super) transcript_edges: crate::ui::scroll_edge::ScrollEdges,

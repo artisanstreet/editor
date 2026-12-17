@@ -16,7 +16,13 @@ pub enum SmoothScroll {
         destination: f32,
         frame: Instant,
     },
+    Reflowed,
+    Settling {
+        until: Instant,
+    },
 }
+
+const REFLOW_SETTLE: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
@@ -35,8 +41,32 @@ impl SmoothScroll {
         !matches!(self, Self::Idle)
     }
 
+    #[must_use]
+    pub const fn reflowing(&self) -> bool {
+        matches!(self, Self::Reflowed | Self::Settling { .. })
+    }
+
     pub fn cancel(&mut self) {
         *self = Self::Idle;
+    }
+
+    const fn hold(native_following: bool) -> Step {
+        if native_following {
+            Step::Idle
+        } else {
+            Step::FollowTail
+        }
+    }
+
+    #[must_use]
+    pub fn reflow(&mut self) -> bool {
+        match self {
+            Self::Row { .. } => false,
+            Self::Idle | Self::Tail { .. } | Self::Reflowed | Self::Settling { .. } => {
+                *self = Self::Reflowed;
+                true
+            }
+        }
     }
 
     #[expect(
@@ -73,9 +103,23 @@ impl SmoothScroll {
                 destination.clamp(-max, 0.0),
                 now.saturating_duration_since(std::mem::replace(frame, now)),
             ),
-            Self::Tail { .. } | Self::Idle if !following => {
+            Self::Tail { .. } | Self::Idle | Self::Reflowed | Self::Settling { .. }
+                if !following =>
+            {
                 self.cancel();
                 return Step::Idle;
+            }
+            Self::Reflowed => {
+                *self = Self::Settling {
+                    until: now + REFLOW_SETTLE,
+                };
+                return Self::hold(native_following);
+            }
+            Self::Settling { until } => {
+                if now >= *until {
+                    self.cancel();
+                }
+                return Self::hold(native_following);
             }
             Self::Tail { frame } => (
                 -max,
