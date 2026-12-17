@@ -50,6 +50,8 @@ mod scroll_edge;
 mod settings_frame;
 #[path = "shell/settings_scroll.rs"]
 mod settings_scroll;
+#[path = "shell/shortcuts.rs"]
+mod shortcuts;
 #[path = "shell/stopwatch.rs"]
 mod stopwatch;
 #[path = "shell/wheel.rs"]

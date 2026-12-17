@@ -1305,6 +1305,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     fn color_profile_for(&self, id: AquaWindowId) -> aqua_core::ColorProfile {
         self.ui.color_profile_for(id)
     }
+    fn on_editing_conventions(&mut self, conventions: aqua_core::EditingConventions) {
+        self.ui.on_editing_conventions(conventions);
+    }
     fn on_click_settings(&mut self, settings: aqua_core::ClickSettings) {
         self.ui.on_click_settings(settings);
     }
