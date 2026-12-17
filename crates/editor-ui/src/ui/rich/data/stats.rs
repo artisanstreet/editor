@@ -13,7 +13,7 @@ use aqua_ui::style::{Length, Style};
 use editor_assets::AssetId;
 
 use crate::ui::rich::charts::scene::{self, Shape};
-use crate::ui::rich::narrative::callout::{GlyphFactory, text};
+use crate::ui::rich::kit::{GlyphFactory, text};
 use crate::ui::theme::ArtisanTheme;
 
 #[derive(Clone, Debug, Deserialize)]

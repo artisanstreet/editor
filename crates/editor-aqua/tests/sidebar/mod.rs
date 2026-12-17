@@ -331,6 +331,7 @@ fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.handle_event(&shell.core, &CoreEvent::ScreenChanged, false);
     workspace.finish_events(&mut shell.core, ui);
+    workspace.drain_domains(&mut shell.core, &opened.resources.images);
     let mut root = RootViews::default();
     let element = root.build(shell, ui, &window).unwrap();
     ui.mount(|_| element).unwrap();

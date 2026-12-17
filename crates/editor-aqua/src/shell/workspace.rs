@@ -2,11 +2,7 @@ use crate::core::{Attention, Core, CoreEvent, HostEvent, Screen, SettingsPage};
 use crate::shell::notifications::Notifications;
 use crate::shell::palette::{HostSnapshot, Palette, SearchHost};
 use aqua::prelude::Notification;
-use std::{
-    cell::{Cell, RefCell},
-    collections::VecDeque,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 #[derive(Debug, Default)]
 pub struct NotificationEffects {
@@ -18,38 +14,56 @@ pub struct NotificationEffects {
 #[derive(Debug)]
 pub enum SettingsPlatformEffect {
     OpenUrl(String),
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     BrowserSignIn(String),
     ExportDiagnostics,
     CopyText(String),
+    #[cfg(target_os = "ios")]
+    ChoosePicture,
 }
 
 impl SettingsPlatformEffect {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     pub(crate) const fn sign_in(url: String) -> Self {
         Self::BrowserSignIn(url)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     pub(crate) const fn sign_in(url: String) -> Self {
         Self::OpenUrl(url)
     }
 
-    pub(crate) fn of(action: &crate::settings::view::ViewAction) -> Option<Self> {
+    fn provider_sign_in(core: &mut Core, provider: crate::core::account::Provider) -> Option<Self> {
+        core.account_mut()
+            .sign_in_with(provider, crate::core::AUTH_ORIGIN)
+            .map(Self::sign_in)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive list of the settings actions"
+    )]
+    pub(crate) fn of(core: &mut Core, action: &crate::settings::view::ViewAction) -> Option<Self> {
         use crate::settings::view::ViewAction;
         match action {
             ViewAction::OpenUrl(url) => Some(Self::OpenUrl(url.clone())),
+            ViewAction::AccountProvider(provider) => Self::provider_sign_in(core, *provider),
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
+            #[cfg(target_os = "ios")]
+            ViewAction::Manage(crate::settings::management::Action::Open(
+                crate::settings::management::Edit::Picture,
+            )) => Some(Self::ChoosePicture),
             #[cfg(not(target_arch = "wasm32"))]
             ViewAction::MicrophoneMenu(_)
-            | ViewAction::TestMicrophone
-            | ViewAction::ChooseMicrophone(_) => None,
+            | ViewAction::ChooseMicrophone(_)
+            | ViewAction::KeptSpeech(..) => None,
             ViewAction::Navigate(_)
             | ViewAction::SetVoice(_)
             | ViewAction::SetTelemetry(_)
             | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
+            | ViewAction::ShowAllFound(..)
             | ViewAction::ToggleLicence(_)
             | ViewAction::DiagnosticsExported(_)
             | ViewAction::EngineEdited
@@ -78,10 +92,6 @@ impl SettingsPlatformEffect {
             | ViewAction::ForgeOpen(_)
             | ViewAction::ForgeConnect(_)
             | ViewAction::ForgeRemove(_)
-            | ViewAction::ForgeEnroll
-            | ViewAction::ForgeConfirm
-            | ViewAction::ForgeRefresh
-            | ViewAction::ForgeClaim
             | ViewAction::SubagentMenu(_)
             | ViewAction::RetentionMenu(_)
             | ViewAction::SubagentLimit(..)
@@ -175,6 +185,11 @@ impl SidePanel {
     }
 }
 
+pub(crate) struct SettingsList {
+    pub(crate) results: Option<aqua_ui::element::Element>,
+    pub(crate) chosen: Rc<dyn Fn()>,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent dirty and pending flags for separate subsystems, each cleared on its own"
@@ -191,10 +206,8 @@ pub struct Workspace {
     code_frame_pending: bool,
     code_deadline: Option<aqua::Instant>,
     inspector_actions: Rc<RefCell<VecDeque<crate::inspector::OwnerAction>>>,
-    terminal_dialog: Option<crate::ui::dialog::DialogHost>,
-    terminal_content: Option<aqua_ui::element::Element>,
-    terminal_dismissed: Rc<Cell<bool>>,
     pub(crate) titles: crate::frame::projects::Titles,
+    titles_dirty: bool,
     pub(crate) sidebar: crate::sidebar::controller::Sidebar,
     pub(crate) settings_sidebar: crate::sidebar::controller::Sidebar,
     pub(crate) usage: crate::sidebar::usage::controller::UsagePage,
@@ -239,8 +252,6 @@ pub struct Workspace {
     theme_transition: Option<bool>,
     settings_platform_effects: Vec<SettingsPlatformEffect>,
     pub(crate) palette: Option<Palette>,
-    pub(crate) resource_preview: Option<crate::shell::resource_preview::ResourcePreview>,
-    resource_preview_generation: u64,
     pub(crate) side_panel: SidePanel,
     notifications: Notifications,
     repository: crate::shell::repository::RepositoryContext,
@@ -304,10 +315,8 @@ impl Workspace {
             code_frame_pending: false,
             code_deadline: None,
             inspector_actions: Rc::new(RefCell::new(VecDeque::new())),
-            terminal_dialog: None,
-            terminal_content: None,
-            terminal_dismissed: Rc::new(Cell::new(false)),
             titles: crate::frame::projects::Titles::default(),
+            titles_dirty: true,
             sidebar: workspace_sidebar(true),
             settings_sidebar: workspace_sidebar(false),
             usage: crate::sidebar::usage::controller::UsagePage::default(),
@@ -352,8 +361,6 @@ impl Workspace {
             theme_transition: None,
             settings_platform_effects: Vec::new(),
             palette: None,
-            resource_preview: None,
-            resource_preview_generation: 0,
             side_panel: SidePanel::Overview,
             notifications: Notifications::default(),
             repository: crate::shell::repository::RepositoryContext::default(),
@@ -585,8 +592,8 @@ impl Workspace {
         if self.repository_pending {
             self.repository_pending = false;
             self.repository.sync(core);
-            self.sidebar.sync(core, self.clock.timestamp());
-            self.settings_sidebar.sync(core, self.clock.timestamp());
+            self.sidebar.mark_dirty();
+            self.settings_sidebar.mark_dirty();
             self.conversation.sync_screen(core);
             self.sync_composer(core, ui);
             self.marketplace.sync(core);
@@ -614,19 +621,11 @@ impl Workspace {
                 .on_core_event(core, &self.conversation, ui, event);
             return;
         }
-        if let Some(host) = core.active_host() {
-            let now = core.clock().now();
-            #[expect(
-                clippy::iter_over_hash_type,
-                reason = "each title advances independently at the same timestamp"
-            )]
-            for thread in host.threads.values() {
-                self.titles
-                    .observe(&thread.id, thread.title.as_deref(), now);
-            }
+        self.titles_dirty = true;
+        self.sidebar.mark_dirty();
+        if matches!(core.screen(), Screen::Settings(_)) {
+            self.settings_sidebar.mark_dirty();
         }
-        self.sidebar.sync(core, self.clock.timestamp());
-        self.settings_sidebar.sync(core, self.clock.timestamp());
         if matches!(
             event,
             CoreEvent::SettingsChanged | CoreEvent::HostsChanged | CoreEvent::ScreenChanged
@@ -851,7 +850,7 @@ impl Workspace {
         else {
             return false;
         };
-        let viewport = ui.viewport();
+        let viewport = ui.overlay_area().size();
         let actions = Rc::clone(&self.composer_actions);
         let emit: view::Dispatch = Rc::new(move |action| actions.borrow_mut().push_back(action));
         let (menu, mentions) = {
@@ -971,97 +970,15 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn prepare_terminal_dialog(
-        &mut self,
-        ui: &mut aqua::UiApp,
-        theme: &crate::ui::theme::ArtisanTheme,
-        viewport_height: f32,
-        now: aqua::Instant,
-    ) -> Result<(), crate::inspector::BuildInspectorError> {
-        self.terminal_content = self.inspector.build_terminal(
-            ui,
-            theme,
-            viewport_height,
-            now,
-            &self.inspector_callback(),
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn sync_terminal_dialog(
-        &mut self,
-        ui: &mut aqua::UiApp,
-        theme: &crate::ui::theme::ArtisanTheme,
-    ) {
-        if self.terminal_dismissed.replace(false) {
-            self.inspector.close_terminal(ui);
-            self.terminal_content = None;
-        }
-        let Some(content) = self.terminal_content.take() else {
-            if let Some(dialog) = self.terminal_dialog.take() {
-                dialog.dispose(ui);
-            }
-            return;
-        };
-        if let Some(dialog) = &self.terminal_dialog {
-            if dialog.is_open(ui) {
-                dialog.set_theme(*theme);
-                if let Err(error) = dialog.refresh_content(ui, content) {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not refresh terminal dialog");
-                }
-                return;
-            }
-            self.terminal_dialog = None;
-        }
-        let Some(owner) = ui.find_debug_selector("workspace-root") else {
-            self.terminal_content = Some(content);
-            return;
-        };
-        let dismissed = Rc::clone(&self.terminal_dismissed);
-        let dialog = crate::ui::dialog::Dialog::new(
-            "inspector-terminal-dialog",
-            *theme,
-            "Terminal output",
-            content,
-        )
-        .bare()
-        .viewport_max_width(96.0, 1040.0)
-        .on_dismiss(move |_| dismissed.set(true));
-        match crate::ui::dialog::DialogHost::open(ui, owner, dialog) {
-            Ok(dialog) => self.terminal_dialog = Some(dialog),
-            Err(error) => {
-                tracing::warn!(error = %diagnostics::chain(&error), "could not open terminal dialog");
-            }
-        }
-    }
-
-    pub(crate) fn sync_terminal_input(&mut self, ui: &mut aqua::UiApp) -> bool {
+    pub(crate) fn sync_switch_dialog_input(&self, ui: &mut aqua::UiApp) {
         if let Some(owner) = &self.composer {
             owner.sync_switch_dialog_input(ui);
         }
-        if let Some(dialog) = &self.terminal_dialog {
-            dialog.sync(ui);
-        }
-        if self.terminal_dismissed.replace(false) {
-            self.inspector.close_terminal(ui);
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn dispose_terminal_dialog(&mut self, ui: &mut aqua::UiApp) {
-        if let Some(dialog) = self.terminal_dialog.take() {
-            dialog.dispose(ui);
-        }
-        self.terminal_content = None;
-        self.terminal_dismissed.set(false);
-        self.inspector.close_terminal(ui);
     }
 
     pub(crate) fn drain_inspector(
         &mut self,
         core: &mut Core,
-        failures: &mut crate::shell::action_failure::ActionFailureDialog,
         routes: &crate::ui::dialogs::DialogRoutes,
         ui: &mut aqua::UiApp,
         ctx: &mut aqua::AppCtx<'_>,
@@ -1079,14 +996,7 @@ impl Workspace {
                 action,
             );
         }
-        if let Some(error) = self.inspector.take_copy_failure() {
-            failures.copy(
-                crate::shell::action_failure::CopySubject::ShellOutput,
-                &*error,
-            );
-            changed = true;
-        }
-        changed | self.inspector.drain(core, ui, ctx)
+        changed | self.inspector.drain(core, ctx)
     }
 
     pub fn sync_composer(&mut self, core: &Core, ui: &mut aqua::UiApp) {
@@ -1688,21 +1598,25 @@ impl Workspace {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        viewport: aqua_core::Size,
-        reduced_motion: bool,
-        now: web_time::Instant,
+        page: SettingsPage,
+        list: SettingsList,
     ) -> aqua_ui::element::Element {
-        let navigation = crate::sidebar::view::build(
-            &self.settings_sidebar,
-            core,
-            theme,
-            viewport,
-            true,
-            now,
-            self.settings_sidebar
-                .thread_visual_factory(theme, reduced_motion),
-            &self.sidebar_emit(true),
-        );
+        let SettingsList { results, chosen } = list;
+        let emit = self.sidebar_emit(true);
+        let open: Rc<dyn Fn(SettingsPage)> = Rc::new(move |page| {
+            chosen();
+            emit(crate::sidebar::view::ViewAction::Navigate(
+                Screen::Settings(page),
+            ));
+        });
+        let navigation = results.unwrap_or_else(|| {
+            crate::sidebar::settings_nav::build(
+                self.settings_sidebar.host_data(core),
+                (!self.settings.searching()).then_some(page),
+                theme,
+                &open,
+            )
+        });
         crate::shell::settings_frame::settings_rail(
             theme,
             crate::settings::view::search_editor(&self.settings, theme, self.settings_emit()),
@@ -1740,10 +1654,12 @@ impl Workspace {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
+        clearance: crate::shell::duo::Clearance,
     ) -> aqua_ui::element::Element {
         crate::shell::view::home(
             theme,
-            crate::settings::account_view::forges(&self.home, core, theme, &self.home_emit()),
+            crate::settings::account_view::forges(core, theme, &self.home_emit()),
+            clearance,
         )
     }
 
@@ -1804,7 +1720,7 @@ impl Workspace {
         let home = std::mem::take(&mut *self.home_actions.borrow_mut());
         for action in home {
             self.settings_platform_effects
-                .extend(SettingsPlatformEffect::of(&action));
+                .extend(SettingsPlatformEffect::of(core, &action));
             changed |= crate::settings::view::dispatch(&mut self.home, core, action);
         }
         let settings = std::mem::take(&mut *self.settings_actions.borrow_mut());
@@ -1813,7 +1729,7 @@ impl Workspace {
                 self.theme_transition = Some(*dark);
             }
             self.settings_platform_effects
-                .extend(SettingsPlatformEffect::of(&action));
+                .extend(SettingsPlatformEffect::of(core, &action));
             changed |= crate::settings::view::dispatch(&mut self.settings, core, action);
         }
         changed
@@ -1863,7 +1779,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn drain_domains(
+    pub fn drain_domains(
         &mut self,
         core: &mut Core,
         assets: &aqua::images::ImageAssets,
@@ -1906,11 +1822,28 @@ impl Workspace {
             }
         }
         self.sync_question_pages(core);
+        if std::mem::take(&mut self.titles_dirty)
+            && let Some(host) = core.active_host()
+        {
+            let now = core.clock().now();
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "each title advances independently at the same timestamp"
+            )]
+            for thread in host.threads.values() {
+                self.titles
+                    .observe(&thread.id, thread.title.as_deref(), now);
+            }
+        }
         let now = self.clock.timestamp();
         let revision = self.sidebar.picker_revision();
         let sidebar = self.sidebar.drain(core, now);
         let picker_changed = revision != self.sidebar.picker_revision();
-        let settings_sidebar = self.settings_sidebar.drain(core, now);
+        let settings_sidebar = if matches!(core.screen(), Screen::Settings(_)) {
+            self.settings_sidebar.drain(core, now)
+        } else {
+            self.settings_sidebar.drain_hidden(core)
+        };
         let usage = self.usage.drain(core);
         let marketplace = self.marketplace.drain(core);
         let settings = self.settings.drain(core);
@@ -1958,7 +1891,8 @@ impl Workspace {
     }
 
     pub(crate) fn sync_marketplace_ui(&mut self, ui: &mut aqua::UiApp) {
-        self.marketplace_focus_pending |= self.marketplace.take_focus_request();
+        let requested = self.marketplace.take_focus_request();
+        self.marketplace_focus_pending |= requested && !cfg!(target_os = "ios");
         if self.marketplace_focus_pending && ui.focus_key("marketplace-search") {
             self.marketplace_focus_pending = false;
         }
@@ -2021,38 +1955,6 @@ impl Workspace {
             account,
             self.settings_emit(),
         )
-    }
-
-    pub(crate) fn open_reference(
-        &mut self,
-        core: &Core,
-        path: String,
-        line: Option<u32>,
-        scope: Option<(crate::core::HostId, artisan_api::ThreadId)>,
-    ) {
-        self.resource_preview_generation = self.resource_preview_generation.wrapping_add(1);
-        let source = scope.and_then(|(id, thread)| {
-            core.host(&id)
-                .map(|host| (id.clone(), host.instance(), host.client.clone(), thread))
-        });
-        self.resource_preview = Some(crate::shell::resource_preview::ResourcePreview::new(
-            path, line, source,
-        ));
-    }
-
-    pub(crate) fn dismiss_reference(&mut self) {
-        self.resource_preview = None;
-        self.resource_preview_generation = self.resource_preview_generation.wrapping_add(1);
-    }
-
-    pub(crate) fn resource_preview_generation(&self) -> u64 {
-        self.resource_preview_generation
-    }
-
-    pub(crate) fn drain_reference(&mut self, core: &Core) -> bool {
-        self.resource_preview
-            .as_mut()
-            .is_some_and(|preview| preview.drain(core))
     }
 
     pub(crate) fn open_palette(&mut self, core: &Core) {
@@ -2183,7 +2085,7 @@ fn workspace_sidebar(background: bool) -> crate::sidebar::controller::Sidebar {
     if std::env::var_os("ARTISAN_EDITOR_SCRIPT").is_some() {
         return sidebar;
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     let sidebar = match std::env::current_exe() {
         Ok(executable) => sidebar.with_system_dialogs(executable),
         Err(error) => {
@@ -2215,7 +2117,7 @@ fn model_popup(
     match owner.model_menu(
         theme,
         host,
-        ui.viewport(),
+        ui.overlay_area().size(),
         crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
         assets,
         now,
@@ -2234,3 +2136,7 @@ fn mention_anchor(ui: &aqua::UiApp) -> &'static str {
         None => "composer",
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/shell/drain_coalescing.rs"]
+mod drain_coalescing_tests;

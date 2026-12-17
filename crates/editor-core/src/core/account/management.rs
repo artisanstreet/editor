@@ -1,4 +1,8 @@
-use super::{AbortOnDropHandle, Account, Message, NetworkError, is_session_invalid, runtime};
+use super::{
+    AbortOnDropHandle, Account, Message, NetworkError, SessionToken, is_session_invalid,
+    passkeys::{self, AddPasskeyError},
+    runtime,
+};
 use crate::core::Problem;
 use artisan_account::network::settings::{Change, Enrollment, Outcome, Settings};
 
@@ -46,6 +50,18 @@ impl Management {
     }
 }
 
+impl Management {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn run(&mut self, work: impl Future<Output = ()> + Send + 'static) {
+        self.task = Some(AbortOnDropHandle::new(runtime().spawn(work)));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn run(&mut self, work: impl Future<Output = ()> + 'static) {
+        self.task = Some(AbortOnDropHandle::new(runtime().spawn(work)));
+    }
+}
+
 impl Account {
     #[must_use]
     pub const fn management(&self) -> &Management {
@@ -57,26 +73,57 @@ impl Account {
     }
 
     pub fn manage(&mut self, change: Change) {
-        if self.management.busy() || self.profile().is_none() {
+        let Some((session, generation)) = self.begin_management() else {
             return;
+        };
+        let http = self.http.clone();
+        let sender = self.delivery.sender();
+        if matches!(change, Change::Reload) {
+            self.management.enrollment = None;
+        }
+        self.management.run(async move {
+            let result = http.account_change(&session, change).await;
+            sender.offer(Message::Managed(generation, result)).await;
+        });
+        self.changed();
+    }
+
+    pub(super) fn begin_management(&mut self) -> Option<(SessionToken, u64)> {
+        if self.management.busy() || self.profile().is_none() {
+            return None;
         }
         let session = self
             .session
             .clone()
             .expect("invariant: a signed-in account has a session");
-        let http = self.http.clone();
-        let sender = self.delivery.sender();
-        let management = &mut self.management;
-        management.generation += 1;
-        management.problem = None;
-        if matches!(change, Change::Reload) {
-            management.enrollment = None;
+        self.management.generation += 1;
+        self.management.problem = None;
+        Some((session, self.management.generation))
+    }
+
+    fn management_saved(&mut self) {
+        self.management.revision += 1;
+        self.management.settings = None;
+        self.refresh();
+        self.manage(Change::Reload);
+    }
+
+    pub(super) fn passkey_added(&mut self, result: Result<(), AddPasskeyError>) {
+        self.management.task = None;
+        match result {
+            Ok(()) => self.management_saved(),
+            Err(AddPasskeyError::Challenge(source) | AddPasskeyError::Save(source))
+                if is_session_invalid(&source) =>
+            {
+                self.clear_session();
+            }
+            Err(error) => {
+                if let Some(message) = passkeys::add_failure(&error) {
+                    tracing::warn!(error = %diagnostics::chain(&error), "adding a passkey failed");
+                    self.management.problem = Some(Problem::caused_by(message, &error));
+                }
+            }
         }
-        let generation = management.generation;
-        management.task = Some(AbortOnDropHandle::new(runtime().spawn(async move {
-            let result = http.account_change(&session, change).await;
-            sender.offer(Message::Managed(generation, result)).await;
-        })));
         self.changed();
     }
 
@@ -87,12 +134,7 @@ impl Account {
             Ok(Outcome::Loaded(settings)) => management.settings = Some(settings),
             Ok(Outcome::Enrolling(enrollment)) => management.enrollment = Some(enrollment),
             Ok(Outcome::Disabled) => self.clear_session(),
-            Ok(Outcome::Saved) => {
-                management.revision += 1;
-                management.settings = None;
-                self.refresh();
-                self.manage(Change::Reload);
-            }
+            Ok(Outcome::Saved) => self.management_saved(),
             Err(error) if is_session_invalid(&error) => self.clear_session(),
             Err(error) => {
                 let message = match error.core_code() {

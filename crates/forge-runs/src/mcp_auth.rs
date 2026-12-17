@@ -652,6 +652,21 @@ impl Mcp {
             .map(Option::unwrap_or_default)
     }
 
+    pub(crate) async fn issues(
+        &self,
+        configured: &[McpServer],
+        answering: &[McpServer],
+    ) -> Vec<artisan_api::McpServerIssue> {
+        let statuses = match self.auth().await {
+            Ok(statuses) => statuses,
+            Err(error) => {
+                tracing::warn!("reading MCP sign-ins for the turn: {}", chain(&error));
+                BTreeMap::new()
+            }
+        };
+        crate::mcp_issues::configured(configured, answering, &statuses)
+    }
+
     async fn record_auth(
         &self,
         name: &str,

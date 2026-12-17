@@ -8,7 +8,7 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 pub struct Entry {
     pub(crate) setup: setup::Setup,
     workspace: Option<(EntryGate, Workspace)>,
-    #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", feature = "test-support")))]
     updates: Option<crate::core::runtime::AbortOnDropHandle<()>>,
     held_drafts: Option<crate::composer::persistence::HeldDrafts>,
     failure: Option<crate::core::Problem>,
@@ -38,7 +38,7 @@ impl Entry {
         Self {
             setup: setup::Setup::default(),
             workspace: None,
-            #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios", feature = "test-support")))]
             updates: None,
             held_drafts: None,
             failure,
@@ -69,7 +69,9 @@ impl Entry {
             if matches!(action, crate::settings::view::ViewAction::SetTheme(_)) {
                 self.setup.theme_changed();
             }
-            effects.extend(crate::shell::workspace::SettingsPlatformEffect::of(&action));
+            effects.extend(crate::shell::workspace::SettingsPlatformEffect::of(
+                core, &action,
+            ));
             changed |= crate::settings::view::dispatch(&mut self.controller, core, action);
         }
         if matches!(self.setup.page, setup::Page::SignIn | setup::Page::Start) {
@@ -122,6 +124,10 @@ impl Entry {
                         ));
                     }
                 }
+                Event::Passkey if !model::locked(&view) => {
+                    self.sign_in.problem = None;
+                    core.account_mut().sign_in_with_passkey();
+                }
                 Event::Hover(page, inside) => {
                     if inside {
                         self.sign_in.hovered = Some(page);
@@ -145,18 +151,32 @@ impl Entry {
                         .borrow_mut()
                         .set_text("");
                 }
-                Event::SubmitEmail | Event::SubmitCode | Event::Provider(_) | Event::Cancel => {}
+                Event::SubmitEmail
+                | Event::SubmitCode
+                | Event::Provider(_)
+                | Event::Passkey
+                | Event::Cancel => {}
             }
             changed = true;
         }
-        if let AccountPhase::EmailApproved {
-            approval,
-            rejected: None,
-        } = core.account().phase()
-            && !approval.totp_required
-        {
+        changed
+    }
+
+    fn advance_sign_in(&mut self, core: &mut Core) -> bool {
+        use crate::frame::sign_in::model;
+        if !matches!(self.setup.page, setup::Page::SignIn | setup::Page::Start) {
+            return false;
+        }
+        #[cfg(target_os = "ios")]
+        if !matches!(core.account().phase(), AccountPhase::Browser { .. }) {
+            aqua::platform::web_sign_in::close();
+        }
+        let approved = matches!(
+            core.account().phase(),
+            AccountPhase::EmailApproved { approval, rejected: None } if !approval.totp_required
+        );
+        if approved {
             core.account_mut().finish_sign_in(None);
-            changed = true;
         }
         let view = model::view_of(core.account().phase(), self.sign_in.problem);
         let feedback = model::feedback_of(&view);
@@ -166,7 +186,7 @@ impl Entry {
             model::Page::Code => (&none, &feedback),
         };
         let reduced = self.sign_in.reduced;
-        changed
+        approved
             | self.sign_in.present(
                 model::page_of(&view),
                 model::locked(&view),
@@ -177,7 +197,7 @@ impl Entry {
     }
 
     pub(crate) fn drain(&mut self, core: &mut Core) -> bool {
-        self.controller.drain(core) | self.local_setup(core)
+        self.controller.drain(core) | self.advance_sign_in(core) | self.local_setup(core)
     }
 
     pub(crate) fn view(
@@ -213,6 +233,7 @@ impl Entry {
             Mode,
             mount::{EditorController, EditorEvent},
         };
+        use aqua_core::TextPurpose;
         let phase = if self.setup.previewing() {
             &AccountPhase::SignedOut
         } else {
@@ -221,7 +242,7 @@ impl Entry {
         let view = model::view_of(phase, self.sign_in.problem);
         let emit = self.sign_in.emit();
         let settings = self.emit();
-        let editor = |state, key: &'static str, placeholder: &str, submit: Event| {
+        let editor = |state, purpose, key: &'static str, placeholder: &str, submit: Event| {
             let emit = Rc::clone(&emit);
             let settings = Rc::clone(&settings);
             EditorController::from_shared(state, move |event| match event {
@@ -234,6 +255,7 @@ impl Entry {
                 | EditorEvent::List(_)
                 | EditorEvent::PastedFiles { .. } => {}
             })
+            .purpose(purpose)
             .element_with_notice_keyed(
                 key,
                 Mode::SingleLine,
@@ -245,12 +267,14 @@ impl Entry {
         };
         let email = editor(
             Rc::clone(&self.controller.sign_in.email),
+            TextPurpose::Email,
             "artisan-sign-in-email",
             "you@artisan.email",
             Event::SubmitEmail,
         );
         let code_field = editor(
             Rc::clone(&self.controller.sign_in.second_factor),
+            TextPurpose::OneTimeCode,
             "artisan-sign-in-code",
             "123456",
             Event::SubmitCode,
@@ -263,13 +287,18 @@ impl Entry {
                 email,
                 code: code_field,
                 busy: model::locked(&view),
-                width: card::WIDTH,
+                passkeys: core.account().passkeys_supported(),
+                width: card::width(theme, crate::measure::narrow(window.inner_size.width)),
                 now: core.clock().now(),
                 emit,
             },
         );
-        let card = self.sign_in_navigation(core, theme, card);
-        card::screen(theme, titlebar.entry(theme, window), card)
+        card::screen(
+            theme,
+            titlebar.entry(theme, window),
+            card,
+            self.sign_in_exit(core, theme),
+        )
     }
 
     pub(crate) fn sync_editors(&self, ui: &mut aqua::UiApp) {
@@ -316,17 +345,20 @@ impl Entry {
                 let denied = core.account().is_local()
                     && core.active_host().is_none()
                     && core.account().last_error().is_some();
-                let changed = !cfg!(any(target_arch = "wasm32", feature = "test-support"))
-                    && matches!(ready, Some(EntryGate::Ready { .. }))
+                let changed = !cfg!(any(
+                    target_arch = "wasm32",
+                    target_os = "ios",
+                    feature = "test-support"
+                )) && matches!(ready, Some(EntryGate::Ready { .. }))
                     && !core.account().setup_complete();
                 if denied || changed {
                     self.setup = setup::Setup::begin(core);
-                    self.setup.page = setup::Page::Computer;
+                    self.setup.page = setup::Page::Connecting;
                 }
             }
             return None;
         }
-        #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", feature = "test-support")))]
         {
             self.updates = core.account().profile().map(|_| {
                 crate::core::runtime::AbortOnDropHandle::new(
@@ -342,7 +374,7 @@ impl Entry {
             self.held_drafts = Some(held);
             effects
         });
-        self.setup = setup::Setup::begin(core);
+        self.setup = self.setup.begin_again(core);
         self.landed = false;
         let mounted = ready.map(|account| {
             let (mut workspace, effects) =
@@ -413,7 +445,6 @@ impl Entry {
             workspace.dispose_composer_popups(ui);
             workspace.conversation_selection.clear(ui);
             workspace.markdown.borrow_mut().rebind(ui, None);
-            workspace.dispose_terminal_dialog(ui);
             workspace.inspector.release(ui);
         }
         let mounted = self.sync(core);
@@ -445,6 +476,7 @@ fn clear_account_problem(core: &mut Core) {
         | AccountPhase::Restoring
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
+        | AccountPhase::Passkey
         | AccountPhase::Pending { .. }
         | AccountPhase::EmailApproved { .. }
         | AccountPhase::Finalizing { .. }

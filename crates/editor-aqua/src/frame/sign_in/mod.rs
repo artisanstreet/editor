@@ -34,6 +34,7 @@ pub enum Event {
     SubmitCode,
     Edited,
     Provider(Provider),
+    Passkey,
     Open(Link),
     Hover(Page, bool),
     Cancel,

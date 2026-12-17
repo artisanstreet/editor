@@ -1,0 +1,813 @@
+use super::{keyed, wide};
+use aqua::Application;
+use aqua::prelude::WindowEvent;
+use aqua_core::{InputEvent, Rect, ScrollDelta};
+use artisan_api::{Event, Item, ItemsPage};
+use editor_aqua::conversation::controller::Conversation;
+use editor_aqua::conversation::fold::RowKey;
+use editor_aqua::conversation::view::transcript::content_key;
+use editor_aqua::core::EditorFiles;
+use editor_aqua::shell::application::{NotificationStart, SectionViews, ShellApplication};
+use editor_aqua::shell::root::RootViews;
+use editor_aqua::shell::wheel::keyed_node;
+use editor_aqua::ui::text::wheel_glide::{WheelGlide, WheelInput};
+use std::time::Duration;
+use test_support::clock::ManualClock;
+use test_support::editor::forge::StubForge;
+use test_support::editor::shell::{Motion, ThreadShell, headless, window_id};
+use test_support::items::{assistant_reply, item, user_message};
+use test_support::wait::{LIVENESS, wait_until};
+
+const LIST: &str = "conversation-transcript";
+const HISTORY: &str = "/threads/thread/transcript";
+
+struct Reader {
+    app: ShellApplication<RootViews>,
+    runtime: aqua::Aqua,
+    clock: std::sync::Arc<ManualClock>,
+    forge: StubForge,
+    frame: u64,
+    _directory: tempfile::TempDir,
+}
+
+#[derive(Debug)]
+struct Screen {
+    clip: Rect,
+    offset: f32,
+    maximum: f32,
+    rows: Vec<(RowKey, Rect)>,
+}
+
+impl Screen {
+    #[track_caller]
+    fn moved_by(&self, next: &Self, distance: f32) {
+        let mut shared = 0;
+        for (key, rect) in &self.rows {
+            let expected = rect.y - distance;
+            if expected + rect.h <= next.clip.y + 1.0 || expected >= next.clip.y + next.clip.h - 1.0
+            {
+                continue;
+            }
+            let shown = next.rows.iter().find(|(name, _)| name == key);
+            assert!(
+                shown.is_some_and(|(_, actual)| (actual.y - expected).abs() < 0.05),
+                "{key:?} should move by {distance} to {expected}, was {shown:?}\n{self:?}\n{next:?}"
+            );
+            shared += 1;
+        }
+        assert!(
+            shared > 0,
+            "no common content between {self:?} and {next:?}"
+        );
+    }
+}
+
+impl Reader {
+    fn open(page: ItemsPage, motion: Motion) -> Self {
+        Self::at_scale(page, motion, 1.0)
+    }
+
+    fn at_scale(page: ItemsPage, motion: Motion, scale: f32) -> Self {
+        let clock = ManualClock::starting_at(1_700_000_000_000);
+        let mut opened = ThreadShell::open_at("host", "thread", motion, clock.clock());
+        let mut window = wide(&mut opened, 1120.0);
+        window.scale_factor = f64::from(scale);
+        opened
+            .resources
+            .ui
+            .tree_mut()
+            .set_layout_pixel_scale(Some(scale));
+        opened.resources.ui.set_viewport(1120.0, 700.0, scale);
+        let forge = opened.forge.take().unwrap();
+        forge.take("GET", HISTORY).respond(page);
+        wait_until("the latest messages", LIVENESS, || {
+            opened
+                .shell
+                .entry
+                .workspace_mut()
+                .unwrap()
+                .conversation_mut()
+                .drain(&mut opened.shell.core)
+        });
+        let mut runtime = headless(window);
+        let mut app = ShellApplication::new(
+            EditorFiles {
+                dir: opened.directory.path().to_owned(),
+            },
+            opened.resources,
+            RootViews::default(),
+        );
+        app.shell = opened.shell;
+        app.initial = None;
+        app.notifications_start = NotificationStart::Disabled;
+        runtime.dispatch_start(&mut app, window_id());
+        let mut reader = Self {
+            app,
+            runtime,
+            clock,
+            forge,
+            frame: 0,
+            _directory: opened.directory,
+        };
+        for _ in 0..12 {
+            reader.draw(Duration::from_millis(120));
+            if !reader.conversation().is_landing() {
+                break;
+            }
+        }
+        assert!(!reader.conversation().is_landing());
+        reader.draw(Duration::from_millis(120));
+        assert_eq!(
+            reader.app.ui.ui().host().motion().reduced_motion(),
+            match motion {
+                Motion::Full => aqua_ui::motion::ReducedMotion::Full,
+                Motion::Reduced => aqua_ui::motion::ReducedMotion::Reduce,
+            }
+        );
+        reader
+    }
+
+    fn conversation(&mut self) -> &mut Conversation {
+        self.app
+            .shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .conversation_mut()
+    }
+
+    fn screen(&mut self) -> Screen {
+        let ui = self.app.ui.ui();
+        let node = keyed_node(ui, LIST).unwrap();
+        let clip = keyed(ui, LIST).unwrap();
+        let rows = self
+            .app
+            .shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .conversation_mut()
+            .rows
+            .iter()
+            .filter_map(|(row, _)| {
+                let key = row.key();
+                let id = ui
+                    .tree()
+                    .last_node_with_key(aqua_ui::tree::hash_key(content_key(&key)))?;
+                let rect = ui.tree().visual_rect(id)?;
+                (!rect.intersect(clip).is_empty()).then_some((key, rect))
+            })
+            .collect();
+        Screen {
+            clip,
+            offset: ui.tree().scroll_offset(node).unwrap().y,
+            maximum: (ui.tree().content_size(node).unwrap().h - clip.h).max(0.0),
+            rows,
+        }
+    }
+
+    fn draw(&mut self, elapsed: Duration) -> Screen {
+        self.clock.advance(elapsed);
+        self.draw_at(self.runtime.clock() + elapsed)
+    }
+
+    fn draw_at(&mut self, now: aqua::Instant) -> Screen {
+        let id = window_id();
+        let window = self.runtime.observed(id).unwrap().clone();
+        self.runtime.dispatch_wake(&mut self.app, id);
+        aqua::run_headless_externals(&mut self.app, &window, now);
+        self.app.prepare_accessibility(&window, now);
+        self.app.build_scene(&window, now);
+        self.runtime.flush_output(&mut self.app, id);
+        let screen = self.screen();
+        self.frame += 1;
+        self.runtime
+            .dispatch_frame_completed(&mut self.app, id, self.frame);
+        screen
+    }
+
+    fn wheel(&mut self, delta: f32) {
+        let event = self.event(delta);
+        self.runtime
+            .dispatch_input(&mut self.app, window_id(), &event);
+    }
+
+    fn scroll(&mut self, delta: f32) -> Screen {
+        self.wheel(delta);
+        self.draw(Duration::from_millis(120))
+    }
+
+    fn access_scroll(&mut self, y: f64) {
+        use aqua_protocol::{A11yAction, A11yActionData, A11yActionRequest, AccessTreeUpdate};
+
+        struct Scroller(Vec<A11yActionRequest>);
+
+        impl aqua::AccessSink for Scroller {
+            fn needs_snapshot(&self) -> bool {
+                false
+            }
+
+            fn apply(&mut self, _: &AccessTreeUpdate) {}
+
+            fn drain_actions(&mut self) -> Vec<A11yActionRequest> {
+                std::mem::take(&mut self.0)
+            }
+        }
+
+        let node = keyed_node(self.app.ui.ui(), LIST).unwrap();
+        self.runtime.attach_access(
+            window_id(),
+            Box::new(Scroller(vec![A11yActionRequest {
+                node,
+                action: A11yAction::SetScrollOffset,
+                data: A11yActionData::ScrollOffset { x: 0.0, y },
+            }])),
+        );
+        self.runtime
+            .drain_access_actions(&mut self.app, window_id());
+    }
+
+    fn near_start(&mut self) -> Screen {
+        let mut shown = self.screen();
+        for _ in 0..90 {
+            if shown.offset < 900.0 {
+                break;
+            }
+            let next = self.scroll(-179.0);
+            shown.moved_by(&next, -179.0);
+            shown = next;
+        }
+        assert!(shown.offset > 400.0 && shown.offset < 900.0);
+        shown
+    }
+
+    fn event(&self, delta: f32) -> InputEvent {
+        InputEvent::Scroll {
+            at: keyed(self.app.ui.ui(), LIST).unwrap().center(),
+            delta: ScrollDelta { x: 0.0, y: delta },
+        }
+    }
+
+    fn deliver(&mut self, page: ItemsPage) {
+        self.forge.take("GET", HISTORY).respond(page);
+        wait_until("the history page", LIVENESS, || {
+            self.runtime.dispatch_wake(&mut self.app, window_id());
+            !self
+                .conversation()
+                .view
+                .as_ref()
+                .unwrap()
+                .viewport
+                .in_flight
+        });
+    }
+
+    fn publish(&mut self, changed: Item) {
+        let (id, seq) = (changed.id.clone(), changed.seq);
+        self.forge.publish(Event::Item { item: changed });
+        wait_until("an updated message", LIVENESS, || {
+            self.runtime.dispatch_wake(&mut self.app, window_id());
+            self.conversation()
+                .view
+                .as_ref()
+                .unwrap()
+                .item(&id)
+                .is_some_and(|item| item.seq == seq)
+        });
+    }
+}
+
+fn messages(first: u64) -> ItemsPage {
+    ItemsPage {
+        items: (first..first + 40).map(|i| {
+            let kind = if i % 2 == 0 {
+                let detail = "Compare the renderer at both display scales and check the edge of each line. ".repeat(usize::try_from(1 + i % 11).unwrap());
+                assistant_reply(format!("## Findings {i}\n\n{detail}\n\n- First pass\n- Second pass"))
+            } else {
+                user_message(format!("Compare sample {i} at both display scales."))
+            };
+            item(format!("sample-{i}"), "thread", i, kind)
+        }).collect(),
+        runs: Vec::new(),
+        work: Vec::new(),
+        more: first > 1,
+    }
+}
+
+#[test]
+fn the_reader_moves_only_by_the_requested_distance_through_unmeasured_replies() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(1), motion);
+        let mut before = reader.screen();
+        assert!(
+            before.maximum > 0.0 && (before.maximum - before.offset).abs() < 1.0,
+            "{before:?}"
+        );
+        for distance in [
+            -45.0, -229.0, -437.0, -543.0, -321.0, -409.0, -511.0, 333.0, 221.0,
+        ] {
+            let next = reader.scroll(distance);
+            before.moved_by(&next, distance);
+            before = next;
+        }
+    }
+}
+
+#[test]
+fn reversing_fast_scrolls_returns_to_the_same_line_in_a_cold_transcript() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(1), motion);
+        let mut reference = Reader::open(messages(1), motion);
+        let start = reader.scroll(-117.0);
+        let mut expected = reference.scroll(-117.0);
+        for distance in [-1581.0_f32, -1769.0, -1489.0, 1489.0, 1769.0, 1581.0] {
+            for step in [distance / 8.0; 8] {
+                let shown = reference.scroll(step);
+                expected.moved_by(&shown, step);
+                expected = shown;
+            }
+            expected.moved_by(&reader.scroll(distance), 0.0);
+        }
+        start.moved_by(&reader.screen(), 0.0);
+    }
+}
+
+#[test]
+fn a_return_to_the_same_text_lines_up_at_fractional_display_scales() {
+    for scale in [1.5, 1.25, 1.75, 1.2] {
+        let mut reader = Reader::at_scale(messages(1), Motion::Full, scale);
+        check_pixel_alignment(&mut reader, scale);
+    }
+}
+
+#[test]
+fn changing_the_display_scale_retains_the_top_message_and_its_position_on_return() {
+    for scale in [1.5, 1.2, 4.0 / 3.0] {
+        let mut reader = Reader::open(messages(1), Motion::Reduced);
+        let original = reader.scroll(-538.0);
+        let (key, bounds) = original.rows.first().unwrap();
+        let top = bounds.y - original.clip.y;
+        let id = window_id();
+        reader.runtime.dispatch_window_event(
+            &mut reader.app,
+            id,
+            &WindowEvent::ScaleChanged(id, f64::from(scale)),
+        );
+        for _ in 0..3 {
+            let next = reader.draw(Duration::from_millis(16));
+            let actual = next.rows.iter().find(|(id, _)| id == key);
+            assert!(
+                actual.is_some_and(|(_, rect)| (rect.y - next.clip.y - top).abs() < 0.05),
+                "at scale {scale}, expected {key:?} at {top} within the clip, got {next:?}"
+            );
+        }
+        check_pixel_alignment(&mut reader, scale);
+    }
+}
+
+fn check_pixel_alignment(reader: &mut Reader, scale: f32) {
+    let start = reader.scroll(-117.0);
+    for distance in [-1581.0, -1769.0, -1489.0, 1489.0, 1769.0, 1581.0] {
+        reader.wheel(distance);
+        reader.draw(Duration::ZERO);
+        reader.draw(Duration::from_millis(120));
+    }
+    let finish = reader.screen();
+    start.moved_by(&finish, 0.0);
+    for (key, initial) in start.rows {
+        let (_, actual) = finish.rows.iter().find(|(id, _)| *id == key).unwrap();
+        assert_eq!(
+            (initial.y * scale).round(),
+            (actual.y * scale).round(),
+            "{scale}x {key:?} {initial:?} {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn tiny_trackpad_inputs_cross_a_half_pixel_without_being_lost() {
+    let mut reader = Reader::at_scale(messages(1), Motion::Full, 1.5);
+    let before = reader.scroll(-117.0);
+    for _ in 0..128 {
+        reader.scroll(1.0 / 128.0);
+    }
+    before.moved_by(&reader.screen(), 1.0);
+}
+
+#[test]
+fn measuring_several_times_before_presenting_a_frame_does_not_repeat_a_height_change() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        compare_layout_passes(motion, &[1581.0, 1769.0]);
+        compare_layout_passes(motion, &[251.0, 433.0, 311.0, 337.0, 511.0, 173.0]);
+    }
+}
+
+fn compare_layout_passes(motion: Motion, distances: &[f32]) {
+    let mut reader = Reader::open(messages(1), motion);
+    let mut reference = Reader::open(messages(1), motion);
+    let start = reader.scroll(-117.0);
+    reference.scroll(-117.0);
+    let window = reader.runtime.observed(window_id()).unwrap().clone();
+    for distance in distances
+        .iter()
+        .map(|step| -step)
+        .chain(distances.iter().rev().copied())
+    {
+        reader.wheel(distance);
+        let now = reader.runtime.clock();
+        for elapsed in [0, 8, 8, 24] {
+            aqua::run_headless_externals(
+                &mut reader.app,
+                &window,
+                now + Duration::from_millis(elapsed),
+            );
+        }
+        let shown = reader.draw_at(now + Duration::from_millis(120));
+        reference.scroll(distance).moved_by(&shown, 0.0);
+    }
+    start.moved_by(&reader.screen(), 0.0);
+}
+
+#[test]
+fn one_fling_can_cross_the_initial_height_estimate_without_losing_distance() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(1), motion);
+        let start = reader.scroll(-117.0);
+        let far = reader.scroll(-4839.0);
+        assert!(far.offset > 0.0);
+        let end = reader.scroll(4839.0);
+        start.moved_by(&end, 0.0);
+    }
+}
+
+#[test]
+fn history_arriving_at_the_edge_never_moves_the_line_or_eats_the_next_input() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(41), motion);
+        let mut before = reader.near_start();
+        for _ in 0..90 {
+            if before.offset <= 0.01 {
+                break;
+            }
+            let next = reader.scroll(-137.0);
+            let distance_to_top = next.maximum - (before.maximum - before.offset);
+            before.moved_by(&next, -distance_to_top.min(137.0));
+            before = next;
+        }
+        assert!(before.offset <= 0.01, "{before:?}");
+        reader.deliver(messages(1));
+        let restored = reader.draw(Duration::from_millis(16));
+        before.moved_by(&restored, 0.0);
+        let next = reader.scroll(-57.0);
+        restored.moved_by(&next, -57.0);
+        next.moved_by(&reader.draw(Duration::from_millis(120)), 0.0);
+    }
+}
+
+#[test]
+fn changing_a_message_above_the_reader_does_not_move_the_viewport() {
+    let page = messages(1);
+    let mut changed = page.items[36].clone();
+    let mut reader = Reader::open(page, Motion::Reduced);
+    let before = reader.scroll(-89.0);
+    assert!(
+        before
+            .rows
+            .iter()
+            .all(|(key, _)| key != &RowKey::Item(changed.id.clone()))
+    );
+    for length in [30, 1] {
+        changed.seq += 1;
+        changed.kind = user_message("A paragraph that arrived later. ".repeat(length));
+        reader.publish(changed.clone());
+        for _ in 0..3 {
+            before.moved_by(&reader.draw(Duration::from_millis(120)), 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_message_growing_above_a_glide_between_layout_passes_preserves_the_remaining_input() {
+    let page = messages(1);
+    let mut changed = page.items[36].clone();
+    let mut reader = Reader::open(page, Motion::Full);
+    let start = reader.scroll(-89.0);
+    let window = reader.runtime.observed(window_id()).unwrap().clone();
+    let now = reader.runtime.clock();
+    reader.wheel(-274.0);
+    aqua::run_headless_externals(&mut reader.app, &window, now);
+    let first = reader.screen();
+    start.moved_by(&first, -137.0);
+    assert!(
+        first
+            .rows
+            .iter()
+            .all(|(key, _)| key != &RowKey::Item(changed.id.clone()))
+    );
+    changed.seq += 1;
+    changed.kind = user_message("A later paragraph. ".repeat(37));
+    reader.publish(changed);
+    let shown = reader.draw_at(now + Duration::from_millis(120));
+    start.moved_by(&shown, -274.0);
+    start.moved_by(&reader.draw(Duration::from_millis(16)), -274.0);
+}
+
+#[test]
+fn scrolling_into_an_unloaded_picture_keeps_the_text_in_place_when_it_resizes() {
+    let mut page = messages(1);
+    let picture = &mut page.items[33];
+    picture.kind = artisan_api::ItemKind::Image {
+        blob: artisan_api::BlobHash("picture".into()),
+        caption: None,
+    };
+    let key = RowKey::Item(picture.id.clone());
+    let mut reader = Reader::open(page, Motion::Reduced);
+    let mut visible = reader.screen();
+    for _ in 0..40 {
+        let next = reader.scroll(-111.0);
+        visible.moved_by(&next, -111.0);
+        visible = next;
+        if visible.rows.first().is_some_and(|(row, _)| *row == key) {
+            break;
+        }
+    }
+    let (row, placeholder) = visible.rows.remove(0);
+    assert_eq!(row, key);
+    reader
+        .forge
+        .take("GET", "/blobs/picture")
+        .respond_bytes("image/png", test_support::editor::forge::png(24));
+    wait_until("the picture to take its final size", LIVENESS, || {
+        let shown = reader.draw(Duration::from_millis(16));
+        visible.moved_by(&shown, 0.0);
+        shown
+            .rows
+            .iter()
+            .any(|(id, rect)| *id == key && rect.h > placeholder.h)
+    });
+    visible.moved_by(&reader.draw(Duration::from_millis(120)), 0.0);
+}
+
+#[test]
+fn replacing_a_partially_visible_reply_keeps_the_next_message_in_place() {
+    let page = messages(1);
+    let mut reply = page.items[37].clone();
+    let mut reader = Reader::open(page, Motion::Reduced);
+    let mut before = reader.scroll(-83.0);
+    assert!(matches!(before.rows.first(), Some((RowKey::Text(id, _, _), _)) if id == &reply.id));
+    before
+        .rows
+        .retain(|(key, _)| !matches!(key, RowKey::Text(id, _, _) if id == &reply.id));
+    reply.seq += 1;
+    reply.kind = assistant_reply("Short replacement");
+    reader.publish(reply);
+    for _ in 0..3 {
+        let after = reader.draw(Duration::from_millis(120));
+        before.moved_by(&after, 0.0);
+    }
+}
+
+#[test]
+fn a_page_arriving_during_a_glide_preserves_every_frame_including_a_reversal() {
+    let mut reader = Reader::open(messages(41), Motion::Full);
+    let start = reader.near_start();
+    let mut reference = WheelGlide::default();
+    let mut expected = start.offset;
+    let epoch = aqua::Instant::from_nanos(60_000_000_000);
+    for ms in [0, 8, 16, 16, 24, 32, 48, 64, 72, 88, 104, 120, 144, 176] {
+        let now = epoch + Duration::from_millis(ms);
+        if ms == 24 {
+            reader.deliver(messages(1));
+        }
+        if ms == 0 || ms == 48 {
+            let delta = if ms == 0 { -32.0 } else { 16.0 };
+            let event = reader.event(delta);
+            let app = &mut reader.app;
+            assert_eq!(
+                app.views
+                    .pre_input(&mut app.shell, app.ui.ui_mut(), &event, now),
+                Some(true)
+            );
+            reference.push_down(
+                expected,
+                WheelInput::classify(delta).unwrap(),
+                start.maximum,
+                now,
+            );
+        }
+        if let Some(next) = reference.step_down(expected, start.maximum, now) {
+            expected = next;
+        }
+        let shown = reader.draw_at(now);
+        start.moved_by(&shown, expected - start.offset);
+    }
+    assert!(!reader.app.views.glide_active());
+}
+
+#[test]
+fn paging_and_scrolling_on_the_same_frame_apply_the_input_once() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(41), motion);
+        let before = reader.near_start();
+        reader.deliver(messages(1));
+        let after = reader.scroll(-171.0);
+        before.moved_by(&after, -171.0);
+        after.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
+        after.moved_by(&reader.scroll(97.0), 97.0);
+    }
+}
+
+#[test]
+fn a_new_wheel_input_supersedes_an_unapplied_reveal() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(1), motion);
+        let before = reader.scroll(-333.0);
+        reader.conversation().reveal_row(0);
+        let after = reader.scroll(-169.0);
+        before.moved_by(&after, -169.0);
+        for _ in 0..3 {
+            after.moved_by(&reader.draw(Duration::from_millis(120)), 0.0);
+        }
+    }
+}
+
+#[test]
+fn rewrapping_messages_above_the_reader_retains_the_top_visible_block() {
+    let mut reader = Reader::open(messages(1), Motion::Reduced);
+    let mut before = reader.scroll(-1157.0);
+    before.rows.truncate(1);
+    let id = window_id();
+    for width in [920.0, 1210.0, 1120.0] {
+        let mut size = reader.runtime.observed(id).unwrap().inner_size;
+        size.width = width;
+        reader
+            .runtime
+            .dispatch_window_event(&mut reader.app, id, &WindowEvent::Resized(id, size));
+        for _ in 0..3 {
+            before.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_burst_of_wheel_events_between_frames_matches_individual_steps() {
+    let mut burst = Reader::open(messages(1), Motion::Full);
+    let mut separate = Reader::open(messages(1), Motion::Full);
+    let start = burst.scroll(-119.5);
+    let mut expected = separate.scroll(-119.5);
+    for delta in [-16.0, 16.0] {
+        let WheelInput::Notch(distance) = WheelInput::classify(delta).unwrap() else {
+            panic!("the test input {delta} needs to be a wheel notch")
+        };
+        for _ in 0..65 {
+            let next = separate.scroll(delta);
+            expected.moved_by(&next, distance);
+            expected = next;
+        }
+        for _ in 0..65 {
+            burst.wheel(delta);
+        }
+        expected.moved_by(&burst.draw(Duration::from_millis(120)), 0.0);
+        expected.moved_by(&burst.draw(Duration::from_millis(16)), 0.0);
+    }
+    start.moved_by(&burst.screen(), 0.0);
+}
+
+#[test]
+fn a_new_reply_never_drags_a_reader_back_to_the_bottom() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(1), motion);
+        let before = reader.scroll(-385.25);
+        let mut reply = item("incoming", "thread", 41, assistant_reply("New reply"));
+        reader.publish(reply.clone());
+        let after = reader.scroll(97.75);
+        before.moved_by(&after, 97.75);
+        for length in [80, 4, 120] {
+            reply.seq += 1;
+            reply.kind = assistant_reply("More details in a live answer. ".repeat(length));
+            reader.publish(reply.clone());
+            for _ in 0..3 {
+                after.moved_by(&reader.draw(Duration::from_millis(120)), 0.0);
+            }
+        }
+        after.moved_by(&reader.scroll(-37.5), -37.5);
+    }
+}
+
+#[test]
+fn the_first_upward_scroll_detaches_even_when_a_new_reply_arrives_before_paint() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(1), motion);
+        let start = reader.screen();
+        reader.wheel(-117.25);
+        reader.publish(item(
+            "incoming",
+            "thread",
+            41,
+            assistant_reply("Another paragraph. ".repeat(80)),
+        ));
+        for _ in 0..3 {
+            start.moved_by(&reader.draw(Duration::from_millis(120)), -117.25);
+        }
+    }
+}
+
+#[test]
+fn diagonal_trackpad_input_preserves_the_vertical_distance() {
+    let mut reader = Reader::open(messages(1), Motion::Full);
+    let mut before = reader.scroll(-135.5);
+    for distance in [-312.5, -251.25, -525.75, -97.25, 293.5, 479.25] {
+        let event = InputEvent::Scroll {
+            at: before.clip.center(),
+            delta: ScrollDelta {
+                x: 0.25,
+                y: distance,
+            },
+        };
+        reader
+            .runtime
+            .dispatch_input(&mut reader.app, window_id(), &event);
+        let after = reader.draw(Duration::from_millis(8));
+        before.moved_by(&after, distance);
+        before = after;
+    }
+}
+
+#[test]
+fn moving_to_the_start_with_a_screen_reader_stops_a_glide_on_unmeasured_rows() {
+    let mut reader = Reader::open(messages(1), Motion::Full);
+    reader.scroll(-211.5);
+    reader.wheel(89.5);
+    reader.access_scroll(0.0);
+    for elapsed in [8, 16, 48, 120] {
+        let shown = reader.draw(Duration::from_millis(elapsed));
+        assert!(shown.offset < 0.05, "{shown:?}");
+    }
+}
+
+#[test]
+fn accessibility_scrolling_survives_reflow_on_the_same_frame() {
+    let page = messages(1);
+    let mut changed = page.items[36].clone();
+    let mut reader = Reader::open(page, Motion::Reduced);
+    let before = reader.scroll(-89.0);
+    changed.seq += 1;
+    changed.kind = user_message("Later text. ".repeat(100));
+    reader.publish(changed);
+    reader.access_scroll(f64::from(before.offset) - 111.5);
+    for _ in 0..3 {
+        before.moved_by(&reader.draw(Duration::from_millis(16)), -111.5);
+    }
+}
+
+#[test]
+fn flinging_from_the_tail_respects_the_real_edges_in_both_directions() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(1), motion);
+        let tail = reader.screen();
+        let top = reader.scroll(-30001.0);
+        assert!(top.offset < 0.05, "{top:?}");
+        top.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
+        let near = reader.scroll(211.5);
+        top.moved_by(&near, 211.5);
+        let end = reader.scroll(30001.0);
+        tail.moved_by(&end, 0.0);
+        tail.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
+    }
+}
+
+#[test]
+fn returning_to_recent_replies_before_history_arrives_keeps_the_visible_text() {
+    let mut page = messages(41);
+    for first in [81, 121, 161] {
+        page.items.extend(messages(first).items);
+    }
+    let mut reader = Reader::open(page, Motion::Full);
+    for _ in 0..12 {
+        if reader.scroll(-3901.0).offset < 900.0 {
+            break;
+        }
+    }
+    assert!(
+        reader
+            .conversation()
+            .view
+            .as_ref()
+            .unwrap()
+            .viewport
+            .in_flight
+    );
+    for _ in 0..12 {
+        let shown = reader.scroll(3901.0);
+        if shown.maximum - shown.offset <= 0.05 {
+            break;
+        }
+    }
+    let before = reader.scroll(-197.5);
+    assert!((before.maximum - before.offset - 197.5).abs() < 0.05);
+    reader.deliver(messages(1));
+    for _ in 0..3 {
+        before.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
+    }
+    before.moved_by(&reader.scroll(-133.75), -133.75);
+}

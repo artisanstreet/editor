@@ -377,7 +377,7 @@ fn settled_on_device<T>(settled: Result<T, editor_core::runtime::JoinError>) -> 
 
 pub async fn drain_pending(limits: ShutdownLimits) -> ShutdownOutcome {
     let sessions = std::mem::take(&mut *pending_shutdown());
-    let deadline = tokio::time::Instant::now() + limits.forge;
+    let deadline = editor_core::runtime::TimerInstant::now() + limits.forge;
     let mut failed = 0;
     let mut timed_out = 0;
     let mut kept_locally = 0;
@@ -400,7 +400,7 @@ pub async fn drain_pending(limits: ShutdownLimits) -> ShutdownOutcome {
                 unsaved = Unsaved::NotInForge;
                 break;
             }
-            if tokio::time::timeout_at(deadline, changed.changed())
+            if editor_core::runtime::timeout_at(deadline, changed.changed())
                 .await
                 .is_err()
             {
@@ -421,9 +421,9 @@ pub async fn drain_pending(limits: ShutdownLimits) -> ShutdownOutcome {
         }
         keeping.push((unsaved, session.settle_on_device()));
     }
-    let deadline = tokio::time::Instant::now() + limits.device;
+    let deadline = editor_core::runtime::TimerInstant::now() + limits.device;
     for (unsaved, kept) in keeping {
-        let device = match tokio::time::timeout_at(deadline, kept).await {
+        let device = match editor_core::runtime::timeout_at(deadline, kept).await {
             Ok(settled) => settled_on_device(settled),
             Err(_elapsed) => None,
         };
@@ -1323,9 +1323,7 @@ impl DraftHandle {
         }
         let session = self.clone();
         let task = runtime().spawn(async move {
-            editor_core::runtime::sleep(SAVE_DELAY)
-                .await
-                .expect("invariant: Editor timers remain available");
+            editor_core::runtime::defer(SAVE_DELAY).await;
             session.flush();
         });
         shared.timer = Some(task.abort_handle());

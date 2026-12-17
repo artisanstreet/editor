@@ -41,11 +41,11 @@ const MAX_LINE_BYTES: usize = MAX_TURN_IMAGE_BYTES.div_ceil(3) * 4 + crate::proc
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetTitleError {
-    #[error("thread {thread} has no Codex session")]
+    #[error("thread {thread} has no ChatGPT session")]
     NoSession { thread: ThreadId },
-    #[error("attach to the Codex app-server")]
+    #[error("attach to the ChatGPT app-server")]
     Attach(#[source] AttachError),
-    #[error("Codex didn't name session {session} in 30s")]
+    #[error("ChatGPT didn't name session {session} in 30s")]
     TimedOut { session: String },
     #[error("name session {session}")]
     Call {
@@ -58,7 +58,7 @@ pub enum SetTitleError {
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
     #[error(
-        "Codex session {session} is open in another Codex process, which holds its history. Close it there, then send the message again."
+        "ChatGPT session {session} is open in another ChatGPT process, which holds its history. Close it there, then send the message again."
     )]
     SessionBusy {
         session: String,
@@ -72,21 +72,21 @@ pub enum RunError {
         #[source]
         source: RequestError,
     },
-    #[error("attach to a fresh Codex app-server after the cached one ended")]
+    #[error("attach to a fresh ChatGPT app-server after the cached one ended")]
     Reattach(#[source] AttachError),
-    #[error("Codex exited during {during}{}", if ended.is_empty() { String::new() } else { format!(": {ended}") })]
+    #[error("ChatGPT exited during {during}{}", if ended.is_empty() { String::new() } else { format!(": {ended}") })]
     Exited { during: &'static str, ended: String },
-    #[error("decode Codex output")]
+    #[error("decode ChatGPT output")]
     Decode(#[source] DecodeError),
-    #[error("write to Codex")]
+    #[error("write to ChatGPT")]
     Write(#[source] Ended),
-    #[error("Codex refused turn/start")]
+    #[error("ChatGPT refused turn/start")]
     TurnStart(#[source] crate::rpc::RpcError),
-    #[error("Codex refused thread/compact/start")]
+    #[error("ChatGPT refused thread/compact/start")]
     CompactStart(#[source] crate::rpc::RpcError),
-    #[error("Codex answered turn/start without a turn id")]
+    #[error("ChatGPT answered turn/start without a turn id")]
     NoTurn,
-    #[error("Codex has no thread for this run")]
+    #[error("ChatGPT has no thread for this run")]
     NoThread,
     #[error("read the image {} of message {item}", path.display())]
     Image {
@@ -101,19 +101,19 @@ pub enum RunError {
         #[source]
         source: tokio::task::JoinError,
     },
-    #[error("{}; requested thread unload and retired the server. Underlying work may still be running.", if *interrupt_sent { "Codex did not confirm the turn stopped after an interrupt" } else { "Codex did not return the started turn ID before cancellation timed out" })]
+    #[error("{}; requested thread unload and retired the server. Underlying work may still be running.", if *interrupt_sent { "ChatGPT did not confirm the turn stopped after an interrupt" } else { "ChatGPT did not return the started turn ID before cancellation timed out" })]
     StopTimedOut { interrupt_sent: bool },
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
-    #[error("Codex exited{}", if ended.is_empty() { String::new() } else { format!(": {ended}") })]
+    #[error("ChatGPT exited{}", if ended.is_empty() { String::new() } else { format!(": {ended}") })]
     Exited { ended: String },
-    #[error("decode Codex output")]
+    #[error("decode ChatGPT output")]
     Decode(#[source] DecodeError),
-    #[error("write to Codex")]
+    #[error("write to ChatGPT")]
     Write(#[source] Ended),
-    #[error("Codex refused the request")]
+    #[error("ChatGPT refused the request")]
     Refused(#[source] crate::rpc::RpcError),
 }
 
@@ -162,9 +162,9 @@ impl Harness for CodexHarness {
                 Ok(conn) => conn,
                 Err(failure) => {
                     let error: &dyn std::error::Error = &failure;
-                    tracing::error!(%thread, error, "Codex could not start");
+                    tracing::error!(%thread, error, "ChatGPT could not start");
                     return Outcome::failed(format!(
-                        "Codex could not start: {}",
+                        "ChatGPT could not start: {}",
                         crate::rpc::told(&failure)
                     ));
                 }
@@ -183,7 +183,7 @@ impl Harness for CodexHarness {
             };
             let outcome = run.run(&turn).await.unwrap_or_else(|failure| {
                 let error: &dyn std::error::Error = &failure;
-                tracing::warn!(%thread, session = ?turn.session_id, error, "Codex run failed");
+                tracing::warn!(%thread, session = ?turn.session_id, error, "ChatGPT run failed");
                 Outcome::failed(crate::rpc::told(&failure))
             });
             let events = run.decoder.finish();
@@ -359,7 +359,7 @@ impl Run {
         if let Err(RequestError::Exited { .. } | RequestError::Write(_)) = opened {
             tracing::info!(
                 thread = %turn.thread_id,
-                "the Codex app-server ended before it opened the session; opening it on a fresh server"
+                "the ChatGPT app-server ended before it opened the session; opening it on a fresh server"
             );
             self.conn = server::attach(turn).await.map_err(RunError::Reattach)?;
             self.decoder = Decoder::default();
@@ -487,7 +487,7 @@ impl Run {
             }
             let nudge = self.decoder.take_stranded();
             if nudge {
-                tracing::debug!(thread = %turn.thread_id, "Codex ended the turn without answering a steer; starting another");
+                tracing::debug!(thread = %turn.thread_id, "ChatGPT ended the turn without answering a steer; starting another");
             }
             self.phase = Phase::Finished { outcome, nudge };
         }
@@ -629,7 +629,7 @@ impl Run {
             self.enqueue(input, image_bytes, reserved, true);
         } else {
             self.intake = Intake::Holding;
-            tracing::info!(item = %input.id, outstanding, "Codex's queue is full; the steer waits for the next run");
+            tracing::info!(item = %input.id, outstanding, "ChatGPT's queue is full; the steer waits for the next run");
         }
         Ok(())
     }
@@ -852,19 +852,19 @@ impl Run {
                         }
                     }
                     Err(error) => {
-                        tracing::debug!(item = %queued.input.id, %error, "Codex takes a rejected steer as the next turn");
+                        tracing::debug!(item = %queued.input.id, %error, "ChatGPT takes a rejected steer as the next turn");
                         self.requeue(queued);
                     }
                 }
             }
             "turn/interrupt" => {
                 if let Err(error) = response.result {
-                    tracing::debug!(%error, "Codex refused turn/interrupt");
+                    tracing::debug!(%error, "ChatGPT refused turn/interrupt");
                 }
             }
             "thread/goal/clear" => {
                 if let Err(error) = response.result {
-                    tracing::warn!(%error, "Codex refused thread/goal/clear");
+                    tracing::warn!(%error, "ChatGPT refused thread/goal/clear");
                 }
             }
             _ => {}

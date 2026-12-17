@@ -1,8 +1,9 @@
-use crate::ui::hint_card::Phrase;
+use crate::ui::{hint_card::Phrase, locale};
 use artisan_api::{
     Capacity, EngineId, EngineStatus, PlanReading, SignInState, SpendLine, Timestamp, UsageCadence,
     UsageLimits, UsageWindow,
 };
+use chrono::TimeDelta;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limit {
@@ -26,13 +27,7 @@ pub struct Pool {
     pub uncounted: usize,
     pub used_credits: f64,
     pub total_credits: u32,
-    pub refills: Vec<Refill>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Refill {
-    pub at: Timestamp,
-    pub percent: f64,
+    pub resets: Vec<Timestamp>,
 }
 
 impl Pool {
@@ -85,22 +80,17 @@ pub fn pool<'a>(
     let total_credits: u32 = shares.iter().map(|(credits, _)| credits).sum();
     let spent =
         |(credits, window): &(u32, &UsageWindow)| window.used_percent / 100.0 * f64::from(*credits);
-    let mut refills: Vec<Refill> = shares
+    let mut resets: Vec<Timestamp> = shares
         .iter()
-        .filter_map(|share| {
-            share.1.resets_at.map(|at| Refill {
-                at,
-                percent: spent(share) / f64::from(total_credits) * 100.0,
-            })
-        })
+        .filter_map(|(_, window)| window.resets_at)
         .collect();
-    refills.sort_by_key(|refill| refill.at);
+    resets.sort_unstable();
     Some(Pool {
         counted: shares.len(),
         uncounted: signed_in.len() - shares.len(),
         used_credits: shares.iter().map(spent).sum(),
         total_credits,
-        refills,
+        resets,
     })
 }
 
@@ -110,7 +100,7 @@ fn pooled_limit(pool: Pool) -> Limit {
         cadence: UsageCadence::Week,
         scope: None,
         used_percent: pool.used_percent(),
-        resets_at: pool.refills.first().map(|refill| refill.at),
+        resets_at: pool.resets.first().copied(),
         accounts: Accounts::Pooled(pool),
     }
 }
@@ -325,32 +315,43 @@ fn limit(window: &UsageWindow) -> Limit {
     }
 }
 
+fn time_until(at: Timestamp, now: Timestamp) -> String {
+    let left = TimeDelta::milliseconds(at - now);
+    let days = (left.num_days(), "day", "days");
+    let hours = (left.num_hours() % 24, "hour", "hours");
+    let minutes = (left.num_minutes() % 60, "minute", "minutes");
+    let units = if left.num_days() > 0 {
+        [days, hours]
+    } else {
+        [hours, minutes]
+    };
+    let shown: Vec<String> = units
+        .into_iter()
+        .filter(|(amount, ..)| *amount > 0)
+        .map(|(amount, one, other)| locale::count(amount, one, other))
+        .collect();
+    if shown.is_empty() {
+        "in under a minute".to_owned()
+    } else {
+        format!("in {}", shown.join(" and "))
+    }
+}
+
 #[must_use]
-pub(crate) fn pool_explanation(pool: &Pool, when: impl Fn(Timestamp) -> String) -> Vec<Phrase> {
+pub fn pool_explanation(pool: &Pool, now: Timestamp) -> Vec<Phrase> {
     let muted = |words: String| Phrase::Muted(words);
     let mut phrases = vec![
-        muted("You have used up ".to_owned()),
+        muted("You have used ".to_owned()),
         Phrase::Strong(format!(
             "{:.0}%",
             pool.used_percent().round().clamp(0.0, 100.0)
         )),
-        muted(format!(
-            " of the weekly usage pooled across {} accounts: ",
-            pool.counted
-        )),
-        Phrase::Strong(format!(
-            "{:.0} of {} credits",
-            pool.used_credits.round(),
-            pool.total_credits
-        )),
-        muted(".".to_owned()),
+        muted(" of the weekly pooled usage.".to_owned()),
     ];
-    if let Some(next) = pool.refills.first() {
+    if let Some(next) = pool.resets.iter().find(|at| **at > now) {
         phrases.extend([
-            muted(" The next account resets ".to_owned()),
-            Phrase::Strong(when(next.at)),
-            muted(" and gives back ".to_owned()),
-            Phrase::Strong(format!("{:.0}%", next.percent.round())),
+            muted(" Your next reset lands ".to_owned()),
+            Phrase::Strong(time_until(*next, now)),
             muted(".".to_owned()),
         ]);
     }
@@ -367,12 +368,7 @@ pub(crate) fn pool_explanation(pool: &Pool, when: impl Fn(Timestamp) -> String) 
 }
 
 #[must_use]
-pub fn explanation(
-    limit: &Limit,
-    engine: EngineId,
-    now: Timestamp,
-    when: impl Fn(Timestamp) -> String,
-) -> Vec<Phrase> {
+pub fn explanation(limit: &Limit, engine: EngineId, now: Timestamp) -> Vec<Phrase> {
     let allowance = match (limit.cadence, &limit.scope) {
         (UsageCadence::Other, None) => "usage".to_owned(),
         (UsageCadence::Other, Some(scope)) => format!("{scope} usage"),
@@ -391,7 +387,7 @@ pub fn explanation(
     if let Some(reset) = limit.resets_at.filter(|at| *at > now) {
         phrases.extend([
             Phrase::Muted(" It resets ".to_owned()),
-            Phrase::Strong(when(reset)),
+            Phrase::Strong(time_until(reset, now)),
             Phrase::Muted(".".to_owned()),
         ]);
     }

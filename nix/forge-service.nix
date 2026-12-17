@@ -1,9 +1,9 @@
 # A Forge as a NixOS system service: `forge` running as the artisan-forge
 # user, its data under that user's home
-# (/var/lib/artisan-forge/.local/share/artisan-street/forge/data). Pair an
-# Editor with it on the host:
+# (/var/lib/artisan-forge/.local/share/artisan-street/forge/data). Put it on
+# your account from the host:
 #
-#   sudo -u artisan-forge -H ae pair
+#   sudo -u artisan-forge -H ae account login
 #
 # Forge makes its own TLS certificate in its data on first start; no secret
 # enters the Nix store.

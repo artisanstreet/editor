@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/model_picker.rs
-expression: "editor.settle_part(\"the Codex tab\", Role::Menu, None, |view|\n{\n    view.focused().is_some_and(|focused|\n    {\n        focused.role == Role::Button && focused.label.as_deref() ==\n        Some(\"Codex\")\n    })\n})"
+expression: "editor.settle_part(\"the ChatGPT tab\", Role::Menu, None, |view|\n{\n    view.focused().is_some_and(|focused|\n    {\n        focused.role == Role::Button && focused.label.as_deref() ==\n        Some(\"ChatGPT\")\n    })\n})"
 ---
 Menu
   ScrollView
@@ -9,9 +9,9 @@ Menu
       Label "We couldn’t sign you in. Please try again."
       Button "Open settings for Claude Code"
         Label "Open settings"
-      Label "Codex"
+      Label "ChatGPT"
       Label "Install this engine to see its models."
-      Button "Open settings for Codex"
+      Button "Open settings for ChatGPT"
         Label "Open settings"
       Label "OpenCode"
       Label "Install this engine to see its models."
@@ -22,6 +22,6 @@ Menu
       Button "Open settings for Antigravity"
         Label "Open settings"
     Button "Claude Code"
-    Button "Codex" [selected, focused]
+    Button "ChatGPT" [selected, focused]
     Button "OpenCode"
     Button "Antigravity"

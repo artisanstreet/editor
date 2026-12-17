@@ -35,6 +35,17 @@ impl RootViews {
                 Command::Marketplace => core.navigate(crate::core::Screen::Marketplace),
                 Command::Computers => core.navigate(crate::core::Screen::Computers),
                 Command::Usage => core.navigate(crate::core::Screen::Usage),
+                Command::Settings => {
+                    if !matches!(core.screen(), crate::core::Screen::Settings(_)) {
+                        core.navigate(crate::core::Screen::Settings(
+                            crate::core::SettingsPage::General,
+                        ));
+                    }
+                }
+                Command::Threads => {
+                    core.close_settings();
+                    self.sidebar_views.sidebar.show_list(now, reduced);
+                }
                 Command::New => workspace.sidebar.new_thread(core, None),
                 Command::Project(project) => workspace.sidebar.new_thread(core, Some(project)),
                 Command::Agent(agent) => workspace.conversation.open_agent(core, agent),

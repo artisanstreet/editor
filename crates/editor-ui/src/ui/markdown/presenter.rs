@@ -16,7 +16,6 @@ use crate::ui::rich::charts::{
     self, chart::ChartState, heatmap::HeatmapState, hierarchy::HierarchyState, spans::SpansState,
 };
 use crate::ui::rich::data::stats::StatsState;
-use crate::ui::rich::narrative::callout::CalloutState;
 use crate::ui::rich::{self, RichFence};
 use crate::ui::theme::ArtisanTheme;
 mod chart_views;
@@ -295,8 +294,6 @@ pub struct MarkdownPresenter {
     image_comparison_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     stats: StatsState,
     stats_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    callouts: CalloutState,
-    callout_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     heatmaps: HeatmapState,
     heatmap_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     spans: SpansState,
@@ -323,7 +320,7 @@ struct RetainedRich {
 
 #[derive(Clone, Copy)]
 pub struct BodyServices<'a> {
-    pub glyph: &'a rich::narrative::callout::GlyphFactory,
+    pub glyph: &'a rich::kit::GlyphFactory,
     pub invalidate: &'a Rc<dyn Fn()>,
     pub charts: Option<&'a HeatmapServices>,
     pub code: Option<&'a CodeServices>,
@@ -356,7 +353,7 @@ struct RichCall<'a> {
     envelope: &'a rich::Envelope,
     id: &'a str,
     theme: &'a ArtisanTheme,
-    glyph: &'a rich::narrative::callout::GlyphFactory,
+    glyph: &'a rich::kit::GlyphFactory,
     invalidate: &'a Rc<dyn Fn()>,
     heatmap: Option<&'a HeatmapServices>,
 }
@@ -392,8 +389,6 @@ impl Default for MarkdownPresenter {
             image_comparison_ids: RefCell::new(BTreeMap::new()),
             stats: StatsState::default(),
             stats_ids: RefCell::new(BTreeMap::new()),
-            callouts: CalloutState::default(),
-            callout_ids: RefCell::new(BTreeMap::new()),
             heatmaps: HeatmapState::default(),
             heatmap_ids: RefCell::new(BTreeMap::new()),
             spans: SpansState::default(),
@@ -463,11 +458,6 @@ impl MarkdownPresenter {
                 self.stats.remove(&key);
             }
         }
-        if let Some(keys) = self.callout_ids.borrow_mut().remove(id) {
-            for key in keys {
-                self.callouts.remove(&key);
-            }
-        }
         if let Some(keys) = self.heatmap_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.heatmaps.remove(&key);
@@ -494,7 +484,7 @@ impl MarkdownPresenter {
 fn enveloped(theme: &ArtisanTheme, envelope: &rich::Envelope, content: Element) -> Element {
     let current_theme = *theme;
     let text: charts::heatmap::EnvelopeTextFactory = Rc::new(move |value: &str, role, color| {
-        rich::narrative::callout::text(&current_theme, value, role, color)
+        rich::kit::text(&current_theme, value, role, color)
     });
     charts::heatmap::envelope(
         theme,

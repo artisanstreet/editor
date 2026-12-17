@@ -1,3 +1,4 @@
+use crate::ui::kit::bare_button;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -503,7 +504,7 @@ impl<V: Clone + Eq + 'static> Select<V> {
             .build();
         let icon =
             super::carved::glyph::glyph(super::carved::glyph::Icon::Selector, 13.0, carve.ink_dim);
-        let mut button = Button::builder()
+        let mut button = bare_button()
             .width(Length::Pct(100.0))
             .height(super::carved::button::HEIGHT)
             .gap(10.0)
@@ -511,7 +512,11 @@ impl<V: Clone + Eq + 'static> Select<V> {
             .fill(carve.well.to_paint())
             .style(
                 Style::new()
-                    .min_width(Length::Px(148.0))
+                    .min_width(Length::Px(if theme.form == super::form::Form::Narrow {
+                        96.0
+                    } else {
+                        148.0
+                    }))
                     .padding_insets(aqua_core::Insets {
                         left: 13.0,
                         right: 11.0,

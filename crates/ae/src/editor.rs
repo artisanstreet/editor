@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OpenError {
-    #[error("the Editor isn't installed here; run `ae install --editor here`")]
+    #[error("the Editor isn't installed here; run `ae services install --editor here`")]
     NotInstalled,
     #[error(transparent)]
     Ask(#[from] AskError),

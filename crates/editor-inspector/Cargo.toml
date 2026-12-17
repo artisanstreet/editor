@@ -20,14 +20,13 @@ aqua-text = { workspace = true }
 aqua-ui = { workspace = true }
 artisan-api = { workspace = true, features = ["tls"] }
 editor-assets.workspace = true
-palette.workspace = true
 thiserror.workspace = true
 editor-core.workspace = true
 editor-ui.workspace = true
 editor-sources.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.2", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.3", path = "../workspace-hack" }
 
 [lints]
 workspace = true

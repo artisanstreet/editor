@@ -26,6 +26,43 @@ fn main() -> Result<(), Box<dyn Error>> {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_resources()?;
     }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios")
+        && env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim")
+    {
+        embed_simulator_entitlements()?;
+    }
+    Ok(())
+}
+
+fn embed_simulator_entitlements() -> Result<(), Box<dyn Error>> {
+    println!("cargo:rerun-if-env-changed=EDITOR_IOS_ENTITLEMENTS");
+    let entitlements = env::var_os("EDITOR_IOS_ENTITLEMENTS").map_or_else(
+        || {
+            env::var("CARGO_MANIFEST_DIR")
+                .map(|manifest| PathBuf::from(manifest).join("ios/Editor.entitlements"))
+        },
+        |path| Ok(PathBuf::from(path)),
+    )?;
+    let encoded = PathBuf::from(env::var("OUT_DIR")?).join("entitlements.der");
+    println!("cargo:rerun-if-changed={}", entitlements.display());
+    let status = Command::new("xcrun")
+        .args(["derq", "query", "--raw", "-f", "xml", "-i"])
+        .arg(&entitlements)
+        .arg("-o")
+        .arg(&encoded)
+        .status()?;
+    if !status.success() {
+        return Err(format!("encode the simulator entitlements: {status}").into());
+    }
+    for (section, contents) in [
+        ("__entitlements", entitlements.as_path()),
+        ("__ents_der", encoded.as_path()),
+    ] {
+        println!(
+            "cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,{section},{}",
+            contents.display()
+        );
+    }
     Ok(())
 }
 

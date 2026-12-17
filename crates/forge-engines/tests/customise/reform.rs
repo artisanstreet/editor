@@ -81,3 +81,27 @@ fn unsupported_skill_links_are_rejected_before_copying() {
     assert!(copy_dir(&root_link, &destination).is_err());
     assert!(!destination.exists());
 }
+
+#[test]
+fn opencode_mcp_servers_see_the_users_folders_unless_they_name_their_own() {
+    let server = McpServer {
+        name: "notes".into(),
+        command: "tool".into(),
+        env: BTreeMap::from([("XDG_DATA_HOME".into(), "/notes/data".into())]),
+        ..McpServer::default()
+    };
+    let directories = UserDirectories::from([
+        ("XDG_CONFIG_HOME", Some("/user/config".into())),
+        ("XDG_DATA_HOME", Some("/user/data".into())),
+        ("XDG_CACHE_HOME", None),
+    ]);
+    let servers = opencode_servers(&[server], true, &directories);
+    assert_eq!(
+        servers["notes"]["environment"],
+        json!({
+            "XDG_CONFIG_HOME": "/user/config",
+            "XDG_DATA_HOME": "/notes/data",
+            "XDG_CACHE_HOME": "",
+        })
+    );
+}

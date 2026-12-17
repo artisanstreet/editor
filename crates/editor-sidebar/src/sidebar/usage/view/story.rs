@@ -11,6 +11,7 @@ use chrono::{DateTime, Local};
 use editor_core::Core;
 use editor_ui::{
     engine::{engine_color, engine_icon},
+    form::Form,
     kit::{Divider, HitArea, Hover, IconSize, Radius, Space, Spaced, TextRole, live},
     locale, progress,
     theme::{ArtisanTheme, Oklch, Opacity},
@@ -25,6 +26,14 @@ fn muted(theme: &ArtisanTheme, words: impl Into<String>) -> Element {
         words,
         theme.colors.text_muted.to_reference_text_color(),
     )
+}
+
+fn muted_caption(theme: &ArtisanTheme, words: impl Into<String>) -> Element {
+    TextRole::Caption
+        .text(theme, words.into())
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+        .wrap(true)
+        .build()
 }
 
 fn muted_prose(theme: &ArtisanTheme, words: String) -> Element {
@@ -61,7 +70,11 @@ fn headline(theme: &ArtisanTheme, words: String, scale: f32) -> Element {
 }
 
 fn display(theme: &ArtisanTheme, words: String) -> Element {
-    headline(theme, words, 2.6)
+    headline(
+        theme,
+        words,
+        if theme.form == Form::Narrow { 1.8 } else { 2.6 },
+    )
 }
 
 fn spread() -> Container {
@@ -672,7 +685,7 @@ fn breakdown(theme: &ArtisanTheme, report: &Report) -> Element {
                 .build(),
         );
     if total.priced > 0 {
-        block = block.child(muted(
+        block = block.child(muted_caption(
             theme,
             format!(
                 "Engines reported ${:.2} across {} of {} runs.",
@@ -927,7 +940,7 @@ pub(super) fn build(
         column = column.child(muted(theme, "Loading run history…"));
     }
     if missing > 0 {
-        column = column.child(muted(
+        column = column.child(muted_caption(
             theme,
             format!(
                 "History unavailable on {}. Totals include reporting computers only.",
@@ -957,7 +970,7 @@ pub(super) fn build(
     {
         column = column
             .child(heading(theme, "No tokens reported yet"))
-            .child(muted(
+            .child(muted_caption(
                 theme,
                 "Start a run on a connected computer to see your usage here.",
             ));

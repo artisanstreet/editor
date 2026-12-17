@@ -374,13 +374,20 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             match action {
                 MenuAction::Settle { observed_seq } => {
                     sidebar.edit(core, &target, ThreadEdit::Settle { observed_seq });
+                    sidebar.mark_dirty();
                 }
                 MenuAction::Rename => {
                     sidebar.rename_generation = sidebar.rename_generation.wrapping_add(1);
                     sidebar.rename = Some(target);
                 }
-                MenuAction::MarkUnread => sidebar.edit(core, &target, ThreadEdit::MarkUnread),
-                MenuAction::Archive => sidebar.edit(core, &target, ThreadEdit::Archive),
+                MenuAction::MarkUnread => {
+                    sidebar.edit(core, &target, ThreadEdit::MarkUnread);
+                    sidebar.mark_dirty();
+                }
+                MenuAction::Archive => {
+                    sidebar.edit(core, &target, ThreadEdit::Archive);
+                    sidebar.mark_dirty();
+                }
             }
         }
         ViewAction::SubmitRename(text) => sidebar.submit_rename(core, &text),
@@ -441,6 +448,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                 && picker.identity == identity
             {
                 picker.filter_changed(false);
+                sidebar.mark_dirty();
             }
         }
         ViewAction::ClearFolderFilter(identity) => {
@@ -448,6 +456,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                 && picker.identity == identity
             {
                 picker.filter_changed(true);
+                sidebar.mark_dirty();
             }
         }
         ViewAction::CreateProject(picker) => {
@@ -668,16 +677,19 @@ pub(crate) fn rename_dialog(
     let host_id = host.id.clone();
     let instance = host.instance();
     let generation = sidebar.rename_generation;
-    let content = editor.element_with_notice_keyed(
+    let input = editor.element_with_notice_keyed(
         "sidebar-rename-input",
         editor_ui::text::Mode::SingleLine,
         theme,
         "Thread title",
-        false,
         true,
+        false,
     );
+    let content = Surface::Field.build(theme, vec![input]);
     Some(
         editor_ui::dialog::Dialog::new("sidebar-rename", *theme, "Rename Thread", content)
+            .stacked()
+            .max_width(480.0)
             .on_dismiss(move |_| {
                 emit(ViewAction::DismissRenameFor {
                     host: host_id.clone(),
@@ -1207,7 +1219,12 @@ pub fn build(
         let navigate = Rc::clone(emit);
         let navigate_to: Rc<dyn Fn(editor_core::SettingsPage)> =
             Rc::new(move |page| navigate(ViewAction::Navigate(Screen::Settings(page))));
-        return super::settings_nav::build(sidebar.host_data(core), *page, theme, &navigate_to);
+        return super::settings_nav::build(
+            sidebar.host_data(core),
+            Some(*page),
+            theme,
+            &navigate_to,
+        );
     }
     let rail = super::rail::build(sidebar, core, theme, now, emit);
     let mut column = Container::column()

@@ -103,6 +103,7 @@ impl Page {
         );
         PairingDialog::default().mount(
             &mut app,
+            &self.settings,
             &self.stubbed.core,
             &ArtisanTheme::resolved(),
             &emit,

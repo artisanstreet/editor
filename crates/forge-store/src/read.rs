@@ -391,6 +391,149 @@ pub(crate) fn latest_run(conn: &Connection, thread_id: &ThreadId) -> Result<Opti
     )
 }
 
+pub(crate) fn awaits_user(conn: &Connection, thread: &ThreadId) -> Result<bool> {
+    conn.prepare_cached(include_str!("sql/items/awaits_user.sql"))
+        .at("items/awaits_user.sql")?
+        .query_row([thread.as_str()], |row| row.get(0))
+        .at("items/awaits_user.sql")
+}
+
+pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<Thread>> {
+    many(
+        conn,
+        "state/agent_threads.sql",
+        include_str!("sql/state/agent_threads.sql"),
+        [parent.as_str()],
+    )
+}
+
+pub(crate) fn agent_tree(conn: &Connection, root: &ThreadId) -> Result<Vec<ThreadId>> {
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/state/agent_tree.sql"))
+        .at("state/agent_tree.sql")?;
+    let rows = statement
+        .query_map([root.as_str()], |row| {
+            Ok(ThreadId::from(row.get::<_, String>(0)?))
+        })
+        .at("state/agent_tree.sql")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .at("state/agent_tree.sql")
+}
+
+pub(crate) fn remote_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<Item>> {
+    items(
+        conn,
+        "state/remote_agents.sql",
+        include_str!("sql/state/remote_agents.sql"),
+        [parent.as_str()],
+    )
+}
+
+pub(crate) fn last_reply(
+    conn: &Connection,
+    thread: &ThreadId,
+) -> Result<Option<String>, ContentError> {
+    let item = items(
+        conn,
+        "state/last_reply.sql",
+        include_str!("sql/state/last_reply.sql"),
+        [thread.as_str()],
+    )?
+    .pop();
+    match item.map(|item| item.kind) {
+        Some(artisan_api::ItemKind::AssistantMessage { text, .. }) => {
+            Ok(Some(crate::content::resolve(conn, &text)?))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn child_state_snapshot(
+    conn: &Connection,
+    child: &ThreadId,
+) -> Result<crate::threads::ChildStateSnapshot, ContentError> {
+    let awaits = awaits_user(conn, child)?;
+    if awaits {
+        return Ok(crate::threads::ChildStateSnapshot {
+            awaits_user: true,
+            has_runnable_input: false,
+            latest_run: None,
+            continue_pending: false,
+            last_reply: None,
+        });
+    }
+    let has_input = has_runnable_input(conn, child)?;
+    if has_input {
+        return Ok(crate::threads::ChildStateSnapshot {
+            awaits_user: false,
+            has_runnable_input: true,
+            latest_run: None,
+            continue_pending: false,
+            last_reply: None,
+        });
+    }
+    let latest = latest_run(conn, child)?;
+    let continue_pending = match latest.as_ref().map(Run::status) {
+        Some(artisan_api::RunStatus::Interrupted | artisan_api::RunStatus::Failed) => {
+            continue_request(conn, child)?.is_some()
+        }
+        _ => false,
+    };
+    let settled = match latest.as_ref().map(Run::status) {
+        None
+        | Some(
+            artisan_api::RunStatus::Done
+            | artisan_api::RunStatus::Cancelled
+            | artisan_api::RunStatus::Refused,
+        ) => true,
+        Some(artisan_api::RunStatus::Running) => false,
+        Some(artisan_api::RunStatus::Interrupted | artisan_api::RunStatus::Failed) => {
+            !continue_pending
+        }
+    };
+    let reply = if settled {
+        last_reply(conn, child)?
+    } else {
+        None
+    };
+    Ok(crate::threads::ChildStateSnapshot {
+        awaits_user: false,
+        has_runnable_input: false,
+        latest_run: latest,
+        continue_pending,
+        last_reply: reply,
+    })
+}
+
+pub(crate) fn resolve_agent_task(
+    conn: &Connection,
+    item: &Item,
+) -> Result<Option<String>, ContentError> {
+    let artisan_api::ItemKind::Agent {
+        label, description, ..
+    } = &item.kind
+    else {
+        return Ok(None);
+    };
+    match label {
+        Some(label) => Ok(Some(label.clone())),
+        None => Ok(Some(crate::content::resolve(conn, description)?)),
+    }
+}
+
+pub(crate) fn resolve_remote_result(
+    conn: &Connection,
+    item: &Item,
+) -> Result<Option<String>, ContentError> {
+    let artisan_api::ItemKind::Agent { result, .. } = &item.kind else {
+        return Ok(None);
+    };
+    match result {
+        Some(result) => Ok(Some(crate::content::resolve(conn, result)?)),
+        None => Ok(None),
+    }
+}
+
 pub(crate) fn setting(conn: &Connection, key: &str) -> Result<Option<serde_json::Value>> {
     one(
         conn,

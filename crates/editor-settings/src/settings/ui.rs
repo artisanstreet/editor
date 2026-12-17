@@ -6,26 +6,30 @@
 
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Container, Element},
+    element::{Button, Container, Element},
     style::{Length, Style},
 };
+use editor_ui::kit::bare_button;
 
 use editor_core::Problem;
 use editor_ui::{
     carved::{
-        Carve, RADIUS_MD, Type,
+        Carve, RADIUS_MD, RADIUS_SM, Type,
         button::{CarvedButton, Content, Tone as CarvedTone},
         face::{bevel, outline_layer},
         glyph::Icon,
     },
+    form::Form,
     kit::{
-        ButtonTone, ProblemNotice, Space, Spaced, Surface, TextRole, Tone,
+        ButtonTone, Hover, ProblemNotice, Space, Spaced, Surface, TextRole, Tone, live,
         surface::{Depth, tint},
     },
     theme::ArtisanTheme,
 };
 
 pub(crate) const CONTROL_WIDTH: f32 = 148.0;
+pub(crate) const COMPACT_CONTROL_WIDTH: f32 = 96.0;
+const INPUT_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 64.0;
 pub(crate) use editor_ui::carved::tokens::{DESC, LABEL};
 use editor_ui::carved::tokens::{META, PAGE_PAD_X, ROW_PAD_X as PAD_X, SECTION_TITLE};
@@ -60,17 +64,6 @@ pub fn text(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: impl Into<Str
     styled(theme, role, ink, value.into(), true)
 }
 
-pub(crate) fn markdown(theme: &ArtisanTheme, kind: Type, ink: Ink, source: &str) -> Element {
-    let color = ink_color(theme, ink).to_reference_text_color();
-    let style = kind.style(theme);
-    let runs = editor_ui::inline_code_text::inline_runs(source);
-    let spans = runs.styled_spans(&style, color, theme);
-    kind.text(theme, ink_color(theme, ink), runs.text)
-        .spans(spans)
-        .wrap(true)
-        .build()
-}
-
 pub(crate) fn line(
     theme: &ArtisanTheme,
     role: TextRole,
@@ -94,7 +87,7 @@ pub(crate) fn typed(
 pub fn label(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
     LABEL
         .text(theme, ink_color(theme, Ink::Plain), value.into())
-        .wrap(false)
+        .wrap(theme.form == Form::Narrow)
         .build()
 }
 
@@ -117,6 +110,9 @@ pub(crate) fn column() -> Container {
         .style(Style::new().gap(28.0))
 }
 
+const PHONE_PAD_X: f32 = 10.0;
+const LINK_PAD: f32 = 6.0;
+const PROMPT_WINDOW: f32 = 440.0;
 const PAGE_WIDTH: f32 = 2.0f32.mul_add(PAGE_PAD_X, 880.0);
 
 pub const PROMPT_EDGE_TOP: &str = "global-prompt-edge-top";
@@ -165,14 +161,19 @@ pub fn inline(gap: f32) -> Container {
     Container::new().style(Style::new().gap(gap).align(AlignItems::CENTER))
 }
 
-pub(crate) fn page_body() -> Container {
+pub(crate) fn page_body(theme: &ArtisanTheme) -> Container {
+    let pad = if theme.form == Form::Narrow {
+        PHONE_PAD_X
+    } else {
+        PAGE_PAD_X
+    };
     Container::column().width(Length::Pct(100.0)).style(
         Style::new()
             .max_width(Length::Px(PAGE_WIDTH))
             .padding_insets(aqua_core::Insets {
-                left: PAGE_PAD_X,
-                right: PAGE_PAD_X,
-                top: 28.0,
+                left: pad,
+                right: pad,
+                top: if theme.form.phone() { 18.0 } else { 28.0 },
                 bottom: 40.0,
             }),
     )
@@ -193,16 +194,13 @@ pub fn actions() -> Container {
 }
 
 pub(crate) fn fixed(child: Element) -> Element {
-    Container::new()
-        .width(CONTROL_WIDTH)
-        .style(Style::new().flex_shrink(0.0))
-        .child(child)
-        .build()
+    fixed_to(CONTROL_WIDTH, child)
 }
 
-pub(crate) fn grow(child: Element) -> Element {
+pub(crate) fn fixed_to(width: f32, child: Element) -> Element {
     Container::new()
-        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
+        .width(width)
+        .style(Style::new().flex_shrink(0.0))
         .child(child)
         .build()
 }
@@ -247,15 +245,22 @@ pub(crate) fn gear(
     theme: &ArtisanTheme,
     id: impl Into<String>,
     name: impl Into<String>,
+    expanded: bool,
     on_activate: impl Fn() + 'static,
 ) -> Element {
-    carved(
-        theme,
-        id,
-        CarvedTone::Secondary,
-        Content::Icon(Icon::Gear, name.into()),
-        false,
-        on_activate,
+    let open = std::rc::Rc::new(on_activate);
+    let arrows = std::rc::Rc::clone(&open);
+    editor_ui::menu_keys::trigger(
+        carved(
+            theme,
+            id,
+            CarvedTone::Secondary,
+            Content::Icon(Icon::Gear, name.into()),
+            false,
+            move || open(),
+        ),
+        expanded,
+        move || arrows(),
     )
 }
 
@@ -280,11 +285,78 @@ fn section_box(
     action: Option<Element>,
     body: Element,
 ) -> Container {
-    let heading = SECTION_TITLE
-        .text(theme, ink_color(theme, Ink::Plain), title.to_owned())
+    headed_box(
+        heading_text(theme, Ink::Plain, title).role(aqua_core::Role::Heading(2)),
+        action,
+        body,
+    )
+}
+
+fn heading_text(theme: &ArtisanTheme, ink: Ink, title: &str) -> Element {
+    SECTION_TITLE
+        .text(theme, ink_color(theme, ink), title.to_owned())
         .wrap(false)
         .build()
-        .role(aqua_core::Role::Heading(2));
+}
+
+pub(crate) fn headed_section(heading: Element, action: Option<Element>, body: Element) -> Element {
+    headed_box(heading, action, body).build()
+}
+
+pub(crate) fn found_heading(
+    theme: &ArtisanTheme,
+    page: &str,
+    title: Option<&str>,
+    open: impl Fn() + 'static,
+) -> Element {
+    let name = format!("Open {page}");
+    let page_ink = if title.is_some() {
+        Ink::Muted
+    } else {
+        Ink::Plain
+    };
+    let opener = live::track(
+        Button::builder()
+            .height(24.0)
+            .radius(RADIUS_SM)
+            .style(
+                Style::new()
+                    .align(AlignItems::CENTER)
+                    .margin_insets(aqua_core::Insets {
+                        left: -LINK_PAD,
+                        right: -LINK_PAD,
+                        top: 0.0,
+                        bottom: 0.0,
+                    })
+                    .padding_insets(aqua_core::Insets {
+                        left: LINK_PAD,
+                        right: LINK_PAD,
+                        top: 0.0,
+                        bottom: 0.0,
+                    }),
+            )
+            .child(live::layer(Hover::Neutral, theme, RADIUS_SM, false))
+            .child(heading_text(theme, page_ink, page))
+            .on_activate(open)
+            .build()
+            .with_key(format!("settings-search-open-{page}-{title:?}"))
+            .role(aqua_core::Role::Button)
+            .aria_label(name)
+            .cursor(aqua_core::CursorIcon::Pointer)
+            .focus_visible_style(editor_ui::carved::button::focus(theme)),
+    );
+    inline(8.0)
+        .child(opener)
+        .children(title.map(|_| heading_text(theme, Ink::Muted, "›")))
+        .children(
+            title.map(|title| {
+                heading_text(theme, Ink::Plain, title).role(aqua_core::Role::Heading(2))
+            }),
+        )
+        .build()
+}
+
+fn headed_box(heading: Element, action: Option<Element>, body: Element) -> Container {
     let head = Container::new()
         .style(
             Style::new()
@@ -305,6 +377,14 @@ fn section_box(
         .style(Style::new().gap(10.0).flex_shrink(0.0))
         .child(head.build())
         .child(body)
+}
+
+pub(crate) fn prompt_window(card: Element) -> Element {
+    Container::column()
+        .width(Length::Pct(100.0))
+        .height(PROMPT_WINDOW)
+        .child(card)
+        .build()
 }
 
 pub(crate) fn bare_section(body: Element) -> Element {
@@ -505,7 +585,7 @@ pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
                 }),
         )
         .child(
-            Container::new()
+            Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .child(field)
                 .build(),
@@ -549,7 +629,7 @@ pub fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
             Style::new()
                 .align(AlignItems::CENTER)
                 .flex_shrink(0.0)
-                .radius(Length::Px(editor_ui::carved::RADIUS_SM))
+                .radius(Length::Px(RADIUS_SM))
                 .background(carve.bg.to_paint())
                 .shadows(carve.inset())
                 .padding_insets(aqua_core::Insets {
@@ -565,33 +645,7 @@ pub fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
                 .wrap(false)
                 .build(),
         )
-        .child(outline_layer(&carve, editor_ui::carved::RADIUS_SM))
-        .build()
-}
-
-pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
-    let carve = Carve::of(theme);
-    Container::new()
-        .style(
-            Style::new()
-                .flex_shrink(0.0)
-                .radius(Length::Px(5.0))
-                .background(carve.bg.to_paint())
-                .border_of(1.0, aqua_core::Oklch::TRANSPARENT)
-                .padding_insets(aqua_core::Insets {
-                    left: 7.0,
-                    right: 7.0,
-                    top: 1.0,
-                    bottom: 1.0,
-                }),
-        )
-        .child(
-            Type::mono(13.12, 19.0, 400)
-                .text(theme, carve.ink, value.to_owned())
-                .wrap(false)
-                .build(),
-        )
-        .child(outline_layer(&carve, 5.0))
+        .child(outline_layer(&carve, RADIUS_SM))
         .build()
 }
 
@@ -661,23 +715,22 @@ pub(crate) fn licence(
     let rim = 1.0;
     let top = if edges.first { RADIUS_MD - rim } else { 0.0 };
     let bottom = if edges.last { RADIUS_MD - rim } else { 0.0 };
-    let fill = editor_ui::kit::live::layer(editor_ui::kit::Hover::Neutral, theme, 0.0, false)
-        .style(
-            Style::new()
-                .absolute_at(
-                    Some(rim),
-                    Some(if edges.first { rim } else { 0.0 }),
-                    Some(rim),
-                    Some(if edges.last { rim } else { 0.0 }),
-                )
-                .corners(aqua_core::CornerRadii {
-                    top_left: top,
-                    top_right: top,
-                    bottom_right: bottom,
-                    bottom_left: bottom,
-                }),
-        );
-    let trigger = aqua_ui::element::Button::builder()
+    let fill = live::layer(Hover::Neutral, theme, 0.0, false).style(
+        Style::new()
+            .absolute_at(
+                Some(rim),
+                Some(if edges.first { rim } else { 0.0 }),
+                Some(rim),
+                Some(if edges.last { rim } else { 0.0 }),
+            )
+            .corners(aqua_core::CornerRadii {
+                top_left: top,
+                top_right: top,
+                bottom_right: bottom,
+                bottom_left: bottom,
+            }),
+    );
+    let trigger = bare_button()
         .width(Length::Pct(100.0))
         .height(56.0)
         .gap(16.0)
@@ -711,7 +764,7 @@ pub(crate) fn licence(
         .cursor(aqua_core::CursorIcon::Pointer)
         .focus_visible_style(editor_ui::carved::button::focus(theme));
     let well = body.map(|body| licence_well(theme, &carve, body));
-    editor_ui::kit::live::track(
+    live::track(
         Container::column()
             .width(Length::Pct(100.0))
             .child(fill)
@@ -850,9 +903,31 @@ pub fn machine_row(
         .build()
 }
 
-pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pressable_text(
+    theme: &ArtisanTheme,
+    key: String,
+    label: String,
+    text: Element,
+    on_activate: impl Fn() + 'static,
+) -> Element {
+    bare_button()
+        .style(Style::new().min_width(Length::Px(0.0)))
+        .child(text)
+        .on_activate(on_activate)
+        .build()
+        .with_key(key)
+        .role(aqua_core::Role::Button)
+        .aria_label(label)
+        .keyboard_activation()
+        .focusable(true)
+        .cursor(aqua_core::CursorIcon::Pointer)
+        .focus_visible_style(editor_ui::carved::button::focus(theme))
+}
+
+pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> Button {
     let carve = Carve::of(theme);
-    aqua_ui::element::Button::builder()
+    bare_button()
         .child(
             Type::sans(15.0, 20.0, 500)
                 .text(theme, carve.ink, name.to_owned())
@@ -870,63 +945,33 @@ pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::elem
 pub(crate) fn language_card(
     theme: &ArtisanTheme,
     select: Element,
+    spoken: bool,
     body: &'static str,
-    flag: Option<(&aqua_core::ImageRef, f32)>,
+    input: Option<Element>,
 ) -> Element {
-    use aqua_ui::element::Media;
-    const HEIGHT: f32 = 76.0;
-    const PAD: f32 = 6.0;
-    const FLAG_HEIGHT: f32 = HEIGHT - (PAD + PAD);
     let carve = Carve::of(theme);
-    let mut card = Container::column()
-        .width(Length::Pct(100.0))
-        .height(HEIGHT)
-        .style(
-            Depth::Raised
-                .style(theme, carve.card)
-                .radius(Length::Px(RADIUS_MD))
-                .shadows(carve.rest())
-                .flex_shrink(0.0),
-        );
-    if let Some((field, aspect)) = flag {
-        let radius = editor_ui::carved::RADIUS_SM;
-        card = card.child(
-            Media::new(field.clone())
-                .height(FLAG_HEIGHT)
-                .width(FLAG_HEIGHT * aspect)
-                .style(Style::new().radius(Length::Px(radius)).absolute_at(
-                    None,
-                    Some(PAD),
-                    Some(PAD),
-                    None,
-                ))
-                .child(editor_ui::progress::glass_rim(radius))
-                .build(),
-        );
-    }
     let muted = |text: &'static str| LABEL.text(theme, carve.ink_dim, text).build();
-    let mut title = Container::new().style(Style::new().align(AlignItems::CENTER));
-    if flag.is_some() {
-        title = title
+    let title = Container::new().style(Style::new().align(AlignItems::CENTER));
+    let title = if spoken {
+        title
             .child(muted("You speak"))
             .child(Container::new().width(4.0).build())
             .child(select)
-            .child(muted("."));
+            .child(muted("."))
     } else {
-        title = title.child(select);
-    }
-    card.child(
-        stack_gap(3.0)
-            .style(Style::new().padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: 17.0,
-                bottom: 17.0,
-            }))
-            .child(title.build())
-            .child(desc(theme, body))
-            .build(),
+        title.child(select)
+    };
+    let language = stack_gap(3.0)
+        .child(title.build())
+        .child(desc(theme, body))
+        .build();
+    card(
+        theme,
+        vec![machine_row(
+            None,
+            language,
+            input.map(|input| Container::new().width(INPUT_WIDTH).child(input).build()),
+            true,
+        )],
     )
-    .child(outline_layer(&carve, RADIUS_MD))
-    .build()
 }

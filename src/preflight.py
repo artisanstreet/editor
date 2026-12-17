@@ -36,7 +36,7 @@ def inspect_checkout(number):
 
 def verify():
     cargo = ["nix", "develop", ".#cargo-linux", "--command", "cargo"]
-    workspace = ["--locked", "--workspace", "--features", "editor-aqua/qualification"]
+    workspace = ["--locked", "--workspace", "--features", "editor-aqua/qualification,test-support/scenario"]
     for command in (
         ["cargo", "fmt", "--all", "--", "--check"],
         ["python3", "src/rules.py"],

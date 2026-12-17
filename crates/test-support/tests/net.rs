@@ -36,3 +36,14 @@ fn a_reserved_port_is_one_no_other_listener_can_be_handed_by_binding_port_zero()
         reservation.address()
     );
 }
+
+#[test]
+fn a_reserved_port_cannot_be_reserved_again_while_it_is_held() {
+    let reservation = PortReservation::loopback();
+
+    assert!(
+        PortReservation::at(reservation.address().port()).is_none(),
+        "{} was handed to a second reservation, so two Forges would race for it",
+        reservation.address()
+    );
+}

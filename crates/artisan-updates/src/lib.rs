@@ -214,16 +214,19 @@ enum Next {
     Run(PathBuf),
 }
 
-fn installed(owner: App) -> Result<bool, LaunchError> {
+fn running() -> Result<PathBuf, LaunchError> {
+    std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(LaunchError::Current)
+}
+
+fn installed(owner: App, current: &Path) -> Result<bool, LaunchError> {
     let path = owner.binary()?;
     let expected = match path.canonicalize() {
         Ok(expected) => expected,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(source) => return Err(LaunchError::Identify { path, source }),
     };
-    let current = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .map_err(LaunchError::Current)?;
     if current == expected {
         return Ok(true);
     }
@@ -235,8 +238,7 @@ fn installed(owner: App) -> Result<bool, LaunchError> {
     Ok(false)
 }
 
-fn next() -> Result<Next, LaunchError> {
-    let directory = App::Ae.dir()?;
+fn next(directory: &Path, schedule: &Path, now: SystemTime) -> Result<Next, LaunchError> {
     let path = directory.join("release-feed");
     match fs::read_to_string(&path) {
         Ok(text) if text.starts_with("https://") || text.starts_with("http://") => {}
@@ -244,10 +246,17 @@ fn next() -> Result<Next, LaunchError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Next::Unmanaged),
         Err(source) => return Err(LaunchError::Source { path, source }),
     }
-    match due(&schedule()?, SystemTime::now())? {
+    match due(schedule, now)? {
         Due::Now { .. } => Ok(Next::Run(directory.join(App::Ae.binary_name()))),
         Due::Later(delay) => Ok(Next::Later(delay)),
     }
+}
+
+fn next_for(owner: App, current: &Path) -> Result<Next, LaunchError> {
+    if !installed(owner, current)? {
+        return Ok(Next::Unmanaged);
+    }
+    next(&App::Ae.dir()?, &schedule()?, SystemTime::now())
 }
 
 fn command(ae: &Path, owner: App) -> Command {
@@ -303,15 +312,13 @@ fn command(ae: &Path, owner: App) -> Command {
     command
 }
 
-async fn check(owner: App) -> Result<Option<Duration>, LaunchError> {
-    let path = match tokio::task::spawn_blocking(next)
+async fn plan(owner: App, current: PathBuf) -> Result<Next, LaunchError> {
+    tokio::task::spawn_blocking(move || next_for(owner, &current))
         .await
-        .map_err(LaunchError::Task)??
-    {
-        Next::Unmanaged => return Ok(None),
-        Next::Later(delay) => return Ok(Some(delay)),
-        Next::Run(path) => path,
-    };
+        .map_err(LaunchError::Task)?
+}
+
+async fn run(path: PathBuf, owner: App) -> Result<(), LaunchError> {
     let status = tokio::process::Command::from(command(&path, owner))
         .status()
         .await
@@ -322,27 +329,60 @@ async fn check(owner: App) -> Result<Option<Duration>, LaunchError> {
     if !status.success() {
         return Err(LaunchError::Failed { path, status });
     }
-    Ok(Some(RETRY))
+    Ok(())
 }
 
 pub async fn watch(owner: App) {
-    match tokio::task::spawn_blocking(move || installed(owner))
-        .await
-        .map_err(LaunchError::Task)
-        .and_then(std::convert::identity)
-    {
-        Ok(true) => {}
-        Ok(false) => return,
+    match running() {
+        Ok(current) => {
+            follow(
+                owner,
+                || plan(owner, current.clone()),
+                |path| run(path, owner),
+            )
+            .await;
+        }
         Err(error) => {
             tracing::warn!(app = owner.id(), error = %diagnostics::chain(&error), "could not identify the running program");
-            return;
         }
     }
+}
+
+async fn follow<Planned, Ran>(
+    owner: App,
+    plan: impl Fn() -> Planned,
+    run: impl Fn(PathBuf) -> Ran,
+) -> !
+where
+    Planned: Future<Output = Result<Next, LaunchError>>,
+    Ran: Future<Output = Result<(), LaunchError>>,
+{
     let mut retry = RETRY;
+    let mut managed = true;
     loop {
-        let delay = match check(owner).await {
-            Ok(None) => return,
-            Ok(Some(delay)) => {
+        let step = async {
+            match plan().await? {
+                Next::Unmanaged => {
+                    if std::mem::replace(&mut managed, false) {
+                        tracing::info!(
+                            app = owner.id(),
+                            "waiting for an installed release before checking for updates"
+                        );
+                    }
+                    Ok::<_, LaunchError>(RETRY)
+                }
+                Next::Later(delay) => {
+                    managed = true;
+                    Ok(delay)
+                }
+                Next::Run(path) => {
+                    managed = true;
+                    run(path).await.map(|()| RETRY)
+                }
+            }
+        };
+        let delay = match step.await {
+            Ok(delay) => {
                 retry = RETRY;
                 delay
             }
@@ -359,9 +399,7 @@ pub async fn watch(owner: App) {
 
 pub fn on_cli_exit() {
     let launch = || -> Result<(), LaunchError> {
-        if installed(App::Ae)?
-            && let Next::Run(path) = next()?
-        {
+        if let Next::Run(path) = next_for(App::Ae, &running()?)? {
             command(&path, App::Ae)
                 .spawn()
                 .map_err(|source| LaunchError::Run { path, source })?;

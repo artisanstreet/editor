@@ -1,5 +1,6 @@
+use crate::ui::kit::bare_button;
 use aqua_core::Role;
-use aqua_ui::element::{Button, Container, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 
@@ -83,7 +84,7 @@ pub(crate) fn tab(
         .justify(JustifyContent::CENTER)
         .radius(Length::Px(radius));
     style.merge(&width);
-    let mut button = Button::builder().height(HEIGHT).style(style);
+    let mut button = bare_button().height(HEIGHT).style(style);
     if tab.chosen {
         button = button.child(selection(
             carve,

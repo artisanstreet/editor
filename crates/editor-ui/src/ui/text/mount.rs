@@ -39,6 +39,7 @@ pub struct EditorController {
     theme: Rc<RefCell<Option<ArtisanTheme>>>,
     native_follow_caret: Rc<std::cell::Cell<bool>>,
     password: bool,
+    purpose: aqua_core::TextPurpose,
 }
 
 impl std::fmt::Debug for EditorController {
@@ -133,12 +134,19 @@ impl EditorController {
             theme: Rc::new(RefCell::new(None)),
             native_follow_caret: Rc::new(std::cell::Cell::new(false)),
             password: false,
+            purpose: aqua_core::TextPurpose::default(),
         }
     }
 
     #[must_use]
     pub fn password(mut self) -> Self {
         self.password = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn purpose(mut self, purpose: aqua_core::TextPurpose) -> Self {
+        self.purpose = purpose;
         self
     }
 
@@ -239,6 +247,10 @@ impl EditorController {
             (self.event)(EditorEvent::PresentationChanged);
         }
         true
+    }
+
+    pub fn reveal_caret(&self) {
+        self.native_follow_caret.set(true);
     }
 
     pub fn set_suggestion(&self, suggestion: Option<String>) {
@@ -667,6 +679,8 @@ impl EditorController {
                 .radius(px(metrics.radius))
                 .border_of(metrics.border_width, aqua_core::Oklch::TRANSPARENT)
                 .focus_ring(metrics.border_width, metrics.focus_border);
+        } else {
+            style = style.focus_ring(0.0, aqua_core::Oklch::TRANSPARENT);
         }
         if inset && mode != Mode::Prompt && !bare {
             let colors = &theme.colors;
@@ -717,6 +731,10 @@ impl EditorController {
         let mut element = leaf
             .editable(true)
             .password(self.password)
+            .purpose(match mode {
+                Mode::Prompt | Mode::Document => aqua_core::TextPurpose::Prose,
+                Mode::Code | Mode::Source | Mode::SingleLine => self.purpose,
+            })
             .external_text_input(true)
             .native_text_model(Rc::new(NativeEditorModel {
                 state: Rc::downgrade(&self.state),
@@ -796,7 +814,12 @@ fn token_presentation(
     Vec<aqua_text::StyledSpan>,
     Vec<aqua_ui::tree::TextInlinePaint>,
 )> {
-    let tokens = state.styled_tokens();
+    let tokens = match state.provisional_range() {
+        Some(range) => {
+            super::tokens::tinted(state.styled_tokens(), &range, theme.colors.text_muted)
+        }
+        None => state.styled_tokens(),
+    };
     let compiled =
         match super::tokens::compile_tokens(state.text(), style, theme.colors.text, &tokens, |_| {
             super::tokens::MENTION_GLYPH_CELL_PX

@@ -1,11 +1,11 @@
 use crate::shell::layout::{self, TITLEBAR_HEIGHT};
 use crate::ui::kit::pane::split;
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "ios")))]
 use crate::ui::kit::{Caption, CaptionButton};
 use crate::ui::theme::ArtisanTheme;
 use aqua::prelude::{CaptionControl, CaptionRegion, DragRegions, ObservedWindowState};
 use aqua_core::Transform2D;
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "ios")))]
 use aqua_ui::tree::ActivationSource;
 use aqua_ui::{
     AlignItems,
@@ -30,7 +30,7 @@ const CLOSE: &str = "artisan-desktop-titlebar-close";
 pub struct Titlebar {
     regions: Rc<RefCell<Option<DragRegions>>>,
     actions: Rc<RefCell<VecDeque<CaptionControl>>>,
-    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "ios")))]
     hovered: Rc<Cell<Option<CaptionControl>>>,
     changed: Rc<Cell<bool>>,
 }
@@ -194,7 +194,7 @@ impl Titlebar {
                     result.draggable.push(bounds(DRAG)?);
                     if lead {
                         result.draggable.push(bounds(LEAD)?);
-                        result.no_drag.push(bounds(WORDMARK)?);
+                        result.no_drag.extend(bounds(WORDMARK));
                     }
                     if meter {
                         result.no_drag.push(bounds(METER)?);
@@ -217,7 +217,7 @@ impl Titlebar {
             .build()
     }
 
-    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "macos", target_arch = "wasm32", target_os = "ios"))]
     #[expect(
         clippy::unused_self,
         reason = "the other platforms draw their controls from the title bar's state"
@@ -226,7 +226,7 @@ impl Titlebar {
         None
     }
 
-    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "ios")))]
     #[expect(
         clippy::unnecessary_wraps,
         reason = "macOS and the browser draw no window controls of their own, so their builds have none to return"
@@ -240,11 +240,12 @@ impl Titlebar {
                 .child(self.button(theme, CaptionControl::Minimize, window.maximized, stroke))
                 .child(self.button(theme, CaptionControl::Maximize, window.maximized, stroke))
                 .child(self.button(theme, CaptionControl::Close, window.maximized, stroke))
-                .build(),
+                .build()
+                .debug_selector(crate::ui::backdrop::WINDOW_CONTROLS),
         )
     }
 
-    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "ios")))]
     fn button(
         &self,
         theme: &ArtisanTheme,

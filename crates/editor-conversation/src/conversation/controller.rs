@@ -473,7 +473,7 @@ impl Conversation {
         let sender = self.delivery.sender();
         let held = origin.clone();
         let timeout = AbortOnDropHandle::new(runtime().spawn(async move {
-            tokio::time::sleep(HOLD).await;
+            editor_core::runtime::defer(HOLD).await;
             sender.offer(Completion::Held { origin: held }).await;
         }));
         self.pending = Some(Pending {

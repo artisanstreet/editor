@@ -1,5 +1,7 @@
 #[path = "root/computers.rs"]
 mod computers;
+#[path = "root/transcript.rs"]
+mod transcript;
 
 use artisan_api::ItemId;
 use editor_aqua::conversation::fold::{Row, Slot};
@@ -1646,121 +1648,78 @@ fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
         }
     }
 }
-
-fn watch_build_routes(output: &str) -> axum::Router {
-    use artisan_api::{InspectorSummary, InspectorTerminal, ItemKind, Output, Status, ToolKind};
-    use axum::{Json, Router, routing::get};
-
-    let listing = InspectorSummary {
-        terminals: vec![InspectorTerminal {
-            id: ItemId::from("build"),
-            command: "watch build".into(),
-            cwd: None,
-            status: Status::Running,
-            background: true,
-            watch: true,
-        }],
-        ..InspectorSummary::default()
-    };
-    let result = ItemKind::Tool {
-        tool: ToolKind::Shell {
-            command: "watch build".into(),
-            cwd: None,
-            background: true,
-            watch: true,
-        },
-        title: None,
-        output: Some(Output::from_text(output)),
-        exit_code: Some(0),
-        approval: None,
-    };
-    let job = item("build", "watch", 1, result);
-    Router::new()
-        .route("/threads/watch/inspector", get(async move || Json(listing)))
-        .route("/items/build", get(async move || Json(job)))
-}
-
 #[test]
-fn background_terminal_opens_from_the_overview_and_shows_the_requested_command_output() {
-    use editor_aqua::core::{EditorFiles, runtime::runtime};
-    use editor_aqua::shell::application::ShellApplication;
-    use test_support::editor::forge::{StubForge, empty_state};
-    use test_support::editor::ui::{click, painted_texts};
-    use test_support::wait::{LIVENESS, wait_until};
+fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
+    use aqua_core::{Rect, Size};
+    use test_support::editor::shell::{crop, render_frame};
 
-    let dots = ".".repeat(4500);
-    let routes = watch_build_routes(&format!(
-        "\x1b[32mCompiling\x1b[0m  {dots}\nAll checks passed"
-    ));
-    let forge = runtime().block_on(StubForge::serve(empty_state(), routes));
-    let mut opened = ThreadShell::open_stubbed(&forge, "host", "watch", Motion::Reduced);
-    opened.resources.ui = aqua::UiApp::from_runtime(
-        opened
-            .resources
-            .ui
-            .into_runtime()
-            .with_color_profile(aqua_core::ColorProfile::EncodedSrgb),
-    );
-    opened.workspace().conversation_mut().landing = None;
-    wait_until("the background command to be listed", LIVENESS, || {
-        opened.shell.core.drain_with(|_, _| {});
-        opened
-            .shell
-            .core
-            .host(&opened.host.id)
-            .and_then(|host| host.thread_summary(&opened.thread))
-            .is_some_and(|state| state.value.is_some())
-    });
-    let window = wide(&mut opened, 1800.0);
-    let mut runtime = headless(window.clone());
-    let mut app = ShellApplication::new(
-        EditorFiles {
-            dir: opened.directory.path().join("editor"),
-        },
-        opened.resources,
-        RootViews::default(),
-    );
-    app.shell = opened.shell;
-    let ui = app.ui.ui_mut();
-    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
-    ui.mount(|_| element).unwrap();
-    ui.build_frame().unwrap();
-    app.mounted = true;
-    click(ui, "artisan-overview-shell-build");
-    wait_until(
-        "the selected terminal's output in Overview",
-        LIVENESS,
-        || {
-            runtime.dispatch_wake(&mut app, window.id);
-            runtime.draw_ready(&mut app, runtime.clock());
-            let ui = app.ui.ui_mut();
-            ui.build_frame().unwrap();
-            painted_texts(ui)
-                .iter()
-                .any(|text| text == "All checks passed")
-        },
-    );
-    let ui = app.ui.ui();
-    let bounds = |words: &str| {
-        ui.tree()
-            .traverse()
-            .into_iter()
-            .find_map(|node| {
-                let aqua_ui::tree::NodeKind::Text(text) = &ui.tree().get(node)?.kind else {
-                    return None;
-                };
-                (text.text() == words).then(|| ui.tree().visual_rect(node).unwrap())
-            })
+    const CORNER: f32 = 20.0;
+    const SHEET_MARGIN: f32 = 12.0;
+    let corners = |width: f32, count: u64| {
+        let mut opened = ThreadShell::open("corner-host", "corner-thread", Motion::Reduced);
+        opened.workspace().conversation_mut().landing = None;
+        replies(&mut opened, count);
+        let mut window = opened.window("corner");
+        window.inner_size.width = width.into();
+        let ThreadShell { mut shell, .. } = opened;
+        let mut runtime = headless(window.clone());
+        let mut ui = editor_aqua::shell::host::ShellResources::for_runtime(&runtime, 1.0)
             .unwrap()
+            .ui;
+        ui.host_mut()
+            .motion_mut()
+            .set_reduced_motion(aqua_ui::motion::ReducedMotion::Reduce, 0.0);
+        ui.set_viewport(width, 700.0, 1.0);
+        let mut root = RootViews::default();
+        let element = root.build(&mut shell, &mut ui, &window).unwrap();
+        ui.mount(|_| element).unwrap();
+        for frame in 1..=3 {
+            ui.build_frame().unwrap();
+            runtime.dispatch_frame_completed(
+                &mut RootFrames {
+                    root: &mut root,
+                    shell: &mut shell,
+                    ui: &mut ui,
+                },
+                window_id(),
+                frame,
+            );
+        }
+        ui.build_frame().unwrap();
+        let fade = ui
+            .tree()
+            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+                "conversation-edge-top",
+            )))
+            .and_then(|node| ui.tree().paint(node))
+            .unwrap()
+            .opacity
+            .unwrap_or(1.0);
+        let thread = keyed(&ui, "thread-workspace").unwrap();
+        let sheet = Rect {
+            w: keyed(&ui, "artisan-thread-outline").unwrap().w - SHEET_MARGIN,
+            ..thread
+        };
+        let image = render_frame(&runtime, &ui, Size::new(width, 700.0));
+        let (left, right) = (sheet.x, sheet.right() - CORNER);
+        let (top, bottom) = (sheet.y, sheet.bottom() - CORNER);
+        let shots = [(right, top), (right, bottom), (left, bottom)]
+            .map(|(x, y)| crop(&image, Rect::from_edges(x, y, x + CORNER, y + CORNER)));
+        (fade, shots)
     };
-    let long = bounds(&format!("Compiling  {dots}"));
-    let result = bounds("All checks passed");
-    assert!(
-        long.h > result.h,
-        "long output must wrap: {long:?} before {result:?}"
-    );
-    assert!(
-        result.y >= long.bottom() - 1.0,
-        "the result {result:?} overlaps the wrapped output {long:?}"
-    );
+    for width in [1000.0, 1800.0] {
+        let (resting, expected) = corners(width, 1);
+        let (scrolled, painted) = corners(width, 40);
+        test_support::assert_near!(resting, 0.0);
+        test_support::assert_near!(scrolled, 1.0);
+        for (name, (expected, painted)) in ["top right", "bottom right", "bottom left"]
+            .into_iter()
+            .zip(expected.iter().zip(&painted))
+        {
+            assert!(
+                expected == painted,
+                "scrolling the thread repainted the {name} corner of the sheet in a {width}px window"
+            );
+        }
+    }
 }

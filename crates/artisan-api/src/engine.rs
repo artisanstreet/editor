@@ -39,7 +39,7 @@ impl EngineId {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
+            Self::Codex => "ChatGPT",
             Self::OpenCode => "OpenCode",
             Self::Antigravity => "Antigravity",
         }

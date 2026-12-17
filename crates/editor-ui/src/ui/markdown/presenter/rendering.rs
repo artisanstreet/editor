@@ -238,7 +238,7 @@ impl MarkdownPresenter {
             RichFence::Pending { kind } => {
                 return Ok(ui::Container::new()
                     .width(Length::Pct(100.0))
-                    .child(crate::ui::rich::narrative::callout::text(
+                    .child(crate::ui::rich::kit::text(
                         theme,
                         &format!("Drawing {kind}\u{2026}"),
                         TextRole::Label,
@@ -272,7 +272,6 @@ impl MarkdownPresenter {
             Prepared::Audio(block) => self.render_audio(block, call)?,
             Prepared::ImageCompare(model) => self.render_image_compare(model, call)?,
             Prepared::Stats(stats) => self.render_stats(stats, call),
-            Prepared::Callout(callout) => self.render_callout(callout, call),
             Prepared::Chart(charts::Prepared::Heatmap(spec)) => {
                 self.render_heatmap_chart(spec, call)?
             }

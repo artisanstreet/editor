@@ -498,15 +498,54 @@ pub enum StepStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NoticeKind {
-    Goal { state: String },
+    Goal {
+        state: String,
+    },
     Safety,
-    Reroute { model: String },
+    Reroute {
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     Info,
-    DiskLow { free_bytes: u64 },
+    DiskLow {
+        free_bytes: u64,
+    },
     ImageUnavailable,
     UnsupportedInput,
     ProviderWarning,
-    YouShouldKnow { heads_up: bool },
+    YouShouldKnow {
+        heads_up: bool,
+    },
+    McpServers {
+        servers: Vec<McpServerIssue>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct McpServerIssue {
+    pub name: String,
+    pub origin: McpServerOrigin,
+    pub problem: McpServerProblem,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerOrigin {
+    Artisan,
+    Engine,
+    Connector,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerProblem {
+    NeedsSignIn,
+    NeedsToken,
+    Failed,
+    NoAnswer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,6 +630,7 @@ impl Item {
                     | NoticeKind::ImageUnavailable
                     | NoticeKind::UnsupportedInput
                     | NoticeKind::ProviderWarning
+                    | NoticeKind::McpServers { .. }
             ),
             ItemKind::Agent { .. } => true,
             ItemKind::Question { .. }

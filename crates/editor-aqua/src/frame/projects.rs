@@ -6,6 +6,7 @@ use web_time::Instant;
 #[derive(Default)]
 pub(crate) struct Titles {
     pending: HashMap<ThreadId, Phase>,
+    observe_calls: u64,
 }
 
 enum Phase {
@@ -14,7 +15,13 @@ enum Phase {
 }
 
 impl Titles {
+    #[cfg(test)]
+    pub(crate) const fn observe_calls(&self) -> u64 {
+        self.observe_calls
+    }
+
     pub(crate) fn observe(&mut self, id: &ThreadId, title: Option<&str>, now: Instant) {
+        self.observe_calls = self.observe_calls.saturating_add(1);
         let Some(title) = title.map(str::trim).filter(|text| !text.is_empty()) else {
             self.pending.entry(id.clone()).or_insert(Phase::Waiting);
             return;

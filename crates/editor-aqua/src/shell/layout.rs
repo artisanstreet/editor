@@ -1,5 +1,9 @@
 pub use crate::ui::chrome::TITLEBAR_HEIGHT;
+use crate::ui::form::Form;
+
+#[cfg(not(target_os = "ios"))]
 const COLUMN_WIDTH: f32 = 327.0;
+#[cfg(not(target_os = "ios"))]
 const LAUNCH_CHAT_WIDTH: f32 = 864.0;
 pub(crate) const MIN_WINDOW_WIDTH: f32 = 720.0;
 pub(crate) const MIN_WINDOW_HEIGHT: f32 = 480.0;
@@ -10,6 +14,14 @@ pub struct Size {
     pub height: f32,
 }
 
+impl Size {
+    #[must_use]
+    pub fn form(self) -> Form {
+        Form::of(self.width, self.height)
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn launch_size(visible: Option<Size>) -> Size {
     let mut size = Size {
         width: 2.0_f32.mul_add(COLUMN_WIDTH, LAUNCH_CHAT_WIDTH),
@@ -24,31 +36,62 @@ pub(crate) fn launch_size(visible: Option<Size>) -> Size {
 
 pub(crate) const SETTINGS_MAX_WIDTH: f32 = 1320.0;
 pub(crate) const SETTINGS_MARGIN: f32 = 20.0;
-const SETTINGS_BLOCK_MARGIN: f32 = if cfg!(target_arch = "wasm32") {
+const SETTINGS_BLOCK_MARGIN: f32 = if cfg!(any(target_arch = "wasm32", target_os = "ios")) {
     SETTINGS_MARGIN
 } else {
     TITLEBAR_HEIGHT + SETTINGS_MARGIN / 2.0
 };
-const SETTINGS_RAIL_WIDTH: f32 = 276.0;
+const SETTINGS_PHONE_BLOCK_MARGIN: f32 = if cfg!(any(target_arch = "wasm32", target_os = "ios")) {
+    crate::frame::view::PHONE_PADDING
+} else {
+    TITLEBAR_HEIGHT
+};
+pub(crate) const SETTINGS_RAIL_WIDTH: f32 = 276.0;
+const SETTINGS_SHORT_RAIL_WIDTH: f32 = 220.0;
+
+pub(crate) fn settings_margin(form: Form) -> f32 {
+    if form.phone() {
+        crate::frame::view::PHONE_PADDING
+    } else {
+        SETTINGS_MARGIN
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SettingsLayout {
-    pub(crate) size: Size,
-    pub(crate) navigation_width: f32,
+    pub size: Size,
+    pub navigation_width: f32,
 }
 
-pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingsSpace {
+    pub window: Size,
+    pub rail: f32,
+}
+
+#[must_use]
+pub fn settings_layout(SettingsSpace { window, rail }: SettingsSpace) -> SettingsLayout {
+    let form = window.form();
+    let block_margin = if form.phone() {
+        SETTINGS_PHONE_BLOCK_MARGIN
+    } else {
+        SETTINGS_BLOCK_MARGIN
+    };
     let size = Size {
         width: 2.0f32
-            .mul_add(-SETTINGS_MARGIN, window.width)
+            .mul_add(-settings_margin(form), window.width)
             .clamp(1.0, SETTINGS_MAX_WIDTH),
         height: 2.0f32
-            .mul_add(-SETTINGS_BLOCK_MARGIN, window.height)
+            .mul_add(-block_margin, window.height)
             .clamp(1.0, 880.0),
     };
     SettingsLayout {
         size,
-        navigation_width: SETTINGS_RAIL_WIDTH.min(size.width * 0.4),
+        navigation_width: match form {
+            Form::Desktop => rail.min(size.width * 0.4),
+            Form::Short => SETTINGS_SHORT_RAIL_WIDTH,
+            Form::Narrow => size.width,
+        },
     }
 }
 
@@ -69,7 +112,11 @@ pub(crate) const CONTROL_INSET_X: f32 = (CONTROL_WIDTH - CONTROL_GLYPH) / 2.0;
 pub(crate) const CONTROL_INK_INSET: f32 = CONTROL_GLYPH * 5.0 / 24.0;
 
 pub(crate) fn caption_controls(theme: &crate::ui::theme::ArtisanTheme) -> aqua_core::Size {
-    if cfg!(any(target_arch = "wasm32", target_os = "macos")) {
+    if cfg!(any(
+        target_arch = "wasm32",
+        target_os = "ios",
+        target_os = "macos"
+    )) {
         aqua_core::Size { w: 0.0, h: 0.0 }
     } else {
         aqua_core::Size {

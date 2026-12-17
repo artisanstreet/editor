@@ -205,7 +205,7 @@ async fn paired_host(hub: &Hub, host: &str) -> Result<Target> {
     match named {
         Some(paired) if paired.is_caller => Ok(Target::Here),
         Some(paired) => Err(Refused(format!(
-            "{} is paired with the Editor, but this machine isn't on an Artisan account, so its agents can't reach other machines. Run `ae pair` here and on {} to put both on the account.",
+            "{} is paired with the Editor, but this machine isn't on an Artisan account, so its agents can't reach other machines. Run `ae account login` here and on {} to put both on the account.",
             paired.name, paired.name
         ))
         .into()),

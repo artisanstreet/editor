@@ -1420,6 +1420,31 @@ fn expanding_a_large_failure_pages_its_text_unless_it_contains_credentials() {
 }
 
 #[test]
+fn flags_stored_without_a_reason_still_show_the_one_in_their_text() {
+    use super::SystemNotice;
+    for (text, expected) in [
+        (
+            "claude-opus-5-5 handed this turn off (cryptanalysis). Claude's classifiers (beta).",
+            Some("cryptanalysis"),
+        ),
+        ("gpt-6.2 handed this turn off.", None),
+    ] {
+        let kind = artisan_api::NoticeKind::Reroute {
+            model: "gpt-5.6".into(),
+            from: None,
+            reason: None,
+        };
+        assert_eq!(
+            SystemNotice::from_notice(&kind, &text.into()),
+            Some(SystemNotice::Flagged {
+                reason: expected.map(str::to_owned),
+            }),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn notices_keep_their_meaning_when_work_is_collapsed() {
     use super::SystemNotice;
     use artisan_api::NoticeKind;
@@ -1458,10 +1483,14 @@ fn notices_keep_their_meaning_when_work_is_collapsed() {
         ),
         (
             NoticeKind::Reroute {
-                model: " gpt-5.6 ".into(),
+                model: "claude-opus-5".into(),
+                from: Some("claude-opus-5-5".into()),
+                reason: Some("cryptanalysis".into()),
             },
-            "Reason",
-            Some(SystemNotice::SwitchedModel("gpt-5.6".into())),
+            "Stopped before claude-opus-5 could answer instead of claude-opus-5-5.",
+            Some(SystemNotice::Flagged {
+                reason: Some("cryptanalysis".into()),
+            }),
         ),
         (
             NoticeKind::Goal {

@@ -499,6 +499,7 @@ async fn start_services(
         folders: Arc::default(),
         browsers: browsers.clone(),
         updates: Arc::new(update::Updates::new(update::Detached)),
+        settled: Arc::default(),
     };
     tasks.spawn(Arc::clone(&routes_app.folders).expire(shutdown.clone()));
     let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;

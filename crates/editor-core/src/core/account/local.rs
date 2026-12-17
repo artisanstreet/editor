@@ -20,7 +20,15 @@ impl LocalAccount {
 impl Account {
     #[must_use]
     pub fn is_local(&self) -> bool {
-        !cfg!(target_arch = "wasm32") && self.local.is_some_and(LocalAccount::standalone)
+        super::HAS_LOCAL_FORGE
+            && match self.local {
+                Some(LocalAccount::SettingUp | LocalAccount::Active { .. }) => true,
+                Some(LocalAccount::Upgrading { .. }) => !matches!(
+                    self.phase,
+                    AccountPhase::Authenticated { .. } | AccountPhase::Restoring
+                ),
+                None => false,
+            }
     }
 
     #[must_use]
@@ -32,6 +40,7 @@ impl Account {
     pub fn marketplace_allowed(&self) -> bool {
         match self.local {
             Some(LocalAccount::Active { marketplace }) => marketplace,
+            Some(LocalAccount::Upgrading { marketplace }) if self.is_local() => marketplace,
             Some(LocalAccount::SettingUp) => false,
             Some(LocalAccount::Upgrading { .. }) | None => self.profile().is_some(),
         }
@@ -44,7 +53,7 @@ impl Account {
     }
 
     pub fn use_local(&mut self) {
-        if !cfg!(target_arch = "wasm32")
+        if !cfg!(any(target_arch = "wasm32", target_os = "ios"))
             && self.session.is_none()
             && self.local.is_none()
             && matches!(self.phase, AccountPhase::SignedOut)

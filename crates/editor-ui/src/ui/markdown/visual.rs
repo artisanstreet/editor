@@ -224,7 +224,6 @@ impl PreparedInline {
             LinkAction::OpenReference(OpenReference {
                 scope,
                 path: path.to_string_lossy().into_owned(),
-                line: file_link_line(destination),
             })
         } else {
             LinkAction::OpenUrl(destination.clone())
@@ -251,20 +250,6 @@ fn styled_span(text: &str, style: TextStyle, color: Oklch) -> StyledSpan {
         color.lightness,
         color.alpha,
     ])
-}
-
-fn file_link_line(destination: &str) -> Option<u32> {
-    if let Some((_, fragment)) = destination.split_once('#') {
-        return fragment.strip_prefix('L').unwrap_or(fragment).parse().ok();
-    }
-    let mut parts = destination.rsplit(':');
-    let last = parts.next()?.parse::<u32>().ok()?;
-    Some(
-        parts
-            .next()
-            .and_then(|part| part.parse().ok())
-            .unwrap_or(last),
-    )
 }
 
 #[expect(

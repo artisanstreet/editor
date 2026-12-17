@@ -7,6 +7,7 @@ pub mod account_view;
 pub mod archive;
 pub mod archive_view;
 mod browser_view;
+mod computers_view;
 pub mod controller;
 pub mod display;
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,6 +19,7 @@ mod mcp_view;
 #[cfg(not(target_arch = "wasm32"))]
 mod microphone;
 pub mod preferences;
+pub mod search;
 mod speech_view;
 pub mod ui;
 pub mod view;

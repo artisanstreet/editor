@@ -167,6 +167,155 @@ impl EnvelopeSink for mpsc::Sender<Envelope> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SettledSnapshot {
+    seq: Seq,
+    count: u32,
+}
+
+#[derive(Default)]
+struct SettledState {
+    subscribers: usize,
+    cached: Option<SettledSnapshot>,
+    in_flight: bool,
+}
+
+pub(crate) struct SettledThreads {
+    state: std::sync::Mutex<SettledState>,
+    changed: tokio::sync::watch::Sender<u64>,
+    #[cfg(test)]
+    refreshes: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for SettledThreads {
+    fn default() -> Self {
+        let (changed, _) = tokio::sync::watch::channel(0);
+        Self {
+            state: std::sync::Mutex::new(SettledState::default()),
+            changed,
+            #[cfg(test)]
+            refreshes: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+pub(crate) struct SettledSubscription<'a> {
+    publisher: &'a SettledThreads,
+}
+
+impl Drop for SettledSubscription<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .publisher
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.subscribers = state.subscribers.saturating_sub(1);
+        if state.subscribers == 0 {
+            state.cached = None;
+        }
+    }
+}
+
+struct InFlightGuard<'a> {
+    publisher: &'a SettledThreads,
+    armed: bool,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut state = self
+                .publisher
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.in_flight = false;
+            self.publisher.changed.send_modify(|version| {
+                *version = version.wrapping_add(1);
+            });
+            drop(state);
+        }
+    }
+}
+
+impl SettledThreads {
+    pub(crate) fn subscribe(&self) -> SettledSubscription<'_> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.subscribers += 1;
+        drop(state);
+        SettledSubscription { publisher: self }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refreshes(&self) -> usize {
+        self.refreshes.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) async fn count_at_least(
+        &self,
+        store: &forge_store::Store,
+        min_seq: Option<Seq>,
+    ) -> Result<u32, forge_store::SettledThreadsError> {
+        loop {
+            let wait = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let (Some(target), Some(cached)) = (min_seq, state.cached)
+                    && cached.seq >= target
+                {
+                    return Ok(cached.count);
+                }
+                if state.in_flight {
+                    Some(self.changed.subscribe())
+                } else {
+                    state.in_flight = true;
+                    None
+                }
+            };
+            if let Some(mut rx) = wait {
+                drop(rx.changed().await);
+                continue;
+            }
+            let mut guard = InFlightGuard {
+                publisher: self,
+                armed: true,
+            };
+            let before_seq = store.head();
+            let snapshot_seq = min_seq.map_or(before_seq, |target| before_seq.max(target));
+            #[cfg(test)]
+            self.refreshes
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            let result = store.settled_threads().await;
+            {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.armed = false;
+                state.in_flight = false;
+                if let Ok(count) = result
+                    && state.subscribers > 0
+                {
+                    state.cached = Some(SettledSnapshot {
+                        seq: snapshot_seq,
+                        count,
+                    });
+                }
+                self.changed.send_modify(|version| {
+                    *version = version.wrapping_add(1);
+                });
+            }
+            return result;
+        }
+    }
+}
+
 enum StreamFrame {
     Event(Queued),
     Heartbeat,
@@ -415,38 +564,34 @@ pub(crate) async fn forward(
         .await
         .map_err(sent("engine statuses"))?;
     let mut settled = if scope.settled {
-        let count = store.settled_threads().await?;
-        send(sender, None, Event::SettledThreads { count })
-            .await
-            .map_err(sent("settled thread count"))?;
-        Some(count)
+        Some(subscribe_settled(app, sender).await?)
     } else {
         None
     };
     loop {
-        let change = changes.recv().await;
-        match change {
+        match changes.recv().await {
             Ok(mut envelope) => {
                 if !cursor.accept(&envelope) {
                     continue;
                 }
                 refresh_live_event(app, scope, &mut envelope.event);
                 let reset = matches!(envelope.event, Event::Reset);
-                let recount = settled.is_some()
+                let recount = (settled.is_some()
                     && matches!(
                         envelope.event,
                         Event::Thread { .. } | Event::ThreadRemoved { .. }
-                    );
+                    ))
+                .then_some(envelope.seq);
                 if let Some(envelope) = filter.apply(envelope, scope, true) {
                     sender.send(envelope).await.map_err(sent("change"))?;
                 }
                 if reset {
                     return Ok(());
                 }
-                if recount {
-                    let count = store.settled_threads().await?;
-                    if settled != Some(count) {
-                        settled = Some(count);
+                if let (Some(recount_seq), Some((_, current))) = (recount, settled.as_mut()) {
+                    let count = app.settled.count_at_least(store, recount_seq).await?;
+                    if *current != count {
+                        *current = count;
                         send(sender, None, Event::SettledThreads { count })
                             .await
                             .map_err(sent("settled thread count"))?;
@@ -462,6 +607,22 @@ pub(crate) async fn forward(
             Err(RecvError::Closed) => return Ok(()),
         }
     }
+}
+
+async fn subscribe_settled<'a>(
+    app: &'a App,
+    sender: &impl EnvelopeSink,
+) -> Result<(SettledSubscription<'a>, u32), ForwardError> {
+    let subscription = app.settled.subscribe();
+    let store = app.hub.store();
+    let count = app
+        .settled
+        .count_at_least(store, Some(store.head()))
+        .await?;
+    send(sender, None, Event::SettledThreads { count })
+        .await
+        .map_err(sent("settled thread count"))?;
+    Ok((subscription, count))
 }
 
 fn record_completed(

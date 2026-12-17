@@ -538,6 +538,64 @@ fn host_bound_pages_show_their_content_once_a_host_is_connected() {
     assert!(hosts.iter().any(|text| text == "Desk Forge"));
 }
 
+#[test]
+fn a_settings_field_takes_focus_far_from_its_short_placeholder() {
+    use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+    use aqua_text::{SharedFonts, SharedRuns};
+    use aqua_ui::tree::NodeKind;
+    use editor_aqua::core::{Screen, SettingsPage};
+    use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view::build};
+    use editor_aqua::ui::theme::ArtisanTheme;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(dir.path());
+    let host = add_host(&mut core, "field-forge");
+    let mut controller = SettingsController::default();
+    core.navigate(Screen::NewThread {
+        host,
+        project: None,
+    });
+    controller.sync(&mut core);
+    core.navigate(Screen::Settings(SettingsPage::Extensions));
+    controller.sync(&mut core);
+    controller.open_mcp(None);
+    let mut page = Some(build(
+        &controller,
+        &core,
+        &ArtisanTheme::resolved(),
+        &BuildInfo::default(),
+        aqua_core::Size::new(900.0, 700.0),
+        true,
+        std::rc::Rc::new(|_| {}),
+    ));
+    let fonts = SharedFonts::new();
+    editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
+    let mut app = aqua::UiApp::new(fonts, SharedRuns::new());
+    app.mount(move |_| page.take().unwrap()).unwrap();
+    app.set_viewport(900.0, 700.0, 1.0);
+    app.build_frame().unwrap();
+    let mut pending = vec![app.tree().root().unwrap()];
+    let mut field = None;
+    while let (Some(id), None) = (pending.pop(), field) {
+        let node = app.tree().get(id).unwrap();
+        if matches!(&node.kind, NodeKind::Text(text) if text.is_editable()) {
+            field = Some(id);
+        }
+        pending.extend(node.children.iter().copied());
+    }
+    let field = field.expect("the form has a field");
+    let bounds = app.tree().visual_rect(field).unwrap();
+    let press = |buttons| PointerEvent {
+        contact: 1,
+        kind: PointerKind::Mouse,
+        position: Point::new(bounds.x + 200.0, bounds.y + bounds.h / 2.0),
+        buttons,
+    };
+    app.handle_input(&InputEvent::PointerDown(press(1), PointerButton::Primary));
+    app.handle_input(&InputEvent::PointerUp(press(0), PointerButton::Primary));
+    assert_eq!(app.tree().focused(), Some(field));
+}
+
 fn logical_rects(element: aqua_ui::element::Element, scale: f32) -> Vec<(String, [f32; 4])> {
     use aqua::UiApp;
     use aqua_text::{SharedFonts, SharedRuns};

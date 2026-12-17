@@ -5,7 +5,7 @@ use crate::shell::{
 };
 use aqua::prelude::{AquaWindowId, ObservedWindowState};
 use aqua::{AppCtx, UiApp};
-use aqua_ui::element::Element;
+use aqua_ui::element::{Container, Element};
 use std::rc::Rc;
 
 impl RootViews {
@@ -19,6 +19,37 @@ impl RootViews {
         ui: &mut UiApp,
         window: &ObservedWindowState,
     ) -> Result<Element, BuildError> {
+        let viewport = layout::Size {
+            width: crate::measure::narrow(window.inner_size.width),
+            height: crate::measure::narrow(window.inner_size.height),
+        };
+        let duo = shell.duo();
+        let settings_space = layout::SettingsSpace {
+            window: layout::Size {
+                height: viewport.height - duo.map_or(0.0, crate::shell::duo::Duo::sheet_lead),
+                ..viewport
+            },
+            rail: duo
+                .and_then(crate::shell::duo::Duo::list_width)
+                .unwrap_or(layout::SETTINGS_RAIL_WIDTH),
+        };
+        shell.preferences.form = viewport.form();
+        let window_theme = shell.preferences.theme();
+        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+        let now = shell.core.clock().now();
+        self.sidebar_views.sidebar.fit(viewport, duo, now, reduced);
+        if let Some(duo) = duo {
+            shell.preferences.form = if shell.entry.workspace().is_some() {
+                duo.page_form(
+                    viewport,
+                    self.sidebar_views
+                        .sidebar
+                        .resting_sheet_width(viewport.width),
+                )
+            } else {
+                duo.entry_form(viewport)
+            };
+        }
         let theme = shell.preferences.theme();
         let account = self.account(shell);
         if self.image_preview_stale(shell) {
@@ -31,17 +62,6 @@ impl RootViews {
                 .is_some_and(|workspace| scope.current(&workspace.conversation, &shell.core))
         }) {
             self.menus.dispose(ui);
-        }
-        let viewport = layout::Size {
-            width: crate::measure::narrow(window.inner_size.width),
-            height: crate::measure::narrow(window.inner_size.height),
-        };
-        if shell.entry.setup.speech() {
-            let app_media = Self::app_media(shell, window);
-            shell
-                .entry
-                .controller
-                .prepare_voice_language(&shell.core, &app_media.image_assets);
         }
         if let Some(entry) = shell
             .entry
@@ -57,8 +77,6 @@ impl RootViews {
         }
         let app_media = Self::app_media(shell, window);
         self.imprint_scale = crate::measure::narrow(window.scale_factor);
-        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let now = shell.core.clock().now();
         let phase = self.lost.advance(&shell.core, now, reduced);
         let cover = crate::shell::lost::Cover {
             theme: &theme,
@@ -73,9 +91,6 @@ impl RootViews {
                 .prepare_account_image(&shell.core, &app_media.image_assets);
             workspace
                 .settings
-                .prepare_speech_flag(&shell.core, &app_media.image_assets);
-            workspace
-                .settings
                 .prepare_browser_icons(&shell.core, &app_media.image_assets);
             workspace.load_artwork_thumbnails(&app_media.image_assets, shell.preferences.artwork);
         }
@@ -83,19 +98,17 @@ impl RootViews {
             self.release_workspace_views(ui);
             self.workspace_key = Some(workspace.selections.key);
         }
+        self.dialogs.settings_pane_shown = self.dialogs.settings_pane.get();
         let Some(shown) = phase.workspace(now, reduced) else {
             self.dialogs.close_palette(ui);
-            self.dialogs.close_resource(ui);
             self.dialogs.settings_panel = Self::settings_panel(
                 workspace,
                 &shell.core,
                 &shell.build,
-                &theme,
+                &window_theme,
                 account.as_ref(),
-                &self.dialogs.settings_dismissed,
-                viewport,
-                reduced,
-                now,
+                &self.dialogs,
+                settings_space,
             );
             let key = workspace.selections.key;
             let body = view::lost_screen(
@@ -110,7 +123,6 @@ impl RootViews {
                     body,
                     settings_dialog: None,
                     palette: None,
-                    resource_preview: None,
                     copy_menu: None,
                     image_preview: None,
                 },
@@ -126,12 +138,8 @@ impl RootViews {
             | Screen::RemoteDesktop { .. }
             | Screen::Usage) => screen.clone(),
         };
-        self.sidebar_views.sidebar.fit(viewport.width, now, reduced);
         aqua_core::checkpoint::reach();
-        let card_width = (viewport.width
-            - self.sidebar_views.sidebar.width(now)
-            - crate::frame::view::SHEET_PADDING)
-            .max(0.0);
+        let card_width = self.sidebar_views.sidebar.sheet_width(viewport.width, now);
         self.resize_key = Some(ResizeKey::of(&screen, card_width, viewport));
         let lift = crate::conversation::view::composer_lift(card_width);
         let sent = workspace.take_sent_new_thread();
@@ -148,8 +156,11 @@ impl RootViews {
         self.navigation_views
             .composer_glide
             .follow(route, lift, now, reduced);
+        let clearance = duo.map_or_else(crate::shell::duo::Clearance::default, |duo| {
+            duo.stage_clearance(viewport.height)
+        });
         let center = match &screen {
-            Screen::Home => workspace.home_view(&shell.core, &theme),
+            Screen::Home => workspace.home_view(&shell.core, &theme, clearance),
             Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
             Screen::Computers | Screen::RemoteDesktop { .. } => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -166,6 +177,9 @@ impl RootViews {
                 workspace.conversation.sync_screen(&mut shell.core);
                 if reduced {
                     workspace.conversation.skip_reveal();
+                }
+                if duo.is_some() {
+                    self.hold_transcript_end(&workspace.conversation, ui, card_width);
                 }
                 if workspace.conversation.host_is_current(&shell.core) {
                     self.thread_content(
@@ -216,6 +230,7 @@ impl RootViews {
                         .composer_glide
                         .launched()
                         .then_some(card_width),
+                    clearance,
                 )?
             }
             Screen::Settings(_) => {
@@ -262,45 +277,14 @@ impl RootViews {
         } else {
             self.dialogs.close_palette(ui);
         }
-        if let Some(preview) = &workspace.resource_preview {
-            let generation = workspace.resource_preview_generation();
-            if self.dialogs.resource.as_ref().map(|(current, _)| *current) != Some(generation) {
-                self.dialogs.close_resource(ui);
-                self.dialogs.resource = Some((
-                    generation,
-                    crate::shell::resource_preview::view::ViewState::new(
-                        generation,
-                        workspace.selections.next_document(),
-                        workspace.selections.next_source(),
-                    ),
-                ));
-            }
-            let emit = self.resource_emit();
-            if let Some((_, state)) = &mut self.dialogs.resource {
-                state
-                    .prepare(preview, ui)
-                    .map_err(|source| BuildError::Selection {
-                        surface: "resource preview",
-                        source,
-                    })?;
-                let content = state
-                    .content(preview, &theme, viewport.height, &emit)
-                    .map_err(BuildError::ResourcePreview)?;
-                self.dialogs.resource_content = Some((content, preview.path().to_owned()));
-            }
-        } else {
-            self.dialogs.close_resource(ui);
-        }
         self.dialogs.settings_panel = Self::settings_panel(
             workspace,
             &shell.core,
             &shell.build,
-            &theme,
+            &window_theme,
             account.as_ref(),
-            &self.dialogs.settings_dismissed,
-            viewport,
-            reduced,
-            now,
+            &self.dialogs,
+            settings_space,
         );
         aqua_core::checkpoint::reach();
         let titlebar_scope = matches!(shell.core.screen(), Screen::Thread { .. })
@@ -425,10 +409,17 @@ impl RootViews {
                 );
                 (tree, strip)
             });
-        let (tree, strip) = match navigation {
+        let (tree, tabs) = match navigation {
             Some((tree, strip)) => (Some(tree), strip),
             None => (None, Vec::new()),
         };
+        let form = self.sidebar_views.sidebar.form();
+        let untitled = tabs.is_empty() && self.sidebar_views.sidebar.has_control_bar();
+        let strip = (form.phone() && !self.sidebar_views.sidebar.has_control_bar())
+            .then(|| crate::frame::view::menu_button(&theme, self.sidebar_views.sidebar.emit()))
+            .into_iter()
+            .chain(tabs)
+            .collect();
         let (search, tree, overlay) = self.search_parts(
             workspace,
             &theme,
@@ -437,9 +428,6 @@ impl RootViews {
             now,
         );
         let panel_height = crate::frame::overview::panel_height(viewport.height, window.zoom);
-        workspace
-            .prepare_terminal_dialog(ui, &theme, panel_height, self.ui_now)
-            .map_err(BuildError::Inspector)?;
         let overview = match (overview_shown(&screen, card_width), workspace.side_panel) {
             (false, _) => None,
             (true, crate::shell::workspace::SidePanel::Overview) => crate::frame::overview::card(
@@ -469,23 +457,30 @@ impl RootViews {
             Some(card) => crate::frame::overview::with_warning(center, overview, card),
             None => (center, overview),
         };
-        let image_preview = self.image_preview_layer(&theme, window, now, reduced);
+        let image_preview = self.image_preview_layer(
+            &theme,
+            window,
+            crate::ui::backdrop::window_controls(ui),
+            now,
+            reduced,
+        );
         let body = {
             {
-                let titlebar = shell.titlebar.workspace(&theme, window, strip, None, None);
+                let titlebar = (!untitled)
+                    .then(|| shell.titlebar.workspace(&theme, window, strip, None, None));
                 crate::frame::view::body(
                     &theme,
                     titlebar,
                     self.sidebar_model(&theme, search, tree, account.as_ref(), now),
                     overlay,
                     vec![
-                        aqua::ui::Container::row()
+                        Container::row()
                             .styles([aqua::style::Style::new()
                                 .flex_grow(1.0)
                                 .min_width(aqua::pct(0.0))
                                 .min_height(aqua::pct(0.0))])
                             .child(
-                                aqua::ui::Container::column()
+                                Container::column()
                                     .styles([aqua::style::Style::new()
                                         .flex_grow(1.0)
                                         .min_width(aqua::pct(0.0))])
@@ -518,7 +513,6 @@ impl RootViews {
                 body,
                 settings_dialog: None,
                 palette: None,
-                resource_preview: None,
                 copy_menu: None,
                 image_preview,
             },
@@ -530,48 +524,69 @@ impl RootViews {
         ))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the settings sheet reads the workspace, core, build and window state it shows"
-    )]
     fn settings_panel(
         workspace: &crate::shell::workspace::Workspace,
         core: &crate::core::Core,
         build: &crate::settings::about::BuildInfo,
         theme: &crate::ui::theme::ArtisanTheme,
         account: Option<&crate::ui::chrome::account::Account>,
-        dismissed: &Rc<std::cell::Cell<bool>>,
-        viewport: layout::Size,
-        reduced: bool,
-        now: web_time::Instant,
+        dialogs: &super::owners::DialogHosts,
+        space: layout::SettingsSpace,
     ) -> Option<Element> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
+        let facing = &dialogs.settings_pane;
         settings_open.then(|| {
-            let settings_layout = layout::settings_layout(viewport);
-            let nav = workspace.settings_sidebar_view(
-                core,
-                theme,
-                aqua_core::Size::new(settings_layout.size.width, settings_layout.size.height),
-                reduced,
-                now,
-            );
+            let page = workspace.settings_view(core, theme, build, account);
+            let narrow = theme.form == crate::ui::form::Form::Narrow;
+            let (results, page) = if narrow && facing.get() == settings_frame::Pane::List {
+                (
+                    workspace.settings.searching().then_some(page),
+                    Container::new().build(),
+                )
+            } else {
+                (None, page)
+            };
+            let chosen = Rc::clone(facing);
             let Screen::Settings(current) = core.screen() else {
                 unreachable!("invariant: settings panel requires a Settings screen");
             };
+            let nav = workspace.settings_sidebar_view(
+                core,
+                theme,
+                *current,
+                crate::shell::workspace::SettingsList {
+                    results,
+                    chosen: Rc::new(move || chosen.set(settings_frame::Pane::Page)),
+                },
+            );
             let account_name = core.account().profile().and_then(|profile| {
                 let name = profile.display_name.trim();
                 (!name.is_empty()).then(|| name.to_owned())
             });
-            let title = settings_frame::settings_title(
-                theme,
-                current.label(),
-                account_name.as_deref(),
-                account,
-            );
-            let page = workspace.settings_view(core, theme, build, account);
-            let dismissed = Rc::clone(dismissed);
+            let browse = Rc::clone(facing);
+            let heading = if workspace.settings.searching() {
+                "Search"
+            } else {
+                current.label()
+            };
+            let title = if narrow {
+                settings_frame::browse_title(theme, heading, move || {
+                    browse.set(settings_frame::Pane::List);
+                })
+            } else {
+                settings_frame::settings_title(theme, heading, account_name.as_deref(), account)
+            };
+            let dismissed = Rc::clone(&dialogs.settings_dismissed);
             let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
-            settings_frame::settings_panel_with_title(theme, viewport, nav, page, title, &dismiss)
+            settings_frame::settings_panel_with_title(
+                theme,
+                space,
+                facing.get(),
+                nav,
+                page,
+                title,
+                &dismiss,
+            )
         })
     }
 
@@ -581,6 +596,7 @@ impl RootViews {
         {
             self.dialogs.browser_pairing.mount(
                 ui,
+                &workspace.settings,
                 &shell.core,
                 &shell.preferences.theme(),
                 &workspace.settings_emit(),
@@ -623,6 +639,7 @@ impl RootViews {
             {
                 self.dialogs.settings_panel = None;
                 self.dialogs.settings_dismissed.set(false);
+                self.dialogs.settings_pane.set(settings_frame::Pane::Page);
                 if let Some(dialog) = self.dialogs.settings.take() {
                     dialog.dispose(ui);
                 }
@@ -631,10 +648,11 @@ impl RootViews {
             let Some(panel) = self.dialogs.settings_panel.take() else {
                 return;
             };
+            let controls = self.settings_companion(shell, ui.viewport().h);
             if let Some(dialog) = &self.dialogs.settings {
                 if dialog.is_open(ui) {
                     dialog.set_theme(shell.preferences.theme());
-                    if let Err(error) = dialog.refresh_content(ui, panel) {
+                    if let Err(error) = dialog.refresh_beside(ui, panel, controls) {
                         tracing::warn!(error = %diagnostics::chain(&error), "could not refresh settings dialog");
                     }
                     return;
@@ -650,7 +668,8 @@ impl RootViews {
                 &shell.preferences.theme(),
                 panel,
                 Rc::new(move || dismissed.set(true)),
-            );
+            )
+            .companion(controls);
             match crate::ui::dialog::DialogHost::open(ui, owner, dialog) {
                 Ok(dialog) => self.dialogs.settings = Some(dialog),
                 Err(error) => {
@@ -660,14 +679,12 @@ impl RootViews {
         })();
         self.mount_browser_pairing(shell, ui);
         self.mount_palette(shell, ui);
-        self.mount_resource(shell, ui);
         shell.failures.mount(ui, &shell.preferences.theme());
         if self.sync_image_preview(shell, ui, ctx, window) {
             crate::core::diagnostics::rebuild_stats::record_event("inv_preview");
             self.transcript.conversation_invalidated.set(true);
             ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
         }
-        self.sync_resource_jump(ui, ctx, window);
         {
             let _tm = crate::shell::application::Tm::new("input.views.context");
             self.sync_context(shell, ui, ctx, window);
@@ -683,14 +700,6 @@ impl RootViews {
         if self.sync_sidebar(shell, ui, ctx, window) {
             crate::core::diagnostics::rebuild_stats::record_event("inv_sidebar_a");
             self.transcript.conversation_invalidated.set(true);
-            ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
-        }
-        if self
-            .dialogs
-            .resource
-            .as_ref()
-            .is_some_and(|(_, state)| state.pending_jump().is_some())
-        {
             ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
         }
     }

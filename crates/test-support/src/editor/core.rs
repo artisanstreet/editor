@@ -144,7 +144,11 @@ pub fn connect(core: &mut Core, config: &HostConfig) {
     connect_client(core, config, client);
 }
 
-pub fn connect_client(core: &mut Core, config: &HostConfig, client: ForgeClient) {
+pub fn join_account(core: &Core, config: &HostConfig) {
+    list_on_account(core, config, client(core, config));
+}
+
+fn list_on_account(core: &Core, config: &HostConfig, client: ForgeClient) {
     let account = core
         .account()
         .profile()
@@ -152,6 +156,10 @@ pub fn connect_client(core: &mut Core, config: &HostConfig, client: ForgeClient)
         .account_id
         .clone();
     add_machine(&account, machine(&config.id.0, &config.name), client);
+}
+
+pub fn connect_client(core: &mut Core, config: &HostConfig, client: ForgeClient) {
+    list_on_account(core, config, client);
     core.account_mut().refresh();
     let deadline = std::time::Instant::now() + CONNECT_WITHIN;
     while core.host(&config.id).is_none() {

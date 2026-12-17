@@ -147,6 +147,7 @@ async fn query(
                         | EngineEvent::Status { .. }
                         | EngineEvent::Live { .. }
                         | EngineEvent::Commands(_)
+                        | EngineEvent::McpServers(_)
                         | EngineEvent::InputAccepted { .. }
                         | EngineEvent::Parked { .. } => {}
                         }

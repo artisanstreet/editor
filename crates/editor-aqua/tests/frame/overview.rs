@@ -231,7 +231,7 @@ fn terminal(
 }
 
 #[test]
-fn only_background_terminals_list_and_clicking_one_opens_its_terminal() {
+fn only_background_terminals_list_and_clicking_one_does_nothing() {
     let shells = background_shells(&[
         terminal("shell-0", "\n  \npnpm dev\n--port 5173", true, false),
         terminal("shell-1", "cargo test", false, false),
@@ -266,12 +266,9 @@ fn only_background_terminals_list_and_clicking_one_opens_its_terminal() {
     };
     let mut app = mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
     test_support::editor::ui::click(&mut app, "artisan-overview-shell-shell-2");
-    assert_eq!(
-        *opened.borrow(),
-        vec![editor_aqua::inspector::InspectorAction::OpenTerminal(
-            serde_json::from_value(serde_json::json!("shell-2")).expect("a shell item id")
-        )],
-        "clicking a background shell opens its terminal"
+    assert!(
+        opened.borrow().is_empty(),
+        "a background shell is listed for reading only"
     );
 }
 

@@ -117,7 +117,22 @@ pub(crate) fn item(kind: &mut ItemKind) {
 fn notice(kind: &mut NoticeKind) {
     match kind {
         NoticeKind::Goal { state } => shorten(state, MAX_FIELD_BYTES),
-        NoticeKind::Reroute { model } => shorten(model, MAX_FIELD_BYTES),
+        NoticeKind::Reroute {
+            model,
+            from,
+            reason,
+        } => {
+            shorten(model, MAX_FIELD_BYTES);
+            for field in [from, reason].into_iter().flatten() {
+                shorten(field, MAX_FIELD_BYTES);
+            }
+        }
+        NoticeKind::McpServers { servers } => {
+            servers.truncate(MAX_FIELD_ENTRIES);
+            for server in servers {
+                shorten(&mut server.name, MAX_FIELD_BYTES);
+            }
+        }
         NoticeKind::Safety
         | NoticeKind::DiskLow { .. }
         | NoticeKind::ImageUnavailable

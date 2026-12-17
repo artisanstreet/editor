@@ -151,3 +151,133 @@ async fn an_unlabelled_agent_with_a_long_task_is_listed_by_its_whole_task() {
     assert_eq!(status.task, task);
     fixture.hub.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_agents_batches_reads_independently_of_subagent_count() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let (parent, _, _, _) = spawned_agent(&fixture).await;
+    let store = fixture.hub.store();
+
+    let before_one = store.read_count();
+    let one = fixture.hub.agents(&parent).await.unwrap();
+    let reads_for_one = store.read_count() - before_one;
+    assert_eq!(one.len(), 1);
+    assert_eq!(
+        reads_for_one, 1,
+        "Hub::agents must batch reads into one Store::read call for 1 subagent"
+    );
+
+    for _ in 0..5 {
+        spawned_agent(&fixture).await;
+    }
+
+    let before_six = store.read_count();
+    let six = fixture.hub.agents(&parent).await.unwrap();
+    let reads_for_six = store.read_count() - before_six;
+    assert_eq!(six.len(), 6);
+    assert_eq!(
+        reads_for_six, 1,
+        "Hub::agents must still use one Store::read call for 6 subagents"
+    );
+    fixture.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_watchers() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let mut watched_ids = Vec::new();
+    let mut watched_children = Vec::new();
+    let mut parent = fixture.thread_id.clone();
+    for _ in 0..4 {
+        let (p, agent, child, _) = spawned_agent(&fixture).await;
+        parent = p;
+        watched_ids.push(agent);
+        watched_children.push(child);
+    }
+    let mut unrelated = Vec::new();
+    for _ in 0..5 {
+        let (_, agent, child, _) = spawned_agent(&fixture).await;
+        unrelated.push((agent, child));
+    }
+
+    let store = fixture.hub.store();
+    let before_wait = store.read_count();
+    let waiting = {
+        let hub = fixture.hub.clone();
+        let parent = parent.clone();
+        let ids: Vec<String> = watched_ids.iter().map(ToString::to_string).collect();
+        tokio::spawn(async move {
+            hub.wait_agents(&parent, &ids, false, Duration::from_secs(600))
+                .await
+                .unwrap()
+        })
+    };
+
+    test_support::wait::eventually(
+        "all watched agents to register",
+        test_support::wait::LIVENESS,
+        || async {
+            watched_ids
+                .iter()
+                .all(|id| fixture.hub.inner.agents.awaited(id))
+        },
+    )
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let reads_after_initial = store.read_count() - before_wait;
+    assert_eq!(
+        reads_after_initial, 2,
+        "wait_agents with 4 subagents must issue only 1 lookup + 1 batched snapshot read, got {reads_after_initial}"
+    );
+    assert!(
+        fixture.hub.inner.agents.scoped_channel_count() > 0,
+        "scoped watch channels should exist while waiting"
+    );
+
+    let reads_before_unrelated = store.read_count();
+    for (agent, child) in &unrelated {
+        fixture.hub.agent_moved(agent, Some(child));
+        fixture.hub.agent_thread_moved(child);
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        store.read_count(),
+        reads_before_unrelated,
+        "unrelated agent transitions must trigger zero wakeups or Store::read calls"
+    );
+
+    fixture.hub.agents_moved();
+    test_support::wait::eventually(
+        "global wakeup to trigger one re-evaluation",
+        test_support::wait::LIVENESS,
+        || async { store.read_count() > reads_before_unrelated },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        store.read_count() - reads_before_unrelated,
+        1,
+        "global wakeup must trigger exactly one batched snapshot read"
+    );
+
+    for child in &watched_children {
+        fixture.hub.cancel(child).await.unwrap();
+    }
+    let agents = tokio::time::timeout(test_support::wait::LIVENESS, waiting)
+        .await
+        .expect("wait_agents completes once watched agents settle")
+        .unwrap();
+    assert_eq!(agents.len(), 4);
+    assert!(
+        agents
+            .iter()
+            .all(|agent| agent.state == AgentState::Cancelled)
+    );
+    assert_eq!(
+        fixture.hub.inner.agents.scoped_channel_count(),
+        0,
+        "scoped watch channels must be cleaned up when no waiters remain"
+    );
+    fixture.hub.shutdown();
+}

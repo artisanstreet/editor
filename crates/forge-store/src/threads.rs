@@ -3,8 +3,8 @@ use crate::error::{Staged, StorageError, operation_error};
 use crate::writer::{UpdateThreadFailure, WriteFailure};
 use crate::{CreateThreadError, Snapshot, Store, read};
 use artisan_api::{
-    CreateProject, CreateThread, Envelope, Project, ProjectId, Run, RunId, Seq, Thread, ThreadId,
-    UpdateThread,
+    CreateProject, CreateThread, Envelope, Item, ItemId, Project, ProjectId, Run, RunId, Seq,
+    Thread, ThreadId, UpdateThread,
 };
 
 pub const MAX_LIVE_PROJECTS: usize = 1000;
@@ -70,12 +70,74 @@ operation_error!(InspectorError(crate::ContentError), "summarize thread {thread}
 operation_error!(ThreadTitlesError(StorageError), "read the thread titles");
 operation_error!(ThreadIdsError(StorageError), "read the thread ids");
 operation_error!(AgentThreadsError(StorageError), "read the agent threads of thread {thread}", thread: ThreadId);
+operation_error!(
+    AgentSnapshotError(crate::ContentError),
+    "read the agent snapshot"
+);
+operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
 operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
 operation_error!(LastReplyError(crate::ContentError), "read the last reply of thread {thread}", thread: ThreadId);
 operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} waits on the user", thread: ThreadId);
 
 operation_error!(TokenHistoryError(StorageError), "read token history through {now}", now: artisan_api::Timestamp);
+
+#[derive(Clone, Debug)]
+pub struct ChildStateSnapshot {
+    pub awaits_user: bool,
+    pub has_runnable_input: bool,
+    pub latest_run: Option<Run>,
+    pub continue_pending: bool,
+    pub last_reply: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalAgentSnapshot {
+    pub thread: Thread,
+    pub item: Item,
+    pub state: ChildStateSnapshot,
+    pub task: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemoteAgentSnapshot {
+    pub item: Item,
+    pub task: Option<String>,
+    pub result: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParentAgentsSnapshot {
+    pub local: Vec<LocalAgentSnapshot>,
+    pub remote: Vec<RemoteAgentSnapshot>,
+}
+
+#[derive(Clone, Debug)]
+pub enum AgentSnapshotTarget {
+    Local { item_id: ItemId, child: ThreadId },
+    Remote { item_id: ItemId },
+}
+
+#[derive(Clone, Debug)]
+pub struct WatchedLocalAgentSnapshot {
+    pub item: Option<Item>,
+    pub thread: Option<Thread>,
+    pub state: ChildStateSnapshot,
+    pub task: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WatchedRemoteAgentSnapshot {
+    pub item: Option<Item>,
+    pub task: Option<String>,
+    pub result: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum AgentSnapshot {
+    Local(Box<WatchedLocalAgentSnapshot>),
+    Remote(Box<WatchedRemoteAgentSnapshot>),
+}
 
 impl Store {
     pub async fn token_history(&self) -> Result<Vec<artisan_api::TokenBucket>, TokenHistoryError> {
@@ -465,22 +527,145 @@ impl Store {
     pub async fn agent_threads(&self, parent: &ThreadId) -> Result<Vec<Thread>, AgentThreadsError> {
         let thread = parent.clone();
         let parent = parent.clone();
+        self.read(move |conn| read::agent_threads(conn, &parent))
+            .await
+            .map_err(|cause| AgentThreadsError {
+                thread,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn agent_tree(&self, root: &ThreadId) -> Result<Vec<ThreadId>, AgentThreadsError> {
+        let thread = root.clone();
+        let root = root.clone();
+        self.read(move |conn| read::agent_tree(conn, &root))
+            .await
+            .map_err(|cause| AgentThreadsError {
+                thread,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn parent_agents_snapshot(
+        &self,
+        parent: &ThreadId,
+    ) -> Result<ParentAgentsSnapshot, AgentSnapshotError> {
+        let parent = parent.clone();
         self.read(move |conn| {
-            read::many(
-                conn,
-                "state/agent_threads.sql",
-                include_str!("sql/state/agent_threads.sql"),
-                [parent.as_str()],
-            )
+            let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let mut local = Vec::new();
+            for thread in read::agent_threads(&tx, &parent)? {
+                if let Some(agent) = &thread.spawned_by
+                    && let Some(item) = read::item(&tx, agent)?
+                {
+                    let state = read::child_state_snapshot(&tx, &thread.id)?;
+                    let task = read::resolve_agent_task(&tx, &item)?;
+                    local.push(LocalAgentSnapshot {
+                        thread,
+                        item,
+                        state,
+                        task,
+                    });
+                }
+            }
+            let mut remote = Vec::new();
+            for item in read::remote_agents(&tx, &parent)? {
+                let task = read::resolve_agent_task(&tx, &item)?;
+                let result = read::resolve_remote_result(&tx, &item)?;
+                remote.push(RemoteAgentSnapshot { item, task, result });
+            }
+            tx.commit().at("end the read snapshot")?;
+            Ok::<_, crate::ContentError>(ParentAgentsSnapshot { local, remote })
         })
         .await
-        .map_err(|cause| AgentThreadsError {
-            thread,
+        .map_err(|cause| AgentSnapshotError {
             cause: Box::new(cause),
         })
     }
 
-    pub async fn working_agents(&self) -> Result<Vec<artisan_api::Item>, WorkingAgentsError> {
+    pub async fn lookup_agent_items(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<Option<Item>>, LookupAgentItemsError> {
+        let ids = ids.to_vec();
+        self.read(move |conn| {
+            let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let mut found = Vec::with_capacity(ids.len());
+            for id in &ids {
+                let item = match read::item(&tx, &ItemId::from(id.as_str()))? {
+                    Some(item) => Some(item),
+                    None => match read::thread(&tx, &ThreadId::from(id.as_str()))? {
+                        Some(thread) => match &thread.spawned_by {
+                            Some(agent) => read::item(&tx, agent)?,
+                            None => None,
+                        },
+                        None => None,
+                    },
+                };
+                found.push(item);
+            }
+            tx.commit().at("end the read snapshot")?;
+            Ok::<_, StorageError>(found)
+        })
+        .await
+        .map_err(|cause| LookupAgentItemsError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn agent_snapshots(
+        &self,
+        targets: Vec<AgentSnapshotTarget>,
+    ) -> Result<Vec<AgentSnapshot>, AgentSnapshotError> {
+        self.read(move |conn| {
+            let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let mut snapshots = Vec::with_capacity(targets.len());
+            for target in targets {
+                match target {
+                    AgentSnapshotTarget::Local { item_id, child } => {
+                        let item = read::item(&tx, &item_id)?;
+                        let thread = read::thread(&tx, &child)?;
+                        let state = read::child_state_snapshot(&tx, &child)?;
+                        let task = item
+                            .as_ref()
+                            .map(|item| read::resolve_agent_task(&tx, item))
+                            .transpose()?
+                            .flatten();
+                        snapshots.push(AgentSnapshot::Local(Box::new(WatchedLocalAgentSnapshot {
+                            item,
+                            thread,
+                            state,
+                            task,
+                        })));
+                    }
+                    AgentSnapshotTarget::Remote { item_id } => {
+                        let item = read::item(&tx, &item_id)?;
+                        let task = item
+                            .as_ref()
+                            .map(|item| read::resolve_agent_task(&tx, item))
+                            .transpose()?
+                            .flatten();
+                        let result = item
+                            .as_ref()
+                            .map(|item| read::resolve_remote_result(&tx, item))
+                            .transpose()?
+                            .flatten();
+                        snapshots.push(AgentSnapshot::Remote(Box::new(
+                            WatchedRemoteAgentSnapshot { item, task, result },
+                        )));
+                    }
+                }
+            }
+            tx.commit().at("end the read snapshot")?;
+            Ok::<_, crate::ContentError>(snapshots)
+        })
+        .await
+        .map_err(|cause| AgentSnapshotError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn working_agents(&self) -> Result<Vec<Item>, WorkingAgentsError> {
         self.read(|conn| {
             read::items(
                 conn,
@@ -495,10 +680,7 @@ impl Store {
         })
     }
 
-    pub async fn remote_agents(
-        &self,
-        parent: &ThreadId,
-    ) -> Result<Vec<artisan_api::Item>, RemoteAgentsError> {
+    pub async fn remote_agents(&self, parent: &ThreadId) -> Result<Vec<Item>, RemoteAgentsError> {
         let thread = parent.clone();
         let parent = parent.clone();
         self.read(move |conn| {

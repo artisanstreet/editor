@@ -63,7 +63,7 @@ fn settings_move_between_pages_and_close_back_to_the_thread() {
         "the Computers page",
         Role::Dialog,
         Some("Settings"),
-        |view| view.shows("Enroll Computer"),
+        |view| view.shows("Connected directly"),
     ));
     editor.click(Role::Button, "Claude Code");
     drop(editor.settle_part(
@@ -79,4 +79,49 @@ fn settings_move_between_pages_and_close_back_to_the_thread() {
             view.find(Role::Dialog, "Settings").is_none()
         })
     );
+}
+
+#[test]
+fn searching_settings_shows_the_controls_themselves_and_escape_returns_to_the_page() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("thread-a", "Greeting")
+        .open(Opening::Thread("thread-a"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::TextInput, "Search settings…");
+    editor.type_text("comp");
+    drop(editor.settle_part(
+        "the Computers page in the results",
+        Role::Dialog,
+        Some("Settings"),
+        |view| {
+            view.find(Role::Switch, "Artisan Datagram Relay").is_some()
+                && view.shows("Connected directly")
+                && !view.shows("Suggest next message")
+        },
+    ));
+    editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
+    drop(editor.settle_part(
+        "Escape to clear the search and keep settings open",
+        Role::Dialog,
+        Some("Settings"),
+        |view| view.shows("Interface & Models") && !view.shows("Connected directly"),
+    ));
+    editor.type_text("suggest");
+    drop(editor.settle_part(
+        "the setting with its switch",
+        Role::Dialog,
+        Some("Settings"),
+        |view| view.find(Role::Switch, "Suggest next message").is_some(),
+    ));
+    editor.click(Role::Button, "Open Threads");
+    drop(editor.settle_part(
+        "the heading to open the page it names",
+        Role::Dialog,
+        Some("Settings"),
+        |view| view.shows("Recovery & Continuation"),
+    ));
+    editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
+    editor.settle("settings to close once nothing is searched", |view| {
+        view.find(Role::Dialog, "Settings").is_none()
+    });
 }

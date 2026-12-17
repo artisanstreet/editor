@@ -87,71 +87,9 @@ struct Layout {
     rows: Vec<(aqua_ui::tree::KeyHash, aqua_core::Rect)>,
 }
 
-struct ReadingLine {
-    key: RowKey,
-    index: usize,
-    y: f32,
-}
-
-impl ReadingLine {
-    fn capture(
-        conversation: &Conversation,
-        app: &aqua::UiApp,
-        viewport: CollectionViewport,
-        clip: aqua_core::Rect,
-    ) -> Option<Self> {
-        if conversation.is_landing() || conversation.view.as_ref()?.viewport.state().is_following()
-        {
-            return None;
-        }
-        (viewport.visible.start..viewport.visible.end).find_map(|index| {
-            let row = &conversation.rows.get(index)?.0;
-            if matches!(
-                row.semantic(),
-                Row::Work { .. } | Row::WorkHeader(_) | Row::Unread
-            ) {
-                return None;
-            }
-            let key = row.key();
-            let node = app.tree().last_node_with_key(row_key_hash(&key))?;
-            let bounds = app.tree().pre_transform_rect(node)?;
-            (!bounds.intersect(clip).is_empty()).then_some(Self {
-                key,
-                index,
-                y: bounds.y - clip.y,
-            })
-        })
-    }
-
-    fn restore(&self, app: &mut aqua::UiApp, index: usize) {
-        use aqua_ui::collection::CollectionRevealAlignment;
-        const LIST: &str = "conversation-transcript";
-        if let Err(error) = app.layout() {
-            tracing::warn!(%error, index, key = ?self.key, "could not measure the transcript after paging");
-            return;
-        }
-        let tree = app.tree();
-        let measured = tree
-            .last_node_with_key(row_key_hash(&self.key))
-            .and_then(|node| {
-                let list = tree.sole_node_with_key(aqua_ui::tree::hash_key(
-                    aqua_ui::element::Key::from(LIST),
-                ))?;
-                let bounds = tree.pre_transform_rect(node)?;
-                let clip = tree.pre_transform_rect(list)?;
-                let scroll = tree.scroll_offset(list)?;
-                Some(aqua_core::Point::new(
-                    scroll.x,
-                    scroll.y + bounds.y - clip.y,
-                ))
-            });
-        if let Some(top) = measured.or_else(|| {
-            app.collection_item_target_aligned(LIST, index, CollectionRevealAlignment::Start)
-        }) {
-            app.scroll_collection_to(LIST, aqua_core::Point::new(top.x, top.y - self.y));
-        }
-    }
-}
+mod reading;
+pub(super) use reading::LOADING_TEXT;
+pub use reading::content_key;
 
 enum LayoutCheck {
     Scheduled(Layout),
@@ -168,7 +106,10 @@ struct ObservationState {
     reader: Option<ReaderMove>,
     previous: Option<CollectionViewport>,
     buffered: bool,
-    reading: Option<ReadingLine>,
+    rendered: Option<reading::Rows>,
+    reading: Option<reading::Position>,
+    waiting: Option<f32>,
+    subpixel_remainder: f32,
     layout: Option<LayoutCheck>,
     #[cfg(feature = "qualification")]
     paint_serial: u64,
@@ -285,28 +226,42 @@ impl TranscriptObservations {
 
     pub fn restore_reader(&self, conversation: &Conversation, app: &mut aqua::UiApp) {
         let mut state = self.0.borrow_mut();
-        if state.keys_epoch == Some(conversation.rows_epoch()) {
+        if state.reader == Some(ReaderMove::Unspecified) && reading::at_edge(app) {
+            state.reading = None;
             return;
         }
-        if let Some(line) = state.reading.take()
-            && !conversation.is_landing()
-            && conversation
-                .view
-                .as_ref()
-                .is_some_and(|view| !view.viewport.state().is_following())
-            && let Some(index) = conversation.row_position(&line.key)
-            && index != line.index
+        let previous = state.reader.and(state.previous).map(|v| v.scroll_y);
+        let position = state.reading.take_if(|p| p.needs_layout(conversation, app));
+        let resume = state.waiting.is_some();
+        let reflow = previous.is_some() && state.keys_epoch != Some(conversation.rows_epoch());
+        drop(state);
+        if let Some(position) = position
+            && reading::reading(conversation)
+            && let Some(origin) = position.restore(conversation, app, previous)
         {
-            drop(state);
-            line.restore(app, index);
+            let mut state = self.0.borrow_mut();
+            if let Some(last) = &mut state.previous {
+                last.scroll_y = origin;
+            }
+        } else if reflow && let Err(error) = app.layout() {
+            tracing::warn!(%error, "could not measure updated transcript rows before continuing the scroll");
+        }
+        if previous.is_some() || resume {
+            self.measure_scroll(app);
         }
     }
 
     pub fn note_reader_move(&self) {
-        self.0
-            .borrow_mut()
-            .reader
-            .get_or_insert(ReaderMove::Unspecified);
+        let mut state = self.0.borrow_mut();
+        state.waiting = None;
+        state.subpixel_remainder = 0.0;
+        state.reader = Some(ReaderMove::Unspecified);
+    }
+
+    pub fn cancel_deferred_scroll(&self) {
+        let mut state = self.0.borrow_mut();
+        state.waiting = None;
+        state.subpixel_remainder = 0.0;
     }
 
     pub fn note_wheel_glide(&self) {
@@ -318,7 +273,14 @@ impl TranscriptObservations {
     }
 
     pub fn note_reader_direction(&self, toward_end: bool) {
-        self.0.borrow_mut().reader = Some(if toward_end {
+        let mut state = self.0.borrow_mut();
+        if state
+            .waiting
+            .is_some_and(|distance| (distance > 0.0) != toward_end)
+        {
+            state.waiting = None;
+        }
+        state.reader = Some(if toward_end {
             ReaderMove::Later
         } else {
             ReaderMove::Earlier
@@ -329,25 +291,25 @@ impl TranscriptObservations {
         let state = self.0.borrow();
         conversation.is_landing()
             || state.reader.is_some()
+            || (state.reading.is_none() && reading::reading(conversation))
             || state.keys_epoch != Some(conversation.rows_epoch())
     }
 
     pub(crate) fn viewport_callback(
         &self,
         active: Rc<std::cell::Cell<bool>>,
+        conversation: &Conversation,
     ) -> Rc<dyn Fn(CollectionViewport)> {
         let events = self.clone();
+        let rows = reading::Rows::new(conversation);
         Rc::new(move |viewport| {
             if active.get() {
-                events
-                    .0
-                    .borrow_mut()
-                    .events
-                    .viewports
-                    .push(ViewportObservation {
-                        viewport,
-                        active: Rc::clone(&active),
-                    });
+                let mut state = events.0.borrow_mut();
+                state.rendered = Some(rows.clone());
+                state.events.viewports.push(ViewportObservation {
+                    viewport,
+                    active: Rc::clone(&active),
+                });
             }
         })
     }
@@ -542,7 +504,7 @@ impl TranscriptObservations {
         if let Some(direction) = movement {
             reader_scrolled(conversation, core, viewport, direction);
         }
-        state.reading = ReadingLine::capture(conversation, app, viewport, clip);
+        state.reading = reading::Position::capture(conversation, app, viewport, clip, &state);
         let ready = conversation.view.as_ref().is_some_and(|view| {
             view.viewport.loaded()
                 && (!view.viewport.state().is_following()

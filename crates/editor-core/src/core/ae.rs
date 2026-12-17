@@ -30,7 +30,7 @@ pub enum AeError {
     Browser { command: String },
     #[error("locate the installed `ae`")]
     Locate(#[source] artisan_paths::RootError),
-    #[error("run {path} (install Artisan with `ae install`)")]
+    #[error("run {path} (install Artisan with `ae services install`)")]
     Run {
         path: std::path::PathBuf,
         #[source]

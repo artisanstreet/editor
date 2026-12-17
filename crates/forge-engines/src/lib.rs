@@ -51,7 +51,7 @@ pub use customise::{
     InstallSkillError, LaunchError, MaterializeError, ReadSkillsError, ReconcileSkillsError,
     RecoverSkillError, UndoSkillError,
 };
-pub use engines::host_entry;
+pub use engines::{UserDirectories, host_entry, user_directories};
 pub use harness::{
     Capabilities, ClearGoalError, EngineEvent, Failure, GoalClear, Harness, Input, Launch,
     LiveKind, Lodging, Outcome, ReasoningControl, Residency, ResidentNews, Retry, RunIo,
@@ -66,6 +66,7 @@ pub use marketplace::{
     FetchSkillError, SKILLS_SH_URL, SearchSkillsError, fetch_skill, search_skills,
 };
 pub use mentions::{with_skill_mentions, with_thread_mentions};
+pub use safety::is_downgrade;
 pub use usage::UsageCache;
 pub(crate) use usage::has_usage_reader;
 
@@ -78,21 +79,25 @@ pub const fn capabilities(engine: EngineId) -> Capabilities {
         EngineId::Claude => Capabilities {
             goal_clear: GoalClear::SlashCommand,
             early_title_on_session: false,
+            reports_mcp_servers: true,
             reasoning: ReasoningControl::Effort,
         },
         EngineId::Codex => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: true,
+            reports_mcp_servers: false,
             reasoning: ReasoningControl::Effort,
         },
         EngineId::OpenCode => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: false,
+            reports_mcp_servers: false,
             reasoning: ReasoningControl::Variant,
         },
         EngineId::Antigravity => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: false,
+            reports_mcp_servers: false,
             reasoning: ReasoningControl::Effort,
         },
     }

@@ -9,16 +9,15 @@ use aqua_ui::{
 use editor_assets::AssetId;
 
 use super::{
-    kit::{
-        Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole,
-        surface::backdrop as backdrop_style,
-    },
+    backdrop,
+    kit::{Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole, surface},
     page,
     theme::ArtisanTheme,
 };
 
-const SURFACE: Surface = Surface::Dialog;
 const MARGIN: Space = Space::S16;
+const PHONE_MARGIN: Space = Space::S8;
+const PHONE_SHEET_MARGIN: Space = Space::S4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogDismissReason {
@@ -27,10 +26,34 @@ pub enum DialogDismissReason {
     CloseButton,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Backdrop {
-    Shade,
-    Soft { controls: Size },
+pub struct Companion {
+    pub element: Element,
+    pub strip: aqua_core::Insets,
+}
+
+impl std::fmt::Debug for Companion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Companion")
+            .field("strip", &self.strip)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Frame {
+    Bare,
+    Panel,
+    Stacked,
+}
+
+impl Frame {
+    const fn heading_inset(self) -> Option<Space> {
+        match self {
+            Self::Panel => Some(Space::S4),
+            Self::Stacked => Some(Space::S12),
+            Self::Bare => None,
+        }
+    }
 }
 
 pub struct Dialog {
@@ -43,8 +66,8 @@ pub struct Dialog {
     max_width: f32,
     viewport_width: Option<(f32, f32)>,
     dismissible: bool,
-    bare: bool,
-    backdrop: Backdrop,
+    frame: Frame,
+    companion: Option<Companion>,
 }
 
 impl std::fmt::Debug for Dialog {
@@ -74,8 +97,8 @@ impl Dialog {
             max_width: 560.0,
             viewport_width: None,
             dismissible: true,
-            bare: false,
-            backdrop: Backdrop::Shade,
+            frame: Frame::Panel,
+            companion: None,
         }
     }
     #[must_use]
@@ -85,12 +108,17 @@ impl Dialog {
     }
     #[must_use]
     pub const fn bare(mut self) -> Self {
-        self.bare = true;
+        self.frame = Frame::Bare;
         self
     }
     #[must_use]
-    pub const fn soft_backdrop(mut self, controls: Size) -> Self {
-        self.backdrop = Backdrop::Soft { controls };
+    pub const fn stacked(mut self) -> Self {
+        self.frame = Frame::Stacked;
+        self
+    }
+    #[must_use]
+    pub fn companion(mut self, companion: Option<Companion>) -> Self {
+        self.companion = companion;
         self
     }
     #[must_use]
@@ -129,9 +157,11 @@ impl Dialog {
         if let Some(dismiss) = self.dismiss.clone() {
             close = close.on_activate(move |_| dismiss(DialogDismissReason::CloseButton));
         }
-        Container::new()
-            .spaced(Space::S12)
-            .padded(Space::S4)
+        let heading = Container::new().spaced(Space::S12);
+        self.frame
+            .heading_inset()
+            .into_iter()
+            .fold(heading, Spaced::padded)
             .style(
                 Style::new()
                     .align(AlignItems::CENTER)
@@ -144,23 +174,41 @@ impl Dialog {
 
     pub fn build_panel(self, viewport: Size) -> Element {
         let theme = self.theme;
-        let margin = 2.0 * MARGIN.px();
+        let margin = 2.0
+            * match (theme.form.phone(), self.viewport_width) {
+                (false, _) => MARGIN,
+                (true, None) => PHONE_MARGIN,
+                (true, Some(_)) => PHONE_SHEET_MARGIN,
+            }
+            .px();
         let requested = self
             .viewport_width
             .map_or(self.max_width, |(inset, maximum)| {
+                let inset = if theme.form.phone() { margin } else { inset };
                 (viewport.w - inset).max(1.0).min(maximum)
             });
         let width = requested.min((viewport.w - margin).max(1.0));
-        let heading = (!self.bare).then(|| self.heading());
-        let mut frame = Container::column().spaced(Space::S16).children(heading);
+        let heading = self.heading();
+        let mut body = Container::column().spaced(Space::S16);
         if let Some(description) = self.description {
-            frame = frame.child(page::note(&theme, description).build());
+            body = body.child(page::note(&theme, description).build());
         }
-        let frame = frame.child(self.content).build();
-        let panel = if self.bare {
-            frame
-        } else {
-            SURFACE.build(&theme, vec![frame])
+        let body = body.child(self.content);
+        let panel = match self.frame {
+            Frame::Bare => body.build(),
+            Frame::Panel => Surface::Dialog.build(
+                &theme,
+                vec![
+                    Container::column()
+                        .spaced(Space::S16)
+                        .child(heading)
+                        .child(body.build())
+                        .build(),
+                ],
+            ),
+            Frame::Stacked => {
+                surface::framed(&theme, heading, vec![body.padded(Space::S6).build()])
+            }
         };
         Scroll::new()
             .width(width)
@@ -183,6 +231,9 @@ pub fn popup_options() -> aqua_ui::popup::PopupOptions {
     let mut options = aqua_ui::popup::PopupOptions::dialog();
     options.kind = aqua_ui::overlay::OverlayKind::Popover;
     options.placement.margin = 0.0;
+    options.placement.centered = false;
+    options.placement.align = aqua_ui::overlay::Align::Start;
+    options.at = Some(aqua_core::Point::ZERO);
     options.focus = aqua_ui::popup::PopupFocus::Root;
     options
 }
@@ -201,7 +252,49 @@ impl std::fmt::Debug for DialogHost {
     }
 }
 
-type DialogRebuild = Rc<dyn Fn(Element, Size) -> Element>;
+type DialogRebuild = Rc<dyn Fn(Element, Option<Companion>, DialogSpace) -> Element>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DialogSpace {
+    pub window: Size,
+    pub area: aqua_core::Rect,
+    pub controls: Size,
+}
+
+impl DialogSpace {
+    #[must_use]
+    pub fn of(app: &aqua::UiApp) -> Self {
+        Self {
+            window: app.viewport(),
+            area: app.overlay_area(),
+            controls: backdrop::window_controls(app),
+        }
+    }
+
+    #[must_use]
+    pub fn root(self) -> Container {
+        Container::new()
+            .width(self.window.w)
+            .height(self.window.h)
+            .fill(aqua_core::Oklch::TRANSPARENT)
+            .style(
+                Style::new()
+                    .align(AlignItems::CENTER)
+                    .justify(JustifyContent::CENTER)
+                    .padding_insets(self.insets())
+                    .focus_ring(0.0, aqua_core::Oklch::TRANSPARENT),
+            )
+    }
+
+    fn insets(self) -> aqua_core::Insets {
+        aqua_core::Insets {
+            left: self.area.x,
+            right: self.window.w - self.area.right(),
+            top: self.area.y,
+            bottom: self.window.h - self.area.bottom(),
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DialogError {
@@ -222,10 +315,9 @@ impl DialogHost {
         mut dialog: Dialog,
     ) -> Result<Self, DialogError> {
         use aqua_ui::overlay::{CloseReason, DismissPolicy};
-        let viewport = app.viewport();
+        let space = DialogSpace::of(app);
         let theme = Rc::new(std::cell::Cell::new(dialog.theme));
-        let bare = dialog.bare;
-        let backdrop = dialog.backdrop;
+        let frame = dialog.frame;
         let dismissible = dialog.dismissible;
         let callback = dialog.dismiss.take();
         let pending = Rc::new(std::cell::Cell::new(None));
@@ -237,7 +329,7 @@ impl DialogHost {
         let viewport_width = dialog.viewport_width;
         let render_pending = Rc::clone(&pending);
         let render_theme = Rc::clone(&theme);
-        let rebuild: DialogRebuild = Rc::new(move |content, viewport| {
+        let rebuild: DialogRebuild = Rc::new(move |content, companion, space| {
             let queue = Rc::clone(&render_pending);
             let dialog = Dialog {
                 id: id.clone(),
@@ -249,17 +341,14 @@ impl DialogHost {
                 max_width,
                 viewport_width,
                 dismissible,
-                bare,
-                backdrop,
+                frame,
+                companion,
             };
-            dialog_root(dialog, viewport, Rc::clone(&render_pending))
+            dialog_root(dialog, space, Rc::clone(&render_pending))
         });
-        let root = rebuild(dialog.content, viewport);
+        let root = rebuild(dialog.content, dialog.companion, space);
         let reason = Rc::clone(&closing);
         let mut options = popup_options();
-        options.at = Some(aqua_core::Point::ZERO);
-        options.placement.centered = false;
-        options.placement.align = aqua_ui::overlay::Align::Start;
         options.dismiss = if dismissible {
             DismissPolicy::ESCAPE_ONLY
         } else {
@@ -280,6 +369,8 @@ impl DialogHost {
         let overlay = app
             .open_popup(owner, root, options)
             .map_err(DialogError::Open)?;
+        app.set_popup_uncontained(overlay, true)
+            .expect("invariant: a dialog that just opened is mounted");
         Ok(Self {
             overlay,
             pending,
@@ -302,8 +393,17 @@ impl DialogHost {
         app: &mut aqua::UiApp,
         content: Element,
     ) -> Result<(), DialogError> {
-        let viewport = app.viewport();
-        app.refresh_popup(self.overlay, (self.rebuild)(content, viewport))
+        self.refresh_beside(app, content, None)
+    }
+
+    pub fn refresh_beside(
+        &self,
+        app: &mut aqua::UiApp,
+        content: Element,
+        companion: Option<Companion>,
+    ) -> Result<(), DialogError> {
+        let space = DialogSpace::of(app);
+        app.refresh_popup(self.overlay, (self.rebuild)(content, companion, space))
             .map_err(|source| DialogError::Refresh {
                 overlay: self.overlay,
                 source,
@@ -331,98 +431,28 @@ impl DialogHost {
 }
 
 fn dialog_root(
-    dialog: Dialog,
-    viewport: Size,
+    mut dialog: Dialog,
+    space: DialogSpace,
     pending: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
 ) -> Element {
-    use aqua_core::DisplayItem;
-    use aqua_ui::element::Canvas;
-    let theme = dialog.theme;
-    let bare = dialog.bare;
-    let backdrop = dialog.backdrop;
     let dismissible = dialog.dismissible;
-    let panel = dialog.build_panel(viewport);
-    let shade = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
-        theme
-            .colors
-            .black
-            .at(super::theme::Opacity::Shade)
-            .to_reference_paint(),
-    ));
-    let mut root = Container::new().width(viewport.w).height(viewport.h).style(
-        Style::new()
-            .align(AlignItems::CENTER)
-            .justify(JustifyContent::CENTER),
-    );
-    match backdrop {
-        Backdrop::Shade => {
-            root = root.style(if bare { shade } else { backdrop_style(&theme) });
-        }
-        Backdrop::Soft { controls } => {
-            let shade = theme
-                .colors
-                .black
-                .at(super::theme::Opacity::SettingsBackdrop)
-                .to_paint();
-            for area in blurred_areas(viewport, controls) {
-                let pane = Canvas::new()
-                    .style(Style::new().absolute_at(Some(area.x), Some(area.y), None, None))
-                    .width(area.w)
-                    .height(area.h)
-                    .on_paint(move |bounds| {
-                        vec![
-                            DisplayItem::BackdropBlur {
-                                bounds,
-                                radius: 4.0,
-                            },
-                            DisplayItem::Rect {
-                                bounds,
-                                radius: 0.0,
-                                fill: shade,
-                                border_width: 0.0,
-                                border_color: aqua_core::Oklch::TRANSPARENT,
-                                shadow: None,
-                            },
-                        ]
-                    })
-                    .build();
-                root = root.child(if dismissible {
-                    backdrop_events(pane, Rc::clone(&pending))
-                } else {
-                    pane
-                });
-            }
-        }
-    }
-    let mut root = root.child(panel).build();
+    let companion = dialog.companion.take();
+    let strip = companion
+        .as_ref()
+        .map_or_else(aqua_core::Insets::default, |companion| companion.strip);
+    let panes =
+        backdrop::Backdrop::dialog(&dialog.theme).panes(space.window, space.controls, Some(strip));
+    let root = space
+        .root()
+        .children(panes)
+        .children(companion.map(|companion| companion.element))
+        .child(dialog.build_panel(space.area.size()))
+        .build();
     if dismissible {
-        root = backdrop_events(root, pending);
+        backdrop_events(root, pending)
+    } else {
+        root
     }
-    root
-}
-
-#[must_use]
-pub fn blurred_areas(viewport: Size, controls: Size) -> Vec<aqua_core::Rect> {
-    let controls = Size {
-        w: controls.w.clamp(0.0, viewport.w),
-        h: controls.h.clamp(0.0, viewport.h),
-    };
-    let beside = aqua_core::Rect {
-        x: 0.0,
-        y: 0.0,
-        w: viewport.w - controls.w,
-        h: controls.h,
-    };
-    let below = aqua_core::Rect {
-        x: 0.0,
-        y: controls.h,
-        w: viewport.w,
-        h: viewport.h - controls.h,
-    };
-    [beside, below]
-        .into_iter()
-        .filter(|area| area.w > 0.0 && area.h > 0.0)
-        .collect()
 }
 
 fn backdrop_events(

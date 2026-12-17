@@ -4,6 +4,7 @@ use crate::ui::chrome::card::{
     POLAR_BLUE, POLAR_EDGE, POLAR_HAZE, POLAR_HIGHLIGHT, POLAR_INK, POLAR_NAVY, POLAR_SHADE,
     POLAR_SKY, hex,
 };
+use crate::ui::form::Form;
 use crate::ui::kit::surface::{self, Tone, tint};
 use crate::ui::kit::{
     Divider, HitArea, IconSize, Inset, Key as KitKey, KeyFace, KeySize, Radius, Space, Spaced,
@@ -21,11 +22,9 @@ use std::{rc::Rc, sync::Arc};
 use web_time::Instant;
 
 pub(crate) const WIDTH: f32 = 400.0;
-const CARD: Surface = Surface::Card;
-const INNER: Surface = Surface::Inset;
+const SHORT_WIDTH: f32 = 560.0;
 const FIELD: Surface = Surface::Field;
 const KEY: KeySize = KeySize::Lg;
-const CARD_GAP: Inset = Inset::Frame;
 const PAGE_PAD: Space = Space::S12;
 const WORDMARK_HEIGHT: f32 = 72.0;
 const WORDMARK_WIDTH: f32 = WORDMARK_HEIGHT * 136.675 / 225.15;
@@ -45,6 +44,7 @@ pub struct Props<'a> {
     pub email: Element,
     pub code: Element,
     pub busy: bool,
+    pub passkeys: bool,
     pub width: f32,
     pub now: Instant,
     pub emit: Rc<dyn Fn(Event)>,
@@ -59,10 +59,11 @@ impl std::fmt::Debug for Props<'_> {
 #[must_use]
 pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     let header = header(AlignItems::START, vec![wordmark(theme)]);
+    let width = props.width;
     let inner = vec![pages(theme, props)];
     Container::column()
-        .width(WIDTH)
-        .child(framed(theme, header, inner))
+        .width(width)
+        .child(foldable(theme, header, inner))
         .build()
         .with_key("artisan-sign-in-card")
 }
@@ -82,13 +83,34 @@ pub(crate) fn header(align: AlignItems, children: Vec<Element>) -> Element {
 }
 
 #[must_use]
-pub(crate) fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
-    let stack = Container::column()
-        .spaced(Space::from(CARD_GAP))
+fn foldable(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
+    let panel = Container::column().child(Surface::Inset.build(theme, inner));
+    let (stack, panel) = if theme.form == Form::Short {
+        (
+            Container::row(),
+            panel.style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0))),
+        )
+    } else {
+        (Container::column(), panel)
+    };
+    let stack = stack
+        .spaced(Space::from(Inset::Frame))
         .child(header)
-        .child(INNER.build(theme, inner))
+        .child(panel.build())
         .build();
-    CARD.build(theme, vec![stack])
+    Surface::Card.build(theme, vec![stack])
+}
+
+#[must_use]
+pub(crate) fn width(theme: &ArtisanTheme, window: f32) -> f32 {
+    let widest = if theme.form == Form::Short {
+        SHORT_WIDTH
+    } else {
+        WIDTH
+    };
+    widest
+        .min(2.0f32.mul_add(-Space::S12.px(), window))
+        .max(1.0)
 }
 
 #[must_use]
@@ -149,7 +171,10 @@ fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
             theme,
             props.email,
             busy_swap,
-            props.busy,
+            Offer {
+                busy: props.busy,
+                passkeys: props.passkeys,
+            },
             &slot(props.sign_in, Slot::Email, email_reveal, &email_feedback),
             &props.emit,
         ),
@@ -226,11 +251,17 @@ fn slot<'a>(
     }
 }
 
+#[derive(Clone, Copy)]
+struct Offer {
+    busy: bool,
+    passkeys: bool,
+}
+
 fn email_page(
     theme: &ArtisanTheme,
     editor: Element,
     key: Key,
-    busy: bool,
+    Offer { busy, passkeys }: Offer,
     feedback: &FeedbackSlot<'_>,
     emit: &Rc<dyn Fn(Event)>,
 ) -> Element {
@@ -252,8 +283,13 @@ fn email_page(
                 .spaced(Space::S12)
                 .children(Provider::ALL.map(|provider| provider_key(theme, provider, busy, emit)))
                 .build(),
-        )
-        .build();
+        );
+    let entry = if passkeys {
+        entry.child(passkey_key(theme, busy, emit))
+    } else {
+        entry
+    }
+    .build();
     Container::column()
         .spaced(Space::S32)
         .child(entry)
@@ -595,6 +631,34 @@ fn provider_key(
         .build()
 }
 
+fn passkey_key(theme: &ArtisanTheme, busy: bool, emit: &Rc<dyn Fn(Event)>) -> Element {
+    let pick = Rc::clone(emit);
+    let label = "Sign in with a passkey";
+    let face = Container::row()
+        .spaced(Space::S8)
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(IconSize::Md.glyph(
+            AssetId::TABLER_KEY,
+            theme.colors.text_muted.to_reference_paint(),
+        ))
+        .child(TextRole::Label.text(theme, label).build())
+        .build();
+    KitKey::new(
+        "artisan-sign-in-passkey",
+        *theme,
+        label,
+        KEY,
+        KeyFace::Content(face),
+    )
+    .wide()
+    .on_activate(move |_| {
+        if !busy {
+            pick(Event::Passkey);
+        }
+    })
+    .build()
+}
+
 fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlot<'_>) -> Element {
     let reveal = feedback.reveal;
     let shown = match feedback.current {
@@ -724,7 +788,31 @@ fn linked(
 }
 
 #[must_use]
-pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> Element {
+pub(crate) fn screen(
+    theme: &ArtisanTheme,
+    titlebar: Element,
+    card: Element,
+    exit: Option<Element>,
+) -> Element {
+    let balance = if theme.form == Form::Short {
+        Space::S12.px()
+    } else {
+        crate::ui::chrome::TITLEBAR_HEIGHT
+    };
+    let page = Container::column()
+        .style(
+            Style::new()
+                .min_height(Length::Pct(100.0))
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER)
+                .flex_shrink(0.0),
+        )
+        .child(card)
+        .children(
+            exit.is_none()
+                .then(|| Container::new().height(balance).build()),
+        )
+        .build();
     Container::column()
         .style(
             surface::frame(theme)
@@ -733,22 +821,10 @@ pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> 
         )
         .style(TextRole::Label.inherit(theme))
         .child(titlebar)
-        .child(
-            Container::column()
-                .style(
-                    Style::new()
-                        .flex_grow(1.0)
-                        .min_height(Length::Pct(0.0))
-                        .align(AlignItems::CENTER)
-                        .justify(JustifyContent::CENTER),
-                )
-                .child(card)
-                .child(
-                    Container::new()
-                        .height(crate::ui::chrome::TITLEBAR_HEIGHT)
-                        .build(),
-                )
-                .build(),
-        )
+        .child(crate::settings::view::scroll_page(
+            "artisan-sign-in".to_owned(),
+            page,
+        ))
+        .children(exit)
         .build()
 }

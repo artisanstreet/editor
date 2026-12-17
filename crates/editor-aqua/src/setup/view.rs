@@ -1,5 +1,5 @@
 use super::model::{Choice, Choices, Discovery, Job, Location, Machine, Setup, State};
-use crate::frame::sign_in::card::{body, framed, header, wordmark};
+use crate::frame::sign_in::card::{body, header, wordmark};
 use crate::ui::chrome::card::{hex, key_face};
 use crate::ui::kit::surface;
 use crate::ui::kit::{
@@ -50,7 +50,7 @@ pub fn screen(theme: &ArtisanTheme, props: &Props<'_>) -> Element {
     };
     let card = Container::column()
         .width(WIDTH)
-        .child(framed(
+        .child(surface::framed(
             theme,
             header(
                 AlignItems::END,

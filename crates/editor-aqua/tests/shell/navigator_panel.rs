@@ -100,7 +100,10 @@ fn opening_the_drawer_keeps_the_transcript_fade_and_extra_rims_out_of_the_header
             vec![fade],
             None,
             open.then(|| drawer::build(theme, size.w, 1.0, Vec::new())),
-            size.w,
+            editor_aqua::conversation::view::Sheet {
+                width: size.w,
+                form: editor_aqua::ui::form::Form::Desktop,
+            },
             1.0,
         );
         let view = Container::column()

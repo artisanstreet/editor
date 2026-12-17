@@ -15,6 +15,8 @@ struct MachineFile {
     machine_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
 }
 
 impl MachineFile {
@@ -25,6 +27,7 @@ impl MachineFile {
             (self.enrollment_id.is_some(), "enrollment_id"),
             (self.machine_id.is_some(), "machine_id"),
             (self.account_id.is_some(), "account_id"),
+            (self.email.is_some(), "email"),
         ]
         .into_iter()
         .filter_map(|(present, name)| present.then_some(name))
@@ -47,6 +50,7 @@ pub enum MachineAccount {
         key: MachineKeypair,
         machine_id: String,
         account_id: String,
+        email: Option<String>,
     },
 }
 
@@ -116,6 +120,7 @@ impl MachineAccount {
             enrollment_id,
             machine_id,
             account_id,
+            email,
         } = file;
         let key = match (secret_b64u, public_b64u) {
             (None, None) => None,
@@ -124,18 +129,19 @@ impl MachineAccount {
             }
             (Some(_), None) | (None, Some(_)) => return Err(inconsistent),
         };
-        match (key, enrollment_id, machine_id, account_id) {
-            (None, None, None, None) => Ok(Self::Unkeyed),
-            (Some(key), None, None, None) => Ok(Self::Keyed { key }),
-            (Some(key), Some(enrollment_id), None, None) => {
+        match (key, enrollment_id, machine_id, account_id, email) {
+            (None, None, None, None, None) => Ok(Self::Unkeyed),
+            (Some(key), None, None, None, None) => Ok(Self::Keyed { key }),
+            (Some(key), Some(enrollment_id), None, None, None) => {
                 Ok(Self::Pending { key, enrollment_id })
             }
-            (Some(key), None, Some(machine_id), Some(account_id)) => Ok(Self::Enrolled {
+            (Some(key), None, Some(machine_id), Some(account_id), email) => Ok(Self::Enrolled {
                 key,
                 machine_id,
                 account_id,
+                email,
             }),
-            (_, _, _, _) => Err(inconsistent),
+            (_, _, _, _, _) => Err(inconsistent),
         }
     }
 
@@ -157,9 +163,11 @@ impl MachineAccount {
                 key,
                 machine_id,
                 account_id,
+                email,
             } => MachineFile {
                 machine_id: Some(machine_id.clone()),
                 account_id: Some(account_id.clone()),
+                email: email.clone(),
                 ..keyed(key)
             },
         };

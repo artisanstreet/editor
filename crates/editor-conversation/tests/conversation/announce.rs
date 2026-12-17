@@ -79,11 +79,11 @@ fn a_failure_announces_its_error() {
 
 #[test]
 fn work_before_the_reply_is_announced_once_for_the_whole_stretch() {
-    let working = announcement(&Turn::Working { engine: "Codex" });
-    assert_eq!(working.text, "Codex is working");
+    let working = announcement(&Turn::Working { engine: "ChatGPT" });
+    assert_eq!(working.text, "ChatGPT is working");
     assert!(working.busy);
-    let waiting = announcement(&Turn::WaitingOnYou { engine: "Codex" });
-    assert_eq!(waiting.text, "Codex is waiting for you");
+    let waiting = announcement(&Turn::WaitingOnYou { engine: "ChatGPT" });
+    assert_eq!(waiting.text, "ChatGPT is waiting for you");
     assert!(!waiting.busy);
 }
 

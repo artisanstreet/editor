@@ -146,9 +146,7 @@ impl MentionRecheck {
         let sender = self.wake.sender();
         let wait = due.saturating_duration_since(now);
         let recheck = async move {
-            editor_core::runtime::sleep(wait)
-                .await
-                .expect("invariant: Editor timers remain available");
+            editor_core::runtime::defer(wait).await;
             match sender.send(()) {
                 Ok(()) | Err(SendError::Full(())) => {}
                 Err(SendError::Closed(())) => {

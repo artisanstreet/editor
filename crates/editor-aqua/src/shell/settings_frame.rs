@@ -7,6 +7,7 @@ use crate::shell::layout::{self, Size};
 use crate::ui::carved::face::outline_layer;
 use crate::ui::carved::glyph::{Icon, glyph};
 use crate::ui::carved::{Carve, RADIUS_CARD, RADIUS_SHELL, RADIUS_SM, Type};
+use crate::ui::form::Form;
 use crate::ui::kit::surface::Depth;
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{
@@ -18,6 +19,13 @@ use aqua_ui::{
     element::{Container, Element},
     style::{Length, Style},
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pane {
+    List,
+    #[default]
+    Page,
+}
 
 pub fn settings_dialog(
     theme: &ArtisanTheme,
@@ -37,7 +45,6 @@ pub(crate) fn panel_dialog(
 ) -> crate::ui::dialog::Dialog {
     crate::ui::dialog::Dialog::new("settings-dialog", *theme, "Settings", panel)
         .bare()
-        .soft_backdrop(layout::caption_controls(theme))
         .viewport_max_width(2.0 * layout::SETTINGS_MARGIN, layout::SETTINGS_MAX_WIDTH)
         .on_dismiss(move |_| dismiss())
 }
@@ -51,7 +58,11 @@ pub fn settings_panel(
 ) -> Element {
     settings_panel_with_title(
         theme,
-        viewport,
+        layout::SettingsSpace {
+            window: viewport,
+            rail: layout::SETTINGS_RAIL_WIDTH,
+        },
+        Pane::default(),
         sidebar,
         page,
         Container::new().build(),
@@ -332,9 +343,56 @@ pub(crate) fn settings_title(
         .debug_selector(TITLE)
 }
 
-fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) -> Element {
+pub(crate) fn browse_title(
+    theme: &ArtisanTheme,
+    page: &str,
+    browse: impl Fn() + 'static,
+) -> Element {
+    let carve = Carve::of(theme);
+    let words = Container::new()
+        .height(LIP_HEIGHT + 1.0)
+        .style(
+            Style::new()
+                .gap(6.0)
+                .align(AlignItems::CENTER)
+                .padding_insets(aqua_core::Insets {
+                    left: 8.0,
+                    right: 16.0,
+                    top: 0.0,
+                    bottom: 1.0,
+                }),
+        )
+        .child(crate::ui::kit::IconSize::Md.glyph(
+            editor_assets::AssetId::TABLER_CHEVRON_LEFT,
+            carve.ink_dim.to_reference_paint(),
+        ))
+        .child(
+            Type::sans(14.0, 21.0, 400)
+                .text(theme, carve.ink, page.to_owned())
+                .wrap(false)
+                .build()
+                .role(aqua_core::Role::Heading(1)),
+        )
+        .build();
+    Container::new()
+        .child(
+            crate::ui::kit::HitArea::new(
+                "settings-browse",
+                theme,
+                aqua_core::Role::Button,
+                format!("All settings, showing {page}"),
+            )
+            .child(words)
+            .on_activate(browse)
+            .build(),
+        )
+        .build()
+        .debug_selector(TITLE)
+}
+
+fn close_button(theme: &ArtisanTheme, dismiss: &std::rc::Rc<dyn Fn()>) -> Element {
     let close = std::rc::Rc::clone(dismiss);
-    let close = crate::ui::carved::button::CarvedButton::new(
+    crate::ui::carved::button::CarvedButton::new(
         "settings-close",
         *theme,
         crate::ui::carved::button::Tone::Quiet,
@@ -343,7 +401,11 @@ fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) 
     .size(34.0, 30.0)
     .on_activate(move |_| close())
     .build()
-    .debug_selector("settings-close");
+    .debug_selector("settings-close")
+}
+
+fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) -> Element {
+    let close = close_button(theme, dismiss);
     Container::new()
         .width(Length::Pct(100.0))
         .height(STRIP_HEIGHT)
@@ -380,14 +442,45 @@ fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) 
 
 pub(crate) fn settings_panel_with_title(
     theme: &ArtisanTheme,
-    viewport: Size,
+    space: layout::SettingsSpace,
+    facing: Pane,
     sidebar: Element,
     page: Element,
     title: Element,
     dismiss: &std::rc::Rc<dyn Fn()>,
 ) -> Element {
     let carve = Carve::of(theme);
-    let dimensions = layout::settings_layout(viewport);
+    let dimensions = layout::settings_layout(space);
+    let narrow = space.window.form() == Form::Narrow;
+    let frame = Container::row()
+        .width(Length::Pct(100.0))
+        .height(dimensions.size.height)
+        .clip(true)
+        .style(
+            Depth::Frame
+                .style(theme, carve.frame)
+                .radius(Length::Px(RADIUS_SHELL))
+                .border_of(1.0, aqua_core::Oklch::TRANSPARENT)
+                .shadows(carve.overlay())
+                .padding_insets(aqua_core::Insets {
+                    left: if narrow { 6.0 } else { 0.0 },
+                    right: if narrow { 6.0 } else { 10.0 },
+                    top: 6.0,
+                    bottom: if narrow { 6.0 } else { 10.0 },
+                }),
+        );
+    if narrow && facing == Pane::List {
+        return frame
+            .child(sidebar)
+            .child(
+                Container::new()
+                    .style(Style::new().absolute_at(None, Some(10.0), Some(10.0), None))
+                    .child(close_button(theme, dismiss))
+                    .build(),
+            )
+            .child(outline_layer(&carve, RADIUS_SHELL))
+            .build();
+    }
     let (background, rim) = page_layers(&carve);
     let card = Container::new()
         .style(
@@ -404,31 +497,15 @@ pub(crate) fn settings_panel_with_title(
         .child(page)
         .build();
     let strip = strip(theme, title, dismiss);
-    Container::row()
-        .width(Length::Pct(100.0))
-        .height(dimensions.size.height)
-        .clip(true)
-        .style(
-            Depth::Frame
-                .style(theme, carve.frame)
-                .radius(Length::Px(RADIUS_SHELL))
-                .border_of(1.0, aqua_core::Oklch::TRANSPARENT)
-                .shadows(carve.overlay())
-                .padding_insets(aqua_core::Insets {
-                    left: 0.0,
-                    right: 10.0,
-                    top: 6.0,
-                    bottom: 10.0,
-                }),
-        )
-        .child(
+    frame
+        .children((!narrow).then(|| {
             Container::new()
                 .width(dimensions.navigation_width)
                 .height(Length::Pct(100.0))
                 .style(Style::new().flex_shrink(0.0))
                 .child(sidebar)
-                .build(),
-        )
+                .build()
+        }))
         .child(
             Container::column()
                 .height(Length::Pct(100.0))

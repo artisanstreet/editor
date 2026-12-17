@@ -78,7 +78,7 @@ fn enrolled(data: &Path, id: u8) -> Engines {
     let codex = data.join("engines/codex");
     let binary = codex
         .join("versions/1.0.0")
-        .join(forge_engines::host_entry(engine).expect("Codex binary for this host"));
+        .join(forge_engines::host_entry(engine).expect("ChatGPT binary for this host"));
     fs::create_dir_all(binary.parent().expect("binary folder"))
         .expect("create the test installation");
     fs::write(&binary, r#"#!/bin/sh
@@ -91,6 +91,7 @@ if [ -f "$CODEX_HOME/auth.json" ]; then echo "Logged in using an API key"; else 
         key: MachineKeypair::from_secret([id; 32]).expect("test computer key"),
         machine_id: format!("machine-{id}"),
         account_id: "alice".to_owned(),
+        email: None,
     };
     fs::write(data.join("ast_account.json"), identity.encode()).expect("enroll the computer");
     Engines::new(data)
@@ -109,7 +110,7 @@ async fn core() -> StubServer {
 fn signed_in(data: &Path) -> Engines {
     let source = enrolled(data, 1);
     let home = source.home(EngineId::Codex).join(".codex");
-    fs::create_dir_all(&home).expect("create a managed Codex home");
+    fs::create_dir_all(&home).expect("create a managed ChatGPT home");
     fs::write(
         home.join("auth.json"),
         r#"{"OPENAI_API_KEY":"synthetic-login"}"#,

@@ -1,5 +1,6 @@
 use super::{
     controller::{Gear, SettingsController},
+    search::{Body, Detail, Row, Section},
     ui::{self, Ink},
     view::ViewAction,
 };
@@ -110,6 +111,10 @@ fn choose_version(status: &EngineStatus, chosen: String) -> Option<ViewAction> {
     })
 }
 
+pub(crate) fn version_key(engine: EngineId) -> String {
+    format!("settings-engine-version-{engine}")
+}
+
 pub(crate) fn version_menu(
     controller: &SettingsController,
     status: &EngineStatus,
@@ -130,7 +135,7 @@ pub(crate) fn version_menu(
         *theme,
         current,
         version_entries(status),
-        Rc::clone(&controller.version_select),
+        controller.version_select(engine),
         ui::CONTROL_WIDTH,
     )
     .on_change(move |chosen| {
@@ -173,7 +178,7 @@ fn behaviour(
     engine: EngineId,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let rows = engine
         .behaviours()
         .iter()
@@ -181,10 +186,16 @@ fn behaviour(
             let setting = option.declaration();
             let id = format!("settings-engine-{}", setting.key);
             let control = setting_switch(host, theme, setting, id, emit);
-            ui::row(theme, setting.label, "", Some(control))
+            Row::described(
+                setting.label,
+                "",
+                setting.description,
+                Detail::WhenMatched,
+                Some(control),
+            )
         })
         .collect();
-    ui::section(theme, "Behaviour", None, ui::card(theme, rows))
+    Section::rows("Behaviour", rows)
 }
 
 fn installation(
@@ -193,7 +204,7 @@ fn installation(
     status: &EngineStatus,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let engine = status.engine;
     let busy = controller.engines.busy.contains(&engine);
     let enabled = setting_switch(
@@ -221,13 +232,18 @@ fn installation(
             let change = Rc::clone(emit);
             let open = Rc::clone(emit);
             let picked = status.clone();
-            ui::fixed(
+            ui::fixed_to(
+                if theme.form == editor_ui::form::Form::Narrow {
+                    ui::COMPACT_CONTROL_WIDTH
+                } else {
+                    ui::CONTROL_WIDTH
+                },
                 Select::new(
-                    "settings-engine-version",
+                    version_key(engine),
                     *theme,
                     Some(version.clone()),
                     version_entries(status),
-                    Rc::clone(&controller.version_select),
+                    controller.version_select(engine),
                 )
                 .label(format!("{} version", engine.display_name()))
                 .on_change(move |chosen| {
@@ -270,7 +286,15 @@ fn installation(
             message,
         ));
     }
-    ui::bare_section(ui::card(theme, blocks))
+    Section::new(
+        None,
+        "",
+        Body::Rows(vec![Row::custom(
+            "Version",
+            "install update enable",
+            blocks,
+        )]),
+    )
 }
 
 fn account_copy(status: &EngineStatus) -> String {
@@ -318,6 +342,7 @@ fn pool_switch(
 fn account_row(
     theme: &ArtisanTheme,
     sign_in: &SignInState,
+    open_gear: Option<&Gear>,
     gear: Gear,
     pool: Option<Element>,
     emit: &Rc<dyn Fn(ViewAction)>,
@@ -345,12 +370,12 @@ fn account_row(
         .build();
     let send = Rc::clone(emit);
     let key = gear.key();
-    let options = ui::carved(
+    let expanded = open_gear == Some(&gear);
+    let options = ui::gear(
         theme,
         key,
-        Tone::Secondary,
-        Content::Icon(Icon::Gear, format!("{title} options")),
-        false,
+        format!("{title} options"),
+        expanded,
         move || send(ViewAction::Gear(Some(gear.clone()))),
     );
     let trailing = match pool {
@@ -561,19 +586,82 @@ fn add_account(
     let busy = controller.engines.busy.contains(&engine);
     let send = Rc::clone(emit);
     let gear = Gear::AddAccount(engine);
-    let action = if engine == EngineId::Codex {
-        ViewAction::Gear(Some(gear.clone()))
+    if engine == EngineId::Codex {
+        let open = gear.clone();
+        let arrows_send = Rc::clone(emit);
+        let arrows_open = gear.clone();
+        Some(editor_ui::menu_keys::trigger(
+            ui::carved(
+                theme,
+                gear.key(),
+                Tone::Horizon,
+                Content::Label("Add new...".to_owned()),
+                busy,
+                move || send(ViewAction::Gear(Some(open.clone()))),
+            ),
+            controller.gear.as_ref() == Some(&gear),
+            move || arrows_send(ViewAction::Gear(Some(arrows_open.clone()))),
+        ))
     } else {
-        ViewAction::AddAccount(engine)
-    };
-    Some(ui::carved(
+        Some(ui::carved(
+            theme,
+            gear.key(),
+            Tone::Horizon,
+            Content::Label("Add new...".to_owned()),
+            busy,
+            move || send(ViewAction::AddAccount(engine)),
+        ))
+    }
+}
+
+fn pooled_account(
+    controller: &SettingsController,
+    engine: EngineId,
+    pooled: &artisan_api::AccountStatus,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Row<Element> {
+    let mut content = Vec::new();
+    if let SignInState::Failed { message } = &pooled.sign_in {
+        content.push(failure(
+            theme,
+            format!("settings-engine-account-error-{engine}-{}", pooled.id),
+            "Couldn't read this account.".to_owned(),
+            message,
+        ));
+    }
+    content.push(account_row(
         theme,
-        gear.key(),
-        Tone::Horizon,
-        Content::Label("Add new...".to_owned()),
-        busy,
-        move || send(action.clone()),
-    ))
+        &pooled.sign_in,
+        controller.gear.as_ref(),
+        Gear::PooledAccount(engine, pooled.id.clone()),
+        Some(pool_switch(
+            theme,
+            engine,
+            Seat::Pooled {
+                account: pooled.id.clone(),
+            },
+            pooled.pooling,
+            emit,
+        )),
+        emit,
+    ));
+    content.extend(logging_in(
+        controller,
+        engine,
+        &pooled.sign_in,
+        &LoginTarget::Pooled(pooled.id.clone()),
+        theme,
+        emit,
+    ));
+    let name = match &pooled.sign_in {
+        SignInState::SignedIn { account, .. } => account.clone().unwrap_or_default(),
+        SignInState::Unknown
+        | SignInState::SignedOut
+        | SignInState::LoggingIn { .. }
+        | SignInState::Failed { .. } => String::new(),
+    };
+    Row::custom(name, "", content)
 }
 
 fn account(
@@ -581,95 +669,84 @@ fn account(
     status: &EngineStatus,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let engine = status.engine;
     let pooled = engine.pools_accounts() && !status.accounts.is_empty();
     let mut blocks = Vec::new();
     match &status.sign_in {
-        SignInState::SignedIn { .. } => blocks.push(account_row(
-            theme,
-            &status.sign_in,
-            Gear::Account(engine),
-            pooled.then(|| pool_switch(theme, engine, Seat::Primary, status.primary_pooling, emit)),
-            emit,
+        SignInState::SignedIn { account, .. } => blocks.push(Row::custom(
+            account.clone().unwrap_or_default(),
+            "",
+            vec![account_row(
+                theme,
+                &status.sign_in,
+                controller.gear.as_ref(),
+                Gear::Account(engine),
+                pooled.then(|| {
+                    pool_switch(theme, engine, Seat::Primary, status.primary_pooling, emit)
+                }),
+                emit,
+            )],
         )),
-        SignInState::Failed { message } => blocks.push(failure(
+        SignInState::Failed { message } => blocks.push(Row::Accompanying(failure(
             theme,
             format!("settings-engine-account-error-{engine}"),
             account_copy(status),
             message,
-        )),
-        SignInState::SignedOut if engine == EngineId::OpenCode => blocks.push(ui::machine_row(
-            None,
-            ui::titled(
-                theme,
-                ui::label(theme, "Not signed in"),
-                Some("Free models only"),
-            ),
-            None,
-            true,
-        )),
+        ))),
+        SignInState::SignedOut if engine == EngineId::OpenCode => {
+            blocks.push(Row::Accompanying(ui::machine_row(
+                None,
+                ui::titled(
+                    theme,
+                    ui::label(theme, "Not signed in"),
+                    Some("Free models only"),
+                ),
+                None,
+                true,
+            )));
+        }
         SignInState::Unknown | SignInState::SignedOut | SignInState::LoggingIn { .. } => {
             if controller.engines.api_key.is_none() || engine != EngineId::Codex {
-                blocks.push(ui::row_of(
+                blocks.push(Row::Accompanying(ui::row_of(
                     theme,
                     ui::typed(theme, ui::LABEL, Ink::Muted, account_copy(status)),
                     None,
                     false,
-                ));
+                )));
             }
         }
     }
-    blocks.extend(logging_in(
-        controller,
-        engine,
-        &status.sign_in,
-        &LoginTarget::Primary,
-        theme,
-        emit,
-    ));
-    for pooled in &status.accounts {
-        if let SignInState::Failed { message } = &pooled.sign_in {
-            blocks.push(failure(
-                theme,
-                format!("settings-engine-account-error-{engine}-{}", pooled.id),
-                "Couldn't read this account.".to_owned(),
-                message,
-            ));
-        }
-        blocks.push(account_row(
-            theme,
-            &pooled.sign_in,
-            Gear::PooledAccount(engine, pooled.id.clone()),
-            Some(pool_switch(
-                theme,
-                engine,
-                Seat::Pooled {
-                    account: pooled.id.clone(),
-                },
-                pooled.pooling,
-                emit,
-            )),
-            emit,
-        ));
-        blocks.extend(logging_in(
+    blocks.extend(
+        logging_in(
             controller,
             engine,
-            &pooled.sign_in,
-            &LoginTarget::Pooled(pooled.id.clone()),
+            &status.sign_in,
+            &LoginTarget::Primary,
             theme,
             emit,
-        ));
-    }
+        )
+        .map(Row::Accompanying),
+    );
+    blocks.extend(
+        status
+            .accounts
+            .iter()
+            .map(|pooled| pooled_account(controller, engine, pooled, theme, emit)),
+    );
     if engine == EngineId::Codex {
-        blocks.extend(api_key_form(controller, theme, emit));
+        blocks.extend(api_key_form(controller, theme, emit).map(Row::Accompanying));
     }
-    ui::section(
-        theme,
-        "Accounts",
-        add_account(controller, status, theme, emit),
-        ui::card(theme, blocks),
+    Section::new(
+        Some("Accounts"),
+        if engine == EngineId::Codex {
+            "sign in login api key"
+        } else {
+            "sign in login"
+        },
+        Body::Rows(blocks),
     )
+    .action(add_account(controller, status, theme, emit))
 }
 
 pub(crate) fn gear_entries(gear: &Gear) -> Vec<Entry<ViewAction>> {
@@ -714,32 +791,31 @@ pub(crate) fn page(
     selected: SettingsPage,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Vec<Section<Element>> {
     let label = engine.display_name();
-    let mut content = ui::column();
     let Some(status) = host.engines.get(&engine) else {
         let note = if host.is_live() {
             format!("This Forge reported no {label} engine.")
         } else {
             "Waiting for the Forge to connect…".into()
         };
-        return content
-            .child(ui::card(theme, vec![ui::note(theme, &note)]))
-            .build();
+        return vec![Section::new(
+            None,
+            "",
+            Body::Rows(vec![Row::Accompanying(ui::note(theme, &note))]),
+        )];
     };
+    let mut sections = Vec::new();
     if selected.shows(SettingsSection::Installation(engine)) {
-        content = content.child(installation(controller, host, status, theme, emit));
+        sections.push(installation(controller, host, status, theme, emit));
     }
     if !engine.behaviours().is_empty() && selected.shows(SettingsSection::Behaviour(engine)) {
-        content = content.child(behaviour(host, engine, theme, emit));
+        sections.push(behaviour(host, engine, theme, emit));
     }
     if selected.shows(SettingsSection::Account(engine)) {
-        content = content.child(account(controller, status, theme, emit));
+        sections.push(account(controller, status, theme, emit));
     }
-    if let Some(problem) = controller.engines.errors.get(&engine) {
-        content = content.child(ui::problem(theme, "engine-error", problem).build());
-    }
-    content.build()
+    sections
 }
 
 fn plan_label(plan: Option<&PlanReading>) -> Option<String> {
@@ -763,7 +839,7 @@ pub(super) fn setup(
     status: &EngineStatus,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Option<Element> {
     let engine = status.engine;
     let mut forms = Vec::new();
     for (state, target) in std::iter::once((&status.sign_in, LoginTarget::Primary)).chain(
@@ -780,5 +856,5 @@ pub(super) fn setup(
     if engine == EngineId::Codex {
         forms.extend(api_key_form(controller, theme, emit));
     }
-    ui::stack(editor_ui::kit::Space::S8).children(forms).build()
+    (!forms.is_empty()).then(|| ui::stack(editor_ui::kit::Space::S8).children(forms).build())
 }

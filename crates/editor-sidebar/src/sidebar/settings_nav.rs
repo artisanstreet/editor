@@ -1,15 +1,15 @@
 #![expect(
     clippy::disallowed_methods,
-    clippy::disallowed_types,
     reason = "the Settings rail follows the carved prototype's geometry, which has no kit tokens"
 )]
 
+use editor_ui::kit::bare_button;
 use std::rc::Rc;
 
 use aqua_core::Role;
 use aqua_ui::{
     AlignItems,
-    element::{Button, Container, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use artisan_api::{InstallState, SignInState};
@@ -47,8 +47,10 @@ const TOOLS: [(SettingsPage, Icon); 10] = [
     (SettingsPage::Section(SettingsSection::Browser), Icon::World),
 ];
 
-fn highlighted(page: SettingsPage, current: SettingsPage) -> bool {
-    page == current || (matches!(current, SettingsPage::Section(_)) && page == current.parent())
+fn highlighted(page: SettingsPage, current: Option<SettingsPage>) -> bool {
+    current.is_some_and(|current| {
+        page == current || (matches!(current, SettingsPage::Section(_)) && page == current.parent())
+    })
 }
 
 struct Entry {
@@ -60,7 +62,7 @@ struct Entry {
 fn entry(
     theme: &ArtisanTheme,
     item: Entry,
-    current: SettingsPage,
+    current: Option<SettingsPage>,
     emit: &Rc<dyn Fn(SettingsPage)>,
 ) -> Element {
     let carve = Carve::of(theme);
@@ -76,7 +78,7 @@ fn entry(
         .wrap(false)
         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
         .build();
-    let mut button = Button::builder()
+    let mut button = bare_button()
         .width(Length::Pct(100.0))
         .height(ITEM)
         .gap(10.0)
@@ -140,7 +142,7 @@ fn needs_sign_in(host: &HostData, status: &artisan_api::EngineStatus) -> bool {
 
 pub fn build(
     host: Option<&HostData>,
-    current: SettingsPage,
+    current: Option<SettingsPage>,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(SettingsPage)>,
 ) -> Element {

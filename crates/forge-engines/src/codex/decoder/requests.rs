@@ -32,7 +32,7 @@ pub(super) enum Asking {
 impl Decoder {
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm per request Codex makes, with what each needs checked"
+        reason = "one arm per request ChatGPT makes, with what each needs checked"
     )]
     pub(super) fn server_request(
         &mut self,
@@ -45,8 +45,8 @@ impl Decoder {
             Ok(request) => request,
             Err(error) => {
                 let thread = params["threadId"].as_str();
-                let message = format!("Artisan could not read Codex's {method}: {error}");
-                tracing::warn!(method, thread, request = %rpc, %error, "declining a Codex request Artisan can't read");
+                let message = format!("Artisan could not read ChatGPT's {method}: {error}");
+                tracing::warn!(method, thread, request = %rpc, %error, "declining a ChatGPT request Artisan can't read");
                 self.reply_error(rpc, crate::rpc::INVALID_PARAMS, &message);
                 if let Some(scope) = thread.and_then(|thread| self.scope(thread)) {
                     self.error_item(scope, ErrorKind::Execution, &message, out);
@@ -71,7 +71,7 @@ impl Decoder {
         .filter(|item| !item.trim().is_empty())
         .map(str::to_owned);
         if needs_item && item.is_none() {
-            let message = "Codex request omitted its required item ID";
+            let message = "ChatGPT request omitted its required item ID";
             tracing::warn!(method, thread, request = %rpc, message);
             self.reply_error(rpc, crate::rpc::INVALID_PARAMS, message);
             if let Some(scope) = scope {
@@ -195,7 +195,7 @@ impl Decoder {
                     return;
                 }
                 let Some(questions) = user_questions(request.questions) else {
-                    let message = "Codex supplied malformed user-input prompts or options";
+                    let message = "ChatGPT supplied malformed user-input prompts or options";
                     tracing::warn!(thread, item = key, request = %rpc, message);
                     self.reply_error(rpc, crate::rpc::INVALID_PARAMS, message);
                     self.error_item(scope, ErrorKind::Execution, message, out);
@@ -206,7 +206,7 @@ impl Decoder {
                     .iter()
                     .any(|question| !seen.insert(question.id.as_str()))
                 {
-                    let message = "Codex supplied duplicate user-input question IDs";
+                    let message = "ChatGPT supplied duplicate user-input question IDs";
                     tracing::warn!(thread, item = key, request = %rpc, message);
                     self.reply_error(rpc, crate::rpc::INVALID_PARAMS, message);
                     self.error_item(scope, ErrorKind::Execution, message, out);
@@ -246,7 +246,7 @@ impl Decoder {
                 tracing::debug!(
                     method,
                     thread,
-                    "declining a Codex request Artisan doesn't serve"
+                    "declining a ChatGPT request Artisan doesn't serve"
                 );
                 let message = format!("Artisan does not handle {method}");
                 self.reply_error(rpc, crate::rpc::METHOD_NOT_FOUND, &message);
@@ -274,7 +274,7 @@ impl Decoder {
                 tracked.status.is_terminal() || !matches!(tracked.kind, ItemKind::Tool { .. })
             })
         {
-            tracing::warn!(item = key, request = %rpc, "Codex asked to approve an item that can't wait for it; declining");
+            tracing::warn!(item = key, request = %rpc, "ChatGPT asked to approve an item that can't wait for it; declining");
             let decline = match reply {
                 Reply::Decision => json!({ "decision": "decline" }),
                 Reply::Permissions { .. } => json!({ "permissions": {}, "scope": "turn" }),
@@ -337,7 +337,10 @@ impl Decoder {
                 self.answer_questions(key, answers)
             }
             Answer::Approval { .. } | Answer::Question { .. } => {
-                tracing::debug!(key, "an answer for a Codex item that isn't waiting on one");
+                tracing::debug!(
+                    key,
+                    "an answer for a ChatGPT item that isn't waiting on one"
+                );
                 Vec::new()
             }
         }
@@ -519,7 +522,7 @@ impl Decoder {
         let native: Vec<AsyncQuestion> = match serde_json::from_value(questions) {
             Ok(native) => native,
             Err(error) => {
-                let message = format!("invalid Codex asynchronous questions: {error}");
+                let message = format!("invalid ChatGPT asynchronous questions: {error}");
                 self.error_item(scope, ErrorKind::Execution, &message, out);
                 return;
             }
@@ -528,7 +531,8 @@ impl Decoder {
             question.title.trim().is_empty()
                 || question.options.iter().any(|label| label.trim().is_empty())
         }) {
-            let message = "Codex asynchronous questions require nonempty prompts and option labels";
+            let message =
+                "ChatGPT asynchronous questions require nonempty prompts and option labels";
             self.error_item(scope, ErrorKind::Execution, message, out);
             return;
         }

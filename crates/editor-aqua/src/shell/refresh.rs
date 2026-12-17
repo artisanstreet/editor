@@ -53,14 +53,13 @@ pub enum Cause {
     ScreenState,
     MarkdownMedia,
     PaletteState,
-    ReferenceState,
+    FileReveals,
     ComposerImage,
     Unmounted,
     ViewsFrame,
     ComposerStrip,
     UsageClock,
     CodeFrame,
-    InspectorTick,
     SidebarMotion,
     SidebarTick,
     LandingExpiry,
@@ -72,6 +71,8 @@ pub enum Cause {
     SidebarResize,
     SidebarSettled,
     Signing,
+    Introduction,
+    SpeechDownload,
     Artwork,
     AfterLayout,
     LayoutMotion,
@@ -124,14 +125,13 @@ impl Cause {
             Self::ScreenState => "screen_state",
             Self::MarkdownMedia => "markdown_media",
             Self::PaletteState => "palette_state",
-            Self::ReferenceState => "reference_state",
+            Self::FileReveals => "file_reveals",
             Self::ComposerImage => "composer_image",
             Self::Unmounted => "unmounted",
             Self::ViewsFrame => "views_frame",
             Self::ComposerStrip => "composer_strip",
             Self::UsageClock => "usage_clock",
             Self::CodeFrame => "code_frame",
-            Self::InspectorTick => "inspector_tick",
             Self::SidebarMotion => "sidebar_motion",
             Self::SidebarTick => "sidebar_tick",
             Self::LandingExpiry => "landing_expiry",
@@ -143,6 +143,8 @@ impl Cause {
             Self::SidebarResize => "anim_sidebar_resize",
             Self::SidebarSettled => "anim_sidebar_settled",
             Self::Signing => "anim_signing",
+            Self::Introduction => "anim_introduction",
+            Self::SpeechDownload => "anim_speech_download",
             Self::Artwork => "anim_artwork",
             Self::AfterLayout => "after_layout",
             Self::LayoutMotion => "layout_motion",
@@ -189,18 +191,19 @@ impl Cause {
             | Self::ScreenState
             | Self::MarkdownMedia
             | Self::PaletteState
-            | Self::ReferenceState
+            | Self::FileReveals
             | Self::ComposerImage
             | Self::Unmounted
             | Self::ComposerStrip
             | Self::UsageClock
             | Self::CacheExpiry
             | Self::CodeFrame
-            | Self::InspectorTick
             | Self::RevealActed
             | Self::SidebarEvents
             | Self::SidebarSettled
             | Self::Signing
+            | Self::Introduction
+            | Self::SpeechDownload
             | Self::Artwork
             | Self::ComposerHeight
             | Self::ConnectionAnimation

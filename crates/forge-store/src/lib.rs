@@ -106,13 +106,15 @@ pub use sources::{
 };
 pub use text_search::TextSearchError;
 pub use threads::{
-    AgentThreadsError, AwaitsUserError, ChangesSinceError, CreateProjectError,
-    CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, MAX_LIVE_PROJECTS,
-    MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES, MarkUnreadError, ReadProjectError,
-    ReadRunError, ReadThreadError, ReadsGetThroughError, RemoteAgentsError, RemoveProjectError,
-    ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError,
-    StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError,
-    UpdateThreadError, UpsertRunError, WorkingAgentsError,
+    AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget, AgentThreadsError, AwaitsUserError,
+    ChangesSinceError, ChildStateSnapshot, CreateProjectError, CreateProjectFailure,
+    InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot, LookupAgentItemsError,
+    MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES, MarkUnreadError,
+    ParentAgentsSnapshot, ReadProjectError, ReadRunError, ReadThreadError, ReadsGetThroughError,
+    RemoteAgentSnapshot, RemoteAgentsError, RemoveProjectError, ReplaceTitleError,
+    ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError, StateError,
+    ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError, UpdateThreadError,
+    UpsertRunError, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot, WorkingAgentsError,
 };
 pub use variants::{
     BlobVariantError, CollectVariantsError, ImageVariant, ImageVariantError, VariantFailure,
@@ -315,6 +317,7 @@ struct Inner {
     committed: Arc<watch::Sender<u64>>,
     lock_waits: Arc<watch::Sender<u64>>,
     readers: Mutex<Vec<Connection>>,
+    reads: AtomicU64,
     read_slots: Arc<Semaphore>,
     scan_slots: Arc<Semaphore>,
     hot: Arc<hot::HotPages>,
@@ -969,6 +972,7 @@ impl Store {
                 committed: committed_watch,
                 lock_waits,
                 readers: Mutex::new(vec![first_reader]),
+                reads: AtomicU64::new(0),
                 read_slots: Arc::new(Semaphore::new(READ_SLOTS)),
                 scan_slots: Arc::new(Semaphore::new(SCAN_SLOTS)),
                 hot,
@@ -1200,12 +1204,18 @@ impl Store {
         }
     }
 
+    #[must_use]
+    pub fn read_count(&self) -> u64 {
+        self.inner.reads.load(Ordering::Relaxed)
+    }
+
     async fn read<R, E, F>(&self, query: F) -> Result<R, E>
     where
         R: Send + 'static,
         E: From<StorageError> + Send + 'static,
         F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
     {
+        self.inner.reads.fetch_add(1, Ordering::Relaxed);
         self.read_in(&self.inner.read_slots, query).await
     }
 

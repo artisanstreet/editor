@@ -4,8 +4,10 @@ use crate::core::{
 use crate::settings::about::BuildInfo;
 use crate::shell::entry::Entry;
 use crate::shell::refresh::{Cause, Invalidation};
+use crate::shell::reveal::Reveals;
 use crate::shell::workspace::{NotificationEffects, Workspace};
 use crate::ui::preferences::Preferences;
+use crate::ui::rich::actions::OpenReference;
 use aqua::AppCtx;
 use aqua::images::ImageAssets;
 use aqua::prelude::AquaWindowId;
@@ -14,23 +16,10 @@ use artisan_api::ThreadId;
 pub(crate) const INTERFACE_LANGUAGE: &str = "en";
 pub(crate) const WINDOW_NAME: &str = "Artisan Editor";
 
-#[cfg(windows)]
-fn reveal_file(file: &std::path::Path) -> std::io::Result<()> {
-    std::process::Command::new("explorer.exe")
-        .arg("/select,")
-        .arg(file)
-        .spawn()
-        .map(drop)
-}
-
-#[cfg(not(any(windows, target_arch = "wasm32")))]
-fn reveal_file(file: &std::path::Path) -> Result<(), aqua::prelude::OpenError> {
-    aqua::prelude::OpenTarget::reveal(file)?.execute()
-}
-
 pub struct Shell {
     pub(crate) titlebar: crate::shell::titlebar::Titlebar,
     pub(crate) failures: crate::shell::action_failure::ActionFailureDialog,
+    reveals: Reveals,
     pub core: Core,
     pub entry: Entry,
     pub preferences: Preferences,
@@ -43,6 +32,8 @@ pub struct Shell {
     pub(crate) build: BuildInfo,
     images: ImageAssets,
     window_active: bool,
+    pub(crate) insets: aqua_protocol::ViewInsets,
+    pub(crate) posture: aqua_protocol::Posture,
 }
 
 impl std::fmt::Debug for Shell {
@@ -61,7 +52,7 @@ pub struct ShellUpdates {
 }
 
 fn running_build() -> BuildInfo {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     static LICENCES: &[artisan_payload::licences::Licence] =
         artisan_payload::licences!("licences.rs");
     BuildInfo {
@@ -74,9 +65,9 @@ fn running_build() -> BuildInfo {
         }
         .to_owned(),
         target: env!("EDITOR_TARGET").to_owned(),
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         executable: None,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         executable: match std::env::current_exe() {
             Ok(executable) => Some(executable),
             Err(error) => {
@@ -84,14 +75,66 @@ fn running_build() -> BuildInfo {
                 None
             }
         },
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         licences: LICENCES,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         licences: crate::setup::LICENCES,
     }
 }
 
+fn window_size(window: &aqua::prelude::ObservedWindowState) -> crate::shell::layout::Size {
+    crate::shell::layout::Size {
+        width: crate::measure::narrow(window.inner_size.width),
+        height: crate::measure::narrow(window.inner_size.height),
+    }
+}
+
 impl Shell {
+    pub(crate) fn page(
+        &self,
+        window: &aqua::prelude::ObservedWindowState,
+    ) -> aqua::prelude::ObservedWindowState {
+        let insets = self.page_insets(window);
+        let mut page = window.clone();
+        page.inner_size.width =
+            (page.inner_size.width - f64::from(insets.left) - f64::from(insets.right)).max(0.0);
+        page.inner_size.height =
+            (page.inner_size.height - f64::from(insets.top) - f64::from(insets.bottom)).max(0.0);
+        page
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the safe area comes from the platform, not from a spacing token"
+    )]
+    pub(crate) fn page_insets(
+        &self,
+        window: &aqua::prelude::ObservedWindowState,
+    ) -> aqua_core::Insets {
+        let safe = crate::shell::application::page_insets(self.insets);
+        match self.duo() {
+            Some(duo) if self.entry.workspace().is_none() => {
+                crate::shell::duo::entry_insets(safe, window_size(window), duo)
+            }
+            duo => crate::shell::duo::workspace_insets(safe, duo),
+        }
+    }
+
+    pub(crate) fn overlay_insets(
+        &self,
+        window: &aqua::prelude::ObservedWindowState,
+    ) -> crate::shell::duo::OverlayInsets {
+        let safe = crate::shell::application::page_insets(self.insets);
+        if matches!(self.core.screen(), Screen::Settings(_)) {
+            return crate::shell::duo::OverlayInsets::whole(safe);
+        }
+        crate::shell::duo::overlay_insets(safe, window_size(window), self.duo())
+    }
+
+    pub(crate) fn duo(&self) -> Option<crate::shell::duo::Duo> {
+        crate::shell::duo::Duo::of(self.posture, self.insets)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(files: EditorFiles, images: ImageAssets) -> (Self, ShellUpdates) {
         Self::opening(files, crate::core::StartupPrefetch::empty(), images, None)
@@ -164,6 +207,7 @@ impl Shell {
             Self {
                 titlebar: crate::shell::titlebar::Titlebar::default(),
                 failures: crate::shell::action_failure::ActionFailureDialog::default(),
+                reveals: Reveals::default(),
                 core,
                 entry,
                 preferences,
@@ -176,6 +220,8 @@ impl Shell {
                 build,
                 images,
                 window_active: false,
+                insets: aqua_protocol::ViewInsets::NONE,
+                posture: aqua_protocol::Posture::PLAIN,
             },
             ShellUpdates {
                 notifications,
@@ -193,6 +239,9 @@ impl Shell {
 
     pub(crate) fn bind(&self, ctx: &AppCtx<'_>, window: AquaWindowId) {
         ctx.bind_mailbox(window, self.core.wake_mailbox());
+        if let Some(mailbox) = self.reveals.wake_mailbox() {
+            ctx.bind_mailbox(window, mailbox);
+        }
         self.audio_assets.bind(ctx, window);
         self.models.bind(ctx, window);
         self.entry.bind(ctx, window);
@@ -256,14 +305,6 @@ impl Shell {
                     ctx.bind_mailbox(window, mailbox);
                 }
             }
-        }
-        if let Some(preview) = self
-            .entry
-            .workspace()
-            .and_then(|workspace| workspace.resource_preview.as_ref())
-            && let Some(mailbox) = preview.wake_mailbox()
-        {
-            ctx.bind_mailbox(window, mailbox);
         }
     }
 
@@ -332,7 +373,15 @@ impl Shell {
         entry_effects.append(&mut settings_platform_effects);
         let mut settings_platform_effects = entry_effects;
         let watched = entry_watched_thread(&self.entry);
-        let threads_shown = ThreadsShown::on(self.core.screen());
+        let searching_settings = self
+            .entry
+            .workspace()
+            .is_some_and(|workspace| workspace.settings.shows(&self.core, SettingsPage::Threads));
+        let threads_shown = if searching_settings {
+            ThreadsShown::Listed
+        } else {
+            ThreadsShown::on(self.core.screen())
+        };
         let entry = &mut self.entry;
         let live = &mut self.live;
         let clock = self.core.clock().clone();
@@ -384,10 +433,18 @@ impl Shell {
             self.core.wake();
         }
         causes.note(Cause::LiveText, self.live.due(now));
+        let unrevealed = self.reveals.drain();
+        causes.note(Cause::FileReveals, !unrevealed.is_empty());
+        for error in unrevealed {
+            self.failures.file(error.path(), &error);
+        }
         self.entry.finish_events(&mut self.core, ui);
         causes.note(Cause::EntryState, self.entry.drain(&mut self.core));
         if preferences_changed {
-            self.preferences = Preferences::from_core(&self.core, self.preferences.system);
+            self.preferences = Preferences {
+                form: self.preferences.form,
+                ..Preferences::from_core(&self.core, self.preferences.system)
+            };
         }
         if let Some(workspace) = self.entry.workspace_mut() {
             workspace.refresh_composer_mentions(&mut self.core, &self.preferences.theme());
@@ -397,7 +454,6 @@ impl Shell {
                 workspace.markdown.borrow().drain_media(),
             );
             causes.note(Cause::PaletteState, workspace.drain_palette(&self.core));
-            causes.note(Cause::ReferenceState, workspace.drain_reference(&self.core));
         }
         ShellUpdates {
             notifications,
@@ -420,52 +476,9 @@ impl Shell {
         self.bind(ctx, window);
     }
 
-    pub(crate) fn open_reference(
-        &mut self,
-        ctx: &AppCtx<'_>,
-        window: AquaWindowId,
-        path: String,
-        line: Option<u32>,
-        scope: Option<(HostId, ThreadId)>,
-    ) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if line.is_none()
-            && let Some((host, thread)) = &scope
-            && let Some(file) = self
-                .core
-                .hosts()
-                .find(|(config, _)| &config.id == host)
-                .and_then(|(config, data)| {
-                    let project = data
-                        .threads
-                        .get(thread)
-                        .and_then(|thread| data.projects.get(&thread.project_id))
-                        .map(|project| project.path.as_str());
-                    config.desktop_file(project, &path)
-                })
-        {
-            if let Err(error) = reveal_file(&file) {
-                self.failures.reveal(path, &error);
-            }
-            return;
-        }
-        if let Some(workspace) = self.entry.workspace_mut() {
-            workspace.open_reference(&self.core, path, line, scope);
-        }
-        self.bind(ctx, window);
-    }
-
-    pub(crate) fn retry_reference(&mut self) -> bool {
-        let core = &self.core;
-        self.entry
-            .workspace_mut()
-            .and_then(|workspace| workspace.resource_preview.as_mut())
-            .is_some_and(|preview| preview.retry(core))
-    }
-
-    pub(crate) fn dismiss_reference(&mut self) {
-        if let Some(workspace) = self.entry.workspace_mut() {
-            workspace.dismiss_reference();
+    pub(crate) fn open_reference(&mut self, reference: &OpenReference) {
+        if let Err(error) = self.reveals.open(&self.core, reference) {
+            self.failures.file(error.path(), &error);
         }
     }
 

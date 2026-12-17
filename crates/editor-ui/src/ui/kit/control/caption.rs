@@ -1,8 +1,9 @@
 use super::focus_ring;
+use crate::ui::kit::bare_button;
 use crate::ui::kit::tokens::IconSize;
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{BackgroundPaint, Insets, Role};
-use aqua_ui::element::{Button, Container, Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -169,7 +170,7 @@ impl CaptionButton {
     pub fn build(self) -> Element {
         let hover = self.fill(false);
         let pressed = self.fill(true);
-        let mut button = Button::builder()
+        let mut button = bare_button()
             .width(WIDTH)
             .height(Length::Pct(100.0))
             .style(

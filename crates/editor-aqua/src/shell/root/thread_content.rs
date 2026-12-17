@@ -189,6 +189,13 @@ impl RootViews {
             swift,
             media_resources.scale.to_bits(),
         );
+        if let Some((_, _, _, scale)) = self.transcript.row_style
+            && scale != media_resources.scale.to_bits()
+            && let Some(rows) = &self.transcript.rows
+            && rows.scope() == &scope
+        {
+            rows.rescale(ui, &workspace.conversation, media_resources.scale);
+        }
         if self.transcript.row_style != Some(style) {
             self.transcript.row_style = Some(style);
             self.transcript.row_style_epoch += 1;
@@ -316,7 +323,9 @@ impl RootViews {
                 })
             })),
         );
-        let viewport = factory.viewport_callback().map_err(BuildError::Rows)?;
+        let viewport = factory
+            .viewport_callback(&workspace.conversation)
+            .map_err(BuildError::Rows)?;
         self.navigation_views.transcript_landing = Some(workspace.conversation.is_landing());
         if transcript_only {
             let revisions = Rc::clone(&factory);
@@ -326,7 +335,7 @@ impl RootViews {
                 factory.layout_callback(),
                 Rc::new(move |index, key| revisions.revision(index, key)),
                 viewport,
-                factory.initial_heights(&workspace.conversation),
+                factory.initial_heights(&workspace.conversation, media_resources.scale),
             );
             self.transcript.replace_rows(Some(factory));
             return Ok(list);
@@ -559,7 +568,8 @@ impl RootViews {
                         Rc::new(move |index, key| revisions.revision(index, key))
                     },
                     viewport,
-                    initial_height: factory.initial_heights(&workspace.conversation),
+                    initial_height: factory
+                        .initial_heights(&workspace.conversation, media_resources.scale),
                     contour: crate::frame::seam::contour(Rc::clone(&self.sidebar_views.seam)),
                     overlays,
                     drawer,

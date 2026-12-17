@@ -1,6 +1,8 @@
+use artisan_api::{ItemId, RunId};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const GIB: u64 = 1 << 30;
 const WARN: u64 = 10 * GIB;
@@ -34,16 +36,92 @@ impl Probe {
     }
 }
 
-pub(crate) enum Alarm {
-    Low {
-        path: PathBuf,
-        free: u64,
-        stop_below: u64,
-    },
-    Full {
-        path: PathBuf,
-        free: u64,
-    },
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DiskId(DiskKey);
+
+#[cfg(unix)]
+type DiskKey = u64;
+#[cfg(windows)]
+type DiskKey = PathBuf;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Disk {
+    id: DiskId,
+    mount: PathBuf,
+}
+
+impl Disk {
+    #[cfg(unix)]
+    fn holding(path: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let path = path.canonicalize()?;
+        let device = path.metadata()?.dev();
+        let mount = path
+            .ancestors()
+            .take_while(|folder| {
+                folder
+                    .metadata()
+                    .is_ok_and(|metadata| metadata.dev() == device)
+            })
+            .last()
+            .unwrap_or(&path)
+            .to_path_buf();
+        Ok(Self {
+            id: DiskId(device),
+            mount,
+        })
+    }
+
+    #[cfg(windows)]
+    fn holding(path: &Path) -> std::io::Result<Self> {
+        use std::path::{Component, Prefix};
+        let path = path.canonicalize()?;
+        let mount = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(letter) | Prefix::Disk(letter) => {
+                    PathBuf::from(format!("{}:", char::from(letter.to_ascii_uppercase())))
+                }
+                Prefix::VerbatimUNC(server, share) | Prefix::UNC(server, share) => {
+                    PathBuf::from(format!(
+                        r"\\{}\{}",
+                        server.to_string_lossy(),
+                        share.to_string_lossy()
+                    ))
+                }
+                Prefix::Verbatim(_) | Prefix::DeviceNS(_) => PathBuf::from(prefix.as_os_str()),
+            },
+            Some(
+                Component::RootDir
+                | Component::CurDir
+                | Component::ParentDir
+                | Component::Normal(_),
+            )
+            | None => path,
+        };
+        Ok(Self {
+            id: DiskId(mount.clone()),
+            mount,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Reading {
+    started: Instant,
+    finished: Instant,
+}
+
+pub(crate) struct Shortage {
+    pub(crate) disk: Disk,
+    pub(crate) reading: Reading,
+    pub(crate) free: u64,
+    pub(crate) stop_below: u64,
+}
+
+pub(crate) enum Finding {
+    Full { path: PathBuf, free: u64 },
+    Low(Shortage),
+    Recovered(Disk, Reading),
 }
 
 pub(crate) struct Watch {
@@ -51,7 +129,6 @@ pub(crate) struct Watch {
     paths: Vec<PathBuf>,
     interval: tokio::time::Interval,
     stop_below: Option<u64>,
-    warned: bool,
 }
 
 impl Watch {
@@ -64,7 +141,6 @@ impl Watch {
             paths,
             interval,
             stop_below: None,
-            warned: false,
         }
     }
 
@@ -72,76 +148,157 @@ impl Watch {
         self.interval.tick().await;
     }
 
-    pub(crate) async fn check(&mut self) -> Option<Alarm> {
+    pub(crate) async fn check(&mut self) -> Vec<Finding> {
         let (probe, paths) = (Arc::clone(&self.probe.free_space), self.paths.clone());
+        let started = Instant::now();
         let measured = tokio::task::spawn_blocking(move || {
             paths
                 .into_iter()
-                .filter_map(|path| match probe(&path) {
-                    Ok(free) => Some((path, free)),
-                    Err(error) => {
-                        tracing::debug!(path = %path.display(), "read free disk space: {error}");
-                        None
+                .filter_map(|path| {
+                    match probe(&path).and_then(|free| Ok((Disk::holding(&path)?, free))) {
+                        Ok((disk, free)) => Some((path, disk, free)),
+                        Err(error) => {
+                            tracing::debug!(path = %path.display(), "read free disk space: {error}");
+                            None
+                        }
                     }
                 })
-                .min_by_key(|(_, free)| *free)
+                .collect::<Vec<_>>()
         })
         .await;
-        let (path, free) = match measured {
-            Ok(lowest) => lowest?,
+        let measured = match measured {
+            Ok(measured) => measured,
             Err(error) => {
                 tracing::warn!(paths = ?self.paths, "read free disk space task: {error}");
-                return None;
+                return Vec::new();
             }
+        };
+        let reading = Reading {
+            started,
+            finished: Instant::now(),
+        };
+        let Some((path, _, free)) = measured.iter().min_by_key(|(_, _, free)| *free) else {
+            return Vec::new();
         };
         let stop_below = match self.stop_below {
             None => STOP.min(free.saturating_sub(MARGIN)),
-            Some(_) if free >= STOP => STOP,
+            Some(_) if *free >= STOP => STOP,
             Some(line) => line,
         }
         .max(EXHAUSTED);
         self.stop_below = Some(stop_below);
-        if free < stop_below {
-            return Some(Alarm::Full { path, free });
+        if *free < stop_below {
+            return vec![Finding::Full {
+                path: path.clone(),
+                free: *free,
+            }];
         }
-        if free >= REARM {
-            self.warned = false;
-        }
-        if free < WARN && !self.warned {
-            return Some(Alarm::Low {
-                path,
-                free,
-                stop_below,
-            });
-        }
-        None
-    }
-
-    pub(crate) const fn warned(&mut self) {
-        self.warned = true;
+        measured
+            .into_iter()
+            .filter_map(|(_, disk, free)| {
+                if free < WARN {
+                    Some(Finding::Low(Shortage {
+                        disk,
+                        reading,
+                        free,
+                        stop_below,
+                    }))
+                } else if free >= REARM {
+                    Some(Finding::Recovered(disk, reading))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 }
 
-pub(crate) fn steer(path: &Path, free: u64, stop_below: u64) -> String {
-    format!(
-        "Disk low: {} has {} free. Forge stops runs on this disk below {}. Free space \
-         before you continue. Delete only build outputs, caches and dependency folders \
-         that can be recreated, and skip the ones the project you're working on needs \
-         right now. A worktree goes only if it's clean and its branch is merged. Never \
-         delete source, uncommitted or unmerged work, or data directories. If you're \
-         unsure about something, leave it and say so.",
-        path.display(),
-        gib(free),
-        gib(stop_below),
-    )
+#[derive(Debug)]
+enum Request {
+    Sent { run: RunId, message: ItemId },
+    Read,
 }
 
-pub(crate) fn notice(path: &Path, free: u64, stop_below: u64) -> String {
+#[derive(Debug, Default)]
+pub(crate) struct Cleanups {
+    requests: BTreeMap<DiskId, Request>,
+    changed: BTreeMap<DiskId, Instant>,
+}
+
+impl Cleanups {
+    fn outdated(&self, disk: &Disk, reading: Reading) -> bool {
+        self.changed
+            .get(&disk.id)
+            .is_some_and(|changed| reading.started < *changed)
+    }
+
+    pub(crate) fn needs_agent(
+        &self,
+        Shortage { disk, reading, .. }: &Shortage,
+        live: impl FnOnce(&RunId) -> bool,
+    ) -> bool {
+        if self.outdated(disk, *reading) {
+            return false;
+        }
+        match self.requests.get(&disk.id) {
+            None => true,
+            Some(Request::Sent { run, .. }) => !live(run),
+            Some(Request::Read) => false,
+        }
+    }
+
+    pub(crate) fn sent(
+        &mut self,
+        Shortage { disk, reading, .. }: &Shortage,
+        run: RunId,
+        message: ItemId,
+    ) {
+        self.changed.insert(disk.id.clone(), reading.finished);
+        self.requests
+            .insert(disk.id.clone(), Request::Sent { run, message });
+    }
+
+    pub(crate) fn read(&mut self, accepted: &ItemId) {
+        for request in self.requests.values_mut() {
+            if matches!(request, Request::Sent { message, .. } if message == accepted) {
+                *request = Request::Read;
+            }
+        }
+    }
+
+    pub(crate) fn recovered(&mut self, disk: &Disk, reading: Reading) {
+        if self.outdated(disk, reading) {
+            return;
+        }
+        self.changed.insert(disk.id.clone(), reading.finished);
+        self.requests.remove(&disk.id);
+    }
+}
+
+pub(crate) fn steer(shortage: &Shortage, running: usize) -> String {
+    let chosen = if running > 1 {
+        format!("picked you as the only recipient among {running} running threads")
+    } else {
+        "picked you because yours is the only running thread".to_owned()
+    };
     format!(
-        "{}\n\n{} free. This run stops if available space falls below {}.",
-        path.display(),
-        gib(free),
-        gib(stop_below),
+        "<artisan_editor>\n\
+         An Artisan Editor watchdog has interjected in your thread and {chosen}. \
+         Resolve the following task:\n\n\
+         {} has less than {} left ({} free). Below {}, Artisan Editor automatically stops \
+         every thread using it. Free up storage by deleting build outputs, caches and \
+         dependency folders that can be recreated. First check that no running process or \
+         other thread is using them, and keep the ones your own project needs right now. \
+         Remove a worktree only if it's clean, its branch is merged and nothing is using it. \
+         Never delete source, uncommitted or unmerged work, or data directories. If you're \
+         unsure about something, leave it and say so.\n\n\
+         Do this yourself without handing it to other agents. Continue your original request \
+         once finished.\n\
+         </artisan_editor>",
+        shortage.disk.mount.display(),
+        gib(WARN),
+        gib(shortage.free),
+        gib(shortage.stop_below),
     )
 }
 

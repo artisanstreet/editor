@@ -210,7 +210,7 @@ fn codex_account(home: &Path) -> SignInState {
             tracing::warn!(
                 home = %home.display(),
                 error = %diagnostics::chain(&error),
-                "couldn't read the Codex account email"
+                "couldn't read the ChatGPT account email"
             );
             SignInState::SignedIn {
                 account: None,
@@ -1307,7 +1307,7 @@ impl SignIn {
         let mut stdin = child
             .stdin()
             .take()
-            .expect("invariant: the Codex API key login process has piped stdin");
+            .expect("invariant: the ChatGPT API key login process has piped stdin");
         let login = async {
             stdin
                 .write_all(key.expose().as_bytes())

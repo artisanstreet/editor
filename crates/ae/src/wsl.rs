@@ -48,7 +48,7 @@ pub(crate) enum ForgeTargetError {
     Locate(#[from] LocateError),
     #[error("look for Forge in WSL")]
     Distros(#[source] DistrosError),
-    #[error("Forge isn't installed on this PC or in WSL; run `ae install`")]
+    #[error("Forge isn't installed on this PC or in WSL; run `ae services install`")]
     NotInstalled,
     #[error(transparent)]
     Ask(#[from] AskError),

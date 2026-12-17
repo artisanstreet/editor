@@ -1,7 +1,8 @@
+use crate::ui::kit::bare_button;
 use std::rc::Rc;
 
 use aqua_core::Role;
-use aqua_ui::element::{Button, Container, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 
@@ -83,7 +84,7 @@ impl<V: Clone + 'static> ActionMenu<V> {
         let close = Rc::clone(&self.close);
         let mut options = aqua_ui::popup::PopupOptions::menu();
         options.kind = aqua_ui::overlay::OverlayKind::Popover;
-        options.focus = aqua_ui::popup::PopupFocus::Preserve;
+        options.focus = aqua_ui::popup::PopupFocus::Root;
         options.placement.align = aqua_ui::overlay::Align::End;
         options.placement.gap = 6.0;
         options.placement.flip = false;
@@ -102,7 +103,7 @@ impl<V: Clone + 'static> ActionMenu<V> {
         let pick = Rc::clone(&self.pick);
         let close = Rc::clone(&self.close);
         let value = item.value;
-        let button = Button::builder()
+        let button = bare_button()
             .width(Length::Pct(100.0))
             .radius(ITEM_RADIUS)
             .gap(14.0)
@@ -144,13 +145,14 @@ impl<V: Clone + 'static> ActionMenu<V> {
                 .with_key(index)
                 .role(Role::MenuItem)
                 .aria_label(item.label)
-                .focusable(false)
+                .focus_visible_style(super::button::focus(&theme))
                 .cursor(aqua_core::CursorIcon::Pointer),
         )
     }
 
     fn build(self) -> Element {
         let carve = Carve::of(&self.theme);
+        let close = Rc::clone(&self.close);
         let mut column = Container::column()
             .width(Length::Pct(100.0))
             .style(Style::new().gap(2.0));
@@ -169,13 +171,16 @@ impl<V: Clone + 'static> ActionMenu<V> {
                     .build(),
             });
         }
-        Surface::Menu
-            .build(&self.theme, vec![column.build()])
-            .style(
-                Style::new()
-                    .min_width(Length::Px(WIDTH))
-                    .padding(Length::Px(6.0)),
-            )
-            .role(Role::Menu)
+        crate::ui::menu_keys::dismiss_on_tab(
+            Surface::Menu
+                .build(&self.theme, vec![column.build()])
+                .style(
+                    Style::new()
+                        .min_width(Length::Px(WIDTH))
+                        .padding(Length::Px(6.0)),
+                )
+                .role(Role::Menu),
+            move || close(),
+        )
     }
 }

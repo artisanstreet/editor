@@ -27,9 +27,15 @@ expression: "replay(\"notices\")"
             kind: Notice {
                 kind: Reroute {
                     model: "gpt-5.6-safe",
+                    from: Some(
+                        "gpt-5.6",
+                    ),
+                    reason: Some(
+                        "high risk cyber activity",
+                    ),
                 },
                 text: Inline(
-                    "gpt-5.6 handed this turn off (high risk cyber activity).",
+                    "Stopped before gpt-5.6-safe could answer instead of gpt-5.6.",
                 ),
             },
         },
@@ -42,7 +48,7 @@ expression: "replay(\"notices\")"
             kind: Notice {
                 kind: Safety,
                 text: Inline(
-                    "Codex is holding this reply for a safety check.",
+                    "ChatGPT is holding this reply for a safety check.",
                 ),
             },
         },

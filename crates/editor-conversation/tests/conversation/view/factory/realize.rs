@@ -150,6 +150,30 @@ fn error_details_can_be_revealed_and_hidden_without_leaking_into_the_transcript(
 }
 
 #[test]
+fn a_usage_limit_cannot_be_expanded() {
+    let mut limit = item(
+        "limit",
+        "bounded-thread",
+        2,
+        ItemKind::Error {
+            kind: ErrorKind::UsageLimit { resets_at: None },
+            message: TextContent::Inline(LIMIT.into()),
+            retryable: false,
+        },
+    );
+    limit.run_id = Some(RunId("bounded-run".into()));
+    let shown = show(limit);
+    assert!(
+        shown
+            .transcript
+            .texts()
+            .join(" ")
+            .contains("Usage limit reached")
+    );
+    assert!(!shown.transcript.shows_key("failure-details-limit"));
+}
+
+#[test]
 fn a_long_approval_request_wraps_inside_the_column() {
     let mut asked = item("asked", "bounded-thread", 2, read_tool("src/main.rs"));
     asked.status = Status::AwaitingUser;
@@ -361,7 +385,7 @@ fn a_refusal_explains_the_policy_without_exposing_the_engine_diagnostic() {
     let shown = show(refusal);
     let text = shown.transcript.texts().join(" ");
     assert!(
-        text.contains("Codex refused this request"),
+        text.contains("ChatGPT refused this request"),
         "the title identifies the engine that refused the turn"
     );
     assert!(
@@ -375,7 +399,37 @@ fn a_refusal_explains_the_policy_without_exposing_the_engine_diagnostic() {
 }
 
 #[test]
-fn disk_details_are_hidden_until_the_reader_opens_the_notice() {
+fn a_flagged_message_names_the_engine_and_the_reason() {
+    let mut notice = item(
+        "flag",
+        "bounded-thread",
+        2,
+        ItemKind::Notice {
+            kind: artisan_api::NoticeKind::Reroute {
+                model: "gpt-5.6".into(),
+                from: Some("gpt-6.2".into()),
+                reason: Some("high risk cyber activity".into()),
+            },
+            text: "Stopped before gpt-5.6 could answer instead of gpt-6.2.".into(),
+        },
+    );
+    notice.run_id = Some(RunId("bounded-run".into()));
+    let shown = show(notice);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("ChatGPT flagged this request"), "{words}");
+    assert!(
+        words.contains("Your message was flagged for high risk cyber activity."),
+        "{words}"
+    );
+    assert!(!words.contains("gpt-5.6"), "{words}");
+    assert!(
+        !shown.transcript.shows_key("failure-details-flag"),
+        "a flagged message has nothing to expand"
+    );
+}
+
+#[test]
+fn a_low_disk_card_says_how_much_is_left_and_offers_no_details() {
     let path = "/home/user/projects/editor";
     let mut notice = item(
         "disk",
@@ -389,26 +443,58 @@ fn disk_details_are_hidden_until_the_reader_opens_the_notice() {
         },
     );
     notice.run_id = Some(RunId("bounded-run".into()));
-    let mut shown = show(notice);
-    for open in [false, true, false] {
-        let words = shown.transcript.texts().join(" ");
-        assert!(words.contains("9.6 GiB"));
-        assert_eq!(words.contains(path), open);
-        let mut actions = shown.transcript.click("failure-details-disk");
-        assert_eq!(actions.len(), 1);
-        let action =
-            crate::conversation::adapter::ScopedAction::new(&shown.conversation, actions.remove(0))
-                .unwrap();
-        assert!(action.dispatch(
-            &mut shown.conversation,
-            &mut crate::conversation::stored::StoredConversation::default(),
-            &shown.core,
-            true,
-            web_time::Instant::now()
-        ));
+    let shown = show(notice);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("9.6 GiB"));
+    assert!(!words.contains(path));
+    assert!(
         shown
             .transcript
-            .render(&mut shown.conversation, &shown.core);
+            .selector_bounds("failure-details-disk")
+            .is_none()
+    );
+}
+
+#[test]
+fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers() {
+    use artisan_api::{McpServerIssue, McpServerOrigin, McpServerProblem};
+    let linear = McpServerIssue {
+        name: "linear".into(),
+        origin: McpServerOrigin::Artisan,
+        problem: McpServerProblem::NeedsSignIn,
+    };
+    let docs = McpServerIssue {
+        name: "Claude Docs".into(),
+        origin: McpServerOrigin::Connector,
+        problem: McpServerProblem::NoAnswer,
+    };
+    for (servers, in_settings) in [(vec![linear, docs.clone()], true), (vec![docs], false)] {
+        let names: Vec<_> = servers.iter().map(|server| server.name.clone()).collect();
+        let mut notice = item(
+            "mcp",
+            "bounded-thread",
+            2,
+            ItemKind::Notice {
+                kind: artisan_api::NoticeKind::McpServers { servers },
+                text: String::new().into(),
+            },
+        );
+        notice.run_id = Some(RunId("bounded-run".into()));
+        let mut shown = show(notice);
+        let words = shown.transcript.texts().join(" ");
+        assert!(names.iter().all(|name| words.contains(name)), "{words}");
+        assert_eq!(words.contains("Open MCP settings"), in_settings);
+        if in_settings {
+            let action = crate::conversation::adapter::ScopedAction::new(
+                &shown.conversation,
+                shown.transcript.click("mcp-settings-mcp").remove(0),
+            )
+            .unwrap();
+            assert_eq!(
+                action.screen_to_open(),
+                Some(Screen::Settings(editor_core::SettingsPage::Extensions))
+            );
+        }
     }
 }
 

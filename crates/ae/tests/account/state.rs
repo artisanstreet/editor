@@ -5,6 +5,7 @@ fn enrolled() -> Account {
         key: MachineKeypair::generate().unwrap(),
         machine_id: "mch_1".to_owned(),
         account_id: "acct_1".to_owned(),
+        email: Some("op@example.invalid".to_owned()),
     }
 }
 

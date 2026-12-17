@@ -7,9 +7,38 @@ use std::rc::Rc;
 use web_time::Instant;
 
 impl RowFactory {
+    pub fn rescale(
+        self: &Rc<Self>,
+        app: &mut aqua::UiApp,
+        conversation: &crate::conversation::controller::Conversation,
+        scale: f32,
+    ) {
+        let height = self.initial_heights(conversation, scale);
+        let mut update = |index, key| {
+            app.update_collection_item_height(
+                "conversation-transcript",
+                index,
+                height(index, &key),
+            );
+        };
+        match &self.rows {
+            super::RowSource::Snapshots { snapshots, .. } => {
+                for (index, (row, _)) in snapshots.layout().rows.iter().enumerate() {
+                    update(index, row.key());
+                }
+            }
+            super::RowSource::Realized(rows) => {
+                for (index, row) in rows.iter().enumerate() {
+                    update(index, row.model.row.key());
+                }
+            }
+        }
+    }
+
     pub fn initial_heights(
         self: &Rc<Self>,
         conversation: &crate::conversation::controller::Conversation,
+        scale: f32,
     ) -> super::super::transcript::InitialHeight {
         let factory = Rc::clone(self);
         let measured = conversation.row_heights.clone();
@@ -21,19 +50,21 @@ impl RowFactory {
                 }
                 super::RowSource::Realized(rows) => (rows[index].model.gap, rows[index].model.end),
             };
-            measured.get(key).copied().unwrap_or(24.0 + gap) + end
+            let height = measured.get(key).copied().unwrap_or(24.0 + gap) + end;
+            aqua_core::geometry::snap_device_pixel(height, scale) / scale
         })
     }
 
     pub fn viewport_callback(
         &self,
+        conversation: &crate::conversation::controller::Conversation,
     ) -> Result<Rc<dyn Fn(aqua_ui::collection_runtime::CollectionViewport)>, ConfigureRowsError>
     {
         let observations = self
             .observations
             .as_ref()
             .ok_or(ConfigureRowsError::NoObservations)?;
-        Ok(observations.viewport_callback(Rc::clone(&self.active)))
+        Ok(observations.viewport_callback(Rc::clone(&self.active), conversation))
     }
 
     pub fn publish_projections(

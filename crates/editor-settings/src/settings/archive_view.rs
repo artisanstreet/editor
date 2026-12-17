@@ -7,7 +7,12 @@ use aqua_ui::{
 };
 use artisan_api::{THREAD_RETENTION_DAYS_KEY, ThreadId};
 
-use super::{controller::SettingsController, ui, view::ViewAction};
+use super::{
+    controller::SettingsController,
+    search::{Row as Setting, Section},
+    ui,
+    view::ViewAction,
+};
 use editor_core::HostData;
 use editor_ui::{
     carved::{
@@ -78,7 +83,7 @@ pub(crate) fn cleanup(
     host: &HostData,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let change = Rc::clone(&emit);
     let host_id = host.id.clone();
     let instance = host.instance();
@@ -93,9 +98,14 @@ pub(crate) fn cleanup(
     .on_change(move |days| change(ViewAction::SetRetention(host_id.clone(), instance, days)))
     .on_open_change(move |open| emit(ViewAction::RetentionMenu(open)))
     .build();
-    let control = ui::fixed(select);
-    let row = ui::row(theme, "Delete inactive threads", "", Some(control));
-    ui::section(theme, "Cleanup", None, ui::card(theme, vec![row]))
+    Section::rows(
+        "Cleanup",
+        vec![Setting::setting(
+            "Delete inactive threads",
+            "retention archive days",
+            ui::fixed(select),
+        )],
+    )
 }
 
 fn span(millis: i64) -> String {
@@ -129,7 +139,7 @@ pub(crate) fn archived(
     host: &HostData,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let page = host.thread_page(true);
     let retention = selected(host);
     let now = artisan_api::now();
@@ -272,5 +282,5 @@ pub(crate) fn archived(
     if let Some(problem) = &controller.archive.error {
         body = body.child(ui::problem(theme, "archived-restore-error", problem).build());
     }
-    ui::section(theme, "Archive", None, body.build())
+    Section::whole("Archive", "restore unarchive", body.build())
 }

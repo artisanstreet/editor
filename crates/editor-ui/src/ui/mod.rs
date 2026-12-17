@@ -1,6 +1,7 @@
 pub mod artwork;
 pub(crate) mod asset;
 pub mod attachment_tile;
+pub mod backdrop;
 pub(crate) mod badge;
 pub(crate) mod button;
 pub mod carved;
@@ -13,6 +14,7 @@ pub mod dialog;
 pub mod dialogs;
 pub mod engine;
 pub mod fonts;
+pub mod form;
 pub mod hint_card;
 mod hover;
 pub mod hover_tooltip;

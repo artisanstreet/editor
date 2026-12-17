@@ -378,6 +378,8 @@ pub enum AgentLookupError {
     ReadItem(#[from] forge_store::ReadItemError),
     #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
+    #[error(transparent)]
+    Lookup(#[from] forge_store::LookupAgentItemsError),
 }
 
 impl AgentLookupError {
@@ -385,7 +387,7 @@ impl AgentLookupError {
     const fn class(&self) -> ErrorClass {
         match self {
             Self::Refused { .. } | Self::OnAnotherMachine { .. } => ErrorClass::Conflict,
-            Self::ReadItem(_) | Self::ReadThread(_) => ErrorClass::Internal,
+            Self::ReadItem(_) | Self::ReadThread(_) | Self::Lookup(_) => ErrorClass::Internal,
         }
     }
 }
@@ -404,6 +406,8 @@ pub enum AgentViewError {
     LastReply(#[from] forge_store::LastReplyError),
     #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
+    #[error(transparent)]
+    Snapshot(#[from] forge_store::AgentSnapshotError),
     #[error(transparent)]
     Reopen(#[from] forge_store::ReopenAgentError),
     #[error(transparent)]
@@ -430,6 +434,8 @@ pub enum AgentQueryError {
     RemoteAgents(#[from] forge_store::RemoteAgentsError),
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
+    #[error(transparent)]
+    Snapshot(#[from] forge_store::AgentSnapshotError),
 }
 
 impl AgentQueryError {
@@ -438,9 +444,11 @@ impl AgentQueryError {
         match self {
             Self::NothingNamed { .. } => ErrorClass::BadRequest,
             Self::Lookup(lookup) => lookup.class(),
-            Self::View(_) | Self::Agents(_) | Self::RemoteAgents(_) | Self::ReadItem(_) => {
-                ErrorClass::Internal
-            }
+            Self::View(_)
+            | Self::Agents(_)
+            | Self::RemoteAgents(_)
+            | Self::ReadItem(_)
+            | Self::Snapshot(_) => ErrorClass::Internal,
         }
     }
 }
@@ -659,7 +667,7 @@ impl Hub {
             )
             .await?;
         self.resume_pending();
-        self.agents_moved();
+        self.agent_moved(&agent, Some(&child));
         Ok(AgentInfo {
             agent,
             thread: child,
@@ -856,11 +864,6 @@ impl Hub {
         caller: &ThreadId,
         id: &str,
     ) -> Result<(Item, AgentChild), AgentLookupError> {
-        let refused = |message: String| AgentLookupError::Refused {
-            caller: caller.clone(),
-            agent: id.to_owned(),
-            refused: Refused(message),
-        };
         let store = self.store();
         let item = match store.item(&ItemId::from(id)).await? {
             Some(item) => Some(item),
@@ -872,29 +875,7 @@ impl Hub {
                 None => None,
             },
         };
-        let not_yours = || refused(format!("{caller} has no agent {id}."));
-        let item = item.ok_or_else(not_yours)?;
-        if &item.thread_id != caller {
-            return Err(not_yours());
-        }
-        let ItemKind::Agent {
-            thread: Some(child),
-            machine,
-            ..
-        } = &item.kind
-        else {
-            return Err(refused(format!(
-                "{id} is one of the engine's own subagents; use the engine's tools for it."
-            )));
-        };
-        let child = match machine {
-            None => AgentChild::Here(child.clone()),
-            Some(machine) => AgentChild::There {
-                machine: machine.clone(),
-                thread: child.clone(),
-            },
-        };
-        Ok((item, child))
+        validate_agent_item(caller, id, item)
     }
 
     pub async fn agent_child(
@@ -953,6 +934,33 @@ impl Hub {
         Ok(info)
     }
 
+    fn child_state_from_snapshot(
+        &self,
+        child: &ThreadId,
+        snapshot: &forge_store::ChildStateSnapshot,
+    ) -> (AgentState, Option<String>) {
+        if snapshot.awaits_user {
+            return (AgentState::WaitingForUser, None);
+        }
+        if self.is_live(child) || snapshot.has_runnable_input {
+            return (AgentState::Working, None);
+        }
+        match &snapshot.latest_run {
+            None => (AgentState::Cancelled, None),
+            Some(run) => match run.status() {
+                RunStatus::Running => (AgentState::Working, None),
+                RunStatus::Done => (AgentState::Done, None),
+                RunStatus::Interrupted | RunStatus::Failed if snapshot.continue_pending => {
+                    (AgentState::Working, None)
+                }
+                RunStatus::Cancelled => (AgentState::Cancelled, None),
+                RunStatus::Failed | RunStatus::Refused | RunStatus::Interrupted => {
+                    (AgentState::Failed, run.error().map(str::to_owned))
+                }
+            },
+        }
+    }
+
     async fn save_agent(&self, item: &Item, update: NewItem) -> Result<(), AgentViewError> {
         if item.status.is_terminal()
             && !update.status.is_terminal()
@@ -961,15 +969,17 @@ impl Hub {
             self.store().reopen_agent(&item.id, run).await?;
         }
         self.store().upsert_item(update).await?;
-        self.agents_moved();
+        self.agent_moved(&item.id, local_child_thread(&item.kind));
         Ok(())
     }
 
-    async fn remote_view(
+    async fn remote_view_resolved(
         &self,
         item: &Item,
         machine: &SenderMachine,
         thread: &ThreadId,
+        resolved_task: Option<String>,
+        resolved_result: Option<String>,
     ) -> Result<AgentInfo, AgentViewError> {
         let ItemKind::Agent {
             description,
@@ -994,12 +1004,18 @@ impl Hub {
                     source,
                 })
         };
-        let task = match label {
-            Some(label) => label.clone(),
-            None => text(description).await?,
+        let task = match resolved_task {
+            Some(task) => task,
+            None => match label {
+                Some(label) => label.clone(),
+                None => text(description).await?,
+            },
         };
         let result = match result {
-            Some(result) => Some(text(result).await?),
+            Some(result) => Some(match resolved_result {
+                Some(resolved) => resolved,
+                None => text(result).await?,
+            }),
             None => None,
         };
         Ok(AgentInfo {
@@ -1017,6 +1033,118 @@ impl Hub {
             warnings: Vec::new(),
             machine: Some(machine.clone()),
         })
+    }
+
+    async fn remote_view(
+        &self,
+        item: &Item,
+        machine: &SenderMachine,
+        thread: &ThreadId,
+    ) -> Result<AgentInfo, AgentViewError> {
+        self.remote_view_resolved(item, machine, thread, None, None)
+            .await
+    }
+
+    async fn agent_view_from_snapshot(
+        &self,
+        item: &Item,
+        child: &ThreadId,
+        thread: Option<Thread>,
+        snapshot: forge_store::ChildStateSnapshot,
+        resolved_task: Option<String>,
+    ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
+        let (state, error) = self.child_state_from_snapshot(child, &snapshot);
+        let result = if state.is_settled() {
+            snapshot.last_reply
+        } else {
+            None
+        };
+        let config = thread.map(|thread| thread.config);
+        let ItemKind::Agent {
+            name,
+            description,
+            prompt,
+            agent_id,
+            context_used,
+            model,
+            background,
+            result: stored,
+            label,
+            engine,
+            thread: child_thread,
+            ..
+        } = item.kind.clone()
+        else {
+            unreachable!(
+                "invariant: item {} of thread {} that runs agent thread {child} is an agent",
+                item.id, item.thread_id
+            );
+        };
+        let next = state.status();
+        let result_text = result.clone().map(Into::into).or(stored);
+        let changed = item.status != next
+            || (state.is_settled()
+                && matches!(&item.kind, ItemKind::Agent { result, .. } if *result != result_text));
+        let update = changed.then(|| NewItem {
+            id: item.id.clone(),
+            thread_id: item.thread_id.clone(),
+            run_id: item.run_id.clone(),
+            parent_id: item.parent_id.clone(),
+            native_id: None,
+            status: next,
+            kind: ItemKind::Agent {
+                name,
+                description: description.clone(),
+                prompt,
+                agent_id,
+                context_used,
+                model: model.clone(),
+                background,
+                result: result_text,
+                label: label.clone(),
+                engine,
+                thread: child_thread,
+                machine: None,
+            },
+        });
+        let task = match resolved_task {
+            Some(task) => task,
+            None => match label {
+                Some(label) => label,
+                None => self
+                    .store()
+                    .resolve_text(&description)
+                    .await
+                    .map_err(|source| AgentViewError::Description {
+                        agent: item.id.clone(),
+                        source,
+                    })?,
+            },
+        };
+        let info = AgentInfo {
+            agent: item.id.clone(),
+            thread: child.clone(),
+            task,
+            harness: engine.unwrap_or(EngineId::Claude),
+            model: config
+                .as_ref()
+                .and_then(|config| config.model.clone())
+                .or(model),
+            effort: config.as_ref().and_then(|config| {
+                (forge_engines::capabilities(config.engine).reasoning
+                    == forge_engines::ReasoningControl::Effort)
+                    .then(|| config.effort.clone())
+                    .flatten()
+            }),
+            variant: config.as_ref().and_then(|config| config.variant.clone()),
+            permissions: config.map_or_default(|config| config.permissions),
+            state,
+            result,
+            error,
+            warnings: Vec::new(),
+            machine: None,
+        };
+        Ok((info, update))
     }
 
     async fn agent_view(
@@ -1125,20 +1253,35 @@ impl Hub {
     }
 
     pub async fn agents(&self, caller: &ThreadId) -> Result<Vec<AgentInfo>, AgentQueryError> {
-        let mut agents = Vec::new();
-        for thread in self.store().agent_threads(caller).await? {
-            if let Some(agent) = &thread.spawned_by
-                && let Some(item) = self.store().item(agent).await?
-            {
-                agents.push(
-                    self.refresh_agent(item, &AgentChild::Here(thread.id.clone()))
-                        .await?,
-                );
+        let snapshot = self.store().parent_agents_snapshot(caller).await?;
+        let mut agents = Vec::with_capacity(snapshot.local.len() + snapshot.remote.len());
+        for entry in snapshot.local {
+            let child_id = entry.thread.id.clone();
+            let (info, update) = self
+                .agent_view_from_snapshot(
+                    &entry.item,
+                    &child_id,
+                    Some(entry.thread),
+                    entry.state,
+                    entry.task,
+                )
+                .await?;
+            if let Some(update) = update {
+                self.save_agent(&entry.item, update).await?;
             }
+            agents.push(info);
         }
-        for item in self.store().remote_agents(caller).await? {
-            let (item, child) = self.agent_item(caller, item.id.as_str()).await?;
-            agents.push(self.refresh_agent(item, &child).await?);
+        for entry in snapshot.remote {
+            let id = entry.item.id.clone();
+            let (item, child) = validate_agent_item(caller, id.as_str(), Some(entry.item))?;
+            let info = match child {
+                AgentChild::There { machine, thread } => {
+                    self.remote_view_resolved(&item, &machine, &thread, entry.task, entry.result)
+                        .await?
+                }
+                AgentChild::Here(_) => self.refresh_agent(item, &child).await?,
+            };
+            agents.push(info);
         }
         Ok(agents)
     }
@@ -1150,28 +1293,78 @@ impl Hub {
         any: bool,
         timeout: Duration,
     ) -> Result<Vec<AgentInfo>, AgentQueryError> {
-        let mut found = Vec::new();
-        for id in ids {
-            found.push(self.agent_item(caller, id).await?);
-        }
-        if found.is_empty() {
+        if ids.is_empty() {
             return Err(AgentQueryError::NothingNamed {
                 caller: caller.clone(),
             });
         }
+        let looked_up = self
+            .store()
+            .lookup_agent_items(ids)
+            .await
+            .map_err(AgentLookupError::from)?;
+        let mut found = Vec::with_capacity(ids.len());
+        for (id, item) in ids.iter().zip(looked_up) {
+            found.push(validate_agent_item(caller, id, item)?);
+        }
         let _waiting = Waiting::new(self, found.iter().map(|(item, _)| item.id.clone()));
+        let mut watch_keys = Vec::with_capacity(found.len() * 2);
+        let mut targets = Vec::with_capacity(found.len());
+        for (item, child) in &found {
+            watch_keys.push(AgentWatchKey::Agent(item.id.clone()));
+            match child {
+                AgentChild::Here(child_thread) => {
+                    watch_keys.push(AgentWatchKey::Thread(child_thread.clone()));
+                    targets.push(forge_store::AgentSnapshotTarget::Local {
+                        item_id: item.id.clone(),
+                        child: child_thread.clone(),
+                    });
+                }
+                AgentChild::There { .. } => {
+                    targets.push(forge_store::AgentSnapshotTarget::Remote {
+                        item_id: item.id.clone(),
+                    });
+                }
+            }
+        }
         let deadline = tokio::time::Instant::now() + timeout.min(LONGEST_WAIT);
-        let mut changes = self.inner.agents.subscribe();
+        let mut changes = self.inner.agents.subscribe_keys(watch_keys);
         loop {
-            changes.borrow_and_update();
-            let mut agents = Vec::new();
-            for (item, child) in &found {
-                let item = self
-                    .store()
-                    .item(&item.id)
-                    .await?
-                    .unwrap_or_else(|| item.clone());
-                agents.push(self.refresh_agent(item, child).await?);
+            changes.mark_seen();
+            let snapshots = self.store().agent_snapshots(targets.clone()).await?;
+            let mut agents = Vec::with_capacity(found.len());
+            for ((fallback_item, child), snapshot) in found.iter().zip(snapshots) {
+                match (child, snapshot) {
+                    (AgentChild::Here(child_thread), forge_store::AgentSnapshot::Local(local)) => {
+                        let forge_store::WatchedLocalAgentSnapshot {
+                            item,
+                            thread,
+                            state,
+                            task,
+                        } = *local;
+                        let item = item.unwrap_or_else(|| fallback_item.clone());
+                        let (info, update) = self
+                            .agent_view_from_snapshot(&item, child_thread, thread, state, task)
+                            .await?;
+                        if let Some(update) = update {
+                            self.save_agent(&item, update).await?;
+                        }
+                        agents.push(info);
+                    }
+                    (
+                        AgentChild::There { machine, thread },
+                        forge_store::AgentSnapshot::Remote(remote),
+                    ) => {
+                        let forge_store::WatchedRemoteAgentSnapshot { item, task, result } =
+                            *remote;
+                        let item = item.unwrap_or_else(|| fallback_item.clone());
+                        agents.push(
+                            self.remote_view_resolved(&item, machine, thread, task, result)
+                                .await?,
+                        );
+                    }
+                    _ => unreachable!("invariant: snapshot variants match target order"),
+                }
             }
             let stopped = |agent: &AgentInfo| {
                 agent.state.is_settled() || agent.state == AgentState::WaitingForUser
@@ -1229,30 +1422,14 @@ impl Hub {
         &self,
         thread: &ThreadId,
     ) -> Result<Vec<ThreadId>, forge_store::AgentThreadsError> {
-        let mut tree = Vec::new();
-        let mut stack = vec![thread.clone()];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(next) = stack.pop() {
-            if !seen.insert(next.clone()) {
-                continue;
-            }
-            stack.extend(
-                self.store()
-                    .agent_threads(&next)
-                    .await?
-                    .into_iter()
-                    .map(|child| child.id),
-            );
-            tree.push(next);
-        }
-        Ok(tree)
+        self.store().agent_tree(thread).await
     }
 
     pub(crate) async fn agent_attention(&self, thread: &ThreadId) {
         if let Err(error) = self.settle_agent(thread).await {
             tracing::error!(%thread, "updating the agent this thread runs: {}", diagnostics::chain(&error));
         }
-        self.agents_moved();
+        self.agent_thread_moved(thread);
     }
 
     async fn settle_agent(&self, thread: &ThreadId) -> Result<(), SettleAgentError> {
@@ -1328,7 +1505,7 @@ impl Hub {
                 },
             )
             .await?;
-        self.agents_moved();
+        self.agent_moved(&item.id, local_child_thread(&item.kind));
         self.dispatch_accepted(&parent, &report, engine, artisan_api::Steer::Queue)
             .await
             .map_err(|source| SettleAgentError::Deliver {
@@ -1388,7 +1565,7 @@ impl Hub {
                 },
             })
             .await?;
-        self.agents_moved();
+        self.agent_moved(&agent, None);
         Ok(AgentInfo {
             agent,
             thread: remote.thread,
@@ -1511,9 +1688,12 @@ impl Hub {
         }
         let deadline = tokio::time::Instant::now()
             + Duration::from_secs(watch.wait_seconds).min(LONGEST_PEER_WATCH);
-        let mut changes = self.inner.agents.subscribe();
+        let mut changes = self
+            .inner
+            .agents
+            .subscribe_keys(vec![AgentWatchKey::Thread(thread.clone())]);
         loop {
-            changes.borrow_and_update();
+            changes.mark_seen();
             let (state, error) = self.child_state(thread).await?;
             if Some(state) != watch.after || tokio::time::Instant::now() >= deadline {
                 let result = if state.is_settled() {
@@ -1577,16 +1757,81 @@ impl Hub {
     }
 
     pub(crate) fn agents_moved(&self) {
-        self.inner.agents.moved();
+        self.inner.agents.moved_all();
+    }
+
+    pub(crate) fn agent_moved(&self, agent: &ItemId, thread: Option<&ThreadId>) {
+        self.inner.agents.moved_agent(agent, thread);
+    }
+
+    pub(crate) fn agent_thread_moved(&self, thread: &ThreadId) {
+        self.inner.agents.moved_thread(thread);
+    }
+}
+
+fn validate_agent_item(
+    caller: &ThreadId,
+    id: &str,
+    item: Option<Item>,
+) -> Result<(Item, AgentChild), AgentLookupError> {
+    let refused = |message: String| AgentLookupError::Refused {
+        caller: caller.clone(),
+        agent: id.to_owned(),
+        refused: Refused(message),
+    };
+    let not_yours = || refused(format!("{caller} has no agent {id}."));
+    let item = item.ok_or_else(not_yours)?;
+    if &item.thread_id != caller {
+        return Err(not_yours());
+    }
+    let ItemKind::Agent {
+        thread: Some(child),
+        machine,
+        ..
+    } = &item.kind
+    else {
+        return Err(refused(format!(
+            "{id} is one of the engine's own subagents; use the engine's tools for it."
+        )));
+    };
+    let child = match machine {
+        None => AgentChild::Here(child.clone()),
+        Some(machine) => AgentChild::There {
+            machine: machine.clone(),
+            thread: child.clone(),
+        },
+    };
+    Ok((item, child))
+}
+
+fn local_child_thread(kind: &ItemKind) -> Option<&ThreadId> {
+    if let ItemKind::Agent {
+        thread: Some(child),
+        machine: None,
+        ..
+    } = kind
+    {
+        Some(child)
+    } else {
+        None
     }
 }
 
 type SpawnLocks = std::collections::HashMap<ThreadId, std::sync::Weak<tokio::sync::RwLock<()>>>;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum AgentWatchKey {
+    Agent(ItemId),
+    Thread(ThreadId),
+}
+
+type ScopedWatchers = std::collections::HashMap<AgentWatchKey, tokio::sync::watch::Sender<u64>>;
+
 #[derive(Debug)]
 pub(crate) struct AgentWatch {
     spawns: std::sync::Mutex<SpawnLocks>,
-    changed: tokio::sync::watch::Sender<u64>,
+    global: tokio::sync::watch::Sender<u64>,
+    scoped: std::sync::Mutex<ScopedWatchers>,
     waiters: std::sync::Mutex<std::collections::HashMap<ItemId, usize>>,
     remote_errors: std::sync::Mutex<std::collections::HashMap<ItemId, String>>,
 }
@@ -1595,7 +1840,8 @@ impl Default for AgentWatch {
     fn default() -> Self {
         Self {
             spawns: std::sync::Mutex::default(),
-            changed: tokio::sync::watch::channel(0).0,
+            global: tokio::sync::watch::channel(0).0,
+            scoped: std::sync::Mutex::default(),
             waiters: std::sync::Mutex::default(),
             remote_errors: std::sync::Mutex::default(),
         }
@@ -1617,14 +1863,43 @@ impl AgentWatch {
         lock
     }
 
+    fn scoped(&self) -> std::sync::MutexGuard<'_, ScopedWatchers> {
+        self.scoped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn waiters(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<ItemId, usize>> {
         self.waiters
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn moved(&self) {
-        self.changed.send_modify(|count| *count += 1);
+    fn moved_all(&self) {
+        self.global.send_modify(|count| *count += 1);
+    }
+
+    fn notify_key(scoped: &mut ScopedWatchers, key: &AgentWatchKey) {
+        if let Some(sender) = scoped.get(key) {
+            if sender.receiver_count() == 0 {
+                scoped.remove(key);
+            } else {
+                sender.send_modify(|count| *count += 1);
+            }
+        }
+    }
+
+    fn moved_agent(&self, agent: &ItemId, thread: Option<&ThreadId>) {
+        let mut scoped = self.scoped();
+        Self::notify_key(&mut scoped, &AgentWatchKey::Agent(agent.clone()));
+        if let Some(thread) = thread {
+            Self::notify_key(&mut scoped, &AgentWatchKey::Thread(thread.clone()));
+        }
+    }
+
+    fn moved_thread(&self, thread: &ThreadId) {
+        let mut scoped = self.scoped();
+        Self::notify_key(&mut scoped, &AgentWatchKey::Thread(thread.clone()));
     }
 
     fn remote_errors(
@@ -1635,8 +1910,37 @@ impl AgentWatch {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.changed.subscribe()
+    fn subscribe_keys(&self, keys: Vec<AgentWatchKey>) -> WatchSubscription<'_> {
+        let mut unique = Vec::with_capacity(keys.len());
+        let mut seen = std::collections::HashSet::with_capacity(keys.len());
+        for key in keys {
+            if seen.insert(key.clone()) {
+                unique.push(key);
+            }
+        }
+        let receivers = {
+            let mut scoped = self.scoped();
+            unique
+                .iter()
+                .map(|key| {
+                    scoped
+                        .entry(key.clone())
+                        .or_insert_with(|| tokio::sync::watch::channel(0).0)
+                        .subscribe()
+                })
+                .collect()
+        };
+        WatchSubscription {
+            watch: self,
+            keys: unique,
+            global: self.global.subscribe(),
+            receivers,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scoped_channel_count(&self) -> usize {
+        self.scoped().len()
     }
 
     pub(crate) fn awaited(&self, agent: &ItemId) -> bool {
@@ -1660,6 +1964,53 @@ impl AgentWatch {
                 if *count.get() == 0 {
                     count.remove();
                 }
+            }
+        }
+    }
+}
+
+struct WatchSubscription<'a> {
+    watch: &'a AgentWatch,
+    keys: Vec<AgentWatchKey>,
+    global: tokio::sync::watch::Receiver<u64>,
+    receivers: Vec<tokio::sync::watch::Receiver<u64>>,
+}
+
+impl WatchSubscription<'_> {
+    fn mark_seen(&mut self) {
+        self.global.borrow_and_update();
+        for receiver in &mut self.receivers {
+            receiver.borrow_and_update();
+        }
+    }
+
+    async fn changed(&mut self) -> Result<(), tokio::sync::watch::error::RecvError> {
+        let mut futures: Vec<_> = std::iter::once(&mut self.global)
+            .chain(self.receivers.iter_mut())
+            .map(|receiver| Box::pin(receiver.changed()))
+            .collect();
+        std::future::poll_fn(|cx| {
+            for future in &mut futures {
+                if let std::task::Poll::Ready(outcome) = future.as_mut().poll(cx) {
+                    return std::task::Poll::Ready(outcome);
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
+}
+
+impl Drop for WatchSubscription<'_> {
+    fn drop(&mut self) {
+        self.receivers.clear();
+        let mut scoped = self.watch.scoped();
+        for key in &self.keys {
+            if scoped
+                .get(key)
+                .is_some_and(|sender| sender.receiver_count() == 0)
+            {
+                scoped.remove(key);
             }
         }
     }

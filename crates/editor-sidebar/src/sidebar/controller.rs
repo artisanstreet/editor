@@ -69,6 +69,24 @@ pub enum TextSearchStatus<'a> {
     Failed(&'a editor_core::Problem),
 }
 
+struct SyncState {
+    dirty: bool,
+    restart_search: bool,
+    synced_revision: Option<u64>,
+    sync_count: u64,
+}
+
+impl SyncState {
+    const fn new() -> Self {
+        Self {
+            dirty: true,
+            restart_search: false,
+            synced_revision: None,
+            sync_count: 0,
+        }
+    }
+}
+
 pub struct Sidebar {
     pub host: Option<HostId>,
     host_instance: Option<HostInstance>,
@@ -99,7 +117,7 @@ pub struct Sidebar {
     pub(super) effects: Vec<SidebarEffect>,
     pub picker: Option<FolderPicker>,
     picker_generation: u64,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     dialog_executable: Option<std::path::PathBuf>,
     browse_task: Option<editor_core::runtime::AbortOnDropHandle<()>>,
     text_search: CompletionSlot,
@@ -107,6 +125,7 @@ pub struct Sidebar {
     text_results: TextResults,
     completions: Delivery<Completion>,
     workspace_background: bool,
+    sync_state: SyncState,
 }
 
 #[derive(Clone, Debug)]
@@ -228,7 +247,7 @@ impl Sidebar {
             effects: Vec::new(),
             picker: None,
             picker_generation: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             dialog_executable: None,
             browse_task: None,
             text_search: CompletionSlot::default(),
@@ -238,7 +257,17 @@ impl Sidebar {
                 NonZeroUsize::new(64).expect("invariant: the completion capacity is non-zero"),
             ),
             workspace_background,
+            sync_state: SyncState::new(),
         }
+    }
+
+    pub const fn mark_dirty(&mut self) {
+        self.sync_state.dirty = true;
+    }
+
+    #[must_use]
+    pub const fn sync_count(&self) -> u64 {
+        self.sync_state.sync_count
     }
 
     pub fn wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
@@ -258,7 +287,7 @@ impl Sidebar {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     #[must_use]
     pub fn with_system_dialogs(mut self, executable: std::path::PathBuf) -> Self {
         self.dialog_executable = Some(executable);
@@ -293,10 +322,11 @@ impl Sidebar {
         if !self.picker.as_ref().is_some_and(FolderPicker::creating) {
             self.picker = None;
             self.browse_task = None;
+            self.mark_dirty();
         }
     }
 
-    pub fn sync(&mut self, core: &Core, now: Timestamp) {
+    fn reconcile_target(&mut self, core: &Core, allow_text_search: bool) {
         let host = core.active_host().map(|host| host.id.clone());
         let instance = core.active_host().map(editor_core::HostData::instance);
         let screen = if self.workspace_background {
@@ -330,6 +360,7 @@ impl Sidebar {
             self.text_search.cancel();
             self.text_results = TextResults::Idle;
             self.actions.renew();
+            self.sync_state.dirty = true;
         }
         if self.picker.as_ref().is_some_and(|picker| {
             let key = &picker.identity;
@@ -338,13 +369,25 @@ impl Sidebar {
         }) {
             self.picker = None;
             self.browse_task = None;
+            self.sync_state.dirty = true;
         }
         self.host = host;
         self.host_instance = instance;
         self.open = open;
         if host_changed {
+            if allow_text_search {
+                self.sync_state.restart_search = false;
+                self.search_text(core);
+            } else {
+                self.sync_state.restart_search = true;
+            }
+        } else if allow_text_search && std::mem::take(&mut self.sync_state.restart_search) {
             self.search_text(core);
         }
+    }
+
+    pub fn sync(&mut self, core: &Core, now: Timestamp) {
+        self.reconcile_target(core, true);
         let query = self.search.borrow().text().to_owned();
         self.lists = Lists::combined(
             core.hosts().map(|(_, host)| host),
@@ -361,12 +404,13 @@ impl Sidebar {
         self.working_pulses
             .borrow_mut()
             .retain(|id, _| working.contains(id));
+        self.sync_state.dirty = false;
+        self.sync_state.synced_revision = Some(core.state_revision());
+        self.sync_state.sync_count = self.sync_state.sync_count.saturating_add(1);
     }
 
     fn finish_text_search(
         &mut self,
-        core: &Core,
-        now: Timestamp,
         host: &HostId,
         query: String,
         result: Result<artisan_api::TextSearchPage, CallError>,
@@ -386,7 +430,7 @@ impl Sidebar {
                         artisan_api::SearchCoverage::Incomplete => Some(SearchGap::Incomplete),
                     },
                 });
-                self.sync(core, now);
+                self.mark_dirty();
             }
             Err(error) => {
                 tracing::warn!(
@@ -399,16 +443,14 @@ impl Sidebar {
                     query,
                     cause: editor_core::Problem::calling_forge("Couldn't search messages.", &error),
                 };
+                self.mark_dirty();
             }
         }
     }
 
-    pub fn drain(&mut self, core: &mut Core, now: Timestamp) -> bool {
-        let before = super::view::visible_state(self, core);
-        self.sync(core, now);
-        self.page_at_viewport(core, false);
+    fn apply_completions(&mut self, core: &mut Core, completions: Vec<Completion>) -> bool {
         let mut accepted = false;
-        for completion in self.completions.drain() {
+        for completion in completions {
             match completion {
                 Completion::Action { key, error } if self.actions.accepts(core, &key) => {
                     accepted = true;
@@ -439,7 +481,7 @@ impl Sidebar {
                     if self.text_search.finish(core, &key) =>
                 {
                     accepted = true;
-                    self.finish_text_search(core, now, key.host(), query, result);
+                    self.finish_text_search(key.host(), query, result);
                 }
                 Completion::Create {
                     picker: key,
@@ -476,9 +518,36 @@ impl Sidebar {
             }
         }
         if accepted {
+            self.mark_dirty();
+        }
+        accepted
+    }
+
+    pub fn drain(&mut self, core: &mut Core, now: Timestamp) -> bool {
+        let completions = self.completions.drain();
+        let tick_due = self.lists.next_tick.is_some_and(|at| at <= now);
+        let core_changed = self.sync_state.synced_revision != Some(core.state_revision());
+        let needs_sync = self.sync_state.dirty || core_changed || tick_due;
+        if !needs_sync && completions.is_empty() {
+            return false;
+        }
+        let before = super::view::visible_state(self, core);
+        self.reconcile_target(core, true);
+        let accepted = self.apply_completions(core, completions);
+        if needs_sync || accepted || self.sync_state.dirty {
             self.sync(core, now);
         }
+        self.page_at_viewport(core, false);
         before != super::view::visible_state(self, core)
+    }
+
+    pub fn drain_hidden(&mut self, core: &mut Core) -> bool {
+        let completions = self.completions.drain();
+        if completions.is_empty() {
+            return false;
+        }
+        self.reconcile_target(core, false);
+        self.apply_completions(core, completions)
     }
 
     pub fn open_thread(&self, core: &mut Core, thread: ThreadId) {
@@ -550,6 +619,7 @@ impl Sidebar {
             return;
         };
         self.edit(core, &thread, ThreadEdit::Rename(title));
+        self.mark_dirty();
     }
 
     pub(crate) fn report_thread_viewport(
@@ -793,7 +863,7 @@ impl Sidebar {
         let Some(host) = self.host_data(core) else {
             return;
         };
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         let mode = match &self.dialog_executable {
             None => picker::Mode::Browser,
             Some(executable)
@@ -807,7 +877,7 @@ impl Sidebar {
             }
             Some(executable) => picker::Mode::Remote(executable.clone()),
         };
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         let mode = picker::Mode::Browser;
         self.picker_generation = self.picker_generation.wrapping_add(1);
         let identity = PickerIdentity {
@@ -816,6 +886,7 @@ impl Sidebar {
             generation: self.picker_generation,
         };
         self.picker = Some(FolderPicker::new(identity, host.name.clone(), &mode));
+        self.mark_dirty();
         self.request_folders(core, picker::Request::Open(mode));
     }
 
@@ -825,6 +896,7 @@ impl Sidebar {
             .as_mut()
             .and_then(|picker| picker.navigate(destination))
         {
+            self.mark_dirty();
             self.request_folders(core, request);
         }
     }
@@ -849,6 +921,7 @@ impl Sidebar {
     }
 
     pub fn search_text(&mut self, core: &Core) {
+        self.mark_dirty();
         self.text_search.cancel();
         let query = self.search.borrow().text().trim().to_owned();
         if query.chars().count() < MIN_TEXT_QUERY {
@@ -863,7 +936,7 @@ impl Sidebar {
         let sender = self.completions.sender();
         self.text_search
             .spawn(&host.id, host.instance(), move |key| async move {
-                tokio::time::sleep(SEARCH_PAUSE).await;
+                editor_core::runtime::defer(SEARCH_PAUSE).await;
                 let result = client
                     .text_search(&artisan_api::TextSearchQuery {
                         query: query.clone(),
@@ -919,6 +992,7 @@ impl Sidebar {
         let Some(request) = current.begin_create() else {
             return;
         };
+        self.mark_dirty();
         let client = host.client.clone();
         let sender = self.completions.sender();
         editor_core::runtime::runtime().spawn(async move {

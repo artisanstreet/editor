@@ -13,6 +13,7 @@ use aqua_ui::{
 use editor_ui::{
     carved::Carve,
     chrome::card::{Surfaces, polar_face, solar_face},
+    form::Form,
     kit::{Radius, Space, Spaced, TextRole, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
     theme::{ArtisanTheme, Oklch},
@@ -99,7 +100,7 @@ fn composer_shell(
         .child(body)
         .child(Carve::of(theme).outline().layer(FACE_RADIUS))
         .build();
-    tabbed_card(model, places, text_card, strip).build_with_fill(
+    tabbed_card(theme, model, places, text_card, strip).build_with_fill(
         *theme,
         geometry,
         outer_fill,
@@ -108,6 +109,7 @@ fn composer_shell(
 }
 
 fn tabbed_card(
+    theme: &ArtisanTheme,
     model: Element,
     places: Vec<Element>,
     body: Element,
@@ -115,8 +117,16 @@ fn tabbed_card(
 ) -> TabCard {
     let tab = Container::new()
         .height(TAB_CARD_TAB_HEIGHT_PX)
-        .spaced(Space::S16)
-        .style(Style::new().align(AlignItems::CENTER))
+        .spaced(if theme.form == Form::Narrow {
+            Space::S4
+        } else {
+            Space::S16
+        })
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .min_width(Length::Px(0.0)),
+        )
         .child(model)
         .children(places)
         .build();
@@ -178,7 +188,7 @@ impl ComposerOwner {
                 })
                 .collect()
         });
-        let list_height = tuning.list_height();
+        let list_height = tuning.list_height(viewport.h);
         let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();
         let kept = if opening {
@@ -226,6 +236,7 @@ impl ComposerOwner {
             viewport,
             &ModelMenuFrame {
                 scroll,
+                shortfall: model_menu::shortfall(viewport.h),
                 spied,
                 axis_thumbs,
             },
@@ -353,6 +364,12 @@ impl ComposerOwner {
             model,
             fallback,
             Some(Rc::clone(&self.dispatch)),
+            match &controller.target {
+                super::super::controller::ComposerTarget::NewThread { .. } => {
+                    theme.form != Form::Narrow
+                }
+                super::super::controller::ComposerTarget::Thread { .. } => true,
+            },
         )
     }
 

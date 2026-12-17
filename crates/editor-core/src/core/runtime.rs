@@ -52,6 +52,24 @@ pub trait TaskFuture<T>: Future<Output = T> + 'static {}
 impl<T, F: Future<Output = T> + 'static> TaskFuture<T> for F {}
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use tokio::time::Instant as TimerInstant;
+pub use tokio::time::{Instant as TimerInstant, timeout_at};
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web_time::Instant as TimerInstant;
+pub use web_time::Instant as TimerInstant;
+
+#[cfg(target_arch = "wasm32")]
+pub async fn timeout_at<F: Future>(
+    deadline: TimerInstant,
+    future: F,
+) -> Result<F::Output, artisan_runtime::DeadlineError> {
+    timeout(
+        deadline.saturating_duration_since(TimerInstant::now()),
+        future,
+    )
+    .await
+}
+
+pub async fn defer(duration: std::time::Duration) {
+    if let Err(error) = sleep(duration).await {
+        tracing::warn!(%error, ?duration, "timer unavailable, running deferred work immediately");
+    }
+}

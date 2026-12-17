@@ -485,6 +485,7 @@ impl Hub {
         let crate::run::Prepared {
             turn,
             gateway: _gateway,
+            ..
         } = crate::run::prepare(
             self,
             thread,
@@ -566,6 +567,7 @@ impl Hub {
         let crate::run::Prepared {
             turn,
             gateway: _gateway,
+            ..
         } = crate::run::prepare(
             self,
             thread,
@@ -709,6 +711,7 @@ impl Hub {
         let crate::run::Prepared {
             turn,
             gateway: _gateway,
+            ..
         } = crate::run::prepare(
             self,
             &thread,

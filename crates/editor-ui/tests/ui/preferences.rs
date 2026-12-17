@@ -13,6 +13,7 @@ fn preferences(system: SystemAccess) -> Preferences {
         artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
+        form: editor_ui::form::Form::Desktop,
         system,
     }
 }
@@ -91,6 +92,7 @@ fn windows_text_size_and_motion_apply_without_enabling_higher_contrast() {
         reduce_motion: PrefState::On,
         reduce_transparency: PrefState::Unknown,
         high_contrast: PrefState::On,
+        forced_colors: PrefState::Unknown,
         text_scale: TextScale::from_percent(150),
         theme: aqua_protocol::shell::ColorScheme::Unknown,
         source: PreferenceSource::WindowsSystem,

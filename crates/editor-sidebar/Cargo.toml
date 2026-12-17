@@ -25,18 +25,20 @@ artisan-api = { workspace = true, features = ["tls"] }
 artisan-mentions.workspace = true
 editor-assets.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros", "io-util"] }
 diagnostics.workspace = true
 tracing.workspace = true
 editor-core.workspace = true
 editor-ui.workspace = true
 neo_frizbee = "=0.10.4"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios")))'.dependencies]
 artisan-folders = { workspace = true, features = ["desktop"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio-util.workspace = true
-workspace-hack = { version = "0.0.2", path = "../workspace-hack" }
-tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
+workspace-hack = { version = "0.0.3", path = "../workspace-hack" }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net"] }
 
 [dev-dependencies]
 divan.workspace = true

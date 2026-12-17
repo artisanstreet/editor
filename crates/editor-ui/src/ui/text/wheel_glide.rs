@@ -78,6 +78,14 @@ impl Motion {
 }
 
 impl WheelGlide {
+    #[must_use]
+    pub fn distance_after(&self, input: WheelInput) -> f32 {
+        let (WheelInput::Notch(delta) | WheelInput::Precise(delta)) = input;
+        self.motion
+            .filter(|motion| motion.pending.signum() == delta.signum())
+            .map_or(delta, |motion| motion.pending + delta)
+    }
+
     pub const fn cancel(&mut self) {
         self.motion = None;
     }

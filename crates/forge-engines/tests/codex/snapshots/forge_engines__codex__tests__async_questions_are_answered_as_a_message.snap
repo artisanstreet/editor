@@ -40,7 +40,7 @@ expression: "replay(\"async-questions\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "invalid Codex asynchronous questions: missing field `title`",
+                    "invalid ChatGPT asynchronous questions: missing field `title`",
                 ),
                 retryable: false,
             },
@@ -67,7 +67,7 @@ expression: "replay(\"async-questions\")"
             kind: Error {
                 kind: Execution,
                 message: Inline(
-                    "Codex asynchronous questions require nonempty prompts and option labels",
+                    "ChatGPT asynchronous questions require nonempty prompts and option labels",
                 ),
                 retryable: false,
             },

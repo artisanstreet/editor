@@ -1,4 +1,4 @@
-use super::{Inspector, InspectorAction, TerminalDialog};
+use super::{Inspector, InspectorAction};
 use aqua::UiApp;
 use aqua_text::document::{SelectionDocumentId, SelectionSourceError, SelectionSourceId};
 use editor_conversation::controller::Conversation;
@@ -9,27 +9,16 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 #[derive(Debug, Clone, Copy)]
 pub struct SourceIds {
     pub source_document: SelectionDocumentId,
-    pub command_document: SelectionDocumentId,
-    pub output_document: SelectionDocumentId,
     pub detail_document: SelectionDocumentId,
     pub source: SelectionSourceId,
-    pub command: SelectionSourceId,
-    pub output: SelectionSourceId,
     pub detail: SelectionSourceId,
 }
 
 pub struct InspectorOwner {
     inspector: Inspector,
-    terminal: Rc<RefCell<TerminalDialog>>,
     source: SourceView,
-    command: SourceView,
-    output: SourceView,
     detail: SourceView,
     ids: SourceIds,
-    terminal_hovered: bool,
-    copied_until: Option<aqua::Instant>,
-    copy_failure: Option<Box<dyn std::error::Error>>,
-    reveal_pending: bool,
     scope: u64,
     pulse_starts: Rc<RefCell<HashMap<usize, u32>>>,
 }
@@ -45,23 +34,12 @@ impl InspectorOwner {
         &self.inspector
     }
 
-    pub fn take_copy_failure(&mut self) -> Option<Box<dyn std::error::Error>> {
-        self.copy_failure.take()
-    }
-
     pub fn new(ids: SourceIds) -> Self {
         Self {
             inspector: Inspector::default(),
-            terminal: Rc::default(),
             source: SourceView::new(ids.source_document, ids.source),
-            command: SourceView::new(ids.command_document, ids.command),
-            output: SourceView::new(ids.output_document, ids.output),
             detail: SourceView::new(ids.detail_document, ids.detail),
             ids,
-            terminal_hovered: false,
-            copied_until: None,
-            copy_failure: None,
-            reveal_pending: false,
             scope: 0,
             pulse_starts: Rc::default(),
         }
@@ -69,8 +47,6 @@ impl InspectorOwner {
 
     pub fn release(&self, ui: &mut UiApp) {
         self.source.release(ui);
-        self.command.release(ui);
-        self.output.release(ui);
         self.detail.release(ui);
     }
 
@@ -82,12 +58,7 @@ impl InspectorOwner {
         self.pulse_starts.borrow_mut().clear();
         self.release(ui);
         self.source = SourceView::new(self.ids.source_document, self.ids.source);
-        self.command = SourceView::new(self.ids.command_document, self.ids.command);
-        self.output = SourceView::new(self.ids.output_document, self.ids.output);
         self.detail = SourceView::new(self.ids.detail_document, self.ids.detail);
-        self.terminal
-            .borrow_mut()
-            .follow(conversation.open.as_ref());
         true
     }
 
@@ -140,36 +111,12 @@ impl InspectorOwner {
                     self.source = SourceView::new(self.ids.source_document, self.ids.source);
                 }
             }
-            InspectorAction::OpenTerminal(item) => {
-                if self
-                    .terminal
-                    .borrow_mut()
-                    .open(core, conversation.open.as_ref(), &item)
-                {
-                    self.command.release(ui);
-                    self.output.release(ui);
-                    self.command = SourceView::new(self.ids.command_document, self.ids.command);
-                    self.output = SourceView::new(self.ids.output_document, self.ids.output);
-                    self.reveal_pending = true;
-                    self.copied_until = None;
-                }
-            }
         }
     }
 
     #[must_use]
     pub const fn scope(&self) -> u64 {
         self.scope
-    }
-
-    pub fn close_terminal(&mut self, ui: &mut UiApp) {
-        self.terminal.borrow_mut().close();
-        self.reveal_pending = false;
-        self.copied_until = None;
-        self.command.release(ui);
-        self.output.release(ui);
-        self.command = SourceView::new(self.ids.command_document, self.ids.command);
-        self.output = SourceView::new(self.ids.output_document, self.ids.output);
     }
 
     pub fn on_core_event(
@@ -181,25 +128,13 @@ impl InspectorOwner {
     ) -> bool {
         let followed = self.follow(core, conversation, ui);
         let inspector = self.inspector.on_core_event(core, conversation, event);
-        let terminal = self.terminal.borrow_mut().on_core_event(core, event);
-        if terminal && self.terminal.borrow().following {
-            self.reveal_pending = true;
-        }
-        if terminal && self.terminal.borrow().job.is_none() {
-            self.command.release(ui);
-            self.output.release(ui);
-            self.command = SourceView::new(self.ids.command_document, self.ids.command);
-            self.output = SourceView::new(self.ids.output_document, self.ids.output);
-        }
-        followed || inspector || terminal
+        followed || inspector
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum SourceTarget {
     Inspector,
-    Command,
-    Output,
     Detail,
 }
 
@@ -207,10 +142,6 @@ pub enum OwnerAction {
     Inspector {
         scope: u64,
         action: InspectorAction,
-    },
-    Terminal {
-        generation: u64,
-        action: super::TerminalAction,
     },
     Source {
         target: SourceTarget,
@@ -384,93 +315,10 @@ impl InspectorOwner {
             &on_inspector,
         ))
     }
-
-    pub fn build_terminal(
-        &self,
-        ui: &mut UiApp,
-        theme: &editor_ui::theme::ArtisanTheme,
-        viewport_height: f32,
-        now: aqua::Instant,
-        action: &Rc<dyn Fn(OwnerAction)>,
-    ) -> Result<Option<aqua_ui::element::Element>, BuildInspectorError> {
-        let (command, output) = {
-            let terminal = self.terminal.borrow();
-            if let Some(job) = &terminal.job {
-                let command = if let Some(content) = &job.command_source {
-                    let callback = Rc::clone(action);
-                    let identity = content.identity();
-                    Some(
-                        self.command
-                            .render(ui, content, theme, move |event| {
-                                callback(OwnerAction::Source {
-                                    target: SourceTarget::Command,
-                                    identity,
-                                    action: event,
-                                });
-                            })
-                            .map_err(|source| BuildInspectorError::Source {
-                                target: SourceTarget::Command,
-                                source,
-                            })?,
-                    )
-                } else {
-                    self.command.release(ui);
-                    None
-                };
-                let output = if let Some(content) = &job.output_source {
-                    let callback = Rc::clone(action);
-                    let identity = content.identity();
-                    Some(
-                        self.output
-                            .render(ui, content, theme, move |event| {
-                                callback(OwnerAction::Source {
-                                    target: SourceTarget::Output,
-                                    identity,
-                                    action: event,
-                                });
-                            })
-                            .map_err(|source| BuildInspectorError::Source {
-                                target: SourceTarget::Output,
-                                source,
-                            })?,
-                    )
-                } else {
-                    self.output.release(ui);
-                    None
-                };
-                (command, output)
-            } else {
-                self.command.release(ui);
-                self.output.release(ui);
-                return Ok(None);
-            }
-        };
-        let callback = Rc::clone(action);
-        let generation = self.terminal.borrow().generation();
-        let on_terminal: Rc<dyn Fn(super::TerminalAction)> = Rc::new(move |event| {
-            callback(OwnerAction::Terminal {
-                generation,
-                action: event,
-            });
-        });
-        Ok(Some(super::terminal_view(
-            Rc::clone(&self.terminal),
-            theme,
-            viewport_height,
-            self.terminal_hovered,
-            self.copied_until.is_some_and(|deadline| now < deadline),
-            command,
-            output,
-            &on_terminal,
-        )))
-    }
 }
 
 impl InspectorOwner {
     pub fn bind(&self, ctx: &aqua::AppCtx<'_>, window: aqua::prelude::AquaWindowId) {
-        if let Some(mailbox) = self.terminal.borrow().wake_mailbox() {
-            ctx.bind_mailbox(window, mailbox);
-        }
         if let Some(content) = &self.inspector.source {
             self.source.bind(content, ctx, window);
         }
@@ -481,17 +329,9 @@ impl InspectorOwner {
                 self.detail.bind(content, ctx, window);
             }
         }
-        if let Some(job) = &self.terminal.borrow().job {
-            if let Some(content) = &job.command_source {
-                self.command.bind(content, ctx, window);
-            }
-            if let Some(content) = &job.output_source {
-                self.output.bind(content, ctx, window);
-            }
-        }
     }
 
-    pub fn drain(&mut self, core: &Core, ui: &mut UiApp, ctx: &mut aqua::AppCtx<'_>) -> bool {
+    pub fn drain(&mut self, core: &Core, ctx: &mut aqua::AppCtx<'_>) -> bool {
         let before = self.view_state();
         if let Some(content) = &mut self.inspector.source {
             self.source.drain(core, content, ctx);
@@ -503,29 +343,11 @@ impl InspectorOwner {
                 self.detail.drain(core, content, ctx);
             }
         }
-        let terminal_changed = self.terminal.borrow_mut().drain(core);
-        if terminal_changed && self.terminal.borrow().following {
-            self.reveal_pending = true;
-        }
-        if let Some(job) = &mut self.terminal.borrow_mut().job {
-            if let Some(content) = &mut job.command_source {
-                self.command.drain(core, content, ctx);
-            }
-            if let Some(content) = &mut job.output_source {
-                self.output.drain(core, content, ctx);
-            }
-        } else if terminal_changed {
-            self.command.release(ui);
-            self.output.release(ui);
-            self.command = SourceView::new(self.ids.command_document, self.ids.command);
-            self.output = SourceView::new(self.ids.output_document, self.ids.output);
-        }
-        terminal_changed || self.view_state() != before
+        self.view_state() != before
     }
 
     #[expect(
         clippy::too_many_arguments,
-        clippy::too_many_lines,
         reason = "one match dispatching every inspector action to core, conversation, UI and dialogs"
     )]
     pub fn dispatch_action(
@@ -601,62 +423,7 @@ impl InspectorOwner {
                             .action(core, content, ctx, routes, window, action);
                     }
                 }
-                SourceTarget::Command => {
-                    if let Some(job) = &mut self.terminal.borrow_mut().job
-                        && let Some(content) = &mut job.command_source
-                        && content.identity() == identity
-                    {
-                        self.command
-                            .action(core, content, ctx, routes, window, action);
-                    }
-                }
-                SourceTarget::Output => {
-                    if let Some(job) = &mut self.terminal.borrow_mut().job
-                        && let Some(content) = &mut job.output_source
-                        && content.identity() == identity
-                    {
-                        self.output
-                            .action(core, content, ctx, routes, window, action);
-                    }
-                }
             },
-            OwnerAction::Terminal { generation, action }
-                if self.terminal.borrow().generation() == generation
-                    && self.terminal.borrow().job.is_some() =>
-            {
-                match action {
-                    super::TerminalAction::Retry => self.terminal.borrow_mut().fetch(core),
-                    super::TerminalAction::Copy => {
-                        let terminal = self.terminal.borrow();
-                        if let Some(job) = &terminal.job
-                            && core.host_if_instance(&job.host, job.instance).is_some()
-                            && job.output_source.is_none()
-                        {
-                            match ctx.clipboard().set_text(job.copy_output()) {
-                                Ok(()) => {
-                                    let deadline =
-                                        ctx.now() + std::time::Duration::from_millis(1750);
-                                    self.copied_until = Some(deadline);
-                                    ctx.request_animation_deadline(window, deadline);
-                                }
-                                Err(error) => self.copy_failure = Some(Box::new(error)),
-                            }
-                        }
-                    }
-                    super::TerminalAction::Hover(hovered) => self.terminal_hovered = hovered,
-                    super::TerminalAction::JumpToLatest => {
-                        self.terminal.borrow_mut().following = true;
-                        self.reveal_pending = true;
-                    }
-                    super::TerminalAction::Viewport(viewport) => {
-                        if !self.reveal_pending {
-                            self.terminal.borrow_mut().following =
-                                viewport.distance_from_end <= 0.0;
-                        }
-                    }
-                }
-            }
-            OwnerAction::Terminal { .. } => {}
         }
         let next_summary_load = self
             .inspector
@@ -669,46 +436,6 @@ impl InspectorOwner {
             || conversation.agent != agent
             || summary_load != next_summary_load
     }
-
-    pub fn tick(
-        &mut self,
-        ctx: &mut aqua::AppCtx<'_>,
-        window: aqua::prelude::AquaWindowId,
-    ) -> bool {
-        match self.copied_until {
-            Some(deadline) if ctx.now() < deadline => {
-                ctx.request_animation_deadline(window, deadline);
-                false
-            }
-            Some(_) => {
-                self.copied_until = None;
-                true
-            }
-            None => false,
-        }
-    }
-
-    pub fn reveal_tail(&mut self, ui: &mut UiApp) -> bool {
-        if !self.reveal_pending {
-            return false;
-        }
-        let count = self
-            .terminal
-            .borrow()
-            .job
-            .as_ref()
-            .map_or(0, |job| super::Layout::of(job).total());
-        if count == 0 {
-            self.reveal_pending = false;
-            return false;
-        }
-        if ui.reveal_collection_item("inspector-terminal-lines", count - 1) {
-            self.reveal_pending = false;
-            true
-        } else {
-            false
-        }
-    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -719,20 +446,10 @@ struct ViewState {
     source: Option<editor_sources::ContentViewState>,
     plan_identity: Option<u64>,
     plan: Option<editor_sources::CollectionViewState>,
-    terminal_item: Option<(editor_core::HostId, artisan_api::ItemId, Option<usize>)>,
-    terminal_generation: u64,
-    terminal_following: bool,
-    terminal_loading: bool,
-    terminal_error: Option<editor_core::Problem>,
-    command: Option<editor_sources::ContentViewState>,
-    output: Option<editor_sources::ContentViewState>,
-    hovered: bool,
-    copied_until: Option<aqua::Instant>,
 }
 
 impl InspectorOwner {
     fn view_state(&self) -> ViewState {
-        let terminal = self.terminal.borrow();
         ViewState {
             open: self.inspector.open.clone(),
             summary: std::sync::Arc::as_ptr(&self.inspector.summary) as usize,
@@ -752,31 +469,6 @@ impl InspectorOwner {
                 .plan
                 .as_ref()
                 .map(|plan| plan.borrow().view_state()),
-            terminal_item: terminal.job.as_ref().map(|job| {
-                (
-                    job.host.clone(),
-                    job.item.clone(),
-                    job.data
-                        .as_ref()
-                        .map(|data| std::sync::Arc::as_ptr(data) as usize),
-                )
-            }),
-            terminal_generation: terminal.generation(),
-            terminal_following: terminal.following,
-            terminal_loading: terminal.loading(),
-            terminal_error: terminal.error().cloned(),
-            command: terminal
-                .job
-                .as_ref()
-                .and_then(|job| job.command_source.as_ref())
-                .map(editor_sources::ContentText::view_state),
-            output: terminal
-                .job
-                .as_ref()
-                .and_then(|job| job.output_source.as_ref())
-                .map(editor_sources::ContentText::view_state),
-            hovered: self.terminal_hovered,
-            copied_until: self.copied_until,
         }
     }
 }

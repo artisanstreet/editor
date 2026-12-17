@@ -49,6 +49,7 @@ static ACCOUNTS: LazyLock<Accounts> = LazyLock::new(|| {
     );
     let router = axum::Router::new()
         .route("/v1/me", get(me))
+        .route("/v1/machines", get(list_machines))
         .route("/v1/machines/enrollments/claim", post(claim_computer))
         .route("/v1/config/fleet", get(read_fleet).post(write_fleet))
         .route("/v1/relay/quota", get(relay_quota))
@@ -202,6 +203,18 @@ async fn me(headers: HeaderMap) -> Response {
                 Err(_) => std::future::pending::<Response>().await,
             }
         }
+    }
+}
+
+async fn list_machines(headers: HeaderMap) -> Response {
+    let machines = bearer(&headers).and_then(|token| {
+        sessions()
+            .get(&token)
+            .map(|session| session.profile.machines.clone())
+    });
+    match machines {
+        Some(machines) => axum::Json(serde_json::json!({ "machines": machines })).into_response(),
+        None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
 

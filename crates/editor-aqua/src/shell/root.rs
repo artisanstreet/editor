@@ -30,7 +30,6 @@ mod palette;
 mod qualification;
 mod rail_refresh;
 mod read_watch;
-mod resource;
 pub mod reveal;
 mod sidebar;
 mod sources;
@@ -195,12 +194,20 @@ impl RootViews {
         !matches!(shell.core.screen(), Screen::Settings(_))
             && self.media_views.image_preview.is_none()
             && self.dialogs.palette.is_none()
-            && self.dialogs.resource.is_none()
             && shell.entry.workspace().is_some()
     }
 }
 
 impl SectionViews for RootViews {
+    fn control_bar(
+        &self,
+        shell: &Shell,
+        place: crate::frame::control_bar::Place,
+    ) -> Option<Element> {
+        (!matches!(shell.core.screen(), Screen::Settings(_)))
+            .then(|| self.duo_controls(shell, place))
+            .flatten()
+    }
     fn refresh_transcript(
         &mut self,
         shell: &mut Shell,
@@ -218,10 +225,10 @@ impl SectionViews for RootViews {
         let Some(workspace) = shell.entry.workspace_mut() else {
             return false;
         };
-        let width = (crate::measure::narrow(window.inner_size.width)
-            - self.sidebar_views.sidebar.width(shell.core.clock().now())
-            - crate::frame::view::SHEET_PADDING)
-            .max(0.0);
+        let width = self.sidebar_views.sidebar.sheet_width(
+            crate::measure::narrow(window.inner_size.width),
+            shell.core.clock().now(),
+        );
         let element = match self.thread_content(
             workspace,
             &shell.core,
@@ -365,18 +372,16 @@ impl SectionViews for RootViews {
             && self.dialogs.settings.is_none()
             && self.dialogs.palette.is_none()
             && self.dialogs.palette_dialog.is_none()
-            && self.dialogs.resource.is_none()
-            && self.dialogs.resource_dialog.is_none()
             && self.menus.color_menu.is_none()
             && self.sidebar_views.sidebar_drag.is_none();
         let viewport = layout::Size {
             width: crate::measure::narrow(window.inner_size.width),
             height: crate::measure::narrow(window.inner_size.height),
         };
-        let card_width = (viewport.width
-            - self.sidebar_views.sidebar.width(shell.core.clock().now())
-            - crate::frame::view::SHEET_PADDING)
-            .max(0.0);
+        let card_width = self
+            .sidebar_views
+            .sidebar
+            .sheet_width(viewport.width, shell.core.clock().now());
         let key = ResizeKey::of(shell.core.workspace_screen(), card_width, viewport);
         !(quiet && key == built)
     }
@@ -388,6 +393,7 @@ impl SectionViews for RootViews {
     fn glide_active(&self) -> bool {
         self.sidebar_views.sidebar.resizing()
             || self.scroll.wheel.active()
+            || self.transcript.observations.has_deferred_scroll()
             || self.scroll.smooth_scroll.active()
     }
 
@@ -438,6 +444,8 @@ impl SectionViews for RootViews {
 
     fn reader_moved_transcript(&mut self) {
         self.transcript.observations.note_reader_move();
+        self.scroll.wheel.cancel_transcript();
+        self.scroll.scroll_request = None;
         self.scroll.smooth_scroll.cancel();
     }
     fn pre_input(

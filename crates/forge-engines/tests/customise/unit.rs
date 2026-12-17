@@ -59,6 +59,10 @@ fn materialize_writes_prompt_links_skills_and_passes_mcp() {
         ..Customisation::default()
     };
 
+    let directories = UserDirectories::from([
+        ("XDG_CONFIG_HOME", Some("/user/config".into())),
+        ("XDG_DATA_HOME", None),
+    ]);
     let mut report = Vec::new();
     for engine in EngineId::ALL {
         let home = root.join(engine.as_str());
@@ -79,7 +83,11 @@ fn materialize_writes_prompt_links_skills_and_passes_mcp() {
         }
         let mut launch = materialize(engine, &home, &c, <[_]>::to_vec).unwrap();
         for &behaviour in engine.behaviours() {
-            launch.apply_behaviour(behaviour, behaviour.declaration().switch(None).on());
+            launch.apply_behaviour(
+                behaviour,
+                behaviour.declaration().switch(None).on(),
+                &directories,
+            );
         }
         let files = paths.map(|paths| {
             (
