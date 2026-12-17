@@ -1241,7 +1241,7 @@ fn about(
         .build()
 }
 
-const RELAY_USAGE_TITLE: &str = "Monthly Quota for your plan";
+const RELAY_USAGE_TITLE: &str = "Monthly quota for your plan";
 
 fn relay_rows(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) -> Vec<Element> {
     let emit = Rc::clone(emit);
