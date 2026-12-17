@@ -109,6 +109,12 @@ impl CarvedButton {
     }
 
     #[must_use]
+    pub const fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    #[must_use]
     pub const fn lift(mut self, top: f32) -> Self {
         self.lift = top;
         self

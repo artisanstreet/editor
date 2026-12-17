@@ -1,4 +1,4 @@
-use super::{Core, Destination, EngineId, Entry, Feature, Page, Problem, SettingOwner, Setup};
+use super::{Core, EngineId, Entry, Feature, Page, Problem, SettingOwner, Setup};
 use crate::core::{
     ForgeClient, SettingsSave,
     delivery::Delivery,
@@ -11,13 +11,10 @@ use std::num::NonZeroUsize;
 pub(super) enum Progress {
     Idle,
     Applying {
-        destination: Destination,
         done: Delivery<Result<Preferences, Problem>>,
         _work: AbortOnDropHandle<()>,
     },
-    Syncing(Destination),
-    Failed(Destination, Problem),
-    CompletionFailed(Destination, Problem),
+    Failed(Problem),
 }
 
 struct Changes {
@@ -171,7 +168,7 @@ impl Setup {
 }
 
 impl Entry {
-    fn start_save(&self, core: &mut Core, destination: Destination) -> Result<Progress, Problem> {
+    fn start_save(&self, core: &mut Core) -> Result<Progress, Problem> {
         for feature in [Feature::Voice, Feature::Notifications, Feature::Telemetry] {
             if let Some(&enabled) = self.setup.features.get(&feature)
                 && !(feature == Feature::Telemetry && core.account().is_local())
@@ -197,78 +194,48 @@ impl Entry {
             sender.offer(changes.apply(client, preferences).await).await;
         });
         Ok(Progress::Applying {
-            destination,
             done,
             _work: AbortOnDropHandle::new(work),
         })
     }
 
-    pub(super) fn save_setup(&mut self, core: &mut Core, destination: Destination) {
-        self.setup.save = self
-            .start_save(core, destination.clone())
-            .unwrap_or_else(|error| Progress::Failed(destination, error));
-        self.show_setup(core, Page::Saving);
-    }
-
-    pub(super) fn retry_save(&mut self, core: &mut Core) {
-        match &self.setup.save {
-            Progress::Failed(destination, _) => self.save_setup(core, destination.clone()),
-            Progress::Syncing(_) => core.account_mut().refresh_fleet(),
-            Progress::CompletionFailed(destination, _) => {
-                self.finish_setup(core, destination.clone());
-            }
-            Progress::Idle | Progress::Applying { .. } => {}
-        }
+    pub(super) fn save_setup(&mut self, core: &mut Core) {
+        self.setup.save = self.start_save(core).unwrap_or_else(Progress::Failed);
     }
 
     pub(super) fn poll_save(&mut self, core: &mut Core) -> bool {
-        let destination = match &mut self.setup.save {
-            Progress::Idle | Progress::Failed(..) | Progress::CompletionFailed(..) => return false,
-            Progress::Applying {
-                done, destination, ..
-            } => {
-                if matches!(core.settings_save(), SettingsSave::Saving) {
-                    return false;
-                }
-                let Some(result) = done.drain_one() else {
-                    return false;
-                };
-                let destination = destination.clone();
-                let preferences = match result {
-                    Ok(saved) => saved,
-                    Err(error) => {
-                        self.setup.save = Progress::Failed(destination, error);
-                        return true;
-                    }
-                };
-                if let SettingsSave::Failed(error) = core.settings_save() {
-                    let problem = Problem::caused_by("Couldn't save your settings.", &**error);
-                    self.setup.save = Progress::Failed(destination, problem);
-                    return true;
-                }
+        let Progress::Applying { done, .. } = &mut self.setup.save else {
+            return false;
+        };
+        if matches!(core.settings_save(), SettingsSave::Saving) {
+            return false;
+        }
+        let Some(result) = done.drain_one() else {
+            return false;
+        };
+        let saved = result.and_then(|preferences| match core.settings_save() {
+            SettingsSave::Failed(error) => {
+                Err(Problem::caused_by("Couldn't save your settings.", &**error))
+            }
+            SettingsSave::Saved | SettingsSave::Saving => Ok(preferences),
+        });
+        match saved {
+            Err(problem) => self.setup.save = Progress::Failed(problem),
+            Ok(preferences) => {
                 if !core.account().is_local() {
                     let initialize = core
                         .account()
                         .fleet()
                         .is_some_and(|fleet| fleet.revision == 0);
                     core.account_mut().publish_fleet(preferences, initialize);
-                    self.setup.save = Progress::Syncing(destination);
-                    return true;
                 }
-                destination
+                self.finish_setup(core);
             }
-            Progress::Syncing(destination) => {
-                if core.account().publishing_fleet() {
-                    return false;
-                }
-                destination.clone()
-            }
-        };
-        self.finish_setup(core, destination);
+        }
         true
     }
 
-    pub(super) fn finish_setup(&mut self, core: &mut Core, destination: Destination) {
+    pub(super) fn finish_setup(&mut self, core: &mut Core) {
         if !self.setup.previewing {
             core.account_mut().finish_setup();
             if !core.account().setup_complete() {
@@ -278,22 +245,16 @@ impl Entry {
                     .or_else(|| core.account().fleet_error())
                     .cloned()
                     .unwrap_or_else(|| Problem::new("Reconnect your computer to finish setup."));
-                self.setup.save = Progress::CompletionFailed(destination, problem);
-                self.show_setup(core, Page::Saving);
+                self.setup.save = Progress::Failed(problem);
                 return;
             }
         }
         self.setup.save = Progress::Idle;
         self.show_setup(core, Page::Workspace);
         self.setup.reveal.set(true);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some((_, workspace)) = &mut self.workspace {
-            #[cfg(not(target_arch = "wasm32"))]
             workspace.settings.accept_downloads(&mut self.controller);
-            match destination {
-                Destination::Workspace => {}
-                Destination::Folder => workspace.sidebar.add_project(core),
-                Destination::Project(project) => workspace.sidebar.new_thread(core, Some(project)),
-            }
         }
     }
 }

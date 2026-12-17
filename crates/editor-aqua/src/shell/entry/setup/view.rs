@@ -1,6 +1,4 @@
-use super::{
-    Action, Core, Destination, Entry, LocalForge, Page, Rc, intro::Presence, save::Progress,
-};
+use super::{Action, Core, Entry, Page, Rc, intro::Presence, save::Progress};
 use crate::frame::sign_in::card;
 use crate::settings::ui;
 use crate::ui::{
@@ -20,6 +18,7 @@ use aqua_ui::{
 
 use std::sync::Arc;
 
+mod connecting;
 mod engines;
 mod pages;
 
@@ -96,35 +95,24 @@ fn account_frame(
         .style(Style::new().clip(true))
 }
 
-fn heading(theme: &ArtisanTheme, title: &str, subtitle: &str, centered: bool) -> Element {
-    ui::stack(Space::S6)
-        .style(Style::new().align(if centered {
-            AlignItems::CENTER
-        } else {
-            AlignItems::START
-        }))
-        .child(
-            TextRole::Heading
-                .text(theme, title.to_owned())
-                .wrap(true)
-                .build()
-                .role(aqua_core::Role::Heading(1)),
-        )
-        .child(ui::text(theme, TextRole::Label, ui::Ink::Muted, subtitle))
+fn centered(content: Element) -> Element {
+    Container::column()
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(content)
         .build()
 }
 
-fn between(left: Element, right: Element) -> Element {
-    Container::row()
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::SPACE_BETWEEN),
-        )
-        .spaced(Space::S12)
-        .child(left)
-        .child(right)
-        .build()
+impl Page {
+    const fn title(self) -> Option<&'static str> {
+        match self {
+            Self::Choice => Some("How do you want to use Artisan Editor?"),
+            Self::Engines => Some("Choose your engines"),
+            Self::Features => Some("Make Artisan yours"),
+            Self::Speech => Some("Let’s hear your voice"),
+            Self::Defaults => Some("How should Artisan feel?"),
+            Self::Start | Self::Welcome | Self::SignIn | Self::Connecting | Self::Workspace => None,
+        }
+    }
 }
 
 fn present(content: Element, presence: Presence) -> Element {
@@ -155,10 +143,36 @@ fn mark(core: &Core, theme: &ArtisanTheme) -> Element {
         .with_key("setup-wordmark")
 }
 
-fn covers_mark(window_width: f32, width: f32) -> bool {
-    let (left, _) = crate::frame::view::wordmark_origin();
-    let (mark_width, _) = crate::frame::view::wordmark_size();
-    (window_width - width) / 2.0 < left + mark_width + Space::S16.px()
+fn title_band(theme: &ArtisanTheme, title: &str, width: f32, roomy: bool, offset: f32) -> Element {
+    let (_, height) = crate::frame::view::wordmark_size();
+    let band = height + crate::frame::view::WORDMARK_INK_RISE;
+    let mut title_theme = *theme;
+    if roomy {
+        title_theme.typography.scale *= 1.4;
+    }
+    let title = TextRole::Heading
+        .text(&title_theme, title.to_owned())
+        .wrap(true)
+        .build()
+        .role(aqua_core::Role::Heading(1));
+    let header = Container::column().style(
+        Style::new()
+            .align(AlignItems::CENTER)
+            .justify(JustifyContent::CENTER)
+            .flex_shrink(0.0),
+    );
+    if width < 400.0 {
+        header
+            .child(Container::new().height(band).build())
+            .child(title)
+            .build()
+    } else {
+        header
+            .height(band + offset)
+            .child(Container::new().height(offset).build())
+            .child(title)
+            .build()
+    }
 }
 
 impl Entry {
@@ -190,15 +204,11 @@ impl Entry {
         self.control(theme, label, action, ButtonTone::Primary)
     }
 
-    fn back_button(&self, theme: &ArtisanTheme) -> Element {
-        self.control(theme, "Back", Action::Back, ButtonTone::Neutral)
-    }
-
-    fn footer(&self, theme: &ArtisanTheme, label: &str) -> Element {
-        between(
-            self.back_button(theme),
-            self.primary(theme, label, Action::Next),
-        )
+    fn step(content: Element, proceed: Element) -> Element {
+        ui::stack(Space::S32)
+            .child(content)
+            .child(centered(proceed))
+            .build()
     }
 
     fn exit(&self, theme: &ArtisanTheme, label: &str, content: Content) -> Element {
@@ -242,19 +252,18 @@ impl Entry {
         {
             return None;
         }
-        Some(if core.account().upgrading() {
-            self.exit_back(theme, "Keep using Local")
-        } else {
-            self.exit_back(theme, "Back")
-        })
+        Some(self.exit_back(theme, "Back"))
     }
 
-    fn computer_exit(&self, core: &Core, theme: &ArtisanTheme) -> Element {
-        let account = core.account();
-        if account.is_local() && account.setup_complete() {
-            self.exit_onward(theme, "Use Artisan Cloud")
-        } else {
-            self.exit_back(theme, "Back")
+    fn page_exit(&self, core: &Core, theme: &ArtisanTheme) -> Option<Element> {
+        match self.setup.page {
+            Page::Connecting if core.account().is_local() && core.account().setup_complete() => {
+                Some(self.exit_onward(theme, "Sign in instead"))
+            }
+            Page::Connecting | Page::Engines | Page::Features | Page::Speech | Page::Defaults => {
+                Some(self.exit_back(theme, "Back"))
+            }
+            Page::Start | Page::Welcome | Page::Choice | Page::SignIn | Page::Workspace => None,
         }
     }
 
@@ -387,123 +396,6 @@ impl Entry {
             .build()
     }
 
-    fn computer(&self, core: &Core, theme: &ArtisanTheme) -> Element {
-        let account = core.account();
-        let busy = account.pairing();
-        let (title, detail, action) = if account.is_local() {
-            (
-                "Preparing your Local workspace",
-                "Connecting to the Forge on this computer.",
-                Some("Reconnect"),
-            )
-        } else {
-            match account.local_forge() {
-                LocalForge::Unknown => (
-                    "Setting up this computer",
-                    "Checking this computer’s Forge.",
-                    Some("Check again"),
-                ),
-                LocalForge::Unenrolled => (
-                    "Setting up this computer",
-                    "Adding this computer to your Artisan account.",
-                    Some("Add computer"),
-                ),
-                LocalForge::Pending => (
-                    "Pairing in progress",
-                    "A pairing request is already open on this computer.",
-                    Some("Check again"),
-                ),
-                LocalForge::Claimed { .. } => (
-                    "Add this computer?",
-                    "Confirm that this Forge belongs to your Artisan account.",
-                    Some("Confirm"),
-                ),
-                LocalForge::Revoked { .. } => (
-                    "Reconnect this computer?",
-                    "This Forge was previously removed from your account.",
-                    Some("Reconnect"),
-                ),
-                LocalForge::OtherAccount => (
-                    "This computer is already connected",
-                    "Sign in with the Artisan account that owns this Forge.",
-                    Some("Switch account"),
-                ),
-                LocalForge::Enrolled { .. } => (
-                    "Setting up this computer",
-                    "Connecting to Forge and loading your preferences.",
-                    Some("Reconnect"),
-                ),
-            }
-        };
-        let name = if self.setup.previewing() {
-            "Studio"
-        } else {
-            core.device_name()
-        };
-        let mut rows = vec![ui::machine_row(
-            Some(ui::tile(glyph(Icon::Laptop, 22.0, Carve::of(theme).ink))),
-            ui::stack(Space::S4)
-                .child(ui::label(theme, name))
-                .child(ui::desc(theme, detail))
-                .build(),
-            action
-                .filter(|_| !busy)
-                .map(|label| self.primary(theme, label, Action::Pair)),
-            true,
-        )];
-        if let Some(problem) = account.last_error() {
-            rows.push(ui::block(
-                ui::problem(theme, "setup-connect-error", problem).build(),
-            ));
-        }
-        if let Some(problem) = self.setup.loading_problem.as_ref() {
-            rows.push(ui::block(
-                ui::problem(theme, "setup-read-error", problem).build(),
-            ));
-        }
-        if let Some(problem) = account.fleet_error() {
-            rows.push(ui::row(
-                theme,
-                problem.headline(),
-                "Check your connection and try again.",
-                Some(self.control(theme, "Retry sync", Action::Refresh, ButtonTone::Neutral)),
-            ));
-        }
-        ui::stack(Space::S24)
-            .child(heading(
-                theme,
-                title,
-                account
-                    .profile()
-                    .map_or("Your data stays on this computer.", |profile| {
-                        profile.email.as_str()
-                    }),
-                false,
-            ))
-            .child(ui::card(theme, rows))
-            .build()
-    }
-
-    fn saving(&self, core: &Core, theme: &ArtisanTheme) -> Element {
-        let error = match &self.setup.save {
-            Progress::Failed(_, problem) | Progress::CompletionFailed(_, problem) => Some(problem),
-            Progress::Syncing(_) => core.account().fleet_error(),
-            Progress::Applying { .. } | Progress::Idle => None,
-        };
-        match error {
-            None => heading(
-                theme,
-                "Preparing your workspace",
-                "Saving your preferences…",
-                true,
-            ),
-            Some(problem) => ui::stack(Space::S20)
-                .child(ui::problem(theme, "setup-save-error", problem).build())
-                .child(self.primary(theme, "Try again", Action::Retry))
-                .build(),
-        }
-    }
-
     pub(crate) fn setup_screen(
         &self,
         core: &Core,
@@ -520,15 +412,11 @@ impl Entry {
         let body = match self.setup.page {
             Page::Welcome => self.welcome(theme, window_width),
             Page::Choice => present(self.comparison(theme, width), self.setup.scene.choice),
-            Page::Computer => self.computer(core, theme),
-            Page::Engines => self.engines(core, theme, false, width),
-            Page::Restore => self.engines(core, theme, true, width),
+            Page::Connecting => self.connecting(core, theme),
+            Page::Engines => self.engines(core, theme, width),
             Page::Features => self.features(core, theme),
             Page::Speech => self.speech(core, theme),
-            Page::ComputerUse => self.computer_use(theme),
             Page::Defaults => self.personalize(core, theme),
-            Page::Project => self.projects(core, theme),
-            Page::Saving => self.saving(core, theme),
             Page::SignIn | Page::Start | Page::Workspace => {
                 unreachable!("invariant: setup screens are shown only within the wizard")
             }
@@ -551,8 +439,6 @@ impl Entry {
                     .build()
             }))
             .build();
-        let banded = !matches!(self.setup.page, Page::Welcome | Page::Choice | Page::Saving)
-            && covers_mark(window_width, width);
         let viewport =
             crate::settings::view::scroll_page(format!("setup-{:?}", self.setup.page), page);
         Container::column()
@@ -562,49 +448,16 @@ impl Entry {
                     .height(Length::Pct(100.0)),
             )
             .child(titlebar)
-            .children(choice.then(|| {
-                let (_, height) = crate::frame::view::wordmark_size();
-                let band = height + crate::frame::view::WORDMARK_INK_RISE;
-                let mut title_theme = *theme;
-                if roomy {
-                    title_theme.typography.scale *= 1.4;
-                }
-                let title = TextRole::Heading
-                    .text(&title_theme, "How do you want to use Artisan Editor?")
-                    .wrap(true)
-                    .build()
-                    .role(aqua_core::Role::Heading(1));
-                let header = Container::column().style(
-                    Style::new()
-                        .align(AlignItems::CENTER)
-                        .justify(JustifyContent::CENTER)
-                        .flex_shrink(0.0),
-                );
-                let header = if width < 400.0 {
-                    header
-                        .child(Container::new().height(band).build())
-                        .child(title)
-                        .build()
+            .children(self.setup.page.title().map(|title| {
+                let header = title_band(theme, title, width, roomy, header_offset);
+                if choice {
+                    present(header, self.setup.scene.choice).style(Style::new().flex_shrink(0.0))
                 } else {
                     header
-                        .height(band + header_offset)
-                        .child(Container::new().height(header_offset).build())
-                        .child(title)
-                        .build()
-                };
-                present(header, self.setup.scene.choice).style(Style::new().flex_shrink(0.0))
-            }))
-            .children(banded.then(|| {
-                let (_, height) = crate::frame::view::wordmark_size();
-                Container::new()
-                    .height(height + crate::frame::view::WORDMARK_INK_RISE)
-                    .style(Style::new().flex_shrink(0.0))
-                    .build()
+                }
             }))
             .child(viewport)
-            .children(
-                matches!(self.setup.page, Page::Computer).then(|| self.computer_exit(core, theme)),
-            )
+            .children(self.page_exit(core, theme))
             .child(mark(core, theme))
             .build()
     }

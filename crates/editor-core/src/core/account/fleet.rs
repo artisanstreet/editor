@@ -138,9 +138,9 @@ impl Account {
     }
 
     pub(crate) fn publish_preference(&mut self, key: &str, value: &serde_json::Value) {
-        if self.fleet().is_some_and(|fleet| {
-            fleet.revision > 0 && !self.effective_preferences().matches(key, value)
-        }) {
+        let shared =
+            self.publishing_fleet() || self.fleet().is_some_and(|fleet| fleet.revision > 0);
+        if shared && !self.effective_preferences().matches(key, value) {
             let mut changes = Preferences::default();
             changes.record(key, value);
             self.publish_fleet(changes, false);

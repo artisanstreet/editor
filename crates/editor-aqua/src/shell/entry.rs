@@ -327,7 +327,7 @@ impl Entry {
                     && !core.account().setup_complete();
                 if denied || changed {
                     self.setup = setup::Setup::begin(core);
-                    self.setup.page = setup::Page::Computer;
+                    self.setup.page = setup::Page::Connecting;
                 }
             }
             return None;

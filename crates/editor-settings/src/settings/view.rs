@@ -2710,6 +2710,6 @@ pub fn setup_account(
     status: &artisan_api::EngineStatus,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Option<Element> {
     super::engine_view::setup(controller, status, theme, emit)
 }
