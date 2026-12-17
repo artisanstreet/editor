@@ -695,6 +695,10 @@ pub const COMPUTER_MCP: &str = "computer";
 
 pub const BROWSER_MCP: &str = "artisan_browser";
 
+pub(crate) fn is_gateway_mcp(name: &str) -> bool {
+    [ARTISAN_MCP, COMPUTER_MCP, BROWSER_MCP].contains(&name)
+}
+
 pub fn with_gateway_mcp(engine: EngineId, launch: &mut Launch, name: &str, url: &str) {
     launch.mcp_servers.push(McpServer {
         name: name.to_owned(),

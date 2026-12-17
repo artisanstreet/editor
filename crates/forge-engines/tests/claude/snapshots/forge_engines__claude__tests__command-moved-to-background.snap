@@ -10,6 +10,20 @@ expression: "(events, outcome)"
         Model {
             id: "claude-opus-5-5",
         },
+        McpServers(
+            [
+                McpServerIssue {
+                    name: "cloudflare-api",
+                    origin: Engine,
+                    problem: NeedsSignIn,
+                },
+                McpServerIssue {
+                    name: "notion",
+                    origin: Engine,
+                    problem: NeedsSignIn,
+                },
+            ],
+        ),
         Item {
             key: "toolu_01F96AnJi9DKKmdryBbM7iH5",
             parent: None,

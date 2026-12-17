@@ -102,6 +102,7 @@ pub enum EngineEvent {
     },
     Usage(Usage),
     Commands(Vec<artisan_api::SlashCommand>),
+    McpServers(Vec<artisan_api::McpServerIssue>),
     InputAccepted {
         id: ItemId,
     },
@@ -407,6 +408,7 @@ pub enum ReasoningControl {
 pub struct Capabilities {
     pub goal_clear: GoalClear,
     pub early_title_on_session: bool,
+    pub reports_mcp_servers: bool,
     pub reasoning: ReasoningControl,
 }
 

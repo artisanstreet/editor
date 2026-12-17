@@ -5,10 +5,14 @@ use aqua_core::LiveRegion;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind};
+use artisan_api::{
+    EngineId, ErrorKind, Item, ItemId, ItemKind, McpServerIssue, McpServerOrigin, McpServerProblem,
+};
 use editor_assets::AssetId;
 use editor_ui::kit::surface::rimmed;
-use editor_ui::kit::{Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, TextRole};
+use editor_ui::kit::{
+    Button, ButtonTone, Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, TextRole,
+};
 use editor_ui::theme::{ArtisanTheme, Oklch};
 use std::rc::Rc;
 
@@ -37,6 +41,25 @@ struct Summary {
     body: String,
     color: Oklch,
     icon: AssetId,
+}
+
+fn mcp_issue_line(issue: &McpServerIssue) -> String {
+    let name = &issue.name;
+    let problem = match issue.problem {
+        McpServerProblem::NeedsSignIn => "isn’t signed in",
+        McpServerProblem::NeedsToken => "needs an access token",
+        McpServerProblem::Failed => "couldn’t start",
+        McpServerProblem::NoAnswer => "didn’t respond",
+    };
+    match issue.origin {
+        McpServerOrigin::Artisan => format!("{name} {problem}."),
+        McpServerOrigin::Engine => {
+            format!("{name} {problem}. It’s set up in the agent’s own settings.")
+        }
+        McpServerOrigin::Connector => {
+            format!("{name} {problem}. It’s a connector from your claude.ai account.")
+        }
+    }
 }
 
 fn refusal_text(diagnostic: Diagnostic<'_>) -> (&str, Diagnostic<'_>) {
@@ -205,6 +228,46 @@ impl RowFactory {
         .aria_live(LiveRegion::Polite)
     }
 
+    fn mcp_servers_card(&self, id: &ItemId, servers: &[McpServerIssue]) -> Element {
+        let title = match servers {
+            [server] => format!("The {} MCP server needs your attention", server.name),
+            _ => format!("{} MCP servers need your attention", servers.len()),
+        };
+        let mut lines: Vec<_> = servers.iter().map(mcp_issue_line).collect();
+        lines.push("Set up the ones you need and remove the rest.".to_owned());
+        let summary = Summary {
+            title,
+            body: lines.join("\n"),
+            color: self.theme.colors.amber.text,
+            icon: AssetId::TABLER_ALERT_CIRCLE,
+        };
+        let in_settings = servers
+            .iter()
+            .any(|server| server.origin == McpServerOrigin::Artisan);
+        let settings = in_settings.then(|| {
+            let dispatch = Rc::clone(&self.dispatch);
+            Container::row()
+                .child(
+                    Button::text(
+                        format!("mcp-settings-{id}"),
+                        self.theme,
+                        ButtonTone::Neutral,
+                        "Open MCP settings",
+                    )
+                    .on_activate(move |_| dispatch(Action::OpenMcpSettings))
+                    .build(),
+                )
+                .build()
+        });
+        rimmed(
+            &self.theme,
+            Space::S16,
+            self.failure_summary(summary, None, settings),
+        )
+        .style(Style::new().width(Length::Pct(100.0)))
+        .aria_live(LiveRegion::Polite)
+    }
+
     pub(super) fn system_card(
         &self,
         item: &Item,
@@ -217,6 +280,9 @@ impl RowFactory {
         };
         let details = diagnostic(text);
         let (title, body, details) = match notice {
+            SystemNotice::McpServers(servers) => {
+                return self.mcp_servers_card(&item.id, servers);
+            }
             SystemNotice::SwitchedModel(model) => {
                 let title = if model.is_empty() {
                     "Model switched".to_owned()

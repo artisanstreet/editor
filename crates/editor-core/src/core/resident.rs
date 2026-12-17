@@ -104,6 +104,27 @@ impl ResidentBytes for ToolKind {
     }
 }
 
+fn notice(kind: &NoticeKind) -> usize {
+    match kind {
+        NoticeKind::Goal { state } => state.capacity(),
+        NoticeKind::Reroute { model } => model.capacity(),
+        NoticeKind::McpServers { servers } => {
+            servers.capacity() * size_of::<artisan_api::McpServerIssue>()
+                + servers
+                    .iter()
+                    .map(|server| server.name.capacity())
+                    .sum::<usize>()
+        }
+        NoticeKind::YouShouldKnow { .. }
+        | NoticeKind::Safety
+        | NoticeKind::Info
+        | NoticeKind::DiskLow { .. }
+        | NoticeKind::ImageUnavailable
+        | NoticeKind::UnsupportedInput
+        | NoticeKind::ProviderWarning => 0,
+    }
+}
+
 impl ResidentBytes for Item {
     fn resident_bytes(&self) -> usize {
         let content = match &self.kind {
@@ -184,20 +205,7 @@ impl ResidentBytes for Item {
             }
             ItemKind::Image { blob, caption } => blob.0.capacity() + payload(caption.as_ref()),
             ItemKind::Compaction { .. } => 0,
-            ItemKind::Notice { kind, text } => {
-                text.resident_bytes()
-                    + match kind {
-                        NoticeKind::Goal { state } => state.capacity(),
-                        NoticeKind::Reroute { model } => model.capacity(),
-                        NoticeKind::YouShouldKnow { .. }
-                        | NoticeKind::Safety
-                        | NoticeKind::Info
-                        | NoticeKind::DiskLow { .. }
-                        | NoticeKind::ImageUnavailable
-                        | NoticeKind::UnsupportedInput
-                        | NoticeKind::ProviderWarning => 0,
-                    }
-            }
+            ItemKind::Notice { kind, text } => text.resident_bytes() + notice(kind),
             ItemKind::Error { message, .. } => message.resident_bytes(),
         };
         size_of::<Self>()

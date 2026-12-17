@@ -118,6 +118,12 @@ fn notice(kind: &mut NoticeKind) {
     match kind {
         NoticeKind::Goal { state } => shorten(state, MAX_FIELD_BYTES),
         NoticeKind::Reroute { model } => shorten(model, MAX_FIELD_BYTES),
+        NoticeKind::McpServers { servers } => {
+            servers.truncate(MAX_FIELD_ENTRIES);
+            for server in servers {
+                shorten(&mut server.name, MAX_FIELD_BYTES);
+            }
+        }
         NoticeKind::Safety
         | NoticeKind::DiskLow { .. }
         | NoticeKind::ImageUnavailable

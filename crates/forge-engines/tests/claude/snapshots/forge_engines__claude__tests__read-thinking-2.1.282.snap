@@ -10,6 +10,9 @@ expression: "(events, outcome)"
         Model {
             id: "claude-sonnet-5",
         },
+        McpServers(
+            [],
+        ),
         Item {
             key: "toolu_fixture_01",
             parent: None,

@@ -1,5 +1,6 @@
 mod decoder;
 mod door;
+mod mcp;
 pub mod permissions;
 mod resident;
 mod side;

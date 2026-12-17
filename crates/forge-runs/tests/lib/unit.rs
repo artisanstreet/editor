@@ -31,6 +31,8 @@ mod live_snapshot;
 mod maintenance_tests;
 #[path = "../run/mcp_auth.rs"]
 mod mcp_auth_tests;
+#[path = "../run/mcp_issues.rs"]
+mod mcp_issues_tests;
 #[path = "../run/mcp_reach.rs"]
 mod mcp_reach_tests;
 #[path = "../run/oversized.rs"]

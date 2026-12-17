@@ -163,6 +163,7 @@ fn session(events: &[EngineEvent]) -> String {
             | EngineEvent::Live { .. }
             | EngineEvent::Usage(_)
             | EngineEvent::Commands(_)
+            | EngineEvent::McpServers(_)
             | EngineEvent::InputAccepted { .. }
             | EngineEvent::Parked { .. } => None,
         })

@@ -507,6 +507,31 @@ pub enum NoticeKind {
     UnsupportedInput,
     ProviderWarning,
     YouShouldKnow { heads_up: bool },
+    McpServers { servers: Vec<McpServerIssue> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct McpServerIssue {
+    pub name: String,
+    pub origin: McpServerOrigin,
+    pub problem: McpServerProblem,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerOrigin {
+    Artisan,
+    Engine,
+    Connector,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerProblem {
+    NeedsSignIn,
+    NeedsToken,
+    Failed,
+    NoAnswer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,6 +616,7 @@ impl Item {
                     | NoticeKind::ImageUnavailable
                     | NoticeKind::UnsupportedInput
                     | NoticeKind::ProviderWarning
+                    | NoticeKind::McpServers { .. }
             ),
             ItemKind::Agent { .. } => true,
             ItemKind::Question { .. }
