@@ -232,7 +232,7 @@
       attributes: true,
       attributeFilter: ["data-startup-stage", "data-startup-ready"],
     });
-    import("./editor_aqua.js")
+    import(new URL("./editor_aqua.js", document.baseURI).href)
       .then(async ({ default: initialize, start }) => {
         await initialize();
         canvas.dataset.startupStage = "renderer";
