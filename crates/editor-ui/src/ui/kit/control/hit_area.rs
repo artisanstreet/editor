@@ -1,5 +1,6 @@
+use crate::ui::kit::bare_button;
 use aqua_core::{CursorIcon, Role};
-use aqua_ui::element::{Button, Element, Key};
+use aqua_ui::element::{Element, Key};
 use aqua_ui::style::{Length, Style};
 
 use super::focus_ring;
@@ -82,7 +83,7 @@ impl HitArea {
     }
 
     fn build_with(self, style: Style) -> Element {
-        let mut button = Button::builder().style(style);
+        let mut button = bare_button().style(style);
         for child in self.children {
             button = button.child(child);
         }

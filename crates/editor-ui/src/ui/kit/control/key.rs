@@ -1,10 +1,11 @@
 use super::{Activation, activatable, focus_ring, pressable};
 use crate::ui::asset::source_asset_glyph;
 use crate::ui::chrome::card::{Surfaces, key_face};
+use crate::ui::kit::bare_button;
 use crate::ui::kit::tokens::{IconSize, Radius};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::CursorIcon;
-use aqua_ui::element::{Button, Container, Element, Key as NodeKey};
+use aqua_ui::element::{Container, Element, Key as NodeKey};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -103,7 +104,7 @@ impl Key {
             KeyFace::Content(element) => element,
         };
         let face = key_face(&theme, radius, edge);
-        let button = Button::builder()
+        let button = bare_button()
             .style(
                 Style::new()
                     .width(width)

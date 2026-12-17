@@ -1,9 +1,10 @@
 use super::focus_ring;
+use crate::ui::kit::bare_button;
 use crate::ui::kit::tokens::TextRole;
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{CursorIcon, Role, scene::TextGradient};
 use aqua_text::overflow::OverflowMode;
-use aqua_ui::element::{Button, Element, Key, Text};
+use aqua_ui::element::{Element, Key, Text};
 use aqua_ui::style::{Length, Style};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -65,7 +66,7 @@ impl Link {
         let theme = self.theme;
         let style = Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0);
         let mut button = match self.tone {
-            LinkTone::Link => Button::builder()
+            LinkTone::Link => bare_button()
                 .style(style.opacity(0.9))
                 .child(gradient_label(&theme, &self.text)),
             LinkTone::Crumb => {
@@ -74,7 +75,7 @@ impl Link {
                 } else {
                     theme.colors.text_muted
                 };
-                Button::builder()
+                bare_button()
                     .style(style.hsl_text_color(color.to_reference_text_color()))
                     .child(label(&theme, &self.text).build())
             }

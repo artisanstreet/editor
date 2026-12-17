@@ -1,12 +1,13 @@
 use super::focus_ring;
 use crate::ui::asset::source_asset_glyph;
+use crate::ui::kit::bare_button;
 use crate::ui::kit::hover::{Hover, live};
 use crate::ui::kit::tokens::{IconSize, Radius, Space, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::{CursorIcon, Insets, Role};
 use aqua_text::{StyledSpan, overflow::OverflowMode};
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Button, Element, Key, Text};
+use aqua_ui::element::{Element, Key, Text};
 use aqua_ui::style::{Length, Style};
 use editor_assets::AssetId;
 
@@ -142,7 +143,7 @@ impl Trigger {
     pub fn build(self) -> Element {
         let theme = self.theme;
         let pad = Space::S8.px();
-        let mut button = Button::builder().gap(Space::S8.px()).style(
+        let mut button = bare_button().gap(Space::S8.px()).style(
             Style::new()
                 .height(Length::Px(self.size.height()))
                 .min_width(Length::Px(0.0))

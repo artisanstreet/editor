@@ -9,7 +9,7 @@ use aqua_ui::style::{Length, Style};
 use editor_assets::AssetId;
 
 use crate::ui::kit::control::focus_ring;
-use crate::ui::kit::{Space, Spaced, TextRole};
+use crate::ui::kit::{Space, Spaced, TextRole, bare_button};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 
 const STRIPE: f32 = 3.0;
@@ -168,7 +168,7 @@ impl Callout {
             };
             let state = states;
             let key = id.clone();
-            ui::Button::builder()
+            bare_button()
                 .layout("row")
                 .style(
                     Style::new()

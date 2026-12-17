@@ -9,6 +9,7 @@ pub mod surface;
 pub mod tokens;
 
 pub use button::{Button, ButtonSize, ButtonTone, Label};
+pub use control::bare_button;
 pub use control::caption::{Caption, CaptionButton};
 pub use control::hit_area::HitArea;
 pub use control::icon_button::{Finish, IconButton, IconButtonSize};

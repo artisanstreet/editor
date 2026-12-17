@@ -1,5 +1,6 @@
 use super::{MarkdownPresenter, PresenterError, RichCall, enveloped};
 use crate::ui::kit::Face;
+use crate::ui::kit::bare_button;
 use crate::ui::kit::{
     Button, ButtonSize, ButtonTone, Hover, Label, Radius, Space, Spaced, TextRole, live,
 };
@@ -26,7 +27,7 @@ fn legend_toggle(
     } else {
         theme.colors.text
     };
-    let element = ui::Button::builder()
+    let element = bare_button()
         .gap(Space::S6.px())
         .style(
             Radius::Field
@@ -449,7 +450,7 @@ impl MarkdownPresenter {
                 trail.build()
             }),
             click: Rc::new(move |element, handler| {
-                ui::Button::builder()
+                bare_button()
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0))
                     .child(element)

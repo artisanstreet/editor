@@ -2,6 +2,7 @@ pub mod special;
 
 use crate::ui::asset::source_asset_glyph;
 use crate::ui::chrome::card::{POLAR_INK, polar_face, soft};
+use crate::ui::kit::bare_button;
 use crate::ui::kit::control::{Activation, activatable, focus_ring, pressable};
 use crate::ui::kit::hover::{Hover, live};
 use crate::ui::kit::surface::Surface;
@@ -9,7 +10,7 @@ use crate::ui::kit::tokens::{Elevation, IconSize, Radius, Space, TextRole, conce
 use crate::ui::theme::{ArtisanTheme, Cast, Oklch};
 use aqua::ShadowLayer;
 use aqua_core::{CursorIcon, DisplayItem, Insets};
-use aqua_ui::element::{Button as UiButton, Canvas, Element, Key, Text};
+use aqua_ui::element::{Canvas, Element, Key, Text};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -237,7 +238,7 @@ impl Button {
             ButtonTone::Special => Elevation::Rest.shadows(&theme),
             ButtonTone::Neutral | ButtonTone::Quiet => Vec::new(),
         };
-        let mut root = UiButton::builder()
+        let mut root = bare_button()
             .gap(Space::S6.px())
             .style(style.shadows(shadows));
         if self.tone == ButtonTone::Neutral {
