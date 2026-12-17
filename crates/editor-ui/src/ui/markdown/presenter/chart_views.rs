@@ -407,7 +407,7 @@ impl MarkdownPresenter {
                 );
                 for (step, (node, name, current)) in entries.into_iter().enumerate() {
                     if step > 0 {
-                        trail = trail.child(rich::narrative::callout::text(
+                        trail = trail.child(rich::kit::text(
                             &current_theme,
                             "/",
                             TextRole::Caption,

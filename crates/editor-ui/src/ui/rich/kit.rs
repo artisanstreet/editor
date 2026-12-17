@@ -1,4 +1,14 @@
+use std::rc::Rc;
+
+use aqua_text::StyledSpan;
+use aqua_ui::element::{Element, ui};
+use editor_assets::AssetId;
 use serde::Deserialize;
+
+use crate::ui::kit::TextRole;
+use crate::ui::theme::{ArtisanTheme, Oklch};
+
+pub type GlyphFactory = Rc<dyn Fn(AssetId, f32, aqua::style::Hsla) -> Element>;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -10,6 +20,32 @@ pub(crate) enum Tone {
     Warning,
     Danger,
     Accent,
+}
+
+pub(crate) fn text(theme: &ArtisanTheme, value: &str, role: TextRole, color: Oklch) -> Element {
+    text_with_wrap(theme, value, role, color, true)
+}
+
+pub(crate) fn text_with_wrap(
+    theme: &ArtisanTheme,
+    value: &str,
+    role: TextRole,
+    color: Oklch,
+    wrap: bool,
+) -> Element {
+    let style = role.style(theme);
+    let paint = color.to_reference_text_color();
+    ui::Text::new(value.to_owned())
+        .text_style(style.clone())
+        .hsl_color(paint)
+        .spans(vec![StyledSpan::new(value, style).hsl_color([
+            paint.hue_degrees,
+            paint.saturation,
+            paint.lightness,
+            paint.alpha,
+        ])])
+        .wrap(wrap)
+        .build()
 }
 
 pub(crate) fn format_number(value: f64) -> String {

@@ -1,13 +1,11 @@
 pub mod actions;
 pub mod charts;
 pub(crate) mod data;
-mod kit;
-pub(crate) mod narrative;
+pub(crate) mod kit;
 
 #[derive(Debug)]
 pub(crate) enum Prepared {
     Chart(charts::Prepared),
-    Callout(narrative::callout::Callout),
     Stats(data::stats::Stats),
     ImageCompare(media::image_compare::ImageCompare),
     Audio(media::audio::AudioBlock),
@@ -18,7 +16,6 @@ impl Prepared {
     fn resident_bytes(&self) -> usize {
         match self {
             Self::Chart(value) => value.resident_bytes(),
-            Self::Callout(value) => value.resident_bytes(),
             Self::Stats(value) => value.resident_bytes(),
             Self::ImageCompare(value) => value.resident_bytes(),
             Self::Audio(value) => value.resident_bytes(),
@@ -29,7 +26,6 @@ impl Prepared {
 
 enum Kind {
     Chart(charts::Kind),
-    Callout,
     Stats,
     ImageCompare,
     Audio,
@@ -43,7 +39,6 @@ impl Kind {
             "heatmap" => Self::Chart(charts::Kind::Heatmap),
             "hierarchy" => Self::Chart(charts::Kind::Hierarchy),
             "spans" => Self::Chart(charts::Kind::Spans),
-            "callout" => Self::Callout,
             "stats" => Self::Stats,
             "image-compare" => Self::ImageCompare,
             "audio" => Self::Audio,
@@ -56,9 +51,6 @@ impl Kind {
         use serde::Deserialize;
         match self {
             Self::Chart(kind) => charts::prepare(kind, value).map(Prepared::Chart),
-            Self::Callout => narrative::callout::Callout::deserialize(value)
-                .map(Prepared::Callout)
-                .map_err(|error| error.to_string()),
             Self::Stats => data::stats::Stats::deserialize(value)
                 .map(Prepared::Stats)
                 .map_err(|error| error.to_string()),

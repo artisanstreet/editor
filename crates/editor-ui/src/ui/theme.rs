@@ -100,7 +100,6 @@ pub enum Opacity {
     BadgeTint,
     AnnotationEdge,
     NoteHover,
-    CalloutTint,
 }
 
 impl Opacity {
@@ -181,7 +180,6 @@ impl Opacity {
             Self::BadgeTint => 0.18,
             Self::AnnotationEdge => 0.3,
             Self::NoteHover => 0.08,
-            Self::CalloutTint => 0.07,
         }
     }
 }

@@ -402,7 +402,7 @@ fn transcript_view(
     );
     column = column.child(toggle);
     if open {
-        column = column.child(crate::ui::rich::narrative::callout::text(
+        column = column.child(crate::ui::rich::kit::text(
             theme,
             transcript,
             TextRole::Label,

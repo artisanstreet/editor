@@ -1,5 +1,5 @@
 use crate::ui::kit::{Space, Spaced, Surface, TextRole, Tone, Tooltip};
-use crate::ui::rich::narrative::callout::{text, text_with_wrap};
+use crate::ui::rich::kit::{text, text_with_wrap};
 use crate::ui::theme::{ArtisanTheme, Opacity, RadiusStep, RadiusTokens};
 use aqua_core::{Hsla, Insets};
 use aqua_ui::element::{Element, ui};
