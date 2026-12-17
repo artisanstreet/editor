@@ -570,6 +570,16 @@ impl CoreSessionClient {
         .await
     }
 
+    pub async fn machines(
+        &self,
+        session: &SessionToken,
+    ) -> Result<Vec<MachineEntry>, NetworkError> {
+        let list: MachineList = self
+            .get("/v1/machines", Some(session), "list the account's machines")
+            .await?;
+        Ok(list.machines)
+    }
+
     pub async fn revoke_machine(
         &self,
         session: &SessionToken,

@@ -1,10 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use artisan_account::network::AccountProfile;
-use serde::{Deserialize, Serialize};
 
 use crate::core::account::{AccountMachine, AccountPhase};
-use crate::core::config_file::{self, ReadConfigError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntryGate {
@@ -19,13 +17,6 @@ impl EntryGate {
     pub const fn open(&self) -> bool {
         matches!(self, Self::Local | Self::Ready { .. })
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OnboardingRecord {
-    pub(crate) account_id: String,
-    pub(crate) base_url: String,
-    pub(crate) machine_id: String,
 }
 
 pub(crate) fn live_machines(profile: &AccountProfile) -> impl Iterator<Item = &AccountMachine> {
@@ -59,18 +50,10 @@ pub(crate) fn entry_gate(phase: &AccountPhase) -> EntryGate {
     }
 }
 
-pub(crate) fn onboarding_path(data_dir: &Path, base_url: &str, account_id: &str) -> PathBuf {
+pub(crate) fn account_path(data_dir: &Path, base_url: &str, account_id: &str) -> PathBuf {
     use base64::Engine as _;
     let origin = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(base_url.as_bytes());
     data_dir
         .join("accounts")
         .join(format!("{origin}-{account_id}.json"))
-}
-
-pub(crate) fn load_onboarding(
-    data_dir: &Path,
-    base_url: &str,
-    account_id: &str,
-) -> Result<Option<OnboardingRecord>, ReadConfigError> {
-    config_file::read(&onboarding_path(data_dir, base_url, account_id))
 }

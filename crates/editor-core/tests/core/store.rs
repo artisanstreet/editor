@@ -440,3 +440,30 @@ fn a_relayed_forge_that_failed_to_open_is_dialled_again_without_a_click() {
         core.host(host).is_some()
     });
 }
+
+fn joins_while_the_editor_is_open(notice: impl FnOnce(&mut Core)) {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    let server = test_support::editor::core::stub_host("server", "Server", &stubbed.forge);
+    test_support::editor::core::join_account(&stubbed.core, &server);
+
+    notice(&mut stubbed.core);
+
+    stubbed.settle("the new computer to connect", |core, host| {
+        core.host(&server.id).is_some() && core.host(host).is_some()
+    });
+}
+
+#[test]
+fn a_computer_that_joined_the_account_connects_when_the_editor_gets_focus() {
+    joins_while_the_editor_is_open(Core::reconnect_now);
+}
+
+#[test]
+fn a_computer_that_joined_the_account_connects_when_computers_opens() {
+    joins_while_the_editor_is_open(|core| {
+        core.navigate(Screen::Settings(SettingsPage::Hosts));
+    });
+}

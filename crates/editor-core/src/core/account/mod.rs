@@ -4,6 +4,7 @@ mod local;
 use local::LocalAccount;
 pub mod management;
 pub mod passkeys;
+pub(crate) mod watch;
 use artisan_account::network::settings::Outcome;
 use management::Management;
 use passkeys::{AddPasskeyError, PasskeySignInError};
@@ -11,7 +12,7 @@ use passkeys::{AddPasskeyError, PasskeySignInError};
 pub(crate) mod vault;
 
 use crate::core::{
-    access::{self, EntryGate, OnboardingRecord},
+    access::{self, EntryGate},
     config_file,
     delivery::{AdmissionOrder, Delivery},
     hosts::EditorFiles,
@@ -271,6 +272,7 @@ enum Message {
     Claimed(u64),
     Request(u64, Result<(), NetworkError>, bool),
     Managed(u64, Result<Outcome, NetworkError>),
+    MachinesChanged(u64),
 }
 
 pub(crate) struct AccountEvents {
@@ -295,7 +297,7 @@ pub struct Account {
     base_url: String,
     phase: AccountPhase,
     session: Option<SessionToken>,
-    onboarding: Option<OnboardingRecord>,
+    watch: watch::MachineWatch,
     binding: Option<AeBinding>,
     last_error: Option<crate::core::Problem>,
     relay_enabled: bool,
@@ -445,7 +447,7 @@ impl Account {
             base_url,
             phase,
             session,
-            onboarding: None,
+            watch: watch::MachineWatch::default(),
             binding: None,
             last_error: None,
             relay_enabled: stored.relay_enabled,
@@ -471,7 +473,7 @@ impl Account {
             events: effects,
         };
         if this.profile().is_some() {
-            this.load_onboarding();
+            this.reset_fleet();
             this.refresh_local_forge();
         }
         if !matches!(this.phase, AccountPhase::Error { .. }) {
@@ -521,11 +523,6 @@ impl Account {
             (Some(binding), Some(profile)) => enrollment::local_forge(binding, profile),
             _ => LocalForge::Unknown,
         }
-    }
-    pub(crate) fn onboarded_machine(&self) -> Option<&str> {
-        self.onboarding
-            .as_ref()
-            .map(|record| record.machine_id.as_str())
     }
     pub fn reading_local_forge(&self) -> bool {
         self.binding.is_none() && self.forge.is_some()
@@ -601,23 +598,6 @@ impl Account {
             },
         )
     }
-    fn load_onboarding(&mut self) {
-        self.reset_fleet();
-        let Some(id) = self.profile().map(|p| p.account_id.clone()) else {
-            self.onboarding = None;
-            return;
-        };
-        match access::load_onboarding(&self.files.dir, &self.base_url, &id) {
-            Ok(record) => self.onboarding = record,
-            Err(error) => {
-                self.onboarding = None;
-                self.last_error = Some(crate::core::Problem::caused_by(
-                    "Couldn't read your account's setup progress.",
-                    &error,
-                ));
-            }
-        }
-    }
     pub(crate) fn report(&mut self, headline: &str, error: &dyn std::error::Error) {
         let problem = crate::core::Problem::caused_by(headline, error);
         tracing::warn!(error = ?problem.detail(), "account step failed");
@@ -645,7 +625,7 @@ impl Account {
         self.binding = None;
         self.phase = AccountPhase::SignedOut;
         self.reset_fleet();
-        self.onboarding = None;
+        self.stop_watching_machines();
         self.relay_quota = None;
         self.sign_in = None;
         self.sync = None;
@@ -1132,6 +1112,10 @@ impl Account {
                 self.managed(result);
                 None
             }
+            Message::MachinesChanged(generation) => {
+                self.machines_changed(generation);
+                None
+            }
             Message::Managed(..)
             | Message::Requested(..)
             | Message::PollFailed(..)
@@ -1244,7 +1228,7 @@ impl Account {
                 };
                 if switched {
                     self.management.close();
-                    self.load_onboarding();
+                    self.reset_fleet();
                 }
                 if let Err(error) = self.persist() {
                     self.last_error = Some(crate::core::Problem::caused_by(
@@ -1255,6 +1239,7 @@ impl Account {
                 if self.binding.is_none() && self.forge.is_none() {
                     self.refresh_local_forge();
                 }
+                self.keep_watching_machines();
                 self.events.account(AccountEvent::Synced);
                 self.changed();
             }
