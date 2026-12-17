@@ -81,6 +81,27 @@ pub(crate) enum AutostartError {
     RemoveAgent(#[source] RemoveError),
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum UnloadAgentError {
+    #[error(transparent)]
+    Locate(#[from] LocateError),
+    #[error("find the id of the current user")]
+    User(#[source] RunError),
+    #[error("ask launchd about {target}")]
+    Inspect {
+        target: String,
+        #[source]
+        source: RunError,
+    },
+    #[error("unload {target} from launchd")]
+    Unload {
+        target: String,
+        #[source]
+        source: RunError,
+    },
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OperationLockError {
     #[error(transparent)]
@@ -520,11 +541,43 @@ fn disable_launch_agent() -> Result<(), AutostartError> {
             });
         }
     };
-    let name = App::Forge.binary_name();
-    let installed = paths::install_dir(App::Forge)?.join(&name);
-    let legacy = paths::legacy_dir(App::Forge)?.join(name);
-    if launchd::agent_runs(&text, &installed) || launchd::agent_runs(&text, &legacy) {
+    if our_forges()?
+        .iter()
+        .any(|forge| launchd::agent_runs(&text, forge))
+    {
         sys::remove(&agent).map_err(AutostartError::RemoveAgent)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn our_forges() -> Result<[PathBuf; 2], LocateError> {
+    let name = App::Forge.binary_name();
+    Ok([
+        paths::install_dir(App::Forge)?.join(&name),
+        paths::legacy_dir(App::Forge)?.join(name),
+    ])
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn unload_launch_agent() -> Result<(), UnloadAgentError> {
+    let user = sys::output("id", &["-u"]).map_err(UnloadAgentError::User)?;
+    let target = format!("gui/{}/{}", user.trim(), launchd::LABEL);
+    let job = match sys::output("launchctl", &["print", &target]) {
+        Ok(job) => job,
+        Err(RunError::Failed { status, .. })
+            if status.code().is_some_and(launchd::means_not_loaded) =>
+        {
+            return Ok(());
+        }
+        Err(source) => return Err(UnloadAgentError::Inspect { target, source }),
+    };
+    if our_forges()?
+        .iter()
+        .any(|forge| launchd::job_runs(&job, forge))
+    {
+        sys::run("launchctl", &["bootout", &target])
+            .map_err(|source| UnloadAgentError::Unload { target, source })?;
     }
     Ok(())
 }

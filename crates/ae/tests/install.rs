@@ -11,6 +11,8 @@ mod tests {
 
     const BROKEN_FORGE: &str = "#!/bin/sh\nif [ \"$1\" = \"--schema-version\" ]; then echo '{\"schema\":999,\"recall_index\":1}'; exit 0; fi\necho 'this Forge cannot start' >&2\nexit 3\n";
     const NO_SYSTEMD: &str = "#!/bin/sh\nexit 1\n";
+    const NO_LAUNCHD_JOB: &str = "#!/bin/sh\nexit 113\n";
+    const EMPTY_KEYCHAIN: &str = "#!/bin/sh\nexit 44\n";
 
     fn forge_binary() -> PathBuf {
         let forge = test_support::built_binary!("ae").with_file_name("forge");
@@ -83,6 +85,8 @@ mod tests {
             )
             .expect("write Forge's config");
             script(&root.path().join("bin/systemctl"), NO_SYSTEMD);
+            script(&root.path().join("bin/launchctl"), NO_LAUNCHD_JOB);
+            script(&root.path().join("bin/security"), EMPTY_KEYCHAIN);
             Self {
                 root,
                 installed,
@@ -1215,5 +1219,81 @@ mod tests {
             std::fs::read_link(&theirs).expect("ae is linked"),
             artisans_ae(&sandbox)
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn recording(sandbox: &Sandbox, program: &str, body: &str) -> PathBuf {
+        let calls = sandbox.root.path().join(format!("{program}-calls"));
+        script(
+            &sandbox.root.path().join("bin").join(program),
+            &format!("#!/bin/sh\necho \"$@\" >> '{}'\n{body}\n", calls.display()),
+        );
+        calls
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn uninstalling_forge_unloads_its_launchd_job_and_leaves_another_installs_job_loaded() {
+        for (program, unloads) in [(None, true), (Some("/Users/else/Forge/forge"), false)] {
+            let sandbox = Sandbox::new();
+            let running = program.map_or_else(
+                || sandbox.installed.display().to_string(),
+                ToOwned::to_owned,
+            );
+            let calls = recording(
+                &sandbox,
+                "launchctl",
+                &format!("if [ \"$1\" = print ]; then echo '\tprogram = {running}'; fi"),
+            );
+
+            let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+
+            assert!(removed.status.success(), "{}", said(&removed));
+            let calls = std::fs::read_to_string(calls).expect("ae asked launchd about Forge");
+            assert_eq!(
+                calls.lines().any(|call| call.starts_with("bootout gui/")
+                    && call.ends_with("/com.artisanstreet.forge")),
+                unloads,
+                "{running}: {calls}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_purge_deletes_the_sign_in_this_editor_saved_in_the_keychain() {
+        let sandbox = Sandbox::new();
+        let editor = App::Editor.dir_under(&artisan_street(sandbox.root.path()));
+        let data = editor.join("data");
+        std::fs::create_dir_all(&data).expect("create the Editor's data folder");
+        let install = || {
+            script(&editor.join(App::Editor.binary_name()), "#!/bin/sh\n");
+        };
+        std::fs::write(
+            data.join("account.json"),
+            r#"{"in_keychain":true,"base_url":"https://core.example"}"#,
+        )
+        .expect("write the Editor's account file");
+        let calls = recording(&sandbox, "security", "");
+
+        install();
+        let kept = sandbox.ae(&["uninstall", "editor", "--yes"]);
+        assert!(kept.status.success(), "{}", said(&kept));
+        assert!(!calls.exists(), "keeping the data keeps the sign-in");
+
+        install();
+        let purged = sandbox.ae(&["uninstall", "editor", "--purge", "--yes"]);
+
+        assert!(purged.status.success(), "{}", said(&purged));
+        let credential =
+            artisan_account::SessionCredential::of_editor(&data, "https://core.example");
+        assert_eq!(
+            std::fs::read_to_string(calls).expect("ae deleted the sign-in"),
+            format!(
+                "delete-generic-password -s st.artisan.editor.session -a {}\n",
+                credential.account()
+            )
+        );
+        assert!(!data.exists(), "the Editor's data is gone");
     }
 }

@@ -12,6 +12,7 @@ mod pop;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod punch;
 pub mod relay_client;
+mod session_credential;
 mod signin;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stun;
@@ -34,5 +35,6 @@ pub use network::{
 };
 pub use noise::{ChannelCtx, InitiatorConfirm, NoiseChannel, NoiseError, NoiseFailure, Phase};
 pub use pop::sign_relay_admission;
+pub use session_credential::SessionCredential;
 
 pub const PROTOCOL_VERSION: u32 = 1;

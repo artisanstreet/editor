@@ -647,6 +647,9 @@ pub(crate) enum RemoveAppError {
     Stop(#[from] StopError),
     #[error("stop Forge starting at login")]
     Autostart(#[source] AutostartError),
+    #[cfg(target_os = "macos")]
+    #[error(transparent)]
+    Unload(#[from] service::UnloadAgentError),
     #[error(transparent)]
     Locate(#[from] LocateError),
     #[error("close the running Editor")]
@@ -2685,10 +2688,16 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
         App::Forge => {
             service::stop()?;
             service::disable_autostart().map_err(RemoveAppError::Autostart)?;
+            #[cfg(target_os = "macos")]
+            service::unload_launch_agent()?;
         }
         App::Editor => {
             platform::close_processes(&[paths::binary(app)?]).map_err(RemoveAppError::Close)?;
             platform::remove_editor_integration()?;
+            #[cfg(target_os = "macos")]
+            if purge {
+                forget_editor_session()?;
+            }
         }
         App::Ae => platform::remove_from_path()?,
     }
@@ -2746,6 +2755,18 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
         remove_dir_if_empty(&dir)?;
     }
     Ok(false)
+}
+
+#[cfg(target_os = "macos")]
+fn forget_editor_session() -> Result<(), LocateError> {
+    let data = paths::data(App::Editor)?;
+    if let Err(error) = platform::keychain::forget_session(&data) {
+        ui::warning(format!(
+            "The Editor's saved sign-in may still be in your Keychain: {}",
+            diagnostics::chain(&error)
+        ));
+    }
+    Ok(())
 }
 
 fn remove_legacy_files(app: App, dir: &Path) -> Result<(), RemoveError> {
