@@ -26,7 +26,7 @@ impl Account {
             .profile()
             .expect("invariant: fleet settings belong to a signed-in account")
             .account_id;
-        access::onboarding_path(&self.files.dir, &self.base_url, id).with_extension("fleet.json")
+        access::account_path(&self.files.dir, &self.base_url, id).with_extension("fleet.json")
     }
 
     pub(super) fn reset_fleet(&mut self) {

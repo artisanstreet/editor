@@ -1,3 +1,4 @@
+use crate::core::account::watch::WatchPace;
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{
     ForgeClient,
@@ -674,6 +675,7 @@ impl Core {
                 }
             }
         }
+        self.account.pace_machine_watch(WatchPace::on(&screen));
         std::mem::replace(&mut self.screen, screen)
     }
     fn landing(&self, screen: Screen) -> Screen {
@@ -955,6 +957,7 @@ impl Core {
         self.account.services().ae.detach(&["update", "--yes"])
     }
     pub fn reconnect_now(&mut self) {
+        self.account.check_machines();
         self.hosts
             .values()
             .filter(|host| !host.is_live())
@@ -1368,7 +1371,6 @@ impl Core {
             | LocalForge::Revoked { .. }
             | LocalForge::OtherAccount => None,
         };
-        let onboarded = self.account.onboarded_machine().map(str::to_owned);
         let relay_enabled = self.account.relay_enabled();
         let stale: Vec<_> = self
             .hosts
@@ -1400,15 +1402,8 @@ impl Core {
             self.dial(&HostId(machine_id));
         }
         if matches!(gate, EntryGate::Ready { .. }) {
-            let chosen = onboarded.filter(|id| access::live_machine(&profile, id).is_some());
-            let machines: Vec<String> = match chosen {
-                Some(machine_id) => vec![machine_id],
-                None => access::live_machines(&profile)
-                    .map(|machine| machine.id.clone())
-                    .collect(),
-            };
-            for machine_id in machines {
-                self.dial(&HostId(machine_id));
+            for machine in access::live_machines(&profile) {
+                self.dial(&HostId(machine.id.clone()));
             }
         }
         if matches!(gate, EntryGate::Ready { .. })
