@@ -10,6 +10,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
+    time::{Duration, Instant},
 };
 use transcribe_cpp::{CancelToken, Model, RunOptions, Session, SessionOptions};
 
@@ -66,13 +67,56 @@ pub enum ModelState {
     Failed(Arc<RecognitionError>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Live { refresh: usize },
+    PhraseByPhrase,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self::Live { refresh: REFRESH }
+    }
+}
+
+impl Pace {
+    #[must_use]
+    pub fn after(previous: Option<Duration>, latest: Duration) -> Self {
+        let pass = previous.map_or(latest, |previous| previous.min(latest));
+        if pass > SLOWEST_LIVE_PASS {
+            return Self::PhraseByPhrase;
+        }
+        let spoken_meanwhile = usize::try_from(pass.as_millis())
+            .expect("invariant: a live pass takes a few seconds at most")
+            * (SECOND / 1_000);
+        Self::Live {
+            refresh: spoken_meanwhile.max(REFRESH),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Reading {
     pub phase: Phase,
     pub model: ModelState,
     pub levels: [f32; 32],
-    pub committed: String,
-    pub tentative: String,
+    pub pace: Pace,
+    pub passes: usize,
+    pub finished: Vec<Arc<str>>,
+    pub current: String,
+}
+
+impl Reading {
+    #[must_use]
+    pub fn spoken(&self) -> String {
+        self.finished
+            .iter()
+            .map(AsRef::as_ref)
+            .chain([self.current.as_str()])
+            .filter(|phrase| !phrase.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 #[derive(Default)]
@@ -104,7 +148,8 @@ const SECOND: usize = 16_000;
 const MAX_PHRASE: usize = SECOND * 12;
 const CUT_WINDOW: usize = SECOND * 2;
 const PAUSE: usize = SECOND * 3 / 5;
-const REFRESH: usize = SECOND * 4 / 5;
+const REFRESH: usize = SECOND * 7 / 20;
+const SLOWEST_LIVE_PASS: Duration = Duration::from_millis(2_500);
 const PRE_ROLL: usize = SECOND / 4;
 const BACKLOG: usize = SECOND * 60 * 10;
 
@@ -147,7 +192,7 @@ impl Utterance {
         }
     }
 
-    pub fn take(&mut self, stopping: bool) -> Option<Segment> {
+    pub fn take(&mut self, stopping: bool, pace: Pace) -> Option<Segment> {
         if stopping {
             self.interrupt();
         }
@@ -160,8 +205,11 @@ impl Utterance {
             });
         }
         self.spoken_until?;
+        let Pace::Live { refresh } = pace else {
+            return None;
+        };
         let end = self.end();
-        if end - self.transcribed.max(self.start) < REFRESH {
+        if end - self.transcribed.max(self.start) < refresh {
             return None;
         }
         self.transcribed = end;
@@ -321,7 +369,8 @@ impl Feed {
                 break;
             }
             let finishing = matches!(state.reading.phase, Phase::Finishing);
-            if let Some(segment) = state.audio.take(finishing) {
+            let pace = state.reading.pace;
+            if let Some(segment) = state.audio.take(finishing, pace) {
                 return Some(segment);
             }
             if finishing {
@@ -350,20 +399,21 @@ impl Feed {
             ..RunOptions::default()
         };
         self.update(|reading| reading.model = ModelState::Ready);
+        let mut previous = None;
         while let Some(segment) = self.next_segment() {
+            let started = Instant::now();
             let text = transcribe(&mut session, &segment.samples, &options)?;
+            let latest = started.elapsed();
+            let pace = Pace::after(previous.replace(latest), latest);
             self.update(|reading| {
                 let text = text.trim();
+                reading.pace = pace;
+                reading.passes += 1;
                 if segment.final_part {
-                    if !text.is_empty() {
-                        if !reading.committed.is_empty() {
-                            reading.committed.push(' ');
-                        }
-                        reading.committed.push_str(text);
-                    }
-                    reading.tentative.clear();
-                } else {
-                    text.clone_into(&mut reading.tentative);
+                    reading.finished.push(text.into());
+                    reading.current.clear();
+                } else if !text.is_empty() {
+                    text.clone_into(&mut reading.current);
                 }
             });
         }

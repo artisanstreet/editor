@@ -1,3 +1,5 @@
+mod dictation;
+
 use crate::ui::text::slice::slice;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -93,6 +95,7 @@ pub struct Editor {
     reversed: bool,
     anchor: Option<usize>,
     composition: Option<Edit>,
+    dictation: Option<dictation::Dictation>,
     disabled: bool,
     limit_notice: bool,
     undo: Vec<Edit>,
@@ -129,6 +132,7 @@ impl Editor {
             reversed: false,
             anchor: None,
             composition: None,
+            dictation: None,
             disabled: false,
             limit_notice: false,
             undo: Vec::new(),
@@ -280,6 +284,7 @@ impl Editor {
         self.reversed = false;
         self.anchor = None;
         self.composition = None;
+        self.dictation = None;
         self.typing_group_end = None;
         self.vertical_goal_column = None;
         self.undo.clear();
@@ -485,6 +490,9 @@ impl Editor {
                 self.record(self.inverse(&range, replacement.len()));
             }
         }
+        if changed {
+            self.follow_dictation(&range, replacement.len());
+        }
         self.text.replace_range(range.clone(), replacement);
         self.paint_revision = self.paint_revision.wrapping_add(1);
         *self.token_cache.get_mut() = None;
@@ -615,6 +623,9 @@ impl Editor {
             delta(edit.selection.start, &unmarked)..delta(edit.selection.end, &unmarked);
         if matches!(side, Side::Before) {
             edit.range = delta(edit.range.start, &range)..delta(edit.range.end, &range);
+        }
+        if changed {
+            self.follow_dictation(&range, text.len());
         }
         self.text.replace_range(range.clone(), text);
         self.selection = delta(self.selection.start, &range)..delta(self.selection.end, &range);
@@ -1042,6 +1053,7 @@ impl Editor {
         }
     }
     fn restore(&mut self, snapshot: Edit) {
+        self.follow_dictation(&snapshot.range, snapshot.text.len());
         self.text.replace_range(snapshot.range, &snapshot.text);
         self.limit_notice = false;
         self.paint_revision = self.paint_revision.wrapping_add(1);

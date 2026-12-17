@@ -2,7 +2,7 @@
 
 use editor_speech::{
     input::{CaptureError, Input, Microphone},
-    voice::{Feed, Phase, Test, Utterance},
+    voice::{Feed, Pace, Phase, Test, Utterance},
 };
 use std::{
     sync::{Arc, mpsc},
@@ -13,20 +13,26 @@ use std::{
 fn silence_does_not_generate_text_and_pauses_commit_each_phrase_once() {
     let mut speech = Utterance::default();
     speech.push(&vec![0.0; 16_000]);
-    assert!(speech.take(false).is_none());
+    assert!(speech.take(false, Pace::default()).is_none());
     speech.push(&vec![0.3; 10_000]);
-    let partial = speech.take(false).expect("partial transcript");
+    let partial = speech
+        .take(false, Pace::default())
+        .expect("partial transcript");
     assert!(!partial.final_part);
     assert!(partial.samples.starts_with(&[0.0; 4_000]));
-    assert!(speech.take(false).is_none());
+    assert!(speech.take(false, Pace::default()).is_none());
     speech.push(&vec![0.0; 9_600]);
-    let phrase = speech.take(false).expect("end of first phrase");
+    let phrase = speech
+        .take(false, Pace::default())
+        .expect("end of first phrase");
     assert!(phrase.final_part);
     assert!(phrase.samples.starts_with(&partial.samples));
-    assert!(speech.take(true).is_none());
+    assert!(speech.take(true, Pace::default()).is_none());
     speech.push(&[0.14; 1_600]);
-    assert!(speech.take(false).is_none());
-    let last = speech.take(true).expect("stop flushes short speech");
+    assert!(speech.take(false, Pace::default()).is_none());
+    let last = speech
+        .take(true, Pace::default())
+        .expect("stop flushes short speech");
     assert!(last.final_part);
     assert_eq!(last.samples, vec![0.14; 1_600]);
 }
@@ -42,7 +48,7 @@ fn speech_that_outruns_recognition_is_cut_at_quiet_moments_and_never_dropped() {
     }
     let mut heard = Vec::new();
     let mut phrases = 0;
-    while let Some(phrase) = speech.take(true) {
+    while let Some(phrase) = speech.take(true, Pace::default()) {
         assert!(phrase.final_part);
         assert!(phrase.samples.len() <= 12 * 16_000);
         heard.extend(phrase.samples);
@@ -53,6 +59,23 @@ fn speech_that_outruns_recognition_is_cut_at_quiet_moments_and_never_dropped() {
     }
     assert!(phrases > 3);
     assert_eq!(heard, spoken);
+}
+
+#[test]
+fn a_slow_model_waits_for_whole_phrases_but_one_stalled_pass_stays_live() {
+    let (fast, stalled) = (Duration::from_millis(80), Duration::from_secs(4));
+    let slow = Pace::after(None, stalled);
+    let mut speech = Utterance::default();
+    speech.push(&vec![0.3; 32_000]);
+    assert!(speech.take(false, slow).is_none());
+    speech.push(&vec![0.0; 9_600]);
+    let phrase = speech.take(false, slow).expect("the finished phrase");
+    assert!(phrase.final_part);
+    assert_eq!(phrase.samples.len(), 41_600);
+
+    let quick = Pace::after(Some(fast), stalled);
+    speech.push(&vec![0.3; 8_000]);
+    assert!(!speech.take(false, quick).expect("live words").final_part);
 }
 
 struct Microphones {
@@ -197,12 +220,12 @@ fn a_microphone_test_can_load_the_model_after_audio_starts_and_finalize_on_stop(
             if matches!(reading.phase, Phase::Stopped) {
                 assert!(
                     reading
-                        .committed
+                        .spoken()
                         .to_lowercase()
                         .contains("beautiful website"),
                     "missing the spoken phrase"
                 );
-                assert!(reading.tentative.is_empty());
+                assert!(reading.current.is_empty());
                 return;
             }
         }

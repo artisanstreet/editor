@@ -1155,20 +1155,152 @@ fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setu
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn dictation_replaces_selected_words_and_keeps_the_rest_of_the_draft() {
-    use editor_ui::text::editor::{Editor, Mode};
-    let text = "Gjør (dette) nå.";
-    let mut editor = Editor::new(text, Mode::Prompt);
-    assert!(editor.set_selection("Gjør (".len().."Gjør (dette".len(), true));
-    assert!(super::voice::insert(&mut editor, "   ").is_err());
-    assert_eq!(editor.text(), text);
-    super::voice::insert(&mut editor, "  det sånn  ").unwrap();
-    assert_eq!(editor.text(), "Gjør (det sånn) nå.");
-    let at = "Gjør (det".len();
-    assert!(editor.set_selection(at..at, false));
-    super::voice::insert(&mut editor, "akkurat").unwrap();
-    assert_eq!(editor.text(), "Gjør (det akkurat sånn) nå.");
+mod dictation {
+    use crate::composer::transcript::Transcript;
+    use crate::composer::view::voice::write;
+    use editor_speech::voice::Reading;
+    use editor_ui::text::editor::{EditOutcome, Editor, Mode};
+
+    struct Spoken {
+        editor: Editor,
+        transcript: Transcript,
+        reading: Reading,
+    }
+
+    impl Spoken {
+        fn into(text: &str, selection: std::ops::Range<usize>) -> Self {
+            let mut editor = Editor::new(text, Mode::Prompt);
+            assert!(editor.set_selection(selection, false));
+            editor.start_dictation();
+            Self {
+                editor,
+                transcript: Transcript::default(),
+                reading: Reading::default(),
+            }
+        }
+
+        fn hear(&mut self, words: &str) {
+            self.reading.passes += 1;
+            words.clone_into(&mut self.reading.current);
+            self.write();
+        }
+
+        fn pause(&mut self, words: &str) {
+            self.reading.passes += 1;
+            self.reading.current.clear();
+            self.reading.finished.push(words.into());
+            self.write();
+        }
+
+        fn write(&mut self) {
+            assert_ne!(
+                write(&mut self.editor, &mut self.transcript, &self.reading),
+                EditOutcome::LimitReached
+            );
+        }
+
+        fn dimmed(&self) -> &str {
+            self.editor
+                .provisional_range()
+                .and_then(|range| self.editor.text().get(range))
+                .unwrap_or("")
+        }
+    }
+
+    #[test]
+    fn words_appear_while_speaking_and_settle_once_heard_twice() {
+        let mut spoken = Spoken::into("", 0..0);
+        spoken.hear("Help me build a new");
+        assert_eq!(spoken.editor.text(), "Help me build a new");
+        assert_eq!(spoken.dimmed(), "Help me build a new");
+        spoken.hear("Help me build a beautiful web");
+        assert_eq!(spoken.editor.text(), "Help me build a beautiful web");
+        assert_eq!(spoken.dimmed(), " beautiful web");
+        spoken.pause("Help me build a beautiful website.");
+        spoken.hear("Thanks");
+        assert_eq!(
+            spoken.editor.text(),
+            "Help me build a beautiful website. Thanks"
+        );
+        assert_eq!(spoken.dimmed(), "Thanks");
+        spoken.pause("Thanks.");
+        assert_eq!(spoken.dimmed(), "");
+        assert_eq!(spoken.editor.caret(), Some(spoken.editor.text().len()));
+    }
+
+    #[test]
+    fn dictation_replaces_the_selection_and_keeps_the_rest_of_the_draft() {
+        let mut spoken = Spoken::into("Gjør (dette) nå.", "Gjør (".len().."Gjør (dette".len());
+        spoken.hear("");
+        assert_eq!(spoken.editor.text(), "Gjør (dette) nå.");
+        spoken.hear("det");
+        spoken.pause("det sånn");
+        assert_eq!(spoken.editor.text(), "Gjør (det sånn) nå.");
+        let at = "Gjør (det".len();
+        assert!(spoken.editor.set_selection(at..at, false));
+        spoken.pause("akkurat");
+        assert_eq!(spoken.editor.text(), "Gjør (det akkurat sånn) nå.");
+    }
+
+    #[test]
+    fn typing_into_the_spoken_words_keeps_the_edit_and_only_adds_later_words() {
+        let mut spoken = Spoken::into("", 0..0);
+        spoken.hear("Ship it on Monday");
+        assert!(spoken.editor.set_selection(11..17, false));
+        spoken.editor.replace_input(None, "Friday", None);
+        spoken.hear("Ship it on Monday, after lunch");
+        spoken.pause("Ship it on Monday, after lunch today.");
+        assert_eq!(spoken.editor.text(), "Ship it on Friday after lunch today.");
+    }
+
+    #[test]
+    fn typing_elsewhere_does_not_move_the_words_being_spoken() {
+        let mut spoken = Spoken::into("Note: ", 6..6);
+        spoken.hear("call the");
+        assert!(spoken.editor.set_selection(0..0, false));
+        spoken.editor.replace_input(None, "My ", None);
+        spoken.pause("Call the bank.");
+        assert_eq!(spoken.editor.text(), "My Note: Call the bank.");
+        assert_eq!(spoken.editor.caret(), Some(3));
+    }
+
+    #[test]
+    fn undo_removes_a_whole_spoken_phrase_at_a_time() {
+        let mut spoken = Spoken::into("Hi.", 3..3);
+        for words in ["One", "One two", "One two three"] {
+            spoken.hear(words);
+        }
+        spoken.pause("One two three.");
+        spoken.pause("Four.");
+        assert!(spoken.editor.undo());
+        assert_eq!(spoken.editor.text(), "Hi. One two three.");
+        assert!(spoken.editor.undo());
+        assert_eq!(spoken.editor.text(), "Hi.");
+        assert!(spoken.editor.redo());
+        assert_eq!(spoken.editor.text(), "Hi. One two three.");
+    }
+
+    #[test]
+    fn undoing_words_mid_phrase_does_not_bring_them_back() {
+        let mut spoken = Spoken::into("", 0..0);
+        spoken.hear("delete that");
+        assert!(spoken.editor.undo());
+        spoken.pause("delete that please");
+        assert_eq!(spoken.editor.text(), "please");
+    }
+
+    #[test]
+    fn languages_without_spaces_continue_after_an_edit() {
+        let mut spoken = Spoken::into("", 0..0);
+        spoken.hear("東京に行きます");
+        let end = spoken.editor.text().len();
+        assert!(spoken.editor.set_selection(end..end, false));
+        spoken.editor.replace_input(None, "！", None);
+        spoken.pause("東京に行きます明日");
+        assert!(spoken.editor.text().starts_with("東京に行きます！"));
+        assert!(spoken.editor.text().ends_with("明日"));
+        assert_eq!(spoken.editor.text().matches("東京").count(), 1);
+    }
 }
 
 #[test]

@@ -249,6 +249,10 @@ impl EditorController {
         true
     }
 
+    pub fn reveal_caret(&self) {
+        self.native_follow_caret.set(true);
+    }
+
     pub fn set_suggestion(&self, suggestion: Option<String>) {
         let mut state = self.state.borrow_mut();
         let before = state.shown_suggestion().map(str::to_owned);
@@ -808,7 +812,12 @@ fn token_presentation(
     Vec<aqua_text::StyledSpan>,
     Vec<aqua_ui::tree::TextInlinePaint>,
 )> {
-    let tokens = state.styled_tokens();
+    let tokens = match state.provisional_range() {
+        Some(range) => {
+            super::tokens::tinted(state.styled_tokens(), &range, theme.colors.text_muted)
+        }
+        None => state.styled_tokens(),
+    };
     let compiled =
         match super::tokens::compile_tokens(state.text(), style, theme.colors.text, &tokens, |_| {
             super::tokens::MENTION_GLYPH_CELL_PX

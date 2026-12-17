@@ -16,6 +16,34 @@ pub struct GlyphToken {
     pub color: Oklch,
 }
 
+#[must_use]
+pub fn tinted(tokens: Vec<StyledToken>, range: &Range<usize>, color: Oklch) -> Vec<StyledToken> {
+    let tint = |range: Range<usize>| StyledToken {
+        range,
+        color: Some(color),
+        font_weight: None,
+        glyph: None,
+    };
+    let mut result = Vec::with_capacity(tokens.len() + 1);
+    let mut at = range.start;
+    for token in tokens {
+        if token.range.start < range.end && token.range.end > range.start {
+            if at < token.range.start {
+                result.push(tint(at..token.range.start));
+            }
+            at = token.range.end;
+        } else if token.range.start >= range.end && at < range.end {
+            result.push(tint(at..range.end));
+            at = range.end;
+        }
+        result.push(token);
+    }
+    if at < range.end {
+        result.push(tint(at..range.end));
+    }
+    result
+}
+
 #[derive(Debug)]
 pub struct CompiledTokens {
     pub spans: Vec<StyledSpan>,
