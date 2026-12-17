@@ -20,6 +20,7 @@ pub enum View {
     Form { problem: Option<EmailProblem> },
     Sending,
     Browser { provider: Provider },
+    Passkey,
     Waiting,
     Approved,
     SecondFactor { step: Step },
@@ -51,6 +52,7 @@ pub fn view_of(phase: &AccountPhase, problem: Option<EmailProblem>) -> View {
         AccountPhase::Browser { provider } => View::Browser {
             provider: *provider,
         },
+        AccountPhase::Passkey => View::Passkey,
         AccountPhase::Pending { .. } => View::Waiting,
         AccountPhase::EmailApproved { approval, rejected } => {
             match (approval.totp_required, rejected) {
@@ -86,6 +88,7 @@ pub const fn page_of(view: &View) -> Page {
         | View::Form { .. }
         | View::Sending
         | View::Browser { .. }
+        | View::Passkey
         | View::Waiting
         | View::Approved
         | View::Finishing
@@ -98,7 +101,12 @@ pub const fn locked(view: &View) -> bool {
     match view {
         View::Form { .. } | View::Browser { .. } | View::Failed { .. } => false,
         View::SecondFactor { step } => matches!(step, Step::Verifying),
-        View::Restoring | View::Sending | View::Waiting | View::Approved | View::Finishing => true,
+        View::Restoring
+        | View::Sending
+        | View::Passkey
+        | View::Waiting
+        | View::Approved
+        | View::Finishing => true,
     }
 }
 
@@ -108,6 +116,7 @@ pub const fn cancellable(view: &View) -> bool {
         view,
         View::Sending
             | View::Browser { .. }
+            | View::Passkey
             | View::Waiting
             | View::Approved
             | View::SecondFactor { .. }
@@ -146,6 +155,7 @@ pub fn feedback_of(view: &View) -> Feedback {
         View::Form { problem: None }
         | View::Restoring
         | View::Sending
+        | View::Passkey
         | View::SecondFactor { .. }
         | View::Finishing => Feedback::None,
     }

@@ -1,11 +1,11 @@
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[cfg(not(all(unix, not(target_vendor = "apple"))))]
 mod cpal;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 mod pulse;
 
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[cfg(not(all(unix, not(target_vendor = "apple"))))]
 use self::cpal as platform;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 use self::pulse as platform;
 
 use std::sync::Arc;
@@ -17,13 +17,13 @@ use crate::state::Shared;
 #[derive(Clone, Debug)]
 pub(crate) struct Format {
     #[cfg_attr(
-        not(all(unix, not(target_os = "macos"))),
+        not(all(unix, not(target_vendor = "apple"))),
         expect(dead_code, reason = "cpal maps channels per sample instead")
     )]
     pub(crate) channels: usize,
     pub(crate) rate: u32,
     #[cfg_attr(
-        not(all(unix, not(target_os = "macos"))),
+        not(all(unix, not(target_vendor = "apple"))),
         expect(dead_code, reason = "cpal streams carry no title")
     )]
     pub(crate) title: Option<String>,

@@ -20,7 +20,8 @@ impl LocalAccount {
 impl Account {
     #[must_use]
     pub fn is_local(&self) -> bool {
-        !cfg!(target_arch = "wasm32") && self.local.is_some_and(LocalAccount::standalone)
+        !cfg!(any(target_arch = "wasm32", target_os = "ios"))
+            && self.local.is_some_and(LocalAccount::standalone)
     }
 
     #[must_use]
@@ -44,7 +45,7 @@ impl Account {
     }
 
     pub fn use_local(&mut self) {
-        if !cfg!(target_arch = "wasm32")
+        if !cfg!(any(target_arch = "wasm32", target_os = "ios"))
             && self.session.is_none()
             && self.local.is_none()
             && matches!(self.phase, AccountPhase::SignedOut)

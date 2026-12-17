@@ -99,7 +99,7 @@ pub struct Sidebar {
     pub(super) effects: Vec<SidebarEffect>,
     pub picker: Option<FolderPicker>,
     picker_generation: u64,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     dialog_executable: Option<std::path::PathBuf>,
     browse_task: Option<editor_core::runtime::AbortOnDropHandle<()>>,
     text_search: CompletionSlot,
@@ -228,7 +228,7 @@ impl Sidebar {
             effects: Vec::new(),
             picker: None,
             picker_generation: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             dialog_executable: None,
             browse_task: None,
             text_search: CompletionSlot::default(),
@@ -258,7 +258,7 @@ impl Sidebar {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     #[must_use]
     pub fn with_system_dialogs(mut self, executable: std::path::PathBuf) -> Self {
         self.dialog_executable = Some(executable);
@@ -793,7 +793,7 @@ impl Sidebar {
         let Some(host) = self.host_data(core) else {
             return;
         };
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         let mode = match &self.dialog_executable {
             None => picker::Mode::Browser,
             Some(executable)
@@ -807,7 +807,7 @@ impl Sidebar {
             }
             Some(executable) => picker::Mode::Remote(executable.clone()),
         };
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         let mode = picker::Mode::Browser;
         self.picker_generation = self.picker_generation.wrapping_add(1);
         let identity = PickerIdentity {

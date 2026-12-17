@@ -8,7 +8,7 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 pub struct Entry {
     pub(crate) setup: setup::Setup,
     workspace: Option<(EntryGate, Workspace)>,
-    #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", feature = "test-support")))]
     updates: Option<crate::core::runtime::AbortOnDropHandle<()>>,
     held_drafts: Option<crate::composer::persistence::HeldDrafts>,
     failure: Option<crate::core::Problem>,
@@ -38,7 +38,7 @@ impl Entry {
         Self {
             setup: setup::Setup::default(),
             workspace: None,
-            #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios", feature = "test-support")))]
             updates: None,
             held_drafts: None,
             failure,
@@ -122,6 +122,10 @@ impl Entry {
                         ));
                     }
                 }
+                Event::Passkey if !model::locked(&view) => {
+                    self.sign_in.problem = None;
+                    core.account_mut().sign_in_with_passkey();
+                }
                 Event::Hover(page, inside) => {
                     if inside {
                         self.sign_in.hovered = Some(page);
@@ -145,7 +149,11 @@ impl Entry {
                         .borrow_mut()
                         .set_text("");
                 }
-                Event::SubmitEmail | Event::SubmitCode | Event::Provider(_) | Event::Cancel => {}
+                Event::SubmitEmail
+                | Event::SubmitCode
+                | Event::Provider(_)
+                | Event::Passkey
+                | Event::Cancel => {}
             }
             changed = true;
         }
@@ -156,6 +164,10 @@ impl Entry {
         use crate::frame::sign_in::model;
         if !matches!(self.setup.page, setup::Page::SignIn | setup::Page::Start) {
             return false;
+        }
+        #[cfg(target_os = "ios")]
+        if !matches!(core.account().phase(), AccountPhase::Browser { .. }) {
+            aqua::platform::web_sign_in::close();
         }
         let approved = matches!(
             core.account().phase(),
@@ -219,6 +231,7 @@ impl Entry {
             Mode,
             mount::{EditorController, EditorEvent},
         };
+        use aqua_core::TextPurpose;
         let phase = if self.setup.previewing() {
             &AccountPhase::SignedOut
         } else {
@@ -227,7 +240,7 @@ impl Entry {
         let view = model::view_of(phase, self.sign_in.problem);
         let emit = self.sign_in.emit();
         let settings = self.emit();
-        let editor = |state, key: &'static str, placeholder: &str, submit: Event| {
+        let editor = |state, purpose, key: &'static str, placeholder: &str, submit: Event| {
             let emit = Rc::clone(&emit);
             let settings = Rc::clone(&settings);
             EditorController::from_shared(state, move |event| match event {
@@ -240,6 +253,7 @@ impl Entry {
                 | EditorEvent::List(_)
                 | EditorEvent::PastedFiles { .. } => {}
             })
+            .purpose(purpose)
             .element_with_notice_keyed(
                 key,
                 Mode::SingleLine,
@@ -251,12 +265,14 @@ impl Entry {
         };
         let email = editor(
             Rc::clone(&self.controller.sign_in.email),
+            TextPurpose::Email,
             "artisan-sign-in-email",
             "you@artisan.email",
             Event::SubmitEmail,
         );
         let code_field = editor(
             Rc::clone(&self.controller.sign_in.second_factor),
+            TextPurpose::OneTimeCode,
             "artisan-sign-in-code",
             "123456",
             Event::SubmitCode,
@@ -269,6 +285,7 @@ impl Entry {
                 email,
                 code: code_field,
                 busy: model::locked(&view),
+                passkeys: core.account().passkeys_supported(),
                 width: card::width(theme, crate::measure::narrow(window.inner_size.width)),
                 now: core.clock().now(),
                 emit,
@@ -322,8 +339,11 @@ impl Entry {
                 let denied = core.account().is_local()
                     && core.active_host().is_none()
                     && core.account().last_error().is_some();
-                let changed = !cfg!(any(target_arch = "wasm32", feature = "test-support"))
-                    && matches!(ready, Some(EntryGate::Ready { .. }))
+                let changed = !cfg!(any(
+                    target_arch = "wasm32",
+                    target_os = "ios",
+                    feature = "test-support"
+                )) && matches!(ready, Some(EntryGate::Ready { .. }))
                     && !core.account().setup_complete();
                 if denied || changed {
                     self.setup = setup::Setup::begin(core);
@@ -332,7 +352,7 @@ impl Entry {
             }
             return None;
         }
-        #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios", feature = "test-support")))]
         {
             self.updates = core.account().profile().map(|_| {
                 crate::core::runtime::AbortOnDropHandle::new(
@@ -451,6 +471,7 @@ fn clear_account_problem(core: &mut Core) {
         | AccountPhase::Restoring
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
+        | AccountPhase::Passkey
         | AccountPhase::Pending { .. }
         | AccountPhase::EmailApproved { .. }
         | AccountPhase::Finalizing { .. }

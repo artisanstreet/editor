@@ -8,6 +8,9 @@ use crate::state::Shared;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RunError {
+    #[cfg(target_os = "ios")]
+    #[error("No audio output")]
+    Session(#[source] crate::session::SessionError),
     #[error("No audio output: no output device found")]
     NoDevice,
     #[error("No audio output")]
@@ -26,6 +29,8 @@ pub(super) fn run(
     format: &Format,
     commands: &Receiver<Command>,
 ) -> Result<(), RunError> {
+    #[cfg(target_os = "ios")]
+    crate::session::play().map_err(RunError::Session)?;
     let device = ::cpal::default_host()
         .default_output_device()
         .ok_or(RunError::NoDevice)?;

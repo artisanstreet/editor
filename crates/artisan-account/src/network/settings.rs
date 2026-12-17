@@ -1,3 +1,4 @@
+use super::passkeys::{Passkey, PasskeyId};
 use super::{CoreSessionClient, NetworkError, SessionToken};
 use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
@@ -90,6 +91,7 @@ impl Sessions {
 pub struct Settings {
     pub phone: Option<String>,
     pub methods: Vec<Linked>,
+    pub passkeys: Option<Vec<Passkey>>,
     pub sessions: Vec<Session>,
     pub deletion: Deletion,
 }
@@ -106,6 +108,7 @@ pub enum Change {
     Confirm(String),
     DisableTotp(String),
     Revoke(SessionId),
+    RemovePasskey(PasskeyId, Option<String>),
     DisableAccount,
     Delete(Option<String>),
     CancelDeletion,
@@ -122,9 +125,10 @@ pub enum Outcome {
 impl CoreSessionClient {
     async fn settings(&self, session: &SessionToken) -> Result<Settings, NetworkError> {
         let auth = Some(session);
-        let (details, methods, sessions, deletion) = tokio::try_join!(
+        let (details, methods, passkeys, sessions, deletion) = tokio::try_join!(
             self.get::<Details>("/v1/account/profile", auth, "load phone number"),
             self.get::<Methods>("/v1/account/sign-in-methods", auth, "load sign-in methods"),
+            self.passkeys(session),
             self.get::<Sessions>("/v1/sessions", auth, "load active sessions"),
             self.get::<Deletion>("/v1/account/deletion", auth, "load deletion status"),
         )?;
@@ -134,6 +138,7 @@ impl CoreSessionClient {
         Ok(Settings {
             phone: details.phone,
             methods: methods.methods,
+            passkeys,
             sessions: sessions.active(
                 i64::try_from(now.as_secs()).expect("invariant: current Unix seconds fit in i64"),
             ),
@@ -163,6 +168,12 @@ impl CoreSessionClient {
                     )
                     .await
                     .map(Outcome::Enrolling);
+            }
+            Change::RemovePasskey(id, code) => {
+                return self
+                    .remove_passkey(session, &id, code.as_deref())
+                    .await
+                    .map(|()| Outcome::Saved);
             }
             Change::Name(name) => (
                 "account/profile/name".into(),

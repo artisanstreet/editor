@@ -1,14 +1,19 @@
 use super::super::{account_view::editor, controller::SettingsController, ui, view::ViewAction};
 use super::{Action, Edit, Form, Method};
+use aqua_core::TextPurpose;
 use aqua_ui::element::{Element, Media};
-use artisan_account::network::settings::{Deletion, Settings};
+use artisan_account::network::{
+    passkeys::Passkey,
+    settings::{Deletion, Settings},
+};
 use editor_core::{Core, account::AUTH_ORIGIN};
 use editor_ui::{
     carved::button::{Content, Tone},
     kit::ButtonTone,
+    text::Editor,
     theme::ArtisanTheme,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 struct Page<'a> {
     form: &'a Form,
@@ -139,6 +144,42 @@ impl Page<'_> {
         self.section("Sign-in methods", rows)
     }
 
+    fn passkeys(&self, passkeys: &[Passkey]) -> Option<Element> {
+        let addable = self.core.account().passkeys_supported();
+        if passkeys.is_empty() && !addable {
+            return None;
+        }
+        let mut rows: Vec<Element> = passkeys
+            .iter()
+            .enumerate()
+            .map(|(index, passkey)| {
+                let detail = passkey.last_used_at.map_or_else(
+                    || format!("Added {}", passkey.created_at.format("%b %-d, %Y")),
+                    |used| format!("Last used {}", used.format("%b %-d, %Y")),
+                );
+                ui::row(
+                    self.theme,
+                    &passkey.name,
+                    detail,
+                    Some(self.action(
+                        &format!("passkey-{index}"),
+                        "Remove…",
+                        Action::Open(Edit::RemovePasskey(passkey.id.clone())),
+                    )),
+                )
+            })
+            .collect();
+        if addable {
+            rows.push(ui::row(
+                self.theme,
+                "This device",
+                "Sign in with Face ID, Touch ID or your passcode.",
+                Some(self.action("passkey-add", "Add passkey", Action::Open(Edit::AddPasskey))),
+            ));
+        }
+        Some(self.section("Passkeys", rows))
+    }
+
     fn sessions(&self, settings: &Settings) -> Element {
         let mut rows = Vec::new();
         for (index, session) in settings.sessions.iter().enumerate() {
@@ -225,7 +266,7 @@ impl Page<'_> {
             .map(|problem| ui::problem(self.theme, "account-management-error", problem).build())
     }
 
-    fn labels(edit: Edit) -> (&'static str, &'static str, &'static str) {
+    fn labels(edit: &Edit) -> (&'static str, &'static str, &'static str) {
         match edit {
             Edit::Name => (
                 "Display name",
@@ -254,8 +295,18 @@ impl Page<'_> {
                 "Turn off",
             ),
             Edit::Unlink(method) => (
-                label(method),
+                label(*method),
                 "You won’t be able to use this method to sign in until you link it again.",
+                "Remove",
+            ),
+            Edit::AddPasskey => (
+                "Add a passkey",
+                "Enter the six-digit code from your authenticator.",
+                "Continue",
+            ),
+            Edit::RemovePasskey(_) => (
+                "Remove passkey?",
+                "You won’t be able to sign in with it. Delete it from your password manager too.",
                 "Remove",
             ),
             Edit::SignOutAll => (
@@ -276,9 +327,52 @@ impl Page<'_> {
         }
     }
 
-    fn edit(&self, edit: Edit) -> Element {
+    fn field(&self, edit: &Edit, field: &Rc<RefCell<Editor>>) -> Element {
+        ui::input(
+            self.theme,
+            editor(
+                true,
+                Rc::clone(field),
+                (
+                    "account-field",
+                    match edit {
+                        Edit::Enroll
+                        | Edit::TurnOff
+                        | Edit::Delete
+                        | Edit::Unlink(_)
+                        | Edit::AddPasskey
+                        | Edit::RemovePasskey(_) => TextPurpose::OneTimeCode,
+                        Edit::Username => TextPurpose::Username,
+                        Edit::Phone => TextPurpose::Phone,
+                        Edit::Name | Edit::Picture | Edit::SignOutAll | Edit::Disable => {
+                            TextPurpose::Plain
+                        }
+                    },
+                ),
+                match edit {
+                    Edit::Name => "Display name",
+                    Edit::Username => "Username",
+                    Edit::Phone => "+47 123 45 678",
+                    Edit::Enroll
+                    | Edit::TurnOff
+                    | Edit::Delete
+                    | Edit::Unlink(_)
+                    | Edit::AddPasskey
+                    | Edit::RemovePasskey(_) => "Authenticator code",
+                    Edit::Picture | Edit::SignOutAll | Edit::Disable => {
+                        unreachable!("invariant: this action has no text field")
+                    }
+                },
+                ViewAction::Manage(Action::Save),
+                self.theme,
+                Rc::clone(self.emit),
+            ),
+        )
+    }
+
+    fn edit(&self, edit: &Edit) -> Element {
         let (title, description, save) = Self::labels(edit);
-        let preparing = edit == Edit::Picture && self.form.picture.chosen().is_none();
+        let preparing = *edit == Edit::Picture && self.form.picture.chosen().is_none();
         let mut body = vec![ui::desc(
             self.theme,
             if preparing {
@@ -290,7 +384,7 @@ impl Page<'_> {
         if let Some(image) = &self.form.preview {
             body.push(Media::new(image.clone()).width(232.0).height(232.0).build());
         }
-        if edit == Edit::Picture && !preparing {
+        if *edit == Edit::Picture && !preparing {
             let mut controls = ui::actions();
             for (id, name, x, y, z) in [
                 ("left", "←", -10, 0, 0),
@@ -315,32 +409,11 @@ impl Page<'_> {
                 ViewAction::CopyText(enrollment.recovery_codes.join("\n")),
             ));
         }
-        let ready = !preparing && (edit != Edit::Enroll || enrollment.is_some());
+        let ready = !preparing && (*edit != Edit::Enroll || enrollment.is_some());
         if let Some(field) = &self.form.field
             && ready
         {
-            body.push(ui::input(
-                self.theme,
-                editor(
-                    true,
-                    Rc::clone(field),
-                    "account-field",
-                    match edit {
-                        Edit::Name => "Display name",
-                        Edit::Username => "Username",
-                        Edit::Phone => "+47 123 45 678",
-                        Edit::Enroll | Edit::TurnOff | Edit::Delete | Edit::Unlink(_) => {
-                            "Authenticator code"
-                        }
-                        Edit::Picture | Edit::SignOutAll | Edit::Disable => {
-                            unreachable!("invariant: this action has no text field")
-                        }
-                    },
-                    ViewAction::Manage(Action::Save),
-                    self.theme,
-                    Rc::clone(self.emit),
-                ),
-            ));
+            body.push(self.field(edit, field));
         }
         body.extend(self.feedback());
         let mut controls = ui::actions().child(self.action("cancel", "Cancel", Action::Cancel));
@@ -351,10 +424,14 @@ impl Page<'_> {
                 | Edit::Disable
                 | Edit::Delete
                 | Edit::Unlink(_)
+                | Edit::RemovePasskey(_)
                 | Edit::TurnOff => Tone::Danger,
-                Edit::Name | Edit::Username | Edit::Phone | Edit::Picture | Edit::Enroll => {
-                    Tone::Horizon
-                }
+                Edit::Name
+                | Edit::Username
+                | Edit::Phone
+                | Edit::Picture
+                | Edit::AddPasskey
+                | Edit::Enroll => Tone::Horizon,
             };
             controls = controls.child(ui::carved(
                 self.theme,
@@ -382,7 +459,7 @@ pub(crate) fn editing(
         theme,
         emit,
     };
-    page.form.edit.map(|edit| page.edit(edit))
+    page.form.edit.as_ref().map(|edit| page.edit(edit))
 }
 
 pub(crate) fn profile_rows(
@@ -436,6 +513,9 @@ pub(crate) fn sections(
     ));
     if let Some(settings) = details {
         sections.push(page.methods(settings, &profile.account_id, &profile.email));
+        if let Some(passkeys) = &settings.passkeys {
+            sections.extend(page.passkeys(passkeys));
+        }
         sections.push(page.sessions(settings));
         sections.push(page.danger(&settings.deletion));
     }

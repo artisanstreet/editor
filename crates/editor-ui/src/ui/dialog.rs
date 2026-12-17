@@ -192,6 +192,9 @@ pub fn popup_options() -> aqua_ui::popup::PopupOptions {
     let mut options = aqua_ui::popup::PopupOptions::dialog();
     options.kind = aqua_ui::overlay::OverlayKind::Popover;
     options.placement.margin = 0.0;
+    options.placement.centered = false;
+    options.placement.align = aqua_ui::overlay::Align::Start;
+    options.at = Some(aqua_core::Point::ZERO);
     options.focus = aqua_ui::popup::PopupFocus::Root;
     options
 }
@@ -210,7 +213,45 @@ impl std::fmt::Debug for DialogHost {
     }
 }
 
-type DialogRebuild = Rc<dyn Fn(Element, Size) -> Element>;
+type DialogRebuild = Rc<dyn Fn(Element, DialogSpace) -> Element>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DialogSpace {
+    pub window: Size,
+    pub area: aqua_core::Rect,
+}
+
+impl DialogSpace {
+    #[must_use]
+    pub fn of(app: &aqua::UiApp) -> Self {
+        Self {
+            window: app.viewport(),
+            area: app.overlay_area(),
+        }
+    }
+
+    #[must_use]
+    pub fn root(self) -> Container {
+        Container::new()
+            .width(self.window.w)
+            .height(self.window.h)
+            .style(
+                Style::new()
+                    .align(AlignItems::CENTER)
+                    .justify(JustifyContent::CENTER)
+                    .padding_insets(self.insets()),
+            )
+    }
+
+    fn insets(self) -> aqua_core::Insets {
+        aqua_core::Insets {
+            left: self.area.x,
+            right: self.window.w - self.area.right(),
+            top: self.area.y,
+            bottom: self.window.h - self.area.bottom(),
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DialogError {
@@ -231,7 +272,7 @@ impl DialogHost {
         mut dialog: Dialog,
     ) -> Result<Self, DialogError> {
         use aqua_ui::overlay::{CloseReason, DismissPolicy};
-        let viewport = app.viewport();
+        let space = DialogSpace::of(app);
         let theme = Rc::new(std::cell::Cell::new(dialog.theme));
         let bare = dialog.bare;
         let backdrop = dialog.backdrop;
@@ -246,7 +287,7 @@ impl DialogHost {
         let viewport_width = dialog.viewport_width;
         let render_pending = Rc::clone(&pending);
         let render_theme = Rc::clone(&theme);
-        let rebuild: DialogRebuild = Rc::new(move |content, viewport| {
+        let rebuild: DialogRebuild = Rc::new(move |content, space| {
             let queue = Rc::clone(&render_pending);
             let dialog = Dialog {
                 id: id.clone(),
@@ -261,14 +302,11 @@ impl DialogHost {
                 bare,
                 backdrop,
             };
-            dialog_root(dialog, viewport, Rc::clone(&render_pending))
+            dialog_root(dialog, space, Rc::clone(&render_pending))
         });
-        let root = rebuild(dialog.content, viewport);
+        let root = rebuild(dialog.content, space);
         let reason = Rc::clone(&closing);
         let mut options = popup_options();
-        options.at = Some(aqua_core::Point::ZERO);
-        options.placement.centered = false;
-        options.placement.align = aqua_ui::overlay::Align::Start;
         options.dismiss = if dismissible {
             DismissPolicy::ESCAPE_ONLY
         } else {
@@ -289,6 +327,8 @@ impl DialogHost {
         let overlay = app
             .open_popup(owner, root, options)
             .map_err(DialogError::Open)?;
+        app.set_popup_uncontained(overlay, true)
+            .expect("invariant: a dialog that just opened is mounted");
         Ok(Self {
             overlay,
             pending,
@@ -311,8 +351,8 @@ impl DialogHost {
         app: &mut aqua::UiApp,
         content: Element,
     ) -> Result<(), DialogError> {
-        let viewport = app.viewport();
-        app.refresh_popup(self.overlay, (self.rebuild)(content, viewport))
+        let space = DialogSpace::of(app);
+        app.refresh_popup(self.overlay, (self.rebuild)(content, space))
             .map_err(|source| DialogError::Refresh {
                 overlay: self.overlay,
                 source,
@@ -341,7 +381,7 @@ impl DialogHost {
 
 fn dialog_root(
     dialog: Dialog,
-    viewport: Size,
+    space: DialogSpace,
     pending: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
 ) -> Element {
     use aqua_core::DisplayItem;
@@ -350,7 +390,8 @@ fn dialog_root(
     let bare = dialog.bare;
     let backdrop = dialog.backdrop;
     let dismissible = dialog.dismissible;
-    let panel = dialog.build_panel(viewport);
+    let viewport = space.window;
+    let panel = dialog.build_panel(space.area.size());
     let shade = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
         theme
             .colors
@@ -358,11 +399,7 @@ fn dialog_root(
             .at(super::theme::Opacity::Shade)
             .to_reference_paint(),
     ));
-    let mut root = Container::new().width(viewport.w).height(viewport.h).style(
-        Style::new()
-            .align(AlignItems::CENTER)
-            .justify(JustifyContent::CENTER),
-    );
+    let mut root = space.root();
     match backdrop {
         Backdrop::Shade => {
             root = root.style(if bare { shade } else { backdrop_style(&theme) });

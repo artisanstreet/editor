@@ -215,7 +215,7 @@ impl Inner {
             .then_some(self.state == PlaybackState::Playing)
     }
 
-    #[cfg(any(test, all(unix, not(target_os = "macos"))))]
+    #[cfg(any(test, all(unix, not(target_vendor = "apple"))))]
     pub(crate) fn fill(
         &mut self,
         generation: u64,

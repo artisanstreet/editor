@@ -43,6 +43,7 @@ pub struct Shell {
     pub(crate) build: BuildInfo,
     images: ImageAssets,
     window_active: bool,
+    pub(crate) insets: aqua_protocol::ViewInsets,
 }
 
 impl std::fmt::Debug for Shell {
@@ -61,7 +62,7 @@ pub struct ShellUpdates {
 }
 
 fn running_build() -> BuildInfo {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     static LICENCES: &[artisan_payload::licences::Licence] =
         artisan_payload::licences!("licences.rs");
     BuildInfo {
@@ -74,9 +75,9 @@ fn running_build() -> BuildInfo {
         }
         .to_owned(),
         target: env!("EDITOR_TARGET").to_owned(),
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         executable: None,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         executable: match std::env::current_exe() {
             Ok(executable) => Some(executable),
             Err(error) => {
@@ -84,14 +85,26 @@ fn running_build() -> BuildInfo {
                 None
             }
         },
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
         licences: LICENCES,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         licences: crate::setup::LICENCES,
     }
 }
 
 impl Shell {
+    pub(crate) fn page(
+        &self,
+        window: &aqua::prelude::ObservedWindowState,
+    ) -> aqua::prelude::ObservedWindowState {
+        let mut page = window.clone();
+        page.inner_size.width =
+            (page.inner_size.width - self.insets.left - self.insets.right).max(0.0);
+        page.inner_size.height =
+            (page.inner_size.height - self.insets.top - self.insets.bottom_edge()).max(0.0);
+        page
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(files: EditorFiles, images: ImageAssets) -> (Self, ShellUpdates) {
         Self::opening(files, crate::core::StartupPrefetch::empty(), images, None)
@@ -176,6 +189,7 @@ impl Shell {
                 build,
                 images,
                 window_active: false,
+                insets: aqua_protocol::ViewInsets::NONE,
             },
             ShellUpdates {
                 notifications,

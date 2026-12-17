@@ -1,5 +1,6 @@
 use artisan_account::network::{CoreSessionClient, SessionToken};
 
+use crate::core::account::passkeys::PasskeyPrompt;
 use crate::core::ae::{Ae, InstalledAe};
 use crate::core::client::{ForgeClient, RelayClientError};
 use crate::core::clock::Clock;
@@ -20,6 +21,7 @@ pub struct Services {
     pub(crate) relay: RelayRoute,
     pub(crate) clock: Clock,
     pub(crate) wsl: Wsl,
+    pub(crate) passkeys: PasskeyPrompt,
 }
 
 pub trait DialRelay: Send + Sync {
@@ -90,6 +92,7 @@ impl Services {
             relay,
             clock: Clock::system(),
             wsl: Wsl::new(InstalledWsl),
+            passkeys: PasskeyPrompt::installed(),
         }
     }
 
@@ -105,7 +108,14 @@ impl Services {
             relay,
             clock,
             wsl,
+            passkeys: PasskeyPrompt::Unsupported,
         }
+    }
+
+    #[must_use]
+    pub fn with_passkeys(mut self, passkeys: PasskeyPrompt) -> Self {
+        self.passkeys = passkeys;
+        self
     }
 }
 

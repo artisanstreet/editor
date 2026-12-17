@@ -156,16 +156,22 @@ impl Setup {
         let page = match core.entry_gate() {
             EntryGate::Restoring => Page::SignIn,
             EntryGate::SignedOut
-                if cfg!(any(target_arch = "wasm32", feature = "qualification"))
-                    || core.account().upgrading()
+                if cfg!(any(
+                    target_arch = "wasm32",
+                    target_os = "ios",
+                    feature = "qualification"
+                )) || core.account().upgrading()
                     || !matches!(core.account().phase(), crate::core::AccountPhase::SignedOut) =>
             {
                 Page::SignIn
             }
             EntryGate::SignedOut => Page::Welcome,
             EntryGate::Ready { .. } | EntryGate::Local
-                if (cfg!(any(target_arch = "wasm32", feature = "test-support"))
-                    && !core.account().is_local()
+                if (cfg!(any(
+                    target_arch = "wasm32",
+                    target_os = "ios",
+                    feature = "test-support"
+                )) && !core.account().is_local()
                     && !core.account().upgrading())
                     || core.account().setup_complete() =>
             {

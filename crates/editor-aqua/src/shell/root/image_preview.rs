@@ -172,7 +172,7 @@ impl RootViews {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         let Some(layer) = ctx.window_state(window).and_then(|state| {
-            self.image_preview_layer(&shell.preferences.theme(), state, now, reduced)
+            self.image_preview_layer(&shell.preferences.theme(), &shell.page(state), now, reduced)
         }) else {
             return true;
         };

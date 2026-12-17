@@ -18,29 +18,39 @@ pub struct NotificationEffects {
 #[derive(Debug)]
 pub enum SettingsPlatformEffect {
     OpenUrl(String),
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     BrowserSignIn(String),
     ExportDiagnostics,
     CopyText(String),
+    #[cfg(target_os = "ios")]
+    ChoosePicture,
 }
 
 impl SettingsPlatformEffect {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     pub(crate) const fn sign_in(url: String) -> Self {
         Self::BrowserSignIn(url)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     pub(crate) const fn sign_in(url: String) -> Self {
         Self::OpenUrl(url)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive list of the settings actions"
+    )]
     pub(crate) fn of(action: &crate::settings::view::ViewAction) -> Option<Self> {
         use crate::settings::view::ViewAction;
         match action {
             ViewAction::OpenUrl(url) => Some(Self::OpenUrl(url.clone())),
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
+            #[cfg(target_os = "ios")]
+            ViewAction::Manage(crate::settings::management::Action::Open(
+                crate::settings::management::Edit::Picture,
+            )) => Some(Self::ChoosePicture),
             #[cfg(not(target_arch = "wasm32"))]
             ViewAction::MicrophoneMenu(_)
             | ViewAction::TestMicrophone
@@ -856,7 +866,7 @@ impl Workspace {
         else {
             return false;
         };
-        let viewport = ui.viewport();
+        let viewport = ui.overlay_area().size();
         let actions = Rc::clone(&self.composer_actions);
         let emit: view::Dispatch = Rc::new(move |action| actions.borrow_mut().push_back(action));
         let (menu, mentions) = {
@@ -2199,7 +2209,7 @@ fn workspace_sidebar(background: bool) -> crate::sidebar::controller::Sidebar {
     if std::env::var_os("ARTISAN_EDITOR_SCRIPT").is_some() {
         return sidebar;
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     let sidebar = match std::env::current_exe() {
         Ok(executable) => sidebar.with_system_dialogs(executable),
         Err(error) => {
@@ -2231,7 +2241,7 @@ fn model_popup(
     match owner.model_menu(
         theme,
         host,
-        ui.viewport(),
+        ui.overlay_area().size(),
         crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
         assets,
         now,

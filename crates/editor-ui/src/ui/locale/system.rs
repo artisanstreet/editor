@@ -107,7 +107,7 @@ pub(super) fn windows_locale(name: &str) -> Locale {
 pub(super) fn detect() -> SystemLocales {
     SystemLocales::from_environment(|key| {
         let value = std::env::var_os(key).map(|value| value.to_string_lossy().into_owned());
-        #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
+        #[cfg(any(target_arch = "wasm32", target_vendor = "apple"))]
         if key == "LANG" && value.as_deref().is_none_or(str::is_empty) {
             return sys_locale::get_locale();
         }

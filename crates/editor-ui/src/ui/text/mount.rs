@@ -39,6 +39,7 @@ pub struct EditorController {
     theme: Rc<RefCell<Option<ArtisanTheme>>>,
     native_follow_caret: Rc<std::cell::Cell<bool>>,
     password: bool,
+    purpose: aqua_core::TextPurpose,
 }
 
 impl std::fmt::Debug for EditorController {
@@ -133,12 +134,19 @@ impl EditorController {
             theme: Rc::new(RefCell::new(None)),
             native_follow_caret: Rc::new(std::cell::Cell::new(false)),
             password: false,
+            purpose: aqua_core::TextPurpose::default(),
         }
     }
 
     #[must_use]
     pub fn password(mut self) -> Self {
         self.password = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn purpose(mut self, purpose: aqua_core::TextPurpose) -> Self {
+        self.purpose = purpose;
         self
     }
 
@@ -717,6 +725,10 @@ impl EditorController {
         let mut element = leaf
             .editable(true)
             .password(self.password)
+            .purpose(match mode {
+                Mode::Prompt | Mode::Document => aqua_core::TextPurpose::Prose,
+                Mode::Code | Mode::Source | Mode::SingleLine => self.purpose,
+            })
             .external_text_input(true)
             .native_text_model(Rc::new(NativeEditorModel {
                 state: Rc::downgrade(&self.state),

@@ -73,10 +73,12 @@ image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "ti
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
-artisan-updates.workspace = true
-artisan-folders = { workspace = true, features = ["desktop"] }
 workspace-hack = { version = "0.0.2", path = "../workspace-hack" }
 tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios")))'.dependencies]
+artisan-updates.workspace = true
+artisan-folders = { workspace = true, features = ["desktop"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"

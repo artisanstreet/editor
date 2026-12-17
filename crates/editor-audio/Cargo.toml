@@ -26,14 +26,21 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext", "AudioParam", "GainNode", "console"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "=0.6.2"
+objc2.workspace = true
+objc2-avf-audio = { version = "=0.3.2", default-features = false, features = ["std", "block2", "AVAudioApplication", "AVAudioSession", "AVAudioSessionTypes"] }
+objc2-foundation = { workspace = true, features = ["NSError", "NSString"] }
+tracing.workspace = true
+
 [dev-dependencies]
 test-support.workspace = true
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 futures.workspace = true
 pulseaudio.workspace = true
 
-[target.'cfg(all(not(target_arch = "wasm32"), not(all(unix, not(target_os = "macos")))))'.dependencies]
+[target.'cfg(all(not(target_arch = "wasm32"), not(all(unix, not(target_vendor = "apple")))))'.dependencies]
 cpal.workspace = true
 
 [lints]
