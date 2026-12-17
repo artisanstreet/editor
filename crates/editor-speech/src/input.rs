@@ -8,7 +8,7 @@ mod recovery;
 use self::cpal as platform;
 #[cfg(all(unix, not(target_vendor = "apple")))]
 use self::pulse as platform;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_vendor = "apple"))]
 pub use platform::ends_recording;
 pub(crate) use platform::record;
 pub use platform::{CaptureError, ListError, devices};
