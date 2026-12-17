@@ -275,15 +275,7 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
     if gateway {
         match App::Forge.data() {
             Ok(installed) if installed == data_dir => {
-                match forge_http::sync::load_machine_identity(&data_dir) {
-                    Ok(Some(_)) => {
-                        runtime.spawn(artisan_updates::watch(App::Forge));
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(error = %diagnostics::chain(&error), "cannot check the Forge account for automatic updates");
-                    }
-                }
+                runtime.spawn(artisan_updates::watch(App::Forge));
             }
             Ok(_) => {}
             Err(error) => {
