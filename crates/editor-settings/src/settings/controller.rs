@@ -164,7 +164,10 @@ pub struct SettingsController {
     pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
-    pub version_select: Rc<RefCell<editor_ui::select::SelectState<String>>>,
+    version_selects:
+        std::collections::BTreeMap<EngineId, Rc<RefCell<editor_ui::select::SelectState<String>>>>,
+    pub(crate) expanded: std::collections::HashSet<(SettingsPage, Option<&'static str>)>,
+    searched: String,
     pub(crate) gear: Option<Gear>,
     pub(crate) management: super::management::Form,
     pub sign_in: super::sign_in::SignInForm,
@@ -228,9 +231,15 @@ impl Default for SettingsController {
             zoom_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
-            version_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                web_time::Instant::now(),
-            ))),
+            version_selects: EngineId::ALL
+                .into_iter()
+                .map(|engine| {
+                    let state = editor_ui::select::SelectState::new(web_time::Instant::now());
+                    (engine, Rc::new(RefCell::new(state)))
+                })
+                .collect(),
+            expanded: std::collections::HashSet::new(),
+            searched: String::new(),
             gear: None,
             management: super::management::Form::default(),
             sign_in: super::sign_in::SignInForm::default(),
@@ -239,7 +248,9 @@ impl Default for SettingsController {
             extensions: ExtensionsForm::default(),
             prompt: PromptForm::default(),
             prompt_editor: Rc::new(RefCell::new(Editor::new("", Mode::Source))),
-            search_editor: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
+            search_editor: Rc::new(RefCell::new(
+                Editor::new("", Mode::SingleLine).clearing_on_escape(),
+            )),
             scroll_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             prompt_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             open_licence: None,
@@ -265,9 +276,54 @@ impl SettingsController {
         self.completion.mailbox()
     }
 
+    pub(crate) fn version_select(
+        &self,
+        engine: EngineId,
+    ) -> Rc<RefCell<editor_ui::select::SelectState<String>>> {
+        let select = self
+            .version_selects
+            .get(&engine)
+            .expect("invariant: every engine has a version select");
+        Rc::clone(select)
+    }
+
+    pub(crate) fn open_version_select(&self) -> Option<EngineId> {
+        self.version_selects
+            .iter()
+            .find(|(_, select)| select.borrow().is_open())
+            .map(|(engine, _)| *engine)
+    }
+
+    pub(crate) fn search_query(&self) -> String {
+        self.search_editor.borrow().text().trim().to_owned()
+    }
+
     #[must_use]
     pub fn searching(&self) -> bool {
         !self.search_editor.borrow().text().trim().is_empty()
+    }
+
+    #[must_use]
+    pub fn shows(&self, core: &Core, page: SettingsPage) -> bool {
+        match core.screen() {
+            Screen::Settings(open) => *open == page || self.searching(),
+            Screen::Home
+            | Screen::Thread { .. }
+            | Screen::NewThread { .. }
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => false,
+        }
+    }
+
+    pub(crate) fn search_changed(&mut self, core: &mut Core) {
+        let query = self.search_query();
+        if self.searched != query {
+            self.searched = query;
+            self.expanded.clear();
+            self.sync(core);
+        }
     }
 
     pub fn clear_search(&self) -> bool {
@@ -288,9 +344,9 @@ impl SettingsController {
     ) -> bool {
         self.reported_menus.0.iter().any(|menu| match menu {
             Menu::Version => self
-                .version_select
-                .borrow()
-                .advance_edges(ui, theme, reduced, now),
+                .version_selects
+                .values()
+                .any(|select| select.borrow().advance_edges(ui, theme, reduced, now)),
             Menu::Font => self
                 .font_select
                 .borrow()
@@ -389,7 +445,8 @@ impl SettingsController {
     }
 
     pub fn sync(&mut self, core: &mut Core) {
-        self.management.sync(core);
+        let account_shown = self.shows(core, SettingsPage::Account);
+        self.management.sync(core, account_shown);
         #[cfg(not(target_arch = "wasm32"))]
         self.sync_speech(core);
         self.sync_instance(core);
@@ -422,42 +479,36 @@ impl SettingsController {
         {
             host.load_prompt(false);
         }
-        if page.parent() != SettingsPage::Engine(EngineId::Codex) {
+        let searching = self.searching();
+        if page.parent() != SettingsPage::Engine(EngineId::Codex) && !searching {
             self.engines.api_key = None;
         }
-        if let SettingsPage::Engine(engine) = page.parent() {
-            self.engines.prepare(engine);
+        let shown_engines: Vec<EngineId> = EngineId::ALL
+            .into_iter()
+            .filter(|engine| searching || page.parent() == SettingsPage::Engine(*engine))
+            .collect();
+        if !shown_engines.is_empty() {
+            for engine in shown_engines {
+                self.engines.prepare(engine);
+            }
             if let Some(host) = host.as_ref().and_then(|id| core.host_mut(id)) {
                 host.load_engine_models();
             }
         }
-        if page.parent() == SettingsPage::Threads {
-            self.archive
-                .sync(host.as_ref().and_then(|id| core.host(id)));
-            if let Some(host) = host.as_ref().and_then(|id| core.host_mut(id)) {
-                let projects: std::collections::BTreeSet<_> = self
-                    .archive
-                    .ids
-                    .iter()
-                    .filter_map(|id| host.threads.get(id).map(|thread| thread.project_id.clone()))
-                    .collect();
-                for project in projects {
-                    host.load_project_icon(&project);
-                }
-                let page = host.thread_page(true);
-                if !page.is_loaded() && !page.is_loading() {
-                    host.load_threads(true, ThreadPageDirection::Latest);
-                }
-            }
+        if page.parent() == SettingsPage::Threads || searching {
+            self.sync_archive(core, host.as_ref());
         }
-        if matches!(
-            page,
-            SettingsPage::Extensions | SettingsPage::Section(editor_core::SettingsSection::Skills)
-        ) && let Some(host) = host.as_ref().and_then(|id| core.host_mut(id))
+        if (searching
+            || matches!(
+                page,
+                SettingsPage::Extensions
+                    | SettingsPage::Section(editor_core::SettingsSection::Skills)
+            ))
+            && let Some(host) = host.as_ref().and_then(|id| core.host_mut(id))
         {
             host.load_skill_catalog(false);
         }
-        if page != SettingsPage::GlobalPrompt {
+        if page != SettingsPage::GlobalPrompt && !searching {
             return;
         }
         if self.prompt.sync_host(host_name.clone()) {
@@ -480,6 +531,25 @@ impl SettingsController {
             }
         }
         self.reported_prompt_dirty = self.prompt_editor.borrow().text() != self.prompt.saved;
+    }
+
+    fn sync_archive(&mut self, core: &mut Core, host: Option<&HostId>) {
+        self.archive.sync(host.and_then(|id| core.host(id)));
+        if let Some(host) = host.and_then(|id| core.host_mut(id)) {
+            let projects: std::collections::BTreeSet<_> = self
+                .archive
+                .ids
+                .iter()
+                .filter_map(|id| host.threads.get(id).map(|thread| thread.project_id.clone()))
+                .collect();
+            for project in projects {
+                host.load_project_icon(&project);
+            }
+            let page = host.thread_page(true);
+            if !page.is_loaded() && !page.is_loading() {
+                host.load_threads(true, ThreadPageDirection::Latest);
+            }
+        }
     }
 
     fn park_prompt(&mut self) {

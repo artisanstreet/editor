@@ -111,8 +111,6 @@ impl RootViews {
                 &self.dialogs.settings_dismissed,
                 &self.dialogs.settings_pane,
                 settings_space,
-                reduced,
-                now,
             );
             let key = workspace.selections.key;
             let body = view::lost_screen(
@@ -320,8 +318,6 @@ impl RootViews {
             &self.dialogs.settings_dismissed,
             &self.dialogs.settings_pane,
             settings_space,
-            reduced,
-            now,
         );
         aqua_core::checkpoint::reach();
         let titlebar_scope = matches!(shell.core.screen(), Screen::Thread { .. })
@@ -565,10 +561,6 @@ impl RootViews {
         ))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the settings sheet reads the workspace, core, build and window state it shows"
-    )]
     fn settings_panel(
         workspace: &crate::shell::workspace::Workspace,
         core: &crate::core::Core,
@@ -578,12 +570,9 @@ impl RootViews {
         dismissed: &Rc<std::cell::Cell<bool>>,
         facing: &Rc<std::cell::Cell<settings_frame::Pane>>,
         space: layout::SettingsSpace,
-        reduced: bool,
-        now: web_time::Instant,
     ) -> Option<Element> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {
-            let settings_layout = layout::settings_layout(space);
             let page = workspace.settings_view(core, theme, build, account);
             let narrow = theme.form == crate::ui::form::Form::Narrow;
             let (results, page) = if narrow && facing.get() == settings_frame::Pane::List {
@@ -595,36 +584,34 @@ impl RootViews {
                 (None, page)
             };
             let chosen = Rc::clone(facing);
+            let Screen::Settings(current) = core.screen() else {
+                unreachable!("invariant: settings panel requires a Settings screen");
+            };
             let nav = workspace.settings_sidebar_view(
                 core,
                 theme,
-                aqua_core::Size::new(settings_layout.size.width, settings_layout.size.height),
-                reduced,
-                now,
+                *current,
                 crate::shell::workspace::SettingsList {
                     results,
                     chosen: Rc::new(move || chosen.set(settings_frame::Pane::Page)),
                 },
             );
-            let Screen::Settings(current) = core.screen() else {
-                unreachable!("invariant: settings panel requires a Settings screen");
-            };
             let account_name = core.account().profile().and_then(|profile| {
                 let name = profile.display_name.trim();
                 (!name.is_empty()).then(|| name.to_owned())
             });
             let browse = Rc::clone(facing);
+            let heading = if workspace.settings.searching() {
+                "Search"
+            } else {
+                current.label()
+            };
             let title = if narrow {
-                settings_frame::browse_title(theme, current.label(), move || {
+                settings_frame::browse_title(theme, heading, move || {
                     browse.set(settings_frame::Pane::List);
                 })
             } else {
-                settings_frame::settings_title(
-                    theme,
-                    current.label(),
-                    account_name.as_deref(),
-                    account,
-                )
+                settings_frame::settings_title(theme, heading, account_name.as_deref(), account)
             };
             let dismissed = Rc::clone(dismissed);
             let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
@@ -646,6 +633,7 @@ impl RootViews {
         {
             self.dialogs.browser_pairing.mount(
                 ui,
+                &workspace.settings,
                 &shell.core,
                 &shell.preferences.theme(),
                 &workspace.settings_emit(),

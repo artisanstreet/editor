@@ -29,7 +29,7 @@ pub(super) fn picker(
     core: &Core,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let change = Rc::clone(emit);
     let open = Rc::clone(emit);
     let selected = input(core);

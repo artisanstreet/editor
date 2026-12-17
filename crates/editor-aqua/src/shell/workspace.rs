@@ -67,6 +67,7 @@ impl SettingsPlatformEffect {
             | ViewAction::SetTelemetry(_)
             | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
+            | ViewAction::ShowAllFound(..)
             | ViewAction::ToggleLicence(_)
             | ViewAction::DiagnosticsExported(_)
             | ViewAction::EngineEdited
@@ -1706,30 +1707,23 @@ impl Workspace {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        viewport: aqua_core::Size,
-        reduced_motion: bool,
-        now: web_time::Instant,
+        page: SettingsPage,
         list: SettingsList,
     ) -> aqua_ui::element::Element {
         let SettingsList { results, chosen } = list;
         let emit = self.sidebar_emit(true);
-        let emit: Rc<dyn Fn(crate::sidebar::view::ViewAction)> = Rc::new(move |action| {
-            if matches!(action, crate::sidebar::view::ViewAction::Navigate(_)) {
-                chosen();
-            }
-            emit(action);
+        let open: Rc<dyn Fn(SettingsPage)> = Rc::new(move |page| {
+            chosen();
+            emit(crate::sidebar::view::ViewAction::Navigate(
+                Screen::Settings(page),
+            ));
         });
         let navigation = results.unwrap_or_else(|| {
-            crate::sidebar::view::build(
-                &self.settings_sidebar,
-                core,
+            crate::sidebar::settings_nav::build(
+                self.settings_sidebar.host_data(core),
+                (!self.settings.searching()).then_some(page),
                 theme,
-                viewport,
-                true,
-                now,
-                self.settings_sidebar
-                    .thread_visual_factory(theme, reduced_motion),
-                &emit,
+                &open,
             )
         });
         crate::shell::settings_frame::settings_rail(

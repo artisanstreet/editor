@@ -6,6 +6,7 @@ use artisan_api::{McpAuthStatus, McpServer};
 
 use super::{
     controller::{Gear, SettingsController},
+    search::{Row, Section},
     ui,
     view::ViewAction,
 };
@@ -269,7 +270,7 @@ fn sign_in_failure(
     }
 }
 
-pub(crate) fn toggle(
+fn toggle(
     controller: &SettingsController,
     host: &HostData,
     server: &McpServer,
@@ -290,13 +291,63 @@ pub(crate) fn toggle(
     .build()
 }
 
+fn server_row(
+    controller: &SettingsController,
+    core: &Core,
+    host: &HostData,
+    server: McpServer,
+    status: Option<McpAuthStatus>,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Row<Element> {
+    let carve = Carve::of(theme);
+    let sign_in = native_sign_in(core, &host.id, &server.name);
+    let failure = sign_in_failure(theme, &server.name, sign_in);
+    let mark = glyph(
+        if server.url.is_some() {
+            Icon::World
+        } else {
+            Icon::Terminal
+        },
+        20.0,
+        carve.ink_dim,
+    );
+    let gear = Gear::Mcp(server.clone());
+    let send = Rc::clone(emit);
+    let open = gear.clone();
+    let controls = ui::actions()
+        .children(controls(theme, &server.name, status, sign_in, emit))
+        .child(toggle(controller, host, &server, theme, emit))
+        .child(ui::gear(
+            theme,
+            gear.key(),
+            format!("{} options", server.name),
+            move || send(ViewAction::Gear(Some(open.clone()))),
+        ))
+        .build();
+    let mut content = vec![ui::machine_row(
+        Some(ui::tile(mark)),
+        ui::label(theme, server.name.clone()),
+        Some(controls),
+        false,
+    )];
+    if matches!(status, Some(McpAuthStatus::NeedsToken)) {
+        content.push(ui::note(
+            theme,
+            "Edit the server to add an Authorization header.",
+        ));
+    }
+    content.extend(failure);
+    Row::custom(server.name, "", content)
+}
+
 pub(crate) fn section(
     controller: &SettingsController,
     core: &Core,
     host: &HostData,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let servers: Result<Vec<McpServer>, Problem> = host
         .mcp_servers()
         .map(<[McpServer]>::to_vec)
@@ -304,76 +355,45 @@ pub(crate) fn section(
     let auth = host.settings.mcp_auth();
     let mut rows = Vec::new();
     if let Err(problem) = &servers {
-        rows.push(ui::block(
+        rows.push(Row::Accompanying(ui::block(
             ui::problem(theme, "mcp-servers-error", problem).build(),
-        ));
+        )));
     }
     if let Err(error) = auth {
-        rows.push(ui::block(
+        rows.push(Row::Accompanying(ui::block(
             ui::problem(
                 theme,
                 "mcp-auth-error",
                 &Problem::caused_by("Couldn't read which MCP servers are signed in.", error),
             )
             .build(),
-        ));
+        )));
     }
-    let carve = Carve::of(theme);
     for server in servers.unwrap_or_default() {
         let status = match auth {
             Ok(auth) => auth.get(&server.name).copied(),
             Err(_shown_above) => None,
         };
-        let sign_in = native_sign_in(core, &host.id, &server.name);
-        let failure = sign_in_failure(theme, &server.name, sign_in);
-        let mark = glyph(
-            if server.url.is_some() {
-                Icon::World
-            } else {
-                Icon::Terminal
-            },
-            20.0,
-            carve.ink_dim,
-        );
-        let gear = Gear::Mcp(server.clone());
-        let send = Rc::clone(&emit);
-        let open = gear.clone();
-        let controls = ui::actions()
-            .children(controls(theme, &server.name, status, sign_in, &emit))
-            .child(toggle(controller, host, &server, theme, &emit))
-            .child(ui::gear(
-                theme,
-                gear.key(),
-                format!("{} options", server.name),
-                move || send(ViewAction::Gear(Some(open.clone()))),
-            ))
-            .build();
-        rows.push(ui::machine_row(
-            Some(ui::tile(mark)),
-            ui::label(theme, server.name.clone()),
-            Some(controls),
-            false,
+        rows.push(server_row(
+            controller, core, host, server, status, theme, &emit,
         ));
-        if matches!(status, Some(McpAuthStatus::NeedsToken)) {
-            rows.push(ui::note(
-                theme,
-                "Edit the server to add an Authorization header.",
-            ));
-        }
-        rows.extend(failure);
     }
     if rows.is_empty() && controller.extensions.editing.is_none() {
-        rows.push(ui::row(theme, "No MCP servers configured", "", None));
+        rows.push(Row::Accompanying(ui::row(
+            theme,
+            "No MCP servers configured",
+            "",
+            None,
+        )));
     }
     if controller.extensions.editing.is_some() {
-        rows.push(form(controller, theme, Rc::clone(&emit)));
+        rows.push(Row::Accompanying(form(controller, theme, Rc::clone(&emit))));
     }
-    let mut body = ui::stack_gap(10.0)
-        .width(Length::Pct(100.0))
-        .child(ui::card(theme, rows));
-    if let Some(problem) = &controller.extensions.error {
-        body = body.child(ui::problem(theme, "mcp-error", problem).build());
-    }
+    let error = controller
+        .extensions
+        .error
+        .as_ref()
+        .map(|problem| ui::problem(theme, "mcp-error", problem).build());
     let editing = controller.extensions.editing.is_some();
     let add = button(
         theme,
@@ -396,5 +416,7 @@ pub(crate) fn section(
         },
         emit,
     );
-    ui::section(theme, "MCP Servers", Some(add), body.build())
+    let mut section = Section::rows("MCP Servers", rows).action(Some(add));
+    section.footer = error;
+    section
 }

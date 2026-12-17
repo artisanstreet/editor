@@ -1,5 +1,6 @@
 use super::{
     controller::SettingsController,
+    search::{Detail, Row, Section},
     ui::{self, Ink},
     view::ViewAction,
 };
@@ -300,7 +301,7 @@ fn upgrade(
     core: &Core,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let providers = matches!(
         core.account().phase(),
         AccountPhase::SignedOut | AccountPhase::Error { .. }
@@ -329,10 +330,9 @@ fn upgrade(
         ViewAction::AccountSignOut,
         Rc::clone(emit),
     );
-    ui::section(
-        theme,
+    Section::whole(
         "Upgrade to Artisan Cloud",
-        None,
+        "sign in account",
         ui::card(
             theme,
             vec![
@@ -378,7 +378,7 @@ fn agreement(theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     )
 }
 
-fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Section<Element> {
     let upgrade = button(
         theme,
         "local-upgrade",
@@ -398,25 +398,27 @@ fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> El
     .on_change(move |allow| marketplace(ViewAction::MarketplaceAccess(allow)))
     .build();
     let mut rows = vec![
-        ui::row(
-            theme,
+        Row::described(
             "Local account",
+            "cloud",
             "Your workspace stays on this computer. Upgrade to keep your work and connect more computers.",
+            Detail::Shown,
             Some(upgrade),
         ),
-        ui::row(
-            theme,
+        Row::described(
             "Marketplace",
+            "",
             "Allow online searches and downloads without an Artisan account.",
+            Detail::Shown,
             Some(toggle),
         ),
     ];
     if let Some(problem) = core.account().last_error() {
-        rows.push(ui::block(
+        rows.push(Row::Accompanying(ui::block(
             ui::problem(theme, "local-account-error", problem).build(),
-        ));
+        )));
     }
-    ui::section(theme, "Account", None, ui::card(theme, rows))
+    Section::rows("Account", rows)
 }
 
 pub(crate) fn page(
@@ -425,27 +427,26 @@ pub(crate) fn page(
     theme: &ArtisanTheme,
     account: Option<&editor_ui::chrome::account::Account>,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Vec<Section<Element>> {
     if core.account().is_local() {
-        return if core.account().upgrading() {
+        return vec![if core.account().upgrading() {
             upgrade(controller, core, theme, emit)
         } else {
             local(core, theme, emit)
-        };
+        }];
     }
     let Some(profile) = core.account().profile() else {
-        return ui::section(
-            theme,
+        return vec![Section::whole(
             "Sign in",
-            None,
+            "login email",
             ui::card(
                 theme,
                 vec![ui::block(sign_in(controller, core, theme, emit))],
             ),
-        );
+        )];
     };
     if let Some(edit) = super::management::editing(controller, core, theme, emit) {
-        return edit;
+        return vec![edit];
     }
     let username = profile
         .username
@@ -497,33 +498,22 @@ pub(crate) fn page(
             Rc::clone(emit),
         ))
         .build();
-    ui::column()
-        .child(ui::section(
-            theme,
-            "Profile",
-            None,
-            ui::card(
-                theme,
-                super::management::profile_rows(controller, core, theme, emit, hero),
-            ),
-        ))
-        .children(super::management::sections(controller, core, theme, emit))
-        .child(ui::section(
-            theme,
-            "Privacy and policies",
-            None,
-            ui::card(
-                theme,
-                vec![
-                    telemetry_row(core, theme, emit),
-                    ui::row(theme, "Legal", "", Some(policies)),
-                ],
-            ),
-        ))
-        .build()
+    let mut sections = vec![Section::rows(
+        "Profile",
+        super::management::profile_rows(controller, core, theme, emit, hero),
+    )];
+    sections.extend(super::management::sections(controller, core, theme, emit));
+    sections.push(Section::rows(
+        "Privacy and policies",
+        vec![
+            telemetry_row(core, theme, emit),
+            Row::setting("Legal", "terms service privacy policy", policies),
+        ],
+    ));
+    sections
 }
 
-fn telemetry_row(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+fn telemetry_row(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Row<Element> {
     let telemetry = artisan_api::switch_decl("telemetry");
     let change = Rc::clone(emit);
     let share = editor_ui::switch::Switch::new(
@@ -534,5 +524,11 @@ fn telemetry_row(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)
     )
     .on_change(move |allow| change(ViewAction::SetTelemetry(allow)))
     .build();
-    ui::row(theme, telemetry.label, telemetry.description, Some(share))
+    Row::described(
+        telemetry.label,
+        "telemetry analytics",
+        telemetry.description,
+        Detail::Shown,
+        Some(share),
+    )
 }

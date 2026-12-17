@@ -1,5 +1,6 @@
 use super::{
     controller::Gear,
+    search::{Row, Section},
     ui::{self, Ink},
     view::ViewAction,
 };
@@ -25,7 +26,7 @@ fn machine_row(
     theme: &ArtisanTheme,
     machine: AccountMachine,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Row<Element> {
     let id = machine.id;
     let live = core.machine_live(&id);
     let connecting = core.machine_connecting(&id);
@@ -69,15 +70,20 @@ fn machine_row(
             move || send(ViewAction::Gear(Some(open.clone()))),
         ))
         .build();
-    ui::machine_row(
+    let row = ui::machine_row(
         Some(laptop(theme)),
-        ui::titled(theme, ui::label(theme, machine.label), Some(connection)),
+        ui::titled(
+            theme,
+            ui::label(theme, machine.label.clone()),
+            Some(connection),
+        ),
         Some(controls),
         true,
-    )
+    );
+    Row::custom(machine.label, "", vec![row])
 }
 
-fn open_forge(theme: &ArtisanTheme, config: &HostConfig, host: &HostData) -> Element {
+fn open_forge(theme: &ArtisanTheme, config: &HostConfig, host: &HostData) -> Row<Element> {
     let (status, ink) = match &host.status {
         ConnectionStatus::Live => ("Connected", Ink::Success),
         ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. } => {
@@ -85,7 +91,7 @@ fn open_forge(theme: &ArtisanTheme, config: &HostConfig, host: &HostData) -> Ele
         }
         ConnectionStatus::Offline { .. } => ("Disconnected", Ink::Danger),
     };
-    ui::machine_row(
+    let row = ui::machine_row(
         Some(laptop(theme)),
         ui::titled(
             theme,
@@ -94,34 +100,39 @@ fn open_forge(theme: &ArtisanTheme, config: &HostConfig, host: &HostData) -> Ele
         ),
         Some(ui::line(theme, TextRole::Label, ink, status)),
         true,
-    )
+    );
+    Row::custom(config.name.clone(), "", vec![row])
 }
 
-pub(crate) fn section(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+pub(crate) fn section(
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Section<Element> {
     let account = core.account();
     let enrolled = account.machines();
-    let open: Vec<Element> = core
+    let open: Vec<Row<Element>> = core
         .hosts()
         .filter(|(config, _)| !enrolled.iter().any(|machine| machine.id == config.id.0))
         .map(|(config, host)| open_forge(theme, config, host))
         .collect();
-    let mut rows: Vec<Element> = enrolled
+    let mut rows: Vec<Row<Element>> = enrolled
         .into_iter()
         .map(|machine| machine_row(core, theme, machine, emit))
         .chain(open)
         .collect();
     if rows.is_empty() {
-        rows.push(ui::row(
+        rows.push(Row::Accompanying(ui::row(
             theme,
             "No computers yet",
             "Computers appear here when you sign in on them.",
             None,
-        ));
+        )));
     }
     if let Some(error) = account.last_error() {
-        rows.push(ui::block(
+        rows.push(Row::Accompanying(ui::block(
             ui::problem(theme, "account-error", error).build(),
-        ));
+        )));
     }
-    ui::section(theme, "Computers", None, ui::card(theme, rows))
+    Section::rows("Computers", rows)
 }
