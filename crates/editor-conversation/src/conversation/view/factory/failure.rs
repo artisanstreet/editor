@@ -5,9 +5,7 @@ use aqua_core::LiveRegion;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{
-    EngineId, ErrorKind, Item, ItemId, ItemKind, McpServerIssue, McpServerOrigin, McpServerProblem,
-};
+use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind, McpServerIssue, McpServerOrigin};
 use editor_assets::AssetId;
 use editor_ui::kit::surface::rimmed;
 use editor_ui::kit::{
@@ -41,25 +39,6 @@ struct Summary {
     body: String,
     color: Oklch,
     icon: AssetId,
-}
-
-fn mcp_issue_line(issue: &McpServerIssue) -> String {
-    let name = &issue.name;
-    let problem = match issue.problem {
-        McpServerProblem::NeedsSignIn => "isn’t signed in",
-        McpServerProblem::NeedsToken => "needs an access token",
-        McpServerProblem::Failed => "couldn’t start",
-        McpServerProblem::NoAnswer => "didn’t respond",
-    };
-    match issue.origin {
-        McpServerOrigin::Artisan => format!("{name} {problem}."),
-        McpServerOrigin::Engine => {
-            format!("{name} {problem}. It’s set up in the agent’s own settings.")
-        }
-        McpServerOrigin::Connector => {
-            format!("{name} {problem}. It’s a connector from your claude.ai account.")
-        }
-    }
 }
 
 fn refusal_text(diagnostic: Diagnostic<'_>) -> (&str, Diagnostic<'_>) {
@@ -229,18 +208,31 @@ impl RowFactory {
     }
 
     fn mcp_servers_card(&self, id: &ItemId, servers: &[McpServerIssue]) -> Element {
+        let theme = &self.theme;
         let title = match servers {
-            [server] => format!("The {} MCP server needs your attention", server.name),
-            _ => format!("{} MCP servers need your attention", servers.len()),
+            [_] => "The following MCP server needs your attention",
+            _ => "The following MCP servers need your attention",
         };
-        let mut lines: Vec<_> = servers.iter().map(mcp_issue_line).collect();
-        lines.push("Set up the ones you need and remove the rest.".to_owned());
-        let summary = Summary {
-            title,
-            body: lines.join("\n"),
-            color: self.theme.colors.amber.text,
-            icon: AssetId::TABLER_ALERT_CIRCLE,
-        };
+        let names = servers.iter().map(|server| {
+            let bullet = TextRole::Label
+                .text(theme, "•")
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                .build();
+            let name = TextRole::Label
+                .text(theme, server.name.clone())
+                .hsl_color(theme.colors.text.to_reference_text_color())
+                .wrap(true)
+                .build();
+            Container::row()
+                .spaced(Space::S8)
+                .child(bullet)
+                .child(name)
+                .build()
+        });
+        let list = Container::column()
+            .spaced(Space::S4)
+            .children(names)
+            .build();
         let in_settings = servers
             .iter()
             .any(|server| server.origin == McpServerOrigin::Artisan);
@@ -262,7 +254,13 @@ impl RowFactory {
         rimmed(
             &self.theme,
             Space::S16,
-            self.failure_summary(summary, None, settings),
+            self.notice_layout(
+                AssetId::TABLER_ALERT_CIRCLE,
+                theme.colors.amber.text,
+                title.to_owned(),
+                std::iter::once(list).chain(settings),
+                None,
+            ),
         )
         .style(Style::new().width(Length::Pct(100.0)))
         .aria_live(LiveRegion::Polite)
@@ -431,19 +429,36 @@ impl RowFactory {
         details_button: Option<Element>,
         details: Option<Element>,
     ) -> Element {
+        let description = TextRole::Label
+            .text(&self.theme, summary.body)
+            .hsl_color(self.theme.colors.text_muted.to_reference_text_color())
+            .wrap(true)
+            .build();
+        self.notice_layout(
+            summary.icon,
+            summary.color,
+            summary.title,
+            std::iter::once(description).chain(details),
+            details_button,
+        )
+    }
+
+    fn notice_layout(
+        &self,
+        icon: AssetId,
+        color: Oklch,
+        title: String,
+        content: impl IntoIterator<Item = Element>,
+        trailing: Option<Element>,
+    ) -> Element {
         let theme = &self.theme;
         let icon = IconSize::Md
-            .glyph(summary.icon, summary.color.to_reference_paint())
+            .glyph(icon, color.to_reference_paint())
             .style(Style::new().flex_shrink(0.0))
             .debug_selector("status-card-icon");
         let heading = TextRole::LabelStrong
-            .text(theme, summary.title)
+            .text(theme, title)
             .hsl_color(theme.colors.text.to_reference_text_color())
-            .wrap(true)
-            .build();
-        let description = TextRole::Label
-            .text(theme, summary.body)
-            .hsl_color(theme.colors.text_muted.to_reference_text_color())
             .wrap(true)
             .build();
         let lines = Container::column()
@@ -455,14 +470,13 @@ impl RowFactory {
                     .min_width(Length::Pct(0.0)),
             )
             .child(heading)
-            .child(description)
-            .children(details);
+            .children(content);
         Container::row()
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::START))
             .child(icon)
             .child(lines.build())
-            .children(details_button)
+            .children(trailing)
             .build()
     }
 
