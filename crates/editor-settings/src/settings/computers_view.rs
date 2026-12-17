@@ -24,6 +24,7 @@ fn laptop(theme: &ArtisanTheme) -> Element {
 fn machine_row(
     core: &Core,
     theme: &ArtisanTheme,
+    open_gear: Option<&Gear>,
     machine: AccountMachine,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Row<Element> {
@@ -67,6 +68,7 @@ fn machine_row(
             theme,
             gear.key(),
             format!("{} options", machine.label),
+            open_gear == Some(&gear),
             move || send(ViewAction::Gear(Some(open.clone()))),
         ))
         .build();
@@ -107,6 +109,7 @@ fn open_forge(theme: &ArtisanTheme, config: &HostConfig, host: &HostData) -> Row
 pub(crate) fn section(
     core: &Core,
     theme: &ArtisanTheme,
+    open_gear: Option<&Gear>,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Section<Element> {
     let account = core.account();
@@ -118,7 +121,7 @@ pub(crate) fn section(
         .collect();
     let mut rows: Vec<Row<Element>> = enrolled
         .into_iter()
-        .map(|machine| machine_row(core, theme, machine, emit))
+        .map(|machine| machine_row(core, theme, open_gear, machine, emit))
         .chain(open)
         .collect();
     if rows.is_empty() {

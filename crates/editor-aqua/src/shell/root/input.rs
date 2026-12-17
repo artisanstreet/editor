@@ -166,20 +166,21 @@ impl RootViews {
                 tracing::warn!(error = %diagnostics::chain(&error), "could not close color copy menu");
             }
         }
-        if let InputEvent::KeyDown(event) = input
-            && self.dialogs.palette_dialog.is_none()
-            && self.dialogs.settings.is_none()
-            && self.media_views.image_preview.is_none()
-            && self.navigation_views.navigation.key(event)
-        {
-            self.navigation_views.navigation_invalidated.set(true);
-            return Some(true);
-        }
         let cycled = {
             let _tm = crate::shell::application::Tm::new("pre.cycle");
             crate::ui::menu_keys::cycle(ui, input)
         };
         if cycled {
+            return Some(true);
+        }
+        if let InputEvent::KeyDown(event) = input
+            && self.dialogs.palette_dialog.is_none()
+            && self.dialogs.settings.is_none()
+            && self.media_views.image_preview.is_none()
+            && !self.sidebar_views.sidebar.menu().open()
+            && self.navigation_views.navigation.key(event)
+        {
+            self.navigation_views.navigation_invalidated.set(true);
             return Some(true);
         }
         if let Some(consumed) = self.offer_thread_turn(shell, ui, input) {

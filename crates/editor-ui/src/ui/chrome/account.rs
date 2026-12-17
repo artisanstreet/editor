@@ -121,8 +121,10 @@ impl std::fmt::Debug for Trigger<'_> {
 #[must_use]
 pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
     let palette = Palette::of(theme);
+    let open = trigger.menu.open();
     let pick = Rc::clone(&trigger.emit);
-    live::track(
+    let open_arrows = Rc::clone(&trigger.emit);
+    live::track(crate::ui::menu_keys::trigger(
         bare_button()
             .styles([Style::new()
                 .width(pct(100.0))
@@ -135,12 +137,7 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
                     right: ITEM_PAD_X,
                     ..Insets::default()
                 })])
-            .child(live::layer(
-                Hover::Neutral,
-                theme,
-                RADIUS,
-                trigger.menu.open(),
-            ))
+            .child(live::layer(Hover::Neutral, theme, RADIUS, open))
             .child(portrait(trigger.account, AVATAR, AVATAR / 2.0, 14.0))
             .child(
                 aqua::ui::Container::new()
@@ -158,9 +155,11 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
             .with_key(TRIGGER)
             .debug_selector(TRIGGER)
             .aria_label(trigger.account.identity.label().to_owned())
-            .aria_expanded(trigger.menu.open())
+            .focus_visible_style(crate::ui::kit::control::focus_ring(theme))
             .cursor(CursorIcon::Pointer),
-    )
+        open,
+        move || open_arrows(Event::Pick(Spot::Trigger)),
+    ))
 }
 
 pub struct Sheet<'a> {
@@ -195,11 +194,15 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
                 .then(|| entry(Spot::SignOut, "Sign out", AssetId::TABLER_LOGOUT)),
         )
         .build();
-    Surface::Menu
-        .build(theme, vec![content])
-        .style(Style::new().width(px(sheet.width)))
-        .with_key("artisan-account-menu")
-        .role(Role::Menu)
+    let dismiss = Rc::clone(&sheet.emit);
+    crate::ui::menu_keys::dismiss_on_tab(
+        Surface::Menu
+            .build(theme, vec![content])
+            .style(Style::new().width(px(sheet.width)))
+            .with_key("artisan-account-menu")
+            .role(Role::Menu),
+        move || dismiss(Event::Dismissed),
+    )
 }
 
 fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element {
@@ -233,6 +236,7 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element
             .with_key("artisan-account-identity")
             .role(Role::MenuItem)
             .aria_label(sheet.account.identity.label().to_owned())
+            .focus_visible_style(crate::ui::kit::control::focus_ring(theme))
             .cursor(CursorIcon::Pointer),
     )
 }
@@ -290,6 +294,7 @@ fn item(
             .with_key(format!("artisan-account-{spot:?}"))
             .role(Role::MenuItem)
             .aria_label(title.to_owned())
+            .focus_visible_style(crate::ui::kit::control::focus_ring(theme))
             .cursor(CursorIcon::Pointer),
     )
 }

@@ -342,6 +342,7 @@ fn pool_switch(
 fn account_row(
     theme: &ArtisanTheme,
     sign_in: &SignInState,
+    open_gear: Option<&Gear>,
     gear: Gear,
     pool: Option<Element>,
     emit: &Rc<dyn Fn(ViewAction)>,
@@ -369,12 +370,12 @@ fn account_row(
         .build();
     let send = Rc::clone(emit);
     let key = gear.key();
-    let options = ui::carved(
+    let expanded = open_gear == Some(&gear);
+    let options = ui::gear(
         theme,
         key,
-        Tone::Secondary,
-        Content::Icon(Icon::Gear, format!("{title} options")),
-        false,
+        format!("{title} options"),
+        expanded,
         move || send(ViewAction::Gear(Some(gear.clone()))),
     );
     let trailing = match pool {
@@ -585,19 +586,32 @@ fn add_account(
     let busy = controller.engines.busy.contains(&engine);
     let send = Rc::clone(emit);
     let gear = Gear::AddAccount(engine);
-    let action = if engine == EngineId::Codex {
-        ViewAction::Gear(Some(gear.clone()))
+    if engine == EngineId::Codex {
+        let open = gear.clone();
+        let arrows_send = Rc::clone(emit);
+        let arrows_open = gear.clone();
+        Some(editor_ui::menu_keys::trigger(
+            ui::carved(
+                theme,
+                gear.key(),
+                Tone::Horizon,
+                Content::Label("Add new...".to_owned()),
+                busy,
+                move || send(ViewAction::Gear(Some(open.clone()))),
+            ),
+            controller.gear.as_ref() == Some(&gear),
+            move || arrows_send(ViewAction::Gear(Some(arrows_open.clone()))),
+        ))
     } else {
-        ViewAction::AddAccount(engine)
-    };
-    Some(ui::carved(
-        theme,
-        gear.key(),
-        Tone::Horizon,
-        Content::Label("Add new...".to_owned()),
-        busy,
-        move || send(action.clone()),
-    ))
+        Some(ui::carved(
+            theme,
+            gear.key(),
+            Tone::Horizon,
+            Content::Label("Add new...".to_owned()),
+            busy,
+            move || send(ViewAction::AddAccount(engine)),
+        ))
+    }
 }
 
 fn pooled_account(
@@ -619,6 +633,7 @@ fn pooled_account(
     content.push(account_row(
         theme,
         &pooled.sign_in,
+        controller.gear.as_ref(),
         Gear::PooledAccount(engine, pooled.id.clone()),
         Some(pool_switch(
             theme,
@@ -665,6 +680,7 @@ fn account(
             vec![account_row(
                 theme,
                 &status.sign_in,
+                controller.gear.as_ref(),
                 Gear::Account(engine),
                 pooled.then(|| {
                     pool_switch(theme, engine, Seat::Primary, status.primary_pooling, emit)

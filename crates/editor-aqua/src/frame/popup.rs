@@ -40,7 +40,7 @@ impl Popup {
                     owner,
                     content(),
                     MENU_GAP,
-                    aqua_ui::popup::PopupFocus::Preserve,
+                    aqua_ui::popup::PopupFocus::Root,
                     PickerEntrance::Scale {
                         origin: aqua_core::Point::new(0.0, 1.0),
                     },
