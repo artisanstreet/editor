@@ -447,13 +447,14 @@ mod polar {
     pub(super) const EMERALD_500: Lch = (0.696, 0.17, 162.48);
     pub(super) const EMERALD_600: Lch = (0.596, 0.145, 163.225);
     pub(super) const EMERALD_700: Lch = (0.508, 0.118, 165.612);
+    pub(super) const EMERALD_900: Lch = (0.378, 0.077, 168.94);
     pub(super) const EMERALD_950: Lch = (0.262, 0.051, 172.552);
     pub(super) const RED_50: Lch = (0.971, 0.013, 17.38);
     pub(super) const RED_300: Lch = (0.808, 0.114, 19.571);
     pub(super) const RED_400: Lch = (0.704, 0.191, 22.216);
-    pub(super) const RED_500: Lch = (0.637, 0.237, 25.331);
     pub(super) const RED_600: Lch = (0.577, 0.245, 27.325);
     pub(super) const RED_700: Lch = (0.505, 0.213, 27.518);
+    pub(super) const RED_800: Lch = (0.444, 0.177, 26.899);
     pub(super) const RED_950: Lch = (0.258, 0.092, 26.042);
     pub(super) const PINK_400: Lch = (0.718, 0.202, 349.761);
     pub(super) const PINK_600: Lch = (0.592, 0.249, 0.584);
@@ -463,6 +464,8 @@ mod polar {
     pub(super) const AMBER_500: Lch = (0.769, 0.188, 70.08);
     pub(super) const AMBER_600: Lch = (0.666, 0.179, 58.318);
     pub(super) const AMBER_700: Lch = (0.555, 0.163, 48.998);
+    pub(super) const AMBER_800: Lch = (0.473, 0.137, 46.201);
+    pub(super) const AMBER_900: Lch = (0.414, 0.112, 45.904);
     pub(super) const AMBER_950: Lch = (0.279, 0.077, 45.635);
     pub(super) const INDIGO_50: Lch = (0.962, 0.018, 272.314);
     pub(super) const INDIGO_100: Lch = (0.93, 0.034, 272.788);
@@ -546,14 +549,31 @@ impl ColorTokens {
 
     fn high_contrast(self) -> Self {
         use polar::{
-            AMBER_300, BLUE_300, BLUE_700, BLUE_900, GRAY_200, GRAY_600, POLAR_300, POLAR_600,
+            AMBER_300, AMBER_900, BLUE_300, BLUE_700, BLUE_900, EMERALD_300, EMERALD_900, GRAY_200,
+            GRAY_600, INDIGO_300, INDIGO_700, POLAR_300, POLAR_600, RED_300, RED_800, RED_950,
         };
         let dark = self.mode.is_dark();
         let pick = |light: (f32, f32, f32), dark_value: (f32, f32, f32)| {
             token(if dark { dark_value } else { light })
         };
+        let red = StatusScale {
+            solid: token(RED_800),
+            text: pick(RED_800, RED_300),
+            ..self.red
+        };
+        let amber = StatusScale {
+            text: pick(AMBER_900, AMBER_300),
+            ..self.amber
+        };
+        let green = StatusScale {
+            text: pick(EMERALD_900, EMERALD_300),
+            ..self.green
+        };
         Self {
             contrast: Contrast::High,
+            red,
+            amber,
+            green,
             link: pick(BLUE_900, BLUE_300),
             selected: pick(GRAY_200, POLAR_600),
             line: pick(GRAY_600, POLAR_300),
@@ -561,9 +581,30 @@ impl ColorTokens {
             text_muted: self.text,
             text_faint: self.text,
             ring: pick(BLUE_700, AMBER_300),
+            destructive: red.solid,
+            destructive_hover: token(RED_950),
+            destructive_text: red.text,
+            banner_info: BannerColors {
+                text: pick(INDIGO_700, INDIGO_300),
+                ..self.banner_info
+            },
+            banner_warning: BannerColors {
+                text: amber.text,
+                ..self.banner_warning
+            },
+            banner_success: BannerColors {
+                text: green.text,
+                ..self.banner_success
+            },
+            banner_error: BannerColors {
+                text: red.text,
+                ..self.banner_error
+            },
+            favourite: amber.text,
             unread: pick(BLUE_900, BLUE_300),
             mention_skill: pick(BLUE_900, BLUE_300),
             mention_connector: self.text,
+            mention_command: amber.text,
             syntax: SyntaxColors {
                 comment: self.text,
                 ..self.syntax
@@ -578,7 +619,7 @@ impl ColorTokens {
     )]
     fn standard(mode: ThemeMode) -> Self {
         use polar::{
-            AMBER_50, AMBER_300, AMBER_400, AMBER_500, AMBER_600, AMBER_700, AMBER_950,
+            AMBER_50, AMBER_300, AMBER_400, AMBER_500, AMBER_600, AMBER_700, AMBER_800, AMBER_950,
             ANTIGRAVITY_BLUE, BLACK, BLUE_100, BLUE_300, BLUE_400, BLUE_500, BLUE_600, BLUE_700,
             BLUE_900, CHART, CLAUDE_CLAY, CYAN_300, CYAN_400, CYAN_600, CYAN_700, EMERALD_50,
             EMERALD_300, EMERALD_400, EMERALD_500, EMERALD_600, EMERALD_700, EMERALD_950, GRAY_50,
@@ -586,8 +627,8 @@ impl ColorTokens {
             INDIGO_100, INDIGO_200, INDIGO_300, INDIGO_400, INDIGO_500, INDIGO_600, INDIGO_700,
             INDIGO_800, INDIGO_900, INDIGO_950, PANEL, PINK_400, PINK_600, POLAR_50, POLAR_100,
             POLAR_300, POLAR_400, POLAR_500, POLAR_600, POLAR_700, POLAR_800, POLAR_900, POLAR_950,
-            PURPLE_300, PURPLE_400, PURPLE_600, PURPLE_700, RED_50, RED_300, RED_400, RED_500,
-            RED_600, RED_700, RED_950, SKY_400, SKY_700, SLATE_FAINT, SLATE_MUTED, SYSTEM_BLUE,
+            PURPLE_300, PURPLE_400, PURPLE_600, PURPLE_700, RED_50, RED_300, RED_400, RED_600,
+            RED_700, RED_950, SKY_400, SKY_700, SLATE_FAINT, SLATE_MUTED, SYSTEM_BLUE,
             SYSTEM_BLUE_DARK, WHITE, under_panel,
         };
         let dark = mode.is_dark();
@@ -621,22 +662,22 @@ impl ColorTokens {
         let red = StatusScale {
             bg: pick(RED_50, RED_950),
             border: pick(RED_300, RED_700),
-            solid: pick(RED_500, RED_600),
-            text: token(RED_500),
+            solid: token(RED_600),
+            text: pick(RED_700, RED_400),
             contrast: token(WHITE),
         };
         let amber = StatusScale {
             bg: pick(AMBER_50, AMBER_950),
             border: pick(AMBER_300, AMBER_700),
             solid: token(AMBER_500),
-            text: token(AMBER_500),
+            text: pick(AMBER_800, AMBER_400),
             contrast: token(AMBER_950),
         };
         let green = StatusScale {
             bg: pick(EMERALD_50, EMERALD_950),
             border: pick(EMERALD_300, EMERALD_700),
             solid: pick(EMERALD_500, EMERALD_600),
-            text: token(EMERALD_500),
+            text: pick(EMERALD_700, EMERALD_400),
             contrast: token(EMERALD_950),
         };
         let link = pick(SKY_700, SKY_400);
@@ -739,13 +780,13 @@ impl ColorTokens {
             action_hover_bottom: token(BLUE_600),
             action_text: token(WHITE),
             destructive: red.solid,
-            destructive_hover: pick(RED_600, RED_500),
+            destructive_hover: token(RED_700),
             destructive_text: red.text,
             destructive_contrast: red.contrast,
             banner_info: BannerColors {
                 bg: pick(INDIGO_50, INDIGO_950),
                 border: pick(INDIGO_300, INDIGO_700),
-                text: token(INDIGO_500),
+                text: pick(INDIGO_600, INDIGO_400),
             },
             banner_warning: banner(amber),
             banner_success: banner(green),
