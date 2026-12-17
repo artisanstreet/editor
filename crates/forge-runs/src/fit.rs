@@ -127,6 +127,12 @@ fn notice(kind: &mut NoticeKind) {
                 shorten(field, MAX_FIELD_BYTES);
             }
         }
+        NoticeKind::McpServers { servers } => {
+            servers.truncate(MAX_FIELD_ENTRIES);
+            for server in servers {
+                shorten(&mut server.name, MAX_FIELD_BYTES);
+            }
+        }
         NoticeKind::Safety
         | NoticeKind::DiskLow { .. }
         | NoticeKind::ImageUnavailable

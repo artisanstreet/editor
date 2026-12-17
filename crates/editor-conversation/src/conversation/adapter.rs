@@ -33,6 +33,7 @@ pub enum Action {
     },
     Jump(Seq),
     JumpLatest,
+    OpenMcpSettings,
     RetryStoredPage {
         body: super::presentation::BodyKey,
         offset: u64,
@@ -75,9 +76,15 @@ impl ScopedAction {
     }
 
     #[must_use]
-    pub fn thread_to_open(&self) -> Option<(editor_core::HostId, artisan_api::ThreadId)> {
+    pub fn screen_to_open(&self) -> Option<editor_core::Screen> {
         match &self.action {
-            Action::OpenThread { host, thread } => Some((host.clone(), thread.clone())),
+            Action::OpenThread { host, thread } => Some(editor_core::Screen::Thread {
+                host: host.clone(),
+                thread: thread.clone(),
+            }),
+            Action::OpenMcpSettings => Some(editor_core::Screen::Settings(
+                editor_core::SettingsPage::Extensions,
+            )),
             Action::OpenAgent(_)
             | Action::ToggleWork { .. }
             | Action::ToggleChain { .. }
@@ -104,7 +111,7 @@ impl ScopedAction {
             return false;
         }
         match self.action {
-            Action::OpenThread { .. } => false,
+            Action::OpenThread { .. } | Action::OpenMcpSettings => false,
             Action::OpenAgent(id) => {
                 let before = conversation.agent.clone();
                 conversation.open_agent(core, Some(id));

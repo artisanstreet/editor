@@ -29,6 +29,8 @@ pub enum DecodeError {
     Background(#[source] serde_json::Error),
     #[error("read Claude's refusal fallback")]
     Fallback(#[source] serde_json::Error),
+    #[error("read the MCP servers Claude reports")]
+    McpServers(#[source] serde_json::Error),
 }
 
 #[derive(serde::Deserialize)]
@@ -647,6 +649,7 @@ impl ClaudeDecoder {
                         id: model.to_owned(),
                     });
                 }
+                out.push(EngineEvent::McpServers(super::mcp::issues(frame)?));
             }
             "background_tasks_changed" => {
                 let snapshot =

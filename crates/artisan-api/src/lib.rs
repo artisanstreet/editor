@@ -58,9 +58,9 @@ pub use ids::{BlobHash, DeviceId, ItemId, ProjectId, RunId, Seq, ThreadId};
 pub use image::{Edge, ImageSize, MAX_MESSAGE_IMAGES};
 pub use item::{
     AgentAction, Approval, ApprovalRequest, Decision, ErrorKind, FileChange, FileOp, Item,
-    ItemKind, MessageDirection, ModelSwitch, NamedModel, NoticeKind, Output, Phase, PlanStep,
-    Question, QuestionAnswer, QuestionOption, SearchMode, Sender, SenderMachine, Status,
-    StepStatus, ToolKind,
+    ItemKind, McpServerIssue, McpServerOrigin, McpServerProblem, MessageDirection, ModelSwitch,
+    NamedModel, NoticeKind, Output, Phase, PlanStep, Question, QuestionAnswer, QuestionOption,
+    SearchMode, Sender, SenderMachine, Status, StepStatus, ToolKind,
 };
 pub use model::{
     Capability, ChoiceSemantic, ConfigBinding, CustomizationScope, DiscoveryState, FieldSource,

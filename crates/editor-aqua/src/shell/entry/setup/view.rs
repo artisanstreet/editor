@@ -78,6 +78,9 @@ fn centered(content: Element) -> Element {
     Container::column()
         .style(Style::new().align(AlignItems::CENTER))
         .child(content)
+        .build()
+}
+
 fn account_title(theme: &ArtisanTheme, owner: &str, compact: bool) -> Element {
     let mut title_theme = *theme;
     title_theme.typography.scale *= if compact { 1.3 } else { 1.8 };

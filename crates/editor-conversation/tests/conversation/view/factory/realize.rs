@@ -432,6 +432,49 @@ fn a_low_disk_card_says_how_much_is_left_and_offers_no_details() {
 }
 
 #[test]
+fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers() {
+    use artisan_api::{McpServerIssue, McpServerOrigin, McpServerProblem};
+    let linear = McpServerIssue {
+        name: "linear".into(),
+        origin: McpServerOrigin::Artisan,
+        problem: McpServerProblem::NeedsSignIn,
+    };
+    let docs = McpServerIssue {
+        name: "Claude Docs".into(),
+        origin: McpServerOrigin::Connector,
+        problem: McpServerProblem::NoAnswer,
+    };
+    for (servers, in_settings) in [(vec![linear, docs.clone()], true), (vec![docs], false)] {
+        let names: Vec<_> = servers.iter().map(|server| server.name.clone()).collect();
+        let mut notice = item(
+            "mcp",
+            "bounded-thread",
+            2,
+            ItemKind::Notice {
+                kind: artisan_api::NoticeKind::McpServers { servers },
+                text: String::new().into(),
+            },
+        );
+        notice.run_id = Some(RunId("bounded-run".into()));
+        let mut shown = show(notice);
+        let words = shown.transcript.texts().join(" ");
+        assert!(names.iter().all(|name| words.contains(name)), "{words}");
+        assert_eq!(words.contains("Open MCP settings"), in_settings);
+        if in_settings {
+            let action = crate::conversation::adapter::ScopedAction::new(
+                &shown.conversation,
+                shown.transcript.click("mcp-settings-mcp").remove(0),
+            )
+            .unwrap();
+            assert_eq!(
+                action.screen_to_open(),
+                Some(Screen::Settings(editor_core::SettingsPage::Extensions))
+            );
+        }
+    }
+}
+
+#[test]
 fn provider_warnings_keep_private_diagnostics_out_of_the_summary() {
     for (message, visible) in [
         ("The model uses its default reasoning level.", true),

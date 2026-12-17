@@ -28,6 +28,7 @@ fn status_of(events: &[EngineEvent], wanted: &str) -> Option<Status> {
         | EngineEvent::Live { .. }
         | EngineEvent::Usage(_)
         | EngineEvent::Commands(_)
+        | EngineEvent::McpServers(_)
         | EngineEvent::InputAccepted { .. }
         | EngineEvent::Parked { .. } => None,
     })

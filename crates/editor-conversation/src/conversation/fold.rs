@@ -338,6 +338,7 @@ pub enum SystemNotice {
     ProviderWarning,
     Flagged { reason: Option<String> },
     Goal(GoalEvent),
+    McpServers(Vec<artisan_api::McpServerIssue>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -388,6 +389,7 @@ impl SystemNotice {
                 "cleared" => GoalEvent::Cleared,
                 _ => GoalEvent::Updated,
             })),
+            NoticeKind::McpServers { servers } => Some(Self::McpServers(servers.clone())),
             NoticeKind::Safety | NoticeKind::YouShouldKnow { .. } => None,
         }
     }

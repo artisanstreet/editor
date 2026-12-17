@@ -116,6 +116,13 @@ fn notice_bytes(kind: &NoticeKind) -> usize {
                 + from.as_ref().map_or(0, String::capacity)
                 + reason.as_ref().map_or(0, String::capacity)
         }
+        NoticeKind::McpServers { servers } => {
+            servers.capacity() * size_of::<artisan_api::McpServerIssue>()
+                + servers
+                    .iter()
+                    .map(|server| server.name.capacity())
+                    .sum::<usize>()
+        }
         NoticeKind::YouShouldKnow { .. }
         | NoticeKind::Safety
         | NoticeKind::Info

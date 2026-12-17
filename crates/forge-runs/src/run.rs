@@ -767,12 +767,21 @@ async fn execute(
         .await?;
         Ok::<_, ExecuteError>((prepared, initial_ids, initial_ack))
     };
-    let (Prepared { turn, gateway }, initial_ids, initial_ack) = tokio::select! {
+    let (
+        Prepared {
+            turn,
+            gateway,
+            mcp_issues,
+        },
+        initial_ids,
+        initial_ack,
+    ) = tokio::select! {
         biased;
         () = cancel.cancelled() => return Ok(Ending::Stopped(Cleanup::Confirmed)),
         () = hub.inner.shutdown.cancelled() => return Ok(Ending::Stopped(Cleanup::Confirmed)),
         prepared = preparing => prepared?,
     };
+    items.mcp_issues = mcp_issues;
     run.config = Some(turn.config.clone());
     hub.unpark_gateway(&run.thread_id);
     if let Some(live) = hub.lock().get_mut(&run.thread_id)
@@ -1031,6 +1040,7 @@ impl Approvals {
             | EngineEvent::Live { .. }
             | EngineEvent::Usage(..)
             | EngineEvent::Commands(..)
+            | EngineEvent::McpServers(..)
             | EngineEvent::InputAccepted { .. }
             | EngineEvent::Parked { .. } => return None,
         };
@@ -1143,9 +1153,47 @@ async fn show_disk_low(hub: &Hub, run: &Run, free_bytes: u64) {
     }
 }
 
+async fn show_mcp_issues(
+    hub: &Hub,
+    run: &Run,
+    servers: Vec<artisan_api::McpServerIssue>,
+) -> Result<(), ApplyError> {
+    let store = hub.store();
+    if servers.is_empty()
+        || store
+            .thread(&run.thread_id)
+            .await?
+            .is_none_or(|thread| thread.parent_thread_id.is_some())
+    {
+        return Ok(());
+    }
+    let id = crate::mcp_issues::notice_id(&run.thread_id, &servers);
+    if store.item(&id).await?.is_some() {
+        return Ok(());
+    }
+    let mut kind = ItemKind::Notice {
+        kind: artisan_api::NoticeKind::McpServers { servers },
+        text: String::new().into(),
+    };
+    crate::fit::item(&mut kind);
+    store
+        .upsert_item(new_item(
+            id,
+            &run.thread_id,
+            Some(&run.id),
+            None,
+            None,
+            Status::Done,
+            kind,
+        ))
+        .await?;
+    Ok(())
+}
+
 pub(crate) struct Prepared {
     pub(crate) turn: Turn,
     pub(crate) gateway: crate::gateway::GatewayPass,
+    pub(crate) mcp_issues: Vec<artisan_api::McpServerIssue>,
 }
 
 async fn image_folder(hub: &Hub, thread: &ThreadId) -> Result<Option<PathBuf>, PrepareError> {
@@ -1197,6 +1245,41 @@ async fn working_folder(
         })
 }
 
+async fn materialize(
+    hub: &Hub,
+    thread: &ThreadId,
+    engine: EngineId,
+    customisation: forge_engines::Customisation,
+) -> Result<(forge_engines::Launch, Vec<artisan_api::McpServerIssue>), PrepareError> {
+    let checks = hub
+        .mcp()
+        .reachability()
+        .join_first_checks(&customisation.mcp_servers, thread)
+        .await;
+    let owner = hub.clone();
+    let checked_for = thread.clone();
+    let configured = customisation.mcp_servers.clone();
+    let (launch, answering) = tokio::task::spawn_blocking(move || {
+        let _homes = owner.extensions().homes_lock()?;
+        let reachability = owner.mcp().reachability();
+        let mut answering = Vec::new();
+        let launch = owner
+            .engines()
+            .materialize(engine, &customisation, |servers| {
+                answering = reachability.answering(servers, &checks, &checked_for);
+                answering.clone()
+            })
+            .map_err(|source| PrepareError::Materialize {
+                engine,
+                source: Box::new(source),
+            })?;
+        Ok::<_, PrepareError>((launch, answering))
+    })
+    .await
+    .map_err(|source| PrepareError::HomeTask { engine, source })??;
+    Ok((launch, hub.mcp().issues(&configured, &answering).await))
+}
+
 pub(crate) async fn prepare(
     hub: &Hub,
     thread: &artisan_api::Thread,
@@ -1222,28 +1305,7 @@ pub(crate) async fn prepare(
                 engine,
                 source: Box::new(source),
             })?;
-    let checks = hub
-        .mcp()
-        .reachability()
-        .join_first_checks(&customisation.mcp_servers, &thread.id)
-        .await;
-    let owner = hub.clone();
-    let checked_for = thread.id.clone();
-    let mut launch = tokio::task::spawn_blocking(move || {
-        let _homes = owner.extensions().homes_lock()?;
-        let reachability = owner.mcp().reachability();
-        owner
-            .engines()
-            .materialize(engine, &customisation, |servers| {
-                reachability.answering(servers, &checks, &checked_for)
-            })
-            .map_err(|source| PrepareError::Materialize {
-                engine,
-                source: Box::new(source),
-            })
-    })
-    .await
-    .map_err(|source| PrepareError::HomeTask { engine, source })??;
+    let (mut launch, mcp_issues) = materialize(hub, &thread.id, engine, customisation).await?;
     launch.env.splice(
         0..0,
         forge_engines::Engines::launch_env(engine, &binary, &home),
@@ -1297,6 +1359,7 @@ pub(crate) async fn prepare(
             trace_dir: Some(hub.trace_dir()),
         },
         gateway,
+        mcp_issues,
     })
 }
 
@@ -1356,6 +1419,7 @@ struct Work {
     errored: bool,
     halted: bool,
     early_title: Option<Box<(artisan_api::Thread, Vec<artisan_api::Item>)>>,
+    mcp_issues: Vec<artisan_api::McpServerIssue>,
 }
 
 impl Work {
@@ -1639,6 +1703,9 @@ async fn apply(
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);
             }
+            if !forge_engines::capabilities(run.engine).reports_mcp_servers {
+                show_mcp_issues(hub, run, items.mcp_issues.clone()).await?;
+            }
         }
         EngineEvent::SessionGone => {
             if run.session_id.is_some() {
@@ -1763,6 +1830,10 @@ async fn apply(
                 },
             };
             hub.publish_live(&thread_id, target, text, append);
+        }
+        EngineEvent::McpServers(reported) => {
+            let issues = crate::mcp_issues::merged(reported, &items.mcp_issues);
+            show_mcp_issues(hub, run, issues).await?;
         }
         EngineEvent::Commands(commands) => hub.engines().set_commands(run.engine, commands),
         EngineEvent::Usage(usage) => {

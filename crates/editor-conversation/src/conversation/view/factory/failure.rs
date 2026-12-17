@@ -6,11 +6,13 @@ use aqua_text::{StyledSpan, TextStyle};
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind};
+use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind, McpServerIssue, McpServerOrigin};
 use editor_assets::AssetId;
 use editor_ui::engine::engine_icon;
 use editor_ui::kit::surface::rimmed;
-use editor_ui::kit::{Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, TextRole};
+use editor_ui::kit::{
+    Button, ButtonTone, Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, TextRole,
+};
 use editor_ui::theme::{ArtisanTheme, Oklch};
 use std::rc::Rc;
 
@@ -277,6 +279,65 @@ impl RowFactory {
         .aria_live(LiveRegion::Polite)
     }
 
+    fn mcp_servers_card(&self, id: &ItemId, servers: &[McpServerIssue]) -> Element {
+        let theme = &self.theme;
+        let title = match servers {
+            [_] => "The following MCP server needs your attention",
+            _ => "The following MCP servers need your attention",
+        };
+        let names = servers.iter().map(|server| {
+            let bullet = TextRole::Label
+                .text(theme, "•")
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                .build();
+            let name = TextRole::Label
+                .text(theme, server.name.clone())
+                .hsl_color(theme.colors.text.to_reference_text_color())
+                .wrap(true)
+                .build();
+            Container::row()
+                .spaced(Space::S8)
+                .child(bullet)
+                .child(name)
+                .build()
+        });
+        let list = Container::column()
+            .spaced(Space::S4)
+            .children(names)
+            .build();
+        let in_settings = servers
+            .iter()
+            .any(|server| server.origin == McpServerOrigin::Artisan);
+        let settings = in_settings.then(|| {
+            let dispatch = Rc::clone(&self.dispatch);
+            Container::row()
+                .child(
+                    Button::text(
+                        format!("mcp-settings-{id}"),
+                        self.theme,
+                        ButtonTone::Neutral,
+                        "Open MCP settings",
+                    )
+                    .on_activate(move |_| dispatch(Action::OpenMcpSettings))
+                    .build(),
+                )
+                .build()
+        });
+        rimmed(
+            &self.theme,
+            Space::S16,
+            self.notice_layout(
+                AssetId::TABLER_ALERT_CIRCLE,
+                theme.colors.amber.text,
+                title.to_owned(),
+                std::iter::once(list).chain(settings),
+                None,
+            ),
+        )
+        .style(Style::new().width(Length::Pct(100.0)))
+        .aria_live(LiveRegion::Polite)
+    }
+
     pub(super) fn system_card(
         &self,
         item: &Item,
@@ -290,6 +351,9 @@ impl RowFactory {
         };
         let details = diagnostic(text);
         let (title, body, details) = match notice {
+            SystemNotice::McpServers(servers) => {
+                return self.mcp_servers_card(&item.id, servers);
+            }
             SystemNotice::Flagged { reason } => {
                 return self.status_card(
                     &item.id,
@@ -433,13 +497,35 @@ impl RowFactory {
         details_button: Option<Element>,
         details: Option<Element>,
     ) -> Element {
+        let description = TextRole::Label
+            .text(&self.theme, summary.body)
+            .hsl_color(self.theme.colors.text_muted.to_reference_text_color())
+            .wrap(true)
+            .build();
+        self.notice_layout(
+            summary.icon,
+            summary.color,
+            summary.title,
+            std::iter::once(description).chain(details),
+            details_button,
+        )
+    }
+
+    fn notice_layout(
+        &self,
+        icon: AssetId,
+        color: Oklch,
+        title: String,
+        content: impl IntoIterator<Item = Element>,
+        trailing: Option<Element>,
+    ) -> Element {
         let theme = &self.theme;
         let icon = IconSize::Md
-            .glyph(summary.icon, summary.color.to_reference_paint())
+            .glyph(icon, color.to_reference_paint())
             .style(Style::new().flex_shrink(0.0))
             .debug_selector("status-card-icon");
         let heading = TextRole::LabelStrong
-            .text(theme, summary.title)
+            .text(theme, title)
             .hsl_color(theme.colors.text.to_reference_text_color())
             .wrap(true)
             .build();
@@ -453,14 +539,13 @@ impl RowFactory {
                     .min_width(Length::Pct(0.0)),
             )
             .child(heading)
-            .child(description)
-            .children(details);
+            .children(content);
         Container::row()
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::START))
             .child(icon)
             .child(lines.build())
-            .children(details_button)
+            .children(trailing)
             .build()
     }
 

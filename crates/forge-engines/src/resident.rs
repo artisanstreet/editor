@@ -179,6 +179,7 @@ pub(crate) fn settled_statuses(
             | EngineEvent::Live { .. }
             | EngineEvent::Usage(_)
             | EngineEvent::Commands(_)
+            | EngineEvent::McpServers(_)
             | EngineEvent::InputAccepted { .. }
             | EngineEvent::Parked { .. } => continue,
         };

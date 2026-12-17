@@ -365,6 +365,7 @@ fn a_goal_is_shown_only_when_one_was_set() {
                 | EngineEvent::Live { .. }
                 | EngineEvent::Usage(_)
                 | EngineEvent::Commands(_)
+                | EngineEvent::McpServers(_)
                 | EngineEvent::InputAccepted { .. }
                 | EngineEvent::Parked { .. } => None,
             })
@@ -547,6 +548,7 @@ fn a_reply_codex_drops_for_a_steer_ends_empty_when_the_next_starts() {
             | EngineEvent::Live { .. }
             | EngineEvent::Usage(_)
             | EngineEvent::Commands(_)
+            | EngineEvent::McpServers(_)
             | EngineEvent::InputAccepted { .. }
             | EngineEvent::Parked { .. } => None,
         })

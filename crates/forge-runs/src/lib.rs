@@ -13,6 +13,7 @@ mod images;
 mod launch;
 pub mod maintenance;
 mod mcp_auth;
+mod mcp_issues;
 mod mcp_reach;
 mod operation;
 mod park;
@@ -1049,6 +1050,7 @@ impl Hub {
         let run::Prepared {
             turn,
             gateway: _gateway,
+            ..
         } = run::prepare(
             self,
             thread,

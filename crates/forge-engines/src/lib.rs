@@ -79,21 +79,25 @@ pub const fn capabilities(engine: EngineId) -> Capabilities {
         EngineId::Claude => Capabilities {
             goal_clear: GoalClear::SlashCommand,
             early_title_on_session: false,
+            reports_mcp_servers: true,
             reasoning: ReasoningControl::Effort,
         },
         EngineId::Codex => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: true,
+            reports_mcp_servers: false,
             reasoning: ReasoningControl::Effort,
         },
         EngineId::OpenCode => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: false,
+            reports_mcp_servers: false,
             reasoning: ReasoningControl::Variant,
         },
         EngineId::Antigravity => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: false,
+            reports_mcp_servers: false,
             reasoning: ReasoningControl::Effort,
         },
     }

@@ -481,6 +481,7 @@ async fn summarize(
     let crate::run::Prepared {
         mut turn,
         gateway: _gateway,
+        ..
     } = crate::run::prepare(
         hub,
         &thread,
