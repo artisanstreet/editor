@@ -24,19 +24,13 @@ impl SelectionAllocator {
             )
         };
         let (source_document, source) = pair();
-        let (command_document, command) = pair();
-        let (output_document, output) = pair();
         let (detail_document, detail) = pair();
         SelectionScope {
             key,
             inspector: crate::inspector::SourceIds {
                 source_document,
-                command_document,
-                output_document,
                 detail_document,
                 source,
-                command,
-                output,
                 detail,
             },
             conversation: SelectionDocumentId(self.next()),

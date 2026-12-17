@@ -46,7 +46,6 @@ thiserror.workspace = true
 mermaid-rs-renderer.workspace = true
 skrifa = "0.46.2"
 usvg = { version = "0.48.1", default-features = false, features = ["text"] }
-vte.workspace = true
 unicode-bidi.workspace = true
 unicode-segmentation = "1.13"
 unicode-width.workspace = true

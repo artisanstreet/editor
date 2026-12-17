@@ -216,7 +216,7 @@ pub fn card(
                 overview
                     .shells
                     .iter()
-                    .map(|shell| background_shell(theme, shell, Rc::clone(emit))),
+                    .map(|shell| background_shell(theme, shell)),
             );
         let list = Scroll::new()
             .layout("column")
@@ -529,24 +529,18 @@ fn list_label(overview: &Overview) -> String {
     }
 }
 
-fn background_shell(
-    theme: &ArtisanTheme,
-    shell: &BackgroundShell,
-    emit: Rc<dyn Fn(InspectorAction)>,
-) -> Element {
+fn background_shell(theme: &ArtisanTheme, shell: &BackgroundShell) -> Element {
     let icon = match shell.kind {
         ShellKind::Command => AssetId::TABLER_TERMINAL_2,
         ShellKind::Watch => AssetId::TABLER_EYE,
     };
-    let item = shell.id.clone();
     RowItem::new(
         format!("artisan-overview-shell-{}", shell.id),
         *theme,
-        Row::MenuItem,
+        Row::Key,
         SURFACE,
         shell.command.clone(),
     )
-    .role(Role::Button)
     .leading(IconSize::Md.glyph(icon, theme.colors.text_muted.to_reference_paint()))
     .body(
         Container::row()
@@ -562,7 +556,6 @@ fn background_shell(
             )
             .build(),
     )
-    .on_activate(move || emit(InspectorAction::OpenTerminal(item.clone())))
     .build()
 }
 

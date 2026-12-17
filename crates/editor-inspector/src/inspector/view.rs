@@ -36,7 +36,6 @@ pub enum InspectorAction {
     },
     OpenPlan,
     OpenStep(artisan_api::ContentRef),
-    OpenTerminal(artisan_api::ItemId),
 }
 
 fn muted_glyph(theme: &ArtisanTheme, icon: AssetId) -> Element {
@@ -422,11 +421,7 @@ fn plan_row(
     }
 }
 
-fn terminal_row(
-    theme: &ArtisanTheme,
-    terminal: &artisan_api::InspectorTerminal,
-    action: Rc<dyn Fn(InspectorAction)>,
-) -> Element {
+fn terminal_row(theme: &ArtisanTheme, terminal: &artisan_api::InspectorTerminal) -> Element {
     let label = match &terminal.command {
         TextContent::Inline(value) => value
             .lines()
@@ -440,18 +435,13 @@ fn terminal_row(
     } else {
         AssetId::TABLER_TERMINAL_2
     };
-    let item = terminal.id.clone();
-    RowItem::new(
-        format!("inspector-terminal-{}", terminal.id),
-        *theme,
-        ROW,
-        LIST,
-        label.clone(),
+    static_row(
+        theme,
+        vec![
+            muted_glyph(theme, icon),
+            fit(TextRole::Code.text(theme, label)),
+        ],
     )
-    .leading(muted_glyph(theme, icon))
-    .body(fit(TextRole::Code.text(theme, label)))
-    .on_activate(move || action(InspectorAction::OpenTerminal(item.clone())))
-    .build()
 }
 
 #[expect(
@@ -582,9 +572,7 @@ pub(crate) fn inspector_view(
                     ),
                     Collection::Stored(_) => static_row(&theme, Vec::new()),
                 },
-                Entry::Terminal(index) => {
-                    terminal_row(&theme, &summary.terminals[*index], Rc::clone(&row_action))
-                }
+                Entry::Terminal(index) => terminal_row(&theme, &summary.terminals[*index]),
                 Entry::Workflow(index) => {
                     let workflow = &summary.workflows[*index];
                     static_row(

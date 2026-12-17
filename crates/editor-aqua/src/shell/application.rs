@@ -425,7 +425,6 @@ impl<V: SectionViews> ShellApplication<V> {
                 causes.note(Cause::SidebarMotion, true);
             }
             causes.note(Cause::CodeFrame, workspace.take_code_frame(ctx, id));
-            causes.note(Cause::InspectorTick, workspace.inspector.tick(ctx, id));
             if self
                 .usage_deadline
                 .is_some_and(|deadline| ctx.now() >= deadline)
@@ -905,9 +904,6 @@ impl<V: SectionViews> ShellApplication<V> {
                     workspace.sync_marketplace_ui(self.ui.ui_mut());
                     workspace.sync_editor_ui(self.ui.ui_mut(), settings_visible);
                     workspace
-                        .sync_terminal_dialog(self.ui.ui_mut(), &self.shell.preferences.theme());
-                    workspace.inspector.reveal_tail(self.ui.ui_mut());
-                    workspace
                         .sync_composer_dialog(self.ui.ui_mut(), &self.shell.preferences.theme());
                     if workspace.sync_composer_popups(
                         &self.shell.core,
@@ -1249,16 +1245,12 @@ impl<V: SectionViews> ShellApplication<V> {
                 Cause::Inspector,
                 workspace.drain_inspector(
                     &mut self.shell.core,
-                    &mut self.shell.failures,
                     &self.shell.dialogs,
                     self.ui.ui_mut(),
                     ctx,
                     id,
                 ),
             );
-            if workspace.inspector.reveal_tail(self.ui.ui_mut()) {
-                ctx.request_frame(id, FrameReason::INPUT);
-            }
         }
         let drain_span = crate::core::diagnostics::rebuild_stats::span("shell_drain");
         let mut updates = self.shell.drain(active, self.ui.ui_mut());
@@ -1723,14 +1715,11 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 self.ui.ui().last_input_consumed()
             }
         };
-        let terminal_changed = {
-            let _tm = Tm::new("input.terminal");
-            self.shell
-                .entry
-                .workspace_mut()
-                .is_some_and(|workspace| workspace.sync_terminal_input(self.ui.ui_mut()))
-        };
-        let changed = terminal_changed | {
+        if let Some(workspace) = self.shell.entry.workspace_mut() {
+            let _tm = Tm::new("input.switch_dialog");
+            workspace.sync_switch_dialog_input(self.ui.ui_mut());
+        }
+        let changed = {
             let _tm = Tm::new("input.views");
             self.views
                 .input(&mut self.shell, self.ui.ui_mut(), ctx, id, event, consumed)

@@ -445,7 +445,6 @@ impl Entry {
             workspace.dispose_composer_popups(ui);
             workspace.conversation_selection.clear(ui);
             workspace.markdown.borrow_mut().rebind(ui, None);
-            workspace.dispose_terminal_dialog(ui);
             workspace.inspector.release(ui);
         }
         let mounted = self.sync(core);

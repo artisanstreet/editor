@@ -975,8 +975,6 @@ fn push_span_merge(target: &mut Vec<Span>, span: Span) {
     }
 }
 
-pub mod terminal;
-
 pub(crate) mod inline;
 pub mod presenter;
 pub mod visual;

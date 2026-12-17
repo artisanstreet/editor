@@ -18,7 +18,6 @@ pub enum CopySubject {
     Color,
     MediaPath,
     Link,
-    ShellOutput,
     Text,
 }
 
@@ -30,7 +29,6 @@ impl CopySubject {
             Self::Color => "color",
             Self::MediaPath => "media path",
             Self::Link => "link",
-            Self::ShellOutput => "shell output",
             Self::Text => "text",
         }
     }
