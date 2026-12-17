@@ -50,6 +50,7 @@ impl SettingsPlatformEffect {
             | ViewAction::SetTelemetry(_)
             | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
+            | ViewAction::ShowAllFound(..)
             | ViewAction::ToggleLicence(_)
             | ViewAction::DiagnosticsExported(_)
             | ViewAction::EngineEdited
@@ -1688,20 +1689,19 @@ impl Workspace {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        viewport: aqua_core::Size,
-        reduced_motion: bool,
-        now: web_time::Instant,
+        page: SettingsPage,
     ) -> aqua_ui::element::Element {
-        let navigation = crate::sidebar::view::build(
-            &self.settings_sidebar,
-            core,
+        let emit = self.sidebar_emit(true);
+        let open: Rc<dyn Fn(SettingsPage)> = Rc::new(move |page| {
+            emit(crate::sidebar::view::ViewAction::Navigate(
+                Screen::Settings(page),
+            ));
+        });
+        let navigation = crate::sidebar::settings_nav::build(
+            self.settings_sidebar.host_data(core),
+            (!self.settings.searching()).then_some(page),
             theme,
-            viewport,
-            true,
-            now,
-            self.settings_sidebar
-                .thread_visual_factory(theme, reduced_motion),
-            &self.sidebar_emit(true),
+            &open,
         );
         crate::shell::settings_frame::settings_rail(
             theme,

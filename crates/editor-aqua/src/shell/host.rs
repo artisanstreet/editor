@@ -332,7 +332,15 @@ impl Shell {
         entry_effects.append(&mut settings_platform_effects);
         let mut settings_platform_effects = entry_effects;
         let watched = entry_watched_thread(&self.entry);
-        let threads_shown = ThreadsShown::on(self.core.screen());
+        let searching_settings = self
+            .entry
+            .workspace()
+            .is_some_and(|workspace| workspace.settings.shows(&self.core, SettingsPage::Threads));
+        let threads_shown = if searching_settings {
+            ThreadsShown::Listed
+        } else {
+            ThreadsShown::on(self.core.screen())
+        };
         let entry = &mut self.entry;
         let live = &mut self.live;
         let clock = self.core.clock().clone();

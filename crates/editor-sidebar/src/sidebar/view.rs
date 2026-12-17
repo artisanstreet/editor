@@ -1207,7 +1207,12 @@ pub fn build(
         let navigate = Rc::clone(emit);
         let navigate_to: Rc<dyn Fn(editor_core::SettingsPage)> =
             Rc::new(move |page| navigate(ViewAction::Navigate(Screen::Settings(page))));
-        return super::settings_nav::build(sidebar.host_data(core), *page, theme, &navigate_to);
+        return super::settings_nav::build(
+            sidebar.host_data(core),
+            Some(*page),
+            theme,
+            &navigate_to,
+        );
     }
     let rail = super::rail::build(sidebar, core, theme, now, emit);
     let mut column = Container::column()

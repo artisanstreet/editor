@@ -2,7 +2,7 @@ use super::{
     controller::{Menu, SettingsController},
     downloads::{Downloads, Status},
 };
-use editor_core::{Core, Screen, SettingsPage, delivery::Delivery, runtime};
+use editor_core::{Core, SettingsPage, delivery::Delivery, runtime};
 use editor_speech::{
     MODELS, Model, ModelId,
     download::{self, Source},
@@ -228,7 +228,7 @@ impl SettingsController {
     }
 
     pub(super) fn sync_speech(&mut self, core: &Core) {
-        let open = matches!(core.screen(), Screen::Settings(SettingsPage::Speech));
+        let open = self.shows(core, SettingsPage::Speech);
         if self.microphone.scope == Scope::Closed && open {
             self.microphone.scope = Scope::Settings;
             self.microphone.discover();

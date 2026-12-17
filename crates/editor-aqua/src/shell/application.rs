@@ -193,6 +193,7 @@ pub struct ShellApplication<V> {
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub gear_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub version_anchor: Option<String>,
     pub gear_anchor: Option<String>,
     pub usage_deadline: Option<Instant>,
     pub fit_launch: bool,
@@ -588,6 +589,7 @@ impl<V: SectionViews> ShellApplication<V> {
             retention_popup: None,
             version_popup: None,
             gear_popup: None,
+            version_anchor: None,
             gear_anchor: None,
             usage_deadline: None,
             fit_launch: false,
@@ -956,6 +958,7 @@ impl<V: SectionViews> ShellApplication<V> {
         close_popup(self.ui.ui_mut(), &mut self.retention_popup);
         close_popup(self.ui.ui_mut(), &mut self.version_popup);
         close_popup(self.ui.ui_mut(), &mut self.gear_popup);
+        self.version_anchor = None;
         self.gear_anchor = None;
     }
 
@@ -981,10 +984,7 @@ impl<V: SectionViews> ShellApplication<V> {
             setup || matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
         let font_open = settings_open && settings.font_select.borrow().is_open();
         let speech_visible = self.shell.entry.setup.speech()
-            || matches!(
-                self.shell.core.screen(),
-                crate::core::Screen::Settings(editor_core::SettingsPage::Speech)
-            );
+            || settings.shows(&self.shell.core, editor_core::SettingsPage::Speech);
         let speech_open = speech_visible && settings.speech_select.borrow().is_open();
         let streaming_open = settings_open && settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && settings.zoom_select.borrow().is_open();
@@ -1077,7 +1077,7 @@ impl<V: SectionViews> ShellApplication<V> {
             return;
         };
         let theme = self.shell.preferences.theme();
-        let version = (settings_open && workspace.settings.version_select.borrow().is_open())
+        let version = settings_open
             .then(|| {
                 crate::settings::view::engine_version_menu(
                     &workspace.settings,
@@ -1087,7 +1087,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 )
             })
             .flatten()
-            .map(crate::ui::select::SelectMenu::into_parts);
+            .map(|(key, menu)| (key, menu.into_parts()));
         let gear = settings_open
             .then(|| {
                 crate::settings::view::gear_menu(
@@ -1100,22 +1100,20 @@ impl<V: SectionViews> ShellApplication<V> {
             .flatten()
             .map(|(key, menu)| (key, menu.into_parts()));
         let ui = self.ui.ui_mut();
-        sync_popup(
-            ui,
-            &mut self.version_popup,
-            "settings-engine-version",
-            version,
-            now,
-        );
-        let anchor = gear.as_ref().map(|(key, _)| key.clone());
-        if anchor.is_some() && anchor != self.gear_anchor {
-            close_popup(ui, &mut self.gear_popup);
+        for (popup, shown_at, menu) in [
+            (&mut self.version_popup, &mut self.version_anchor, version),
+            (&mut self.gear_popup, &mut self.gear_anchor, gear),
+        ] {
+            let anchor = menu.as_ref().map(|(key, _)| key.clone());
+            if anchor.is_some() && anchor != *shown_at {
+                close_popup(ui, popup);
+            }
+            match menu {
+                Some((key, content)) => sync_popup(ui, popup, &key, Some(content), now),
+                None => sync_popup(ui, popup, "", None, now),
+            }
+            *shown_at = anchor;
         }
-        match gear {
-            Some((key, content)) => sync_popup(ui, &mut self.gear_popup, &key, Some(content), now),
-            None => sync_popup(ui, &mut self.gear_popup, "", None, now),
-        }
-        self.gear_anchor = anchor;
     }
 
     #[expect(

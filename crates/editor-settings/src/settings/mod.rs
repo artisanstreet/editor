@@ -18,6 +18,7 @@ mod mcp_view;
 #[cfg(not(target_arch = "wasm32"))]
 mod microphone;
 pub mod preferences;
+pub mod search;
 mod speech_view;
 pub mod ui;
 pub mod view;

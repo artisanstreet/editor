@@ -47,8 +47,10 @@ const TOOLS: [(SettingsPage, Icon); 10] = [
     (SettingsPage::Section(SettingsSection::Browser), Icon::World),
 ];
 
-fn highlighted(page: SettingsPage, current: SettingsPage) -> bool {
-    page == current || (matches!(current, SettingsPage::Section(_)) && page == current.parent())
+fn highlighted(page: SettingsPage, current: Option<SettingsPage>) -> bool {
+    current.is_some_and(|current| {
+        page == current || (matches!(current, SettingsPage::Section(_)) && page == current.parent())
+    })
 }
 
 struct Entry {
@@ -60,7 +62,7 @@ struct Entry {
 fn entry(
     theme: &ArtisanTheme,
     item: Entry,
-    current: SettingsPage,
+    current: Option<SettingsPage>,
     emit: &Rc<dyn Fn(SettingsPage)>,
 ) -> Element {
     let carve = Carve::of(theme);
@@ -140,7 +142,7 @@ fn needs_sign_in(host: &HostData, status: &artisan_api::EngineStatus) -> bool {
 
 pub fn build(
     host: Option<&HostData>,
-    current: SettingsPage,
+    current: Option<SettingsPage>,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(SettingsPage)>,
 ) -> Element {

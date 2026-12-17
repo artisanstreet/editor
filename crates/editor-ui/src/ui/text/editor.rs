@@ -101,6 +101,7 @@ pub struct Editor {
     tokenizer: Option<StyledTokenizer>,
     token_cache: RefCell<Option<Vec<StyledToken>>>,
     list_open: bool,
+    clears_on_escape: bool,
     suggestion: Option<String>,
     drag_origin: Option<(aqua_text::navigation::SelectionUnit, Range<usize>)>,
     vertical_goal_column: Option<usize>,
@@ -136,6 +137,7 @@ impl Editor {
             tokenizer: None,
             token_cache: RefCell::new(None),
             list_open: false,
+            clears_on_escape: false,
             suggestion: None,
             drag_origin: None,
             vertical_goal_column: None,
@@ -180,6 +182,12 @@ impl Editor {
     pub fn caret(&self) -> Option<usize> {
         (self.selection.is_empty() && self.composition.is_none()).then_some(self.selection.end)
     }
+    #[must_use]
+    pub const fn clearing_on_escape(mut self) -> Self {
+        self.clears_on_escape = true;
+        self
+    }
+
     pub fn set_list_open(&mut self, open: bool) {
         self.list_open = open;
     }
@@ -761,11 +769,14 @@ impl Editor {
         self.list_open
             .then_some(if up { ListKey::Up } else { ListKey::Down })
     }
-    pub(crate) fn dismiss(&self) -> CommandOutcome {
+    pub(crate) fn dismiss(&mut self) -> CommandOutcome {
         if self.disabled {
             CommandOutcome::Ignored
         } else if self.list_open {
             CommandOutcome::List(ListKey::Dismiss)
+        } else if self.clears_on_escape && !self.text.is_empty() {
+            self.select_all();
+            CommandOutcome::Edit(self.replace_input(None, "", None))
         } else {
             CommandOutcome::Propagate
         }

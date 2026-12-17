@@ -1,4 +1,8 @@
-use super::{controller::SettingsController, view::ViewAction};
+use super::{
+    controller::SettingsController,
+    search::{Body, Row, Section},
+    view::ViewAction,
+};
 use aqua_text::StyledSpan;
 use std::{cell::RefCell, rc::Rc};
 
@@ -23,7 +27,7 @@ pub use microphone::microphone_menu;
 
 use super::ui;
 #[cfg(not(target_arch = "wasm32"))]
-use super::ui::Ink;
+use super::{search::Detail, ui::Ink};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Signals {
@@ -236,7 +240,7 @@ fn model_row(
     recommended: bool,
     selected: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Row<Element> {
     let name = ui::inline(8.0)
         .child(ui::label(theme, model.name))
         .children(recommended.then(|| ui::inset_tag(theme, "Recommended")))
@@ -288,7 +292,11 @@ fn model_row(
             emit(ViewAction::OpenUrl(model.browser_url()));
         },
     );
-    ui::machine_row(None, text.build(), Some(button), true)
+    Row::custom(
+        model.name,
+        "transcription download",
+        vec![ui::machine_row(None, text.build(), Some(button), true)],
+    )
 }
 
 pub(super) fn body(
@@ -296,7 +304,7 @@ pub(super) fn body(
     core: &Core,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Vec<Section<Element>> {
     let language = controller.speech.language(core);
     #[cfg(not(target_arch = "wasm32"))]
     let models = ranked(language, |model| controller.downloads.eligible(model));
@@ -308,21 +316,21 @@ pub(super) fn body(
     let selected = None;
     let mut rows = Vec::new();
     if models.is_empty() {
-        rows.push(ui::row(
+        rows.push(Row::Accompanying(ui::row(
             theme,
             "No models fit",
             "Check this computer’s memory and free disk space, then reopen Speech.",
             None,
-        ));
+        )));
     } else if language
         .is_some_and(|tongue| !models.iter().any(|model| model.coverage.supports(tongue)))
     {
-        rows.push(ui::row(
+        rows.push(Row::Accompanying(ui::row(
             theme,
             "No compatible model for your language",
             "Check available memory and storage. The models below support other languages.",
             None,
-        ));
+        )));
     }
     for (index, model) in models.into_iter().enumerate() {
         let recommended =
@@ -337,12 +345,16 @@ pub(super) fn body(
             emit,
         ));
     }
-    let content = ui::column().child(tongue(controller, core, theme, language, emit));
-    #[cfg(not(target_arch = "wasm32"))]
-    let content = content.child(microphone::panel(controller, core, theme, emit));
-    content
-        .child(ui::section(theme, "Models", None, ui::card(theme, rows)))
-        .build()
+    vec![
+        Section::new(
+            None,
+            "language tongue",
+            Body::Whole(tongue(controller, core, theme, language, emit)),
+        ),
+        #[cfg(not(target_arch = "wasm32"))]
+        microphone::panel(controller, core, theme, emit),
+        Section::rows("Models", rows),
+    ]
 }
 
 pub(super) fn page(
@@ -350,8 +362,10 @@ pub(super) fn page(
     core: &Core,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let content = body(controller, core, theme, emit);
+) -> Vec<Section<Element>> {
+    let sections = body(controller, core, theme, emit);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut sections = sections;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let change = Rc::clone(emit);
@@ -363,17 +377,20 @@ pub(super) fn page(
         let toggle = editor_ui::switch::Switch::new("settings-voice", *theme, enabled, "Voice")
             .on_change(move |enabled| change(ViewAction::SetVoice(enabled)))
             .build();
-        let row = ui::row(
-            theme,
-            "Voice",
-            "Dictate messages on this computer.",
-            Some(toggle),
+        sections.insert(
+            0,
+            Section::new(
+                None,
+                "",
+                Body::Rows(vec![Row::described(
+                    "Voice",
+                    "dictate",
+                    "Dictate messages on this computer.",
+                    Detail::Shown,
+                    Some(toggle),
+                )]),
+            ),
         );
-        ui::column()
-            .child(ui::card(theme, vec![row]))
-            .child(content)
-            .build()
     }
-    #[cfg(target_arch = "wasm32")]
-    content
+    sections
 }

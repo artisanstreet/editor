@@ -94,8 +94,6 @@ impl RootViews {
                 account.as_ref(),
                 &self.dialogs.settings_dismissed,
                 viewport,
-                reduced,
-                now,
             );
             let key = workspace.selections.key;
             let body = view::lost_screen(
@@ -299,8 +297,6 @@ impl RootViews {
             account.as_ref(),
             &self.dialogs.settings_dismissed,
             viewport,
-            reduced,
-            now,
         );
         aqua_core::checkpoint::reach();
         let titlebar_scope = matches!(shell.core.screen(), Screen::Thread { .. })
@@ -530,10 +526,6 @@ impl RootViews {
         ))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the settings sheet reads the workspace, core, build and window state it shows"
-    )]
     fn settings_panel(
         workspace: &crate::shell::workspace::Workspace,
         core: &crate::core::Core,
@@ -542,29 +534,24 @@ impl RootViews {
         account: Option<&crate::ui::chrome::account::Account>,
         dismissed: &Rc<std::cell::Cell<bool>>,
         viewport: layout::Size,
-        reduced: bool,
-        now: web_time::Instant,
     ) -> Option<Element> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {
-            let settings_layout = layout::settings_layout(viewport);
-            let nav = workspace.settings_sidebar_view(
-                core,
-                theme,
-                aqua_core::Size::new(settings_layout.size.width, settings_layout.size.height),
-                reduced,
-                now,
-            );
             let Screen::Settings(current) = core.screen() else {
                 unreachable!("invariant: settings panel requires a Settings screen");
             };
+            let nav = workspace.settings_sidebar_view(core, theme, *current);
             let account_name = core.account().profile().and_then(|profile| {
                 let name = profile.display_name.trim();
                 (!name.is_empty()).then(|| name.to_owned())
             });
             let title = settings_frame::settings_title(
                 theme,
-                current.label(),
+                if workspace.settings.searching() {
+                    "Search"
+                } else {
+                    current.label()
+                },
                 account_name.as_deref(),
                 account,
             );
@@ -581,6 +568,7 @@ impl RootViews {
         {
             self.dialogs.browser_pairing.mount(
                 ui,
+                &workspace.settings,
                 &shell.core,
                 &shell.preferences.theme(),
                 &workspace.settings_emit(),

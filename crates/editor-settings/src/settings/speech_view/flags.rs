@@ -71,10 +71,7 @@ impl SettingsController {
         core: &editor_core::Core,
         assets: &aqua::images::ImageAssets,
     ) {
-        if !matches!(
-            core.screen(),
-            editor_core::Screen::Settings(editor_core::SettingsPage::Speech)
-        ) {
+        if !self.shows(core, editor_core::SettingsPage::Speech) {
             return;
         }
         self.prepare_voice_language(core, assets);

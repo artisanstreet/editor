@@ -3,7 +3,7 @@ mod view;
 pub(crate) use view::{editing, profile_rows, sections};
 
 use artisan_account::network::settings::{Change, Method, SessionId};
-use editor_core::{Core, Problem, Screen, SettingsPage};
+use editor_core::{Core, Problem};
 use editor_ui::text::{Editor, Mode};
 use std::{cell::RefCell, rc::Rc};
 
@@ -45,11 +45,8 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    pub(super) fn sync(&mut self, core: &mut Core) {
-        let profile = core
-            .account()
-            .profile()
-            .filter(|_| matches!(core.screen(), Screen::Settings(SettingsPage::Account)));
+    pub(super) fn sync(&mut self, core: &mut Core, shown: bool) {
+        let profile = core.account().profile().filter(|_| shown);
         let id = profile.map(|p| p.account_id.as_str());
         if self.account.as_deref() != id {
             *self = Self {

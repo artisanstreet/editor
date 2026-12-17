@@ -16,6 +16,7 @@ use super::{
     about::BuildInfo,
     controller::{Gear, Menu, OpenMenus, SettingsController},
     preferences::SettingKey,
+    search::{self, Body, Detail, Hit, Page, Row, Section},
     ui::{self, Ink},
 };
 use editor_core::{Core, HostData, HostSwitch, Problem, Screen, SettingsPage, SettingsSection};
@@ -42,6 +43,7 @@ use editor_ui::{
 pub enum ViewAction {
     Navigate(Screen),
     SearchChanged,
+    ShowAllFound(SettingsPage, Option<&'static str>),
     EngineEdited,
     EnginePresentationChanged,
     EngineAction(artisan_api::EngineId, artisan_api::EngineCommand),
@@ -166,12 +168,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         return false;
     }
     if matches!(action, ViewAction::SearchChanged) {
-        if !controller.search_editor.borrow().text().trim().is_empty()
-            && let Some(host) = core.active_host().map(|host| host.id.clone())
-            && let Some(host) = core.host_mut(&host)
-        {
-            host.load_skill_catalog(false);
-        }
+        controller.search_changed(core);
         return true;
     }
     if matches!(
@@ -189,6 +186,10 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         let changed = controller.reported_prompt_dirty != dirty;
         controller.reported_prompt_dirty = dirty;
         return changed;
+    }
+    if let ViewAction::ShowAllFound(page, section) = action {
+        controller.expanded.insert((page, section));
+        return true;
     }
     let before = ViewSnapshot::capture(controller, core);
     match action {
@@ -353,6 +354,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         | ViewAction::PromptPresentationChanged
         | ViewAction::OpenUrl(_)
         | ViewAction::SearchChanged
+        | ViewAction::ShowAllFound(..)
         | ViewAction::ExportDiagnostics
         | ViewAction::CopyText(_) => {}
         ViewAction::McpSignIn(server) => controller.sign_in_mcp(core, &server),
@@ -513,10 +515,15 @@ pub fn build(
     build_with_account(controller, core, theme, build_info, None, emit)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "routes every settings page and wraps it in the shared frame"
-)]
+struct Scene<'a> {
+    controller: &'a SettingsController,
+    core: &'a Core,
+    theme: &'a ArtisanTheme,
+    build_info: &'a BuildInfo,
+    account: Option<&'a editor_ui::chrome::account::Account>,
+    emit: Rc<dyn Fn(ViewAction)>,
+}
+
 pub fn build_with_account(
     controller: &SettingsController,
     core: &Core,
@@ -535,223 +542,441 @@ pub fn build_with_account(
         | Screen::RemoteDesktop { .. }
         | Screen::Usage => SettingsPage::General,
     };
-    let search = controller
-        .search_editor
-        .borrow()
-        .text()
-        .trim()
-        .to_lowercase();
-    if !search.is_empty() {
-        let results = settings_search(controller, core, theme, &search, &emit);
-        return frame(
-            controller,
-            theme,
-            results,
-            "settings-search-results".to_owned(),
-            Fit::Content,
-        );
-    }
-    let forge_backed = matches!(
-        page.parent(),
-        SettingsPage::Threads | SettingsPage::Extensions | SettingsPage::Engine(_)
-    ) || page == SettingsPage::GlobalPrompt;
-    if forge_backed && let Some(outage) = core.active_host().and_then(HostData::outage) {
-        return frame(
-            controller,
-            theme,
-            ui::section(
-                theme,
-                page.label(),
-                None,
-                ui::card(
-                    theme,
-                    vec![ui::row_of(
-                        theme,
-                        ui::desc(theme, unavailable(&outage)),
-                        None,
-                        false,
-                    )],
-                ),
-            ),
-            format!("settings-screen-{page:?}"),
-            Fit::Content,
-        );
-    }
-    if page == SettingsPage::GlobalPrompt && core.active_host().is_some() {
-        return frame(
-            controller,
-            theme,
-            prompt(controller, core, theme, emit),
-            format!("settings-screen-{page:?}"),
-            Fit::Viewport,
-        );
-    }
-    let emit_for_error = Rc::clone(&emit);
-    let content = match (page.parent(), core.active_host()) {
-        (SettingsPage::General, _) if page == SettingsPage::General => ui::column()
-            .child(appearance(controller, theme, core, Rc::clone(&emit)))
-            .child(interface(controller, theme, core, Rc::clone(&emit)))
-            .child(performance(controller, theme, core, emit))
-            .build(),
-        (SettingsPage::General, _)
-            if page == SettingsPage::Section(SettingsSection::Appearance) =>
-        {
-            appearance(controller, theme, core, emit)
-        }
-        (SettingsPage::General, _) if page == SettingsPage::Section(SettingsSection::Streaming) => {
-            streaming(controller, theme, core, emit)
-        }
-        (SettingsPage::General, _)
-            if page == SettingsPage::Section(SettingsSection::Performance) =>
-        {
-            performance(controller, theme, core, emit)
-        }
-        (SettingsPage::General, _)
-            if page == SettingsPage::Section(SettingsSection::Notifications) =>
-        {
-            notifications(theme, core, emit)
-        }
-        (SettingsPage::Threads, Some(host))
-            if page == SettingsPage::Threads
-                || page == SettingsPage::Section(SettingsSection::Archive) =>
-        {
-            let mut content = ui::column();
-            if page == SettingsPage::Threads {
-                content = content
-                    .child(thread_section(
-                        theme,
-                        host,
-                        ThreadSection::Automation,
-                        &emit,
-                    ))
-                    .child(subagents(controller, theme, host, &emit))
-                    .child(thread_section(
-                        theme,
-                        host,
-                        ThreadSection::Assistance,
-                        &emit,
-                    ));
-            }
-            content
-                .child(super::archive_view::cleanup(
-                    controller,
-                    host,
-                    theme,
-                    Rc::clone(&emit),
-                ))
-                .child(super::archive_view::archived(
-                    controller, host, theme, &emit,
-                ))
-                .build()
-        }
-        (SettingsPage::Threads, Some(host))
-            if page == SettingsPage::Section(SettingsSection::Automation) =>
-        {
-            ui::column()
-                .child(thread_section(
-                    theme,
-                    host,
-                    ThreadSection::Automation,
-                    &emit,
-                ))
-                .child(subagents(controller, theme, host, &emit))
-                .build()
-        }
-        (SettingsPage::Threads, Some(host))
-            if page == SettingsPage::Section(SettingsSection::Assistance) =>
-        {
-            thread_section(theme, host, ThreadSection::Assistance, &emit)
-        }
-        (SettingsPage::Extensions, Some(host))
-            if page == SettingsPage::Extensions
-                || page == SettingsPage::Section(SettingsSection::McpServers) =>
-        {
-            let mut content = ui::column().child(super::mcp_view::section(
-                controller,
-                core,
-                host,
-                theme,
-                Rc::clone(&emit),
-            ));
-            if page == SettingsPage::Extensions {
-                content = content
-                    .child(skills_section(controller, host, theme, &emit))
-                    .child(super::browser_view::section(
-                        controller,
-                        host,
-                        theme,
-                        core.clock().timestamp(),
-                        &emit,
-                    ));
-            }
-            content.build()
-        }
-        (SettingsPage::Extensions, Some(host))
-            if page == SettingsPage::Section(SettingsSection::Skills) =>
-        {
-            skills_section(controller, host, theme, &emit)
-        }
-        (SettingsPage::Extensions, Some(host))
-            if page == SettingsPage::Section(SettingsSection::Browser) =>
-        {
-            super::browser_view::section(controller, host, theme, core.clock().timestamp(), &emit)
-        }
-        (SettingsPage::Engine(engine), Some(host)) => {
-            super::engine_view::page(controller, host, engine, page, theme, &emit)
-        }
-        (SettingsPage::Account, _) => {
-            super::account_view::page(controller, core, theme, account, &emit)
-        }
-        (SettingsPage::About, _) => about(controller, theme, build_info, &emit),
-        (SettingsPage::Speech, _) => super::speech_view::page(controller, core, theme, &emit),
-        (SettingsPage::Hosts, _) => hosts(controller, theme, core, &emit),
-        _ => ui::section(
-            theme,
-            page.label(),
-            None,
-            ui::card(
-                theme,
-                vec![ui::row_of(
-                    theme,
-                    ui::desc(theme, "Connect a computer first."),
-                    Some(ui::button(
-                        theme,
-                        "settings-open-account",
-                        "Open Computers",
-                        ButtonTone::Neutral,
-                        false,
-                        move || {
-                            emit(ViewAction::Navigate(Screen::Settings(SettingsPage::Hosts)));
-                        },
-                    )),
-                    false,
-                )],
-            ),
-        ),
+    let scene = Scene {
+        controller,
+        core,
+        theme,
+        build_info,
+        account,
+        emit,
     };
-    let host_failures = core
-        .active_host()
-        .and_then(|host| host_setting_failures(controller, host, theme, &emit_for_error));
-    let content = match (
-        page.parent(),
-        device_settings_error(controller, core, theme, emit_for_error),
-        host_failures,
-    ) {
-        (SettingsPage::General, Some(error), _) => ui::column().child(error).child(content).build(),
-        (
-            SettingsPage::Threads | SettingsPage::Extensions | SettingsPage::Engine(_),
-            _,
-            Some(failures),
-        ) => ui::column().child(failures).child(content).build(),
-        _ => content,
+    let query = controller.search_query();
+    if !query.is_empty() {
+        return frame(
+            controller,
+            theme,
+            scene.results(&query),
+            format!("settings-search-results-{query}"),
+            Fit::Content,
+        );
+    }
+    let (content, fit) = match core.active_host() {
+        Some(host) if page == SettingsPage::GlobalPrompt && host.outage().is_none() => (
+            prompt_page(controller, core, host, theme, &scene.emit),
+            Fit::Viewport,
+        ),
+        Some(_) | None => (scene.page(page), Fit::Content),
     };
     frame(
         controller,
         theme,
         content,
         format!("settings-screen-{page:?}"),
-        Fit::Content,
+        fit,
     )
+}
+
+const FORGE_PAGES: [(SettingsPage, &str); 5] = [
+    (SettingsPage::Threads, "conversations agents"),
+    (SettingsPage::GlobalPrompt, "system instructions"),
+    (
+        SettingsPage::Section(SettingsSection::McpServers),
+        "tools extensions",
+    ),
+    (
+        SettingsPage::Section(SettingsSection::Skills),
+        "extensions marketplace",
+    ),
+    (
+        SettingsPage::Section(SettingsSection::Browser),
+        "extensions helium chrome edge brave chromium tabs",
+    ),
+];
+
+const FOUND_ROWS: usize = 5;
+
+impl Scene<'_> {
+    fn page(&self, page: SettingsPage) -> Element {
+        let (theme, emit) = (self.theme, &self.emit);
+        let device_error = (page.parent() == SettingsPage::General)
+            .then(|| device_settings_error(self.controller, self.core, theme, Rc::clone(emit)))
+            .flatten();
+        let host_failures = self
+            .core
+            .active_host()
+            .filter(|host| needs_forge(page) && host.outage().is_none())
+            .and_then(|host| host_setting_failures(self.controller, host, theme, emit));
+        ui::column()
+            .children(device_error)
+            .children(host_failures)
+            .children(
+                self.sections(page)
+                    .into_iter()
+                    .map(|section| section_view(theme, section)),
+            )
+            .children(self.engine_error(page))
+            .build()
+    }
+
+    fn engine_error(&self, page: SettingsPage) -> Option<Element> {
+        let SettingsPage::Engine(engine) = page.parent() else {
+            return None;
+        };
+        self.controller.engines.errors.get(&engine).map(|problem| {
+            ui::problem(self.theme, format!("engine-error-{engine}"), problem).build()
+        })
+    }
+
+    fn catalog(&self) -> Vec<Page<Element>> {
+        let device = [
+            (SettingsPage::General, "preferences"),
+            (SettingsPage::Account, "profile identity avatar"),
+            (SettingsPage::About, "version"),
+            (SettingsPage::Hosts, "machines forges"),
+            (SettingsPage::Speech, "voice dictation"),
+        ];
+        let engines = self
+            .core
+            .active_host()
+            .into_iter()
+            .flat_map(|host| host.engines.keys())
+            .map(|engine| (SettingsPage::Engine(*engine), "engine harness"));
+        device
+            .into_iter()
+            .filter(|(page, _)| *page != SettingsPage::Hosts || !self.core.account().is_local())
+            .chain(FORGE_PAGES)
+            .chain(engines)
+            .map(|(page, keywords)| Page {
+                target: page,
+                keywords,
+                sections: self.sections(page),
+            })
+            .collect()
+    }
+
+    fn results(&self, query: &str) -> Element {
+        let (theme, emit) = (self.theme, &self.emit);
+        let hits = search::search(query, self.catalog());
+        let alone = hits.len() == 1;
+        let failures = self
+            .core
+            .active_host()
+            .and_then(|host| host_setting_failures(self.controller, host, theme, emit));
+        let mut content = ui::column()
+            .children(device_settings_error(
+                self.controller,
+                self.core,
+                theme,
+                Rc::clone(emit),
+            ))
+            .children(failures);
+        if hits.is_empty() {
+            return content
+                .child(ui::card(
+                    theme,
+                    vec![ui::note(theme, &format!("No settings matching “{query}”."))],
+                ))
+                .build();
+        }
+        let mut pages = Vec::new();
+        for hit in hits {
+            if !pages.contains(&hit.page) {
+                pages.push(hit.page);
+            }
+            let expanded = alone
+                || self
+                    .controller
+                    .expanded
+                    .contains(&(hit.page, hit.section.title));
+            content = content.child(found_section(theme, hit, expanded, emit));
+        }
+        content
+            .children(pages.into_iter().filter_map(|page| self.engine_error(page)))
+            .build()
+    }
+
+    fn sections(&self, page: SettingsPage) -> Vec<Section<Element>> {
+        let Self {
+            controller,
+            core,
+            theme,
+            ref emit,
+            ..
+        } = *self;
+        if needs_forge(page) {
+            return match core.active_host() {
+                None => vec![connect_first(theme, page, emit)],
+                Some(host) => match host.outage() {
+                    Some(outage) => vec![outage_section(theme, page, &outage)],
+                    None => self.forge_sections(host, page),
+                },
+            };
+        }
+        match page {
+            SettingsPage::General => vec![
+                appearance(controller, theme, core, emit),
+                interface(controller, theme, core, emit),
+                performance(controller, theme, core, emit),
+            ],
+            SettingsPage::Section(SettingsSection::Appearance) => {
+                vec![appearance(controller, theme, core, emit)]
+            }
+            SettingsPage::Section(SettingsSection::Streaming) => {
+                vec![Section::rows(
+                    "Text streaming",
+                    vec![streaming_row(controller, theme, core, Rc::clone(emit))],
+                )]
+            }
+            SettingsPage::Section(SettingsSection::Performance) => {
+                vec![performance(controller, theme, core, emit)]
+            }
+            SettingsPage::Section(SettingsSection::Notifications) => {
+                vec![notifications(theme, core, Rc::clone(emit))]
+            }
+            SettingsPage::Account => {
+                super::account_view::page(controller, core, theme, self.account, emit)
+            }
+            SettingsPage::About => about(controller, theme, self.build_info, emit),
+            SettingsPage::Speech => super::speech_view::page(controller, core, theme, emit),
+            SettingsPage::Hosts => hosts(controller, theme, core, emit),
+            SettingsPage::Section(_)
+            | SettingsPage::Threads
+            | SettingsPage::GlobalPrompt
+            | SettingsPage::Extensions
+            | SettingsPage::Engine(_) => {
+                unreachable!("invariant: {page:?} is built by its Forge")
+            }
+        }
+    }
+
+    fn forge_sections(&self, host: &HostData, page: SettingsPage) -> Vec<Section<Element>> {
+        use SettingsSection as S;
+        let Self {
+            controller,
+            core,
+            theme,
+            ref emit,
+            ..
+        } = *self;
+        match page {
+            SettingsPage::Threads => vec![
+                thread_section(theme, host, ThreadSection::Automation, emit),
+                subagents(controller, theme, host, emit),
+                thread_section(theme, host, ThreadSection::Assistance, emit),
+                super::archive_view::cleanup(controller, host, theme, Rc::clone(emit)),
+                super::archive_view::archived(controller, host, theme, emit),
+            ],
+            SettingsPage::Section(S::Archive) => vec![
+                super::archive_view::cleanup(controller, host, theme, Rc::clone(emit)),
+                super::archive_view::archived(controller, host, theme, emit),
+            ],
+            SettingsPage::Section(S::Automation) => vec![
+                thread_section(theme, host, ThreadSection::Automation, emit),
+                subagents(controller, theme, host, emit),
+            ],
+            SettingsPage::Section(S::Assistance) => {
+                vec![thread_section(theme, host, ThreadSection::Assistance, emit)]
+            }
+            SettingsPage::GlobalPrompt => vec![
+                built_in_prompt(theme, host, emit),
+                Section::whole(
+                    "Global Prompt",
+                    "",
+                    ui::prompt_window(prompt_card(controller, core, theme, emit)),
+                ),
+            ],
+            SettingsPage::Extensions => [S::McpServers, S::Skills, S::Browser]
+                .into_iter()
+                .flat_map(|section| self.forge_sections(host, SettingsPage::Section(section)))
+                .collect(),
+            SettingsPage::Section(S::McpServers) => vec![super::mcp_view::section(
+                controller,
+                core,
+                host,
+                theme,
+                Rc::clone(emit),
+            )],
+            SettingsPage::Section(S::Skills) => {
+                vec![skills_section(controller, host, theme, emit)]
+            }
+            SettingsPage::Section(S::Browser) => {
+                vec![super::browser_view::section(
+                    controller,
+                    host,
+                    theme,
+                    core.clock().timestamp(),
+                    emit,
+                )]
+            }
+            SettingsPage::Engine(engine)
+            | SettingsPage::Section(
+                S::Installation(engine) | S::Behaviour(engine) | S::Account(engine),
+            ) => super::engine_view::page(controller, host, engine, page, theme, emit),
+            SettingsPage::General
+            | SettingsPage::Section(
+                S::Appearance | S::Streaming | S::Notifications | S::Performance,
+            )
+            | SettingsPage::Hosts
+            | SettingsPage::About
+            | SettingsPage::Speech
+            | SettingsPage::Account => unreachable!("invariant: {page:?} needs no Forge"),
+        }
+    }
+}
+
+fn needs_forge(page: SettingsPage) -> bool {
+    matches!(
+        page.parent(),
+        SettingsPage::Threads | SettingsPage::Extensions | SettingsPage::Engine(_)
+    )
+}
+
+fn outage_section(
+    theme: &ArtisanTheme,
+    page: SettingsPage,
+    outage: &editor_core::Outage,
+) -> Section<Element> {
+    Section::rows(
+        page.label(),
+        vec![Row::Accompanying(ui::row_of(
+            theme,
+            ui::desc(theme, unavailable(outage)),
+            None,
+            false,
+        ))],
+    )
+}
+
+fn connect_first(
+    theme: &ArtisanTheme,
+    page: SettingsPage,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Section<Element> {
+    let emit = Rc::clone(emit);
+    Section::rows(
+        page.label(),
+        vec![Row::Accompanying(ui::row_of(
+            theme,
+            ui::desc(theme, "Connect a computer first."),
+            Some(ui::button(
+                theme,
+                "settings-open-account",
+                "Open Computers",
+                ButtonTone::Neutral,
+                false,
+                move || {
+                    emit(ViewAction::Navigate(Screen::Settings(SettingsPage::Hosts)));
+                },
+            )),
+            false,
+        ))],
+    )
+}
+
+fn row_view(theme: &ArtisanTheme, row: Row<Element>, described: bool) -> Vec<Element> {
+    match row {
+        Row::Accompanying(element) => vec![element],
+        Row::Found {
+            content: search::Content::Custom(content),
+            ..
+        } => content,
+        Row::Found {
+            terms,
+            content: search::Content::Setting { control, detail },
+        } => {
+            let description = if described || detail == Detail::Shown {
+                terms.description
+            } else {
+                String::new()
+            };
+            vec![ui::row(theme, terms.name, description, control)]
+        }
+    }
+}
+
+fn rows_card(theme: &ArtisanTheme, rows: Vec<Row<Element>>) -> Element {
+    ui::card(
+        theme,
+        rows.into_iter()
+            .flat_map(|row| row_view(theme, row, false))
+            .collect(),
+    )
+}
+
+fn with_footer(body: Element, footer: Option<Element>) -> Element {
+    match footer {
+        None => body,
+        Some(footer) => ui::stack_gap(10.0)
+            .width(Length::Pct(100.0))
+            .child(body)
+            .child(footer)
+            .build(),
+    }
+}
+
+pub(super) fn section_view(theme: &ArtisanTheme, section: Section<Element>) -> Element {
+    let body = match section.body {
+        Body::Rows(rows) => rows_card(theme, rows),
+        Body::Whole(content) | Body::Editing(content) => content,
+    };
+    let body = with_footer(body, section.footer);
+    match section.title {
+        Some(title) => ui::section(theme, title, section.action, body),
+        None => ui::bare_section(body),
+    }
+}
+
+fn found_section(
+    theme: &ArtisanTheme,
+    hit: Hit<Element>,
+    expanded: bool,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let Hit {
+        page,
+        section,
+        described,
+    } = hit;
+    let body = match section.body {
+        Body::Rows(mut rows) => {
+            let total = rows.len();
+            let held_back = !expanded && total > FOUND_ROWS + 1;
+            if held_back {
+                rows.truncate(FOUND_ROWS);
+            }
+            let mut blocks: Vec<Element> = rows
+                .into_iter()
+                .flat_map(|row| row_view(theme, row, described))
+                .collect();
+            if held_back {
+                let send = Rc::clone(emit);
+                let title = section.title;
+                blocks.push(ui::row_of(
+                    theme,
+                    ui::button(
+                        theme,
+                        format!("settings-search-all-{page:?}-{title:?}"),
+                        format!("Show all {total}"),
+                        ButtonTone::Quiet,
+                        false,
+                        move || send(ViewAction::ShowAllFound(page, title)),
+                    ),
+                    None,
+                    false,
+                ));
+            }
+            ui::card(theme, blocks)
+        }
+        Body::Whole(content) | Body::Editing(content) => content,
+    };
+    let open = Rc::clone(emit);
+    let heading = ui::found_heading(
+        theme,
+        page.label(),
+        section.title.filter(|title| *title != page.label()),
+        move || open(ViewAction::Navigate(Screen::Settings(page))),
+    );
+    ui::headed_section(heading, section.action, with_footer(body, section.footer))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -816,169 +1041,6 @@ fn frame(
             theme.colors.background,
         ))
         .build()
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the search builds live controls and links from one settings catalog"
-)]
-fn settings_search(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    search: &str,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let matches = |terms: &str| {
-        search
-            .split_whitespace()
-            .all(|word| terms.to_lowercase().contains(word))
-    };
-    let mut results = Vec::new();
-    for (group, rows) in [
-        (
-            "Appearance",
-            Vec::from(appearance_rows(controller, theme, core, Rc::clone(emit))),
-        ),
-        (
-            "Interface & Models",
-            Vec::from(interface_rows(controller, theme, core, Rc::clone(emit))),
-        ),
-        (
-            "Performance",
-            performance_rows(controller, theme, core, Rc::clone(emit)),
-        ),
-    ] {
-        let rows: Vec<_> = rows
-            .into_iter()
-            .filter_map(|(terms, row)| matches(&format!("general {group} {terms}")).then_some(row))
-            .collect();
-        if !rows.is_empty() {
-            results.push(ui::section(theme, group, None, ui::card(theme, rows)));
-        }
-    }
-    if let Some(host) = core.active_host() {
-        results.extend(search_host_controls(
-            controller, host, theme, emit, &matches,
-        ));
-    }
-    let mut links = Vec::new();
-    for (terms, label, target) in [
-        (
-            "profile identity account avatar",
-            "Account",
-            SettingsPage::Account,
-        ),
-        (
-            "computers forges machines pairing relay",
-            "Computers",
-            SettingsPage::Hosts,
-        ),
-        (
-            "threads restore archive retention cleanup",
-            "Threads",
-            SettingsPage::Threads,
-        ),
-        (
-            "system global prompt instructions",
-            "Global Prompt",
-            SettingsPage::GlobalPrompt,
-        ),
-        (
-            "mcp servers tools extensions",
-            "MCPs",
-            SettingsPage::Section(SettingsSection::McpServers),
-        ),
-        (
-            "skills extensions marketplace",
-            "Skills",
-            SettingsPage::Section(SettingsSection::Skills),
-        ),
-        (
-            "browser extension chrome helium edge brave chromium pair tabs",
-            "Browser",
-            SettingsPage::Section(SettingsSection::Browser),
-        ),
-        (
-            "about build version diagnostics licences licenses",
-            "About",
-            SettingsPage::About,
-        ),
-    ] {
-        if matches(terms) && !(core.account().is_local() && target == SettingsPage::Hosts) {
-            let send = Rc::clone(emit);
-            links.push(ui::row(
-                theme,
-                label,
-                "",
-                Some(ui::button(
-                    theme,
-                    format!("settings-search-{target:?}"),
-                    "Open",
-                    ButtonTone::Quiet,
-                    false,
-                    move || send(ViewAction::Navigate(Screen::Settings(target))),
-                )),
-            ));
-        }
-    }
-    if !links.is_empty() {
-        results.push(ui::section(theme, "Pages", None, ui::card(theme, links)));
-    }
-    if let Some(host) = core.active_host() {
-        let mut engines = Vec::new();
-        for status in host.engines.values() {
-            let name = status.engine.display_name();
-            let terms = if status.engine == artisan_api::EngineId::Codex {
-                format!("{name} engine account version install API key")
-            } else {
-                format!("{name} engine account version install")
-            };
-            if matches(&terms)
-                || status.engine.behaviours().iter().any(|option| {
-                    matches(&format!("{name} Behaviour {}", option.declaration().label))
-                })
-            {
-                let send = Rc::clone(emit);
-                let engine = status.engine;
-                engines.push(ui::row(
-                    theme,
-                    name,
-                    "",
-                    Some(ui::button(
-                        theme,
-                        format!("settings-search-{engine}"),
-                        "Open",
-                        ButtonTone::Quiet,
-                        false,
-                        move || {
-                            send(ViewAction::Navigate(Screen::Settings(
-                                SettingsPage::Engine(engine),
-                            )));
-                        },
-                    )),
-                ));
-            }
-        }
-        if !engines.is_empty() {
-            results.push(ui::section(
-                theme,
-                "Engines",
-                None,
-                ui::card(theme, engines),
-            ));
-        }
-    }
-    if results.is_empty() {
-        results.push(ui::card(
-            theme,
-            vec![ui::note(
-                theme,
-                &format!("No settings matching “{}”.", search.trim()),
-            )],
-        ));
-    }
-    ui::column().children(results).build()
 }
 
 fn setting_label(key: &'static str) -> &'static str {
@@ -1161,7 +1223,7 @@ fn about(
     theme: &ArtisanTheme,
     build: &BuildInfo,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Vec<Section<Element>> {
     let export = Rc::clone(emit);
     let mark = ui::raised(
         avatar(
@@ -1227,19 +1289,25 @@ fn about(
             }
         });
     }
-    let licences = licence_list(controller, theme, build, emit);
-    ui::column()
-        .child(ui::section(
-            theme,
+    vec![
+        Section::whole(
             "Build",
-            None,
+            "diagnostics export logs",
             ui::card(theme, build_rows),
-        ))
-        .child(ui::section(theme, "Licences", None, licences))
-        .build()
+        ),
+        Section::whole(
+            "Licences",
+            "licenses open source",
+            licence_list(controller, theme, build, emit),
+        ),
+    ]
 }
 
-fn relay_rows(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) -> Vec<Element> {
+fn relay_rows(
+    theme: &ArtisanTheme,
+    core: &Core,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Vec<Row<Element>> {
     let emit = Rc::clone(emit);
     let switch = Switch::new(
         "settings-switch-relay",
@@ -1249,17 +1317,18 @@ fn relay_rows(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) 
     )
     .on_change(move |enabled| emit(ViewAction::SetRelayEnabled(enabled)))
     .build();
-    let mut rows = vec![ui::row(
-        theme,
+    let mut rows = vec![Row::described(
         "Artisan Datagram Relay",
+        "adr remote",
         "Artisan Street offers this service as a relay and broker for pairing machines and connecting any host without hassle, so you can talk to your machines anywhere in the world, at any time. Artisan Datagram Relay is, to the best of its capabilities, end-to-end encrypted. Artisan Street does not claim this service is trustless.",
+        Detail::Shown,
         Some(switch),
     )];
     if let Some(quota) = core.account().relay_quota() {
         let percent = quota.used_percent();
-        rows.push(ui::row(
-            theme,
+        rows.push(Row::described(
             "Monthly transfer",
+            "usage quota bandwidth limit",
             format!(
                 "{} of {} used in {} on the {} plan",
                 relay_bytes(quota.bytes_used),
@@ -1267,6 +1336,7 @@ fn relay_rows(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) 
                 quota.period,
                 quota.plan.label(),
             ),
+            Detail::Shown,
             Some(ui::typed(
                 theme,
                 ui::DESC,
@@ -1299,13 +1369,7 @@ fn hosts(
     theme: &ArtisanTheme,
     core: &Core,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let relay = ui::section(
-        theme,
-        "Artisan Datagram Relay",
-        None,
-        ui::card(theme, relay_rows(theme, core, emit)),
-    );
+) -> Vec<Section<Element>> {
     let enrolled = core.account().machines();
     let open: Vec<_> = core
         .hosts()
@@ -1317,42 +1381,45 @@ fn hosts(
                 | editor_core::ConnectionStatus::Reconnecting { .. } => ("Connecting…", Ink::Muted),
                 editor_core::ConnectionStatus::Offline { .. } => ("Disconnected", Ink::Danger),
             };
-            ui::row(
-                theme,
+            Row::setting(
                 config.name.clone(),
                 "",
-                Some(ui::line(theme, TextRole::Label, ink, status)),
+                ui::line(theme, TextRole::Label, ink, status),
             )
         })
         .collect();
-    let mut content = ui::column()
-        .child(relay)
-        .children(super::account_view::computers(
-            controller, core, theme, emit,
-        ));
+    let mut sections = vec![Section::rows(
+        "Artisan Datagram Relay",
+        relay_rows(theme, core, emit),
+    )];
+    sections.extend(super::account_view::computers(
+        controller, core, theme, emit,
+    ));
     if !open.is_empty() {
-        content = content.child(ui::section(
-            theme,
-            "Open Forges",
-            None,
-            ui::card(theme, open),
-        ));
+        sections.push(Section::rows("Open Forges", open));
     }
-    content.build()
+    sections
 }
 
-fn notifications(theme: &ArtisanTheme, core: &Core, emit: Rc<dyn Fn(ViewAction)>) -> Element {
+fn notifications(
+    theme: &ArtisanTheme,
+    core: &Core,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> Section<Element> {
     let enabled = core.settings().preferences().notifications.on();
     let control = Switch::new("settings-switch-notify", *theme, enabled, "Notify me")
         .on_change(move |enabled| emit(ViewAction::SetNotifications(enabled)))
         .build();
-    let row = ui::row(
-        theme,
-        "Notify me",
-        "Uses your system's notifications to tell you when a thread finishes, needs attention or fails.",
-        Some(control),
-    );
-    ui::section(theme, "Notifications", None, ui::card(theme, vec![row]))
+    Section::rows(
+        "Notifications",
+        vec![Row::described(
+            "Notify me",
+            "",
+            "Uses your system's notifications to tell you when a thread finishes, needs attention or fails.",
+            Detail::Shown,
+            Some(control),
+        )],
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1419,13 +1486,15 @@ fn thread_section(
     host: &HostData,
     section: ThreadSection,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let (title, entries) = thread_controls(section);
     let rows = entries
         .iter()
-        .map(|&(id, switch, label, _)| host_switch(theme, host, switch, id, label, emit))
+        .map(|&(id, switch, label, description)| {
+            host_switch(theme, host, switch, id, label, description, emit)
+        })
         .collect();
-    ui::section(theme, title, None, ui::card(theme, rows))
+    Section::rows(title, rows)
 }
 
 fn subagent_limit(host: &HostData) -> artisan_api::SubagentLimit {
@@ -1471,7 +1540,7 @@ fn subagents(
     theme: &ArtisanTheme,
     host: &HostData,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let change = Rc::clone(emit);
     let open = Rc::clone(emit);
     let id = host.id.clone();
@@ -1493,8 +1562,14 @@ fn subagents(
     .on_change(move |value| change(ViewAction::SubagentLimit(id.clone(), instance, value)))
     .on_open_change(move |visible| open(ViewAction::SubagentMenu(visible)))
     .build();
-    let row = ui::row(theme, "Concurrent subagents", "", Some(ui::fixed(select)));
-    ui::section(theme, "Subagents", None, ui::card(theme, vec![row]))
+    Section::rows(
+        "Subagents",
+        vec![Row::setting(
+            "Concurrent subagents",
+            "parallel agents limit maximum unlimited",
+            ui::fixed(select),
+        )],
+    )
 }
 
 fn host_switch(
@@ -1503,8 +1578,9 @@ fn host_switch(
     switch: HostSwitch,
     id: &str,
     label: &str,
+    description: &str,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Row<Element> {
     let send = Rc::clone(emit);
     let host_id = host.id.clone();
     let instance = host.instance();
@@ -1518,93 +1594,7 @@ fn host_switch(
             ));
         })
         .build();
-    ui::row(theme, label, "", Some(control))
-}
-
-fn search_host_controls(
-    controller: &SettingsController,
-    host: &HostData,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-    matches: &impl Fn(&str) -> bool,
-) -> Vec<Element> {
-    let mut sections = Vec::new();
-    for section in [ThreadSection::Automation, ThreadSection::Assistance] {
-        let (title, entries) = thread_controls(section);
-        let rows: Vec<_> = entries
-            .iter()
-            .filter(|&&(_, _, label, description)| {
-                matches(&format!("threads {title} {label} {description}"))
-            })
-            .map(|&(id, switch, label, _)| host_switch(theme, host, switch, id, label, emit))
-            .collect();
-        if !rows.is_empty() {
-            sections.push(ui::section(theme, title, None, ui::card(theme, rows)));
-        }
-    }
-    if matches("threads subagents concurrent parallel agents limit maximum unlimited engines") {
-        sections.push(subagents(controller, theme, host, emit));
-    }
-    if matches("threads delete inactive threads retention cleanup archive days") {
-        sections.push(super::archive_view::cleanup(
-            controller,
-            host,
-            theme,
-            Rc::clone(emit),
-        ));
-    }
-    let prompt_label = "System prompt for Artisan Editor";
-    if matches(&format!(
-        "{prompt_label} forge global prompt built-in instructions"
-    )) {
-        let row = host_switch(
-            theme,
-            host,
-            HostSwitch::ArtisanSystemPrompt,
-            "settings-artisan-system-prompt",
-            prompt_label,
-            emit,
-        );
-        sections.push(ui::section(
-            theme,
-            "Global Prompt",
-            None,
-            ui::card(theme, vec![row]),
-        ));
-    }
-    if let Ok(servers) = host.mcp_servers() {
-        let rows: Vec<_> = servers
-            .iter()
-            .filter(|server| matches(&format!("mcp server tool {}", server.name)))
-            .map(|server| {
-                ui::row(
-                    theme,
-                    server.name.clone(),
-                    "",
-                    Some(super::mcp_view::toggle(
-                        controller, host, server, theme, emit,
-                    )),
-                )
-            })
-            .collect();
-        if !rows.is_empty() {
-            sections.push(ui::section(theme, "MCPs", None, ui::card(theme, rows)));
-        }
-    }
-    if let Some(catalog) = host.skill_catalog() {
-        let rows: Vec<_> = catalog
-            .iter()
-            .filter(|skill| {
-                skill.origin != artisan_api::SkillOrigin::Discovered
-                    && matches(&format!("skills marketplace {}", skill.name))
-            })
-            .map(|skill| skill_row(controller, host, skill, theme, emit))
-            .collect();
-        if !rows.is_empty() {
-            sections.push(ui::section(theme, "Skills", None, ui::card(theme, rows)));
-        }
-    }
-    sections
+    Row::described(label, "", description, Detail::WhenMatched, Some(control))
 }
 
 fn skill_row(
@@ -1613,7 +1603,7 @@ fn skill_row(
     skill: &artisan_api::CatalogSkill,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Row<Element> {
     let instance = host.instance();
     let send = Rc::clone(emit);
     let id = skill.id.clone();
@@ -1638,7 +1628,7 @@ fn skill_row(
             move || open(ViewAction::Gear(Some(chosen.clone()))),
         ))
         .build();
-    ui::row(theme, skill.name.clone(), "", Some(controls))
+    Row::setting(skill.name.clone(), "", controls)
 }
 
 fn skills_section(
@@ -1646,7 +1636,7 @@ fn skills_section(
     host: &HostData,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let open = Rc::clone(emit);
     let action = ui::button(
         theme,
@@ -1667,43 +1657,81 @@ fn skills_section(
     }
     if let Some(problem) = host.catalog_load().error.as_ref() {
         let retry = Rc::clone(emit);
-        rows.push(ui::problem(theme, "settings-skills-load", problem).build());
-        rows.push(ui::button(
+        rows.push(Row::Accompanying(
+            ui::problem(theme, "settings-skills-load", problem).build(),
+        ));
+        rows.push(Row::Accompanying(ui::button(
             theme,
             "settings-skills-retry",
             "Try again",
             ButtonTone::Quiet,
             false,
             move || retry(ViewAction::ReloadSkills),
-        ));
+        )));
     } else if rows.is_empty() {
-        rows.push(ui::note(
+        rows.push(Row::Accompanying(ui::note(
             theme,
             if host.catalog_load().loading {
                 "Loading skills…"
             } else {
                 "No skills installed."
             },
-        ));
+        )));
     }
     if let Some(problem) = &controller.skill_error {
-        rows.push(ui::problem(theme, "settings-skills-mutation", problem).build());
+        rows.push(Row::Accompanying(
+            ui::problem(theme, "settings-skills-mutation", problem).build(),
+        ));
     }
-    ui::section(theme, "Skills", Some(action), ui::card(theme, rows))
+    Section::rows("Skills", rows).action(Some(action))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the prompt page coordinates load and save controls with the editor"
-)]
-fn prompt(
+fn built_in_prompt(
+    theme: &ArtisanTheme,
+    host: &HostData,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Section<Element> {
+    Section::rows(
+        "Built-in",
+        vec![host_switch(
+            theme,
+            host,
+            HostSwitch::ArtisanSystemPrompt,
+            "settings-artisan-system-prompt",
+            "System prompt for Artisan Editor",
+            "",
+            emit,
+        )],
+    )
+}
+
+fn prompt_page(
+    controller: &SettingsController,
+    core: &Core,
+    host: &HostData,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    ui::column()
+        .style(Style::new().flex_grow(1.0))
+        .children(host_setting_failures(controller, host, theme, emit))
+        .child(section_view(theme, built_in_prompt(theme, host, emit)))
+        .child(ui::filled_section(
+            theme,
+            "Global Prompt",
+            prompt_card(controller, core, theme, emit),
+        ))
+        .build()
+}
+
+fn prompt_card(
     controller: &SettingsController,
     core: &Core,
     theme: &ArtisanTheme,
-    emit: Rc<dyn Fn(ViewAction)>,
+    emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let form = &controller.prompt;
-    let notify = Rc::clone(&emit);
+    let notify = Rc::clone(emit);
     let editor = EditorController::from_shared(
         Rc::clone(&controller.prompt_editor),
         move |event| match event {
@@ -1715,25 +1743,6 @@ fn prompt(
             | EditorEvent::PastedFiles { .. } => {}
         },
     );
-    let built_in = core.active_host().map(|host| {
-        host_switch(
-            theme,
-            host,
-            HostSwitch::ArtisanSystemPrompt,
-            "settings-artisan-system-prompt",
-            "System prompt for Artisan Editor",
-            &emit,
-        )
-    });
-    let setting_failures = core
-        .active_host()
-        .and_then(|host| host_setting_failures(controller, host, theme, &emit));
-    let page = ui::column()
-        .style(Style::new().flex_grow(1.0))
-        .children(setting_failures)
-        .children(
-            built_in.map(|row| ui::section(theme, "Built-in", None, ui::card(theme, vec![row]))),
-        );
     let field = Scroll::new()
         .preserve_offset(true)
         .width(Length::Pct(100.0))
@@ -1755,7 +1764,7 @@ fn prompt(
         .with_key("global-prompt-scroll");
     let mut above = ui::stack_gap(12.0)
         .width(Length::Pct(100.0))
-        .child(prompt_reconciliation(controller, core, theme, &emit));
+        .child(prompt_reconciliation(controller, core, theme, emit));
     if let Some(problem) = form.error.as_ref().or_else(|| {
         core.active_host()
             .and_then(|host| host.prompt_load().error.as_ref())
@@ -1768,7 +1777,7 @@ fn prompt(
         .active_host()
         .is_some_and(|host| host.prompt_load().error.is_some())
     {
-        let send = Rc::clone(&emit);
+        let send = Rc::clone(emit);
         actions = actions.child(ui::button(
             theme,
             "settings-global-prompt-retry",
@@ -1779,7 +1788,7 @@ fn prompt(
         ));
     }
     if form.newer {
-        let send = Rc::clone(&emit);
+        let send = Rc::clone(emit);
         actions = actions.child(ui::button(
             theme,
             "settings-global-prompt-load-latest",
@@ -1791,6 +1800,7 @@ fn prompt(
     }
     let text = controller.prompt_editor.borrow().text().to_owned();
     let dirty = text != form.saved;
+    let save = Rc::clone(emit);
     let status = ui::desc(theme, form.status(&text)).with_key("settings-global-prompt-status");
     actions = actions.child(ui::button(
         theme,
@@ -1798,15 +1808,13 @@ fn prompt(
         "Save",
         ButtonTone::Primary,
         !form.loaded || !dirty || form.pending || form.newer,
-        move || emit(ViewAction::SavePrompt),
+        move || save(ViewAction::SavePrompt),
     ));
-    let card = ui::filled_card(
+    ui::filled_card(
         theme,
         body,
         ui::row_of(theme, status, Some(actions.build()), true),
-    );
-    page.child(ui::filled_section(theme, "Global Prompt", card))
-        .build()
+    )
 }
 
 fn prompt_preview(theme: &ArtisanTheme, text: String) -> Element {
@@ -1959,19 +1967,11 @@ fn performance(
     controller: &SettingsController,
     theme: &ArtisanTheme,
     core: &Core,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    ui::section(
-        theme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Section<Element> {
+    Section::rows(
         "Performance",
-        None,
-        ui::card(
-            theme,
-            performance_rows(controller, theme, core, emit)
-                .into_iter()
-                .map(|(_, row)| row)
-                .collect(),
-        ),
+        performance_rows(controller, theme, core, Rc::clone(emit)),
     )
 }
 
@@ -1980,7 +1980,7 @@ fn performance_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Vec<(&'static str, Element)> {
+) -> Vec<Row<Element>> {
     let preferences = core.settings().preferences();
     let mut rows = Vec::with_capacity(2);
     if let Some([limit, native]) = controller.display_rate.choices() {
@@ -1996,9 +1996,10 @@ fn performance_rows(
         .carved()
         .on_change(move |limited| refresh(ViewAction::SetFrameRate(limited)))
         .build();
-        rows.push((
-            "refresh rate display monitor fps 60 hz",
-            ui::row(theme, "Refresh rate", "", Some(rates)),
+        rows.push(Row::setting(
+            "Refresh rate",
+            "display monitor fps 60 hz",
+            rates,
         ));
     }
     let vsync = Switch::new(
@@ -2009,10 +2010,7 @@ fn performance_rows(
     )
     .on_change(move |on| emit(ViewAction::SetVsync(on)))
     .build();
-    rows.push((
-        "vsync v-sync vertical sync gpu",
-        ui::row(theme, "V-Sync", "", Some(vsync)),
-    ));
+    rows.push(Row::setting("V-Sync", "vsync vertical gpu", vsync));
     rows
 }
 
@@ -2048,26 +2046,12 @@ pub fn streaming_menu(
     .on_open_change(move |open| emit(ViewAction::StreamingMenu(open)))
 }
 
-fn streaming(
-    controller: &SettingsController,
-    theme: &ArtisanTheme,
-    core: &Core,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    ui::section(
-        theme,
-        "Text streaming",
-        None,
-        ui::card(theme, vec![streaming_row(controller, theme, core, emit)]),
-    )
-}
-
 fn streaming_row(
     controller: &SettingsController,
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Row<Element> {
     let change = Rc::clone(&emit);
     let select = Select::new(
         "settings-streaming-mode",
@@ -2080,7 +2064,7 @@ fn streaming_row(
     .on_change(move |mode| change(ViewAction::SetStreaming(mode)))
     .on_open_change(move |open| emit(ViewAction::StreamingMenu(open)))
     .build();
-    ui::row(theme, "Text streaming", "", Some(ui::fixed(select)))
+    Row::setting("Text streaming", "smooth swift", ui::fixed(select))
 }
 
 fn artwork_entries(
@@ -2126,7 +2110,7 @@ fn artwork_row(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Row<Element> {
     let change = Rc::clone(&emit);
     let chosen = core.settings().preferences().displayed_artwork;
     let select = Select::new(
@@ -2140,21 +2124,22 @@ fn artwork_row(
     .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
     .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
     .build();
-    ui::row(theme, "Displayed artwork", "", Some(ui::fixed(select)))
+    Row::setting(
+        "Displayed artwork",
+        "painting photograph picture engraving background",
+        ui::fixed(select),
+    )
 }
 
 fn interface(
     controller: &SettingsController,
     theme: &ArtisanTheme,
     core: &Core,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let rows = interface_rows(controller, theme, core, emit);
-    ui::section(
-        theme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Section<Element> {
+    Section::rows(
         "Interface & Models",
-        None,
-        ui::card(theme, rows.into_iter().map(|(_, row)| row).collect()),
+        Vec::from(interface_rows(controller, theme, core, Rc::clone(emit))),
     )
 }
 
@@ -2163,7 +2148,7 @@ fn interface_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 4] {
+) -> [Row<Element>; 4] {
     let preferences = core.settings().preferences();
     let notify = Rc::clone(&emit);
     let notifications = Switch::new(
@@ -2186,22 +2171,10 @@ fn interface_rows(
     })
     .build();
     [
-        (
-            "text streaming smooth swift",
-            streaming_row(controller, theme, core, Rc::clone(&emit)),
-        ),
-        (
-            "displayed artwork painting photograph picture engraving background",
-            artwork_row(controller, theme, core, emit),
-        ),
-        (
-            "system notifications notify alerts",
-            ui::row(theme, "System notifications", "", Some(notifications)),
-        ),
-        (
-            "curated models model picker show all",
-            ui::row(theme, "Curated models", "", Some(curated)),
-        ),
+        streaming_row(controller, theme, core, Rc::clone(&emit)),
+        artwork_row(controller, theme, core, emit),
+        Row::setting("System notifications", "notify alerts", notifications),
+        Row::setting("Curated models", "picker show all", curated),
     ]
 }
 
@@ -2243,14 +2216,11 @@ fn appearance(
     controller: &SettingsController,
     theme: &ArtisanTheme,
     core: &Core,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let rows = appearance_rows(controller, theme, core, emit);
-    ui::section(
-        theme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Section<Element> {
+    Section::rows(
         "Appearance",
-        None,
-        ui::card(theme, rows.into_iter().map(|(_, row)| row).collect()),
+        Vec::from(appearance_rows(controller, theme, core, Rc::clone(emit))),
     )
 }
 
@@ -2259,7 +2229,7 @@ fn appearance_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 4] {
+) -> [Row<Element>; 4] {
     let preferences = core.settings().preferences();
     let send = Rc::clone(&emit);
     let appearance = SegmentedControl::new(
@@ -2299,32 +2269,23 @@ fn appearance_rows(
     .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(enabled)))
     .build();
     [
-        (
-            "theme dark light color",
-            ui::row(theme, "Theme", "", Some(appearance)),
+        Row::setting("Theme", "dark light color mode", appearance),
+        Row::setting(
+            "Fonts",
+            "family artisan neo mono sans spline typography",
+            ui::fixed(fonts),
         ),
-        (
-            "fonts font family artisan neo mono sans spline typography",
-            ui::row(theme, "Fonts", "", Some(ui::fixed(fonts))),
-        ),
-        (
-            "scaling zoom scale size text bigger smaller accessibility",
-            ui::row(
+        Row::setting(
+            "Scaling",
+            "zoom size text bigger smaller accessibility",
+            ui::fixed(zoom_select(
+                controller,
                 theme,
-                "Scaling",
-                "",
-                Some(ui::fixed(zoom_select(
-                    controller,
-                    theme,
-                    preferences.zoom_percent,
-                    emit,
-                ))),
-            ),
+                preferences.zoom_percent,
+                emit,
+            )),
         ),
-        (
-            "higher contrast borders accessibility",
-            ui::row(theme, "Higher contrast", "", Some(contrast)),
-        ),
+        Row::setting("Higher contrast", "borders accessibility", contrast),
     ]
 }
 
@@ -2681,13 +2642,12 @@ pub fn engine_version_menu(
     core: &Core,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Option<SelectMenu<String>> {
-    let Screen::Settings(SettingsPage::Engine(engine)) = core.screen() else {
-        return None;
-    };
-    let status = core.active_host()?.engines.get(engine)?;
-    Some(super::engine_view::version_menu(
-        controller, status, theme, emit,
+) -> Option<(String, SelectMenu<String>)> {
+    let engine = controller.open_version_select()?;
+    let status = core.active_host()?.engines.get(&engine)?;
+    Some((
+        super::engine_view::version_key(engine),
+        super::engine_view::version_menu(controller, status, theme, emit),
     ))
 }
 
@@ -2697,7 +2657,13 @@ pub fn setup_speech(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    super::speech_view::body(controller, core, theme, emit)
+    ui::column()
+        .children(
+            super::speech_view::body(controller, core, theme, emit)
+                .into_iter()
+                .map(|section| section_view(theme, section)),
+        )
+        .build()
 }
 
 pub fn setup_appearance(
@@ -2706,8 +2672,8 @@ pub fn setup_appearance(
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    let [(_, theme_row), (_, font), (_, scale), _] = appearance_rows(controller, theme, core, emit);
-    ui::card(theme, vec![theme_row, font, scale])
+    let [theme_row, font, scale, _] = appearance_rows(controller, theme, core, emit);
+    rows_card(theme, vec![theme_row, font, scale])
 }
 
 pub fn setup_account(

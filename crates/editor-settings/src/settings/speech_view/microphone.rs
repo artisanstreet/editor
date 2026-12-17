@@ -1,6 +1,6 @@
 use super::{
-    ArtisanTheme, Content, Core, Element, Icon, Ink, Rc, Select, SelectMenu, SettingsController,
-    Tone, ViewAction, ui,
+    ArtisanTheme, Content, Core, Element, Icon, Ink, Rc, Section, Select, SelectMenu,
+    SettingsController, Tone, ViewAction, ui,
 };
 use crate::settings::microphone::{Preview, input};
 use editor_speech::voice::{ModelState, Phase, Reading};
@@ -93,7 +93,7 @@ pub(super) fn panel(
     core: &Core,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Section<Element> {
     let change = Rc::clone(emit);
     let open = Rc::clone(emit);
     let selected = input(core);
@@ -142,5 +142,5 @@ pub(super) fn panel(
             rows.push(ui::block(ui::typed(theme, ui::DESC, Ink::Danger, error)));
         }
     }
-    ui::section(theme, "Microphone", None, ui::card(theme, rows))
+    Section::whole("Microphone", "input audio test", ui::card(theme, rows))
 }

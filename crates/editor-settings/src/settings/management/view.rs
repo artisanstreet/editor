@@ -1,4 +1,10 @@
-use super::super::{account_view::editor, controller::SettingsController, ui, view::ViewAction};
+use super::super::{
+    account_view::editor,
+    controller::SettingsController,
+    search::{Body, Detail, Row, Section},
+    ui,
+    view::ViewAction,
+};
 use super::{Action, Edit, Form, Method};
 use aqua_ui::element::{Element, Media};
 use artisan_account::network::settings::{Deletion, Settings};
@@ -42,56 +48,61 @@ impl Page<'_> {
         self.button(id, title, ButtonTone::Neutral, ViewAction::Manage(action))
     }
 
-    fn section(&self, title: &str, rows: Vec<Element>) -> Element {
-        ui::section(self.theme, title, None, ui::card(self.theme, rows))
+    fn row(
+        title: impl Into<String>,
+        keywords: &'static str,
+        detail: impl Into<String>,
+        control: Option<Element>,
+    ) -> Row<Element> {
+        Row::described(title, keywords, detail, Detail::Shown, control)
     }
 
-    fn profile(&self, hero: Element, settings: Option<&Settings>) -> Vec<Element> {
+    fn profile(&self, hero: Element, settings: Option<&Settings>) -> Vec<Row<Element>> {
         let profile = self
             .core
             .account()
             .profile()
             .expect("invariant: Account details require a signed-in profile");
         let mut rows = vec![
-            hero,
-            ui::row(
-                self.theme,
+            Row::custom("Display name", "avatar sign out", vec![hero]),
+            Self::row(
                 "Email",
+                "",
                 &profile.email,
                 Some(self.action("reload", "Refresh", Action::Reload)),
             ),
-            ui::row(
-                self.theme,
+            Self::row(
                 "Username",
+                "handle",
                 profile.username.as_deref().unwrap_or("Not set"),
                 Some(self.action("username", "Edit", Action::Open(Edit::Username))),
             ),
         ];
         if let Some(details) = settings {
-            rows.push(ui::row(
-                self.theme,
+            rows.push(Self::row(
                 "Phone number",
+                "",
                 details.phone.as_deref().unwrap_or("Not set"),
                 Some(self.action("phone", "Edit", Action::Open(Edit::Phone))),
             ));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        rows.push(ui::row(
-            self.theme,
+        rows.push(Self::row(
             "Profile picture",
+            "avatar photo image",
             "",
             Some(self.action("picture", "Choose image", Action::Open(Edit::Picture))),
         ));
         if let Some(quota) = self.core.account().relay_quota() {
-            rows.push(ui::row(self.theme, "Plan", quota.plan.label(), None));
+            rows.push(Self::row("Plan", "subscription", quota.plan.label(), None));
         }
         if let Some(feedback) = self.feedback() {
-            rows.push(ui::block(feedback));
+            rows.push(Row::Accompanying(ui::block(feedback)));
         }
         rows
     }
 
-    fn methods(&self, settings: &Settings, account: &str, email: &str) -> Element {
+    fn methods(&self, settings: &Settings, account: &str, email: &str) -> Section<Element> {
         let mut rows = Vec::new();
         for method in [Method::Email, Method::Google, Method::Github] {
             let id = method.slug();
@@ -134,12 +145,12 @@ impl Page<'_> {
                     )
                 }
             };
-            rows.push(ui::row(self.theme, label(method), detail, button));
+            rows.push(Self::row(label(method), "login", detail, button));
         }
-        self.section("Sign-in methods", rows)
+        Section::rows("Sign-in methods", rows)
     }
 
-    fn sessions(&self, settings: &Settings) -> Element {
+    fn sessions(&self, settings: &Settings) -> Section<Element> {
         let mut rows = Vec::new();
         for (index, session) in settings.sessions.iter().enumerate() {
             let name = session.device.as_deref().unwrap_or(&session.device_name);
@@ -172,42 +183,42 @@ impl Page<'_> {
                     Action::Revoke(session.id.clone()),
                 )
             };
-            rows.push(ui::row(self.theme, title, detail, Some(action)));
+            rows.push(Self::row(title, "device", detail, Some(action)));
         }
-        rows.push(ui::row(
-            self.theme,
+        rows.push(Self::row(
             "All sessions",
+            "sign out everywhere",
             "Includes this device.",
             Some(self.action("all", "Sign out everywhere", Action::Open(Edit::SignOutAll))),
         ));
-        self.section("Sessions", rows)
+        Section::rows("Sessions", rows)
     }
 
-    fn danger(&self, deletion: &Deletion) -> Element {
+    fn danger(&self, deletion: &Deletion) -> Section<Element> {
         let delete = match deletion {
-            Deletion::Pending { purge_after } => ui::row(
-                self.theme,
+            Deletion::Pending { purge_after } => Self::row(
                 "Deletion scheduled",
+                "delete account",
                 format!(
                     "Your account will be deleted on {}.",
                     purge_after.format("%b %-d, %Y")
                 ),
                 Some(self.action("keep", "Cancel deletion", Action::Keep)),
             ),
-            Deletion::None | Deletion::Cancelled => ui::row(
-                self.theme,
+            Deletion::None | Deletion::Cancelled => Self::row(
                 "Delete account",
+                "remove",
                 "Schedule permanent deletion in 30 days.",
                 Some(self.action("delete", "Delete…", Action::Open(Edit::Delete))),
             ),
-            Deletion::Done => ui::row(self.theme, "Account deleted", "", None),
+            Deletion::Done => Self::row("Account deleted", "", "", None),
         };
-        self.section(
+        Section::rows(
             "Account access",
             vec![
-                ui::row(
-                    self.theme,
+                Self::row(
                     "Disable account",
+                    "deactivate",
                     "Sign in again to reactivate your account.",
                     Some(self.action("disable", "Disable…", Action::Open(Edit::Disable))),
                 ),
@@ -276,7 +287,7 @@ impl Page<'_> {
         }
     }
 
-    fn edit(&self, edit: Edit) -> Element {
+    fn edit(&self, edit: Edit) -> Section<Element> {
         let (title, description, save) = Self::labels(edit);
         let preparing = edit == Edit::Picture && self.form.picture.chosen().is_none();
         let mut body = vec![ui::desc(
@@ -366,7 +377,11 @@ impl Page<'_> {
             ));
         }
         body.push(controls.build());
-        self.section(title, vec![ui::form_block(self.theme, body)])
+        Section::new(
+            Some(title),
+            "",
+            Body::Editing(ui::card(self.theme, vec![ui::form_block(self.theme, body)])),
+        )
     }
 }
 
@@ -375,7 +390,7 @@ pub(crate) fn editing(
     core: &Core,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Option<Element> {
+) -> Option<Section<Element>> {
     let page = Page {
         form: &controller.management,
         core,
@@ -391,7 +406,7 @@ pub(crate) fn profile_rows(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
     hero: Element,
-) -> Vec<Element> {
+) -> Vec<Row<Element>> {
     let page = Page {
         form: &controller.management,
         core,
@@ -406,7 +421,7 @@ pub(crate) fn sections(
     core: &Core,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Vec<Element> {
+) -> Vec<Section<Element>> {
     let page = Page {
         form: &controller.management,
         core,
@@ -425,11 +440,11 @@ pub(crate) fn sections(
     } else {
         ("Off", Edit::Enroll, "Set up")
     };
-    sections.push(page.section(
+    sections.push(Section::rows(
         "Security",
-        vec![ui::row(
-            theme,
+        vec![Page::row(
             "Two-step sign-in",
+            "2fa totp authenticator",
             status,
             Some(page.action("totp", title, Action::Open(action))),
         )],
