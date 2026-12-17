@@ -1,6 +1,7 @@
 use super::super::{
     controller::Composer,
     swap::{Faces, voice_glyph},
+    transcript::Transcript,
 };
 use super::{
     ArtisanTheme, AssetId, ComposerAction, ComposerEffect, ComposerOwner, Element, Finish,
@@ -10,14 +11,18 @@ use editor_core::{Core, Problem, Screen};
 use editor_speech::{
     Language, MODELS, download,
     input::{Input, Microphone},
-    voice::{ModelState, Phase, Reading, Test, Wake},
+    voice::{ModelState, Pace, Phase, Reading, Test, Wake},
 };
 use editor_ui::text::editor::{EditOutcome, Editor};
 
 pub(super) enum Dictation {
     Disabled,
     Ready,
-    Recording { test: Test, reading: Box<Reading> },
+    Recording {
+        test: Test,
+        reading: Box<Reading>,
+        transcript: Transcript,
+    },
 }
 
 impl Dictation {
@@ -65,67 +70,56 @@ impl Dictation {
         Ok(Self::Recording {
             test,
             reading: Box::default(),
+            transcript: Transcript::default(),
         })
     }
 }
 
-fn transcript(theme: &ArtisanTheme, reading: &Reading) -> Element {
-    let status = match &reading.phase {
+fn status(reading: &Reading) -> String {
+    match &reading.phase {
         Phase::Starting => "Connecting to microphone…".to_owned(),
         Phase::Reconnecting(reason) => format!("{reason} Trying again…"),
-        Phase::Listening(_) if matches!(reading.model, ModelState::Loading) => {
-            "Listening · Loading speech model…".to_owned()
+        Phase::Listening(microphone) => {
+            let listening = match microphone {
+                Microphone::Chosen => "Listening",
+                Microphone::SystemDefault => "Listening with the system microphone",
+            };
+            match (&reading.model, reading.pace) {
+                (ModelState::Loading, _) => format!("{listening} · Loading speech model…"),
+                (_, Pace::PhraseByPhrase) => {
+                    format!("{listening} · Your words appear when you pause")
+                }
+                (
+                    ModelState::Missing | ModelState::Ready | ModelState::Failed(_),
+                    Pace::Live { .. },
+                ) => listening.to_owned(),
+            }
         }
-        Phase::Listening(Microphone::Chosen) => {
-            "Listening · Press stop to insert your words".to_owned()
-        }
-        Phase::Listening(Microphone::SystemDefault) => {
-            "Listening with the system microphone · Press stop to insert your words".to_owned()
-        }
-        Phase::Finishing => "Finishing transcription…".to_owned(),
+        Phase::Finishing => "Finishing your last words…".to_owned(),
         Phase::Stopped => "Microphone off".to_owned(),
-    };
-    let text = [reading.committed.as_str(), reading.tentative.as_str()].join(" ");
-    let prompt = if text.trim().is_empty() {
-        status
-    } else {
-        let start = text
-            .char_indices()
-            .rev()
-            .nth(155)
-            .map_or(0, |(offset, _)| offset);
-        format!("{status}\n{}", text.split_at(start).1.trim())
-    };
-    TextRole::Caption.text(theme, prompt).wrap(true).build()
+    }
 }
 
-pub(super) fn insert(editor: &mut Editor, text: &str) -> Result<(), Problem> {
-    if text.trim().is_empty() {
-        return Err(Problem::new(
-            "No speech detected. Check the microphone in Speech settings.",
-        ));
+pub(super) fn write(
+    editor: &mut Editor,
+    transcript: &mut Transcript,
+    reading: &Reading,
+) -> EditOutcome {
+    if editor.take_interruption() {
+        transcript.interrupted();
     }
-    let selected = editor.selection();
-    let (left, _) = editor.text().split_at(selected.start);
-    let (_, right) = editor.text().split_at(selected.end);
-    let space = left
-        .chars()
-        .next_back()
-        .is_some_and(|ch| !ch.is_whitespace() && !matches!(ch, '(' | '[' | '{' | '“' | '‘'));
-    let tail = right.chars().next().is_some_and(char::is_alphanumeric);
-    let words = format!(
-        "{}{}{}",
-        if space { " " } else { "" },
-        text.trim(),
-        if tail { " " } else { "" }
-    );
-    match editor.replace(selected, &words) {
-        EditOutcome::Changed => Ok(()),
-        EditOutcome::LimitReached => Err(Problem::new(
-            "There isn’t enough room in this message for the transcript.",
-        )),
-        EditOutcome::Unchanged => Err(Problem::new("The message can’t be edited right now.")),
+    let mut outcome = EditOutcome::Unchanged;
+    for passage in transcript.advance(reading) {
+        match editor.dictate(&passage.words, passage.confirmed) {
+            EditOutcome::LimitReached => return EditOutcome::LimitReached,
+            EditOutcome::Changed => outcome = EditOutcome::Changed,
+            EditOutcome::Unchanged => {}
+        }
+        if passage.finished {
+            editor.finish_phrase();
+        }
     }
+    outcome
 }
 
 impl ComposerOwner {
@@ -146,7 +140,12 @@ impl ComposerOwner {
             Dictation::Recording { reading, .. } => (
                 AssetId::TABLER_PLAYER_STOP_FILLED,
                 "Finish dictation",
-                Some(transcript(theme, reading)),
+                Some(
+                    TextRole::Caption
+                        .text(theme, status(reading))
+                        .wrap(true)
+                        .build(),
+                ),
                 matches!(reading.phase, Phase::Finishing),
             ),
         };
@@ -184,6 +183,7 @@ impl ComposerOwner {
             Dictation::Ready => match Dictation::start(core, self.answers.waker()) {
                 Ok(started) => {
                     composer.notice = None;
+                    composer.editor.borrow_mut().start_dictation();
                     *voice = started;
                 }
                 Err(error) => composer.notice = Some(error),
@@ -204,38 +204,55 @@ impl ComposerOwner {
             )
             || !composer.draft_editable()
             || composer.questionnaire.writing_answer()
+            || (voice.active() && !composer.editor.borrow().dictating())
         {
+            composer.editor.borrow_mut().end_dictation();
             let changed = std::mem::discriminant(&*voice) != std::mem::discriminant(&current);
             *voice = current;
             return changed;
         }
-        let Dictation::Recording { test, reading } = &mut *voice else {
+        let Dictation::Recording {
+            test,
+            reading,
+            transcript,
+        } = &mut *voice
+        else {
             return false;
         };
-        let Some(latest) = test.changed() else {
-            return false;
-        };
-        let failure = match (&latest.phase, &latest.model) {
+        let shown = status(reading);
+        if let Some(latest) = test.changed() {
+            **reading = latest;
+        }
+        if composer.editor.borrow().marked_range().is_some() {
+            return status(reading) != shown;
+        }
+        let written = write(&mut composer.editor.borrow_mut(), transcript, reading);
+        if written == EditOutcome::Changed {
+            composer.edited();
+            composer.sync_mentions();
+            self.editor.reveal_caret();
+            effects.push(ComposerEffect::EditorChanged);
+        }
+        let notice = match (&reading.phase, &reading.model) {
+            _ if written == EditOutcome::LimitReached => Some(Problem::new(
+                "There isn’t enough room in this message for more words.",
+            )),
             (_, ModelState::Failed(error)) => Some(Problem::caused_by(error.to_string(), &**error)),
-            (Phase::Stopped, ModelState::Missing | ModelState::Loading | ModelState::Ready) => None,
+            (Phase::Stopped, ModelState::Missing | ModelState::Loading | ModelState::Ready) => {
+                reading.spoken().is_empty().then(|| {
+                    Problem::new("No speech detected. Check the microphone in Speech settings.")
+                })
+            }
             (
                 Phase::Starting | Phase::Listening(_) | Phase::Reconnecting(_) | Phase::Finishing,
                 ModelState::Missing | ModelState::Loading | ModelState::Ready,
-            ) => {
-                **reading = latest;
-                return true;
-            }
+            ) => return written == EditOutcome::Changed || status(reading) != shown,
         };
-        let heard = [latest.committed.as_str(), latest.tentative.as_str()].join(" ");
-        let inserted = insert(&mut composer.editor.borrow_mut(), &heard);
-        if inserted.is_ok() {
-            composer.edited();
-            composer.sync_mentions();
-            effects.extend([ComposerEffect::EditorChanged, ComposerEffect::FocusEditor]);
+        if notice.is_some() {
+            composer.notice = notice;
         }
-        composer.notice = failure
-            .or_else(|| inserted.err())
-            .or_else(|| composer.notice.take());
+        composer.editor.borrow_mut().end_dictation();
+        effects.extend([ComposerEffect::EditorChanged, ComposerEffect::FocusEditor]);
         *voice = Dictation::Ready;
         true
     }

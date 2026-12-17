@@ -35,11 +35,7 @@ fn transcript(theme: &ArtisanTheme, reading: &Reading) -> Element {
     if let ModelState::Failed(error) = &reading.model {
         return ui::typed(theme, ui::DESC, Ink::Danger, error.to_string());
     }
-    let spoken = [reading.committed.as_str(), reading.tentative.as_str()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let spoken = reading.spoken();
     if !spoken.is_empty() {
         return ui::typed(theme, ui::LABEL, Ink::Plain, spoken);
     }
