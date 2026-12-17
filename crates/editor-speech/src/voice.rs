@@ -1,15 +1,17 @@
 use crate::{
     Language,
-    input::{self, Input},
+    input::{self, CaptureError, Input, Microphone},
 };
 use crossbeam_channel::{Receiver, Sender};
 use std::{
     collections::VecDeque,
+    num::NonZeroUsize,
+    ops::Range,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
 };
-use transcribe_cpp::{CancelToken, Model, RunOptions, SessionOptions};
+use transcribe_cpp::{CancelToken, Model, RunOptions, Session, SessionOptions};
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -39,16 +41,19 @@ pub enum RecognitionError {
 pub enum Phase {
     #[default]
     Starting,
-    Listening,
+    Listening(Microphone),
+    Reconnecting(Arc<CaptureError>),
     Finishing,
     Stopped,
-    Failed(Arc<input::CaptureError>),
 }
 
 impl Phase {
     #[must_use]
     pub const fn active(&self) -> bool {
-        matches!(self, Self::Starting | Self::Listening)
+        matches!(
+            self,
+            Self::Starting | Self::Listening(_) | Self::Reconnecting(_)
+        )
     }
 }
 
@@ -75,6 +80,7 @@ struct State {
     reading: Reading,
     changed: bool,
     audio: Utterance,
+    microphone: Microphone,
     frames: usize,
 }
 
@@ -86,57 +92,154 @@ pub struct Segment {
 #[derive(Default)]
 pub struct Utterance {
     samples: VecDeque<f32>,
+    origin: usize,
+    ended: VecDeque<Range<usize>>,
+    start: usize,
     spoken_until: Option<usize>,
-    processed: usize,
+    transcribed: usize,
 }
 
 const FRAME: usize = 320;
 const SECOND: usize = 16_000;
-const MAX_AUDIO: usize = SECOND * 12;
+const MAX_PHRASE: usize = SECOND * 12;
+const CUT_WINDOW: usize = SECOND * 2;
+const PAUSE: usize = SECOND * 3 / 5;
+const REFRESH: usize = SECOND * 4 / 5;
 const PRE_ROLL: usize = SECOND / 4;
+const BACKLOG: usize = SECOND * 60 * 10;
+
+fn peak(samples: impl Iterator<Item = f32>) -> f32 {
+    samples.fold(0.0_f32, |level, sample| level.max(sample.abs()))
+}
 
 impl Utterance {
     pub fn push(&mut self, samples: &[f32]) -> f32 {
-        let peak = samples
-            .iter()
-            .fold(0.0_f32, |level, sample| level.max(sample.abs()));
+        let peak = peak(samples.iter().copied());
         self.samples.extend(samples);
+        let end = self.end();
         if peak > 0.016 {
-            self.spoken_until = Some(self.samples.len());
+            self.spoken_until = Some(end);
         }
-        let limit = if self.spoken_until.is_some() {
-            MAX_AUDIO
-        } else {
-            PRE_ROLL
-        };
-        if self.samples.len() > limit {
-            let excess = self.samples.len() - limit;
-            self.samples.drain(..excess);
-            self.processed = self.processed.saturating_sub(excess);
-            self.spoken_until = self.spoken_until.and_then(|end| end.checked_sub(excess));
+        match self.spoken_until {
+            None => self.start = self.start.max(end.saturating_sub(PRE_ROLL)),
+            Some(until) if end - until >= PAUSE => self.finish_phrase(end),
+            Some(_) => {
+                while self.spoken_until.is_some() && self.end() - self.start >= MAX_PHRASE {
+                    self.finish_phrase(self.quietest(self.start + MAX_PHRASE));
+                }
+            }
         }
+        if self.samples.len() > BACKLOG
+            && let Some(dropped) = self.ended.pop_front()
+        {
+            tracing::warn!(
+                samples = dropped.len(),
+                "Recognition fell ten minutes behind; dropping its oldest phrase"
+            );
+        }
+        self.release();
         peak
     }
 
+    pub fn interrupt(&mut self) {
+        if self.spoken_until.is_some() {
+            self.finish_phrase(self.end());
+        }
+    }
+
     pub fn take(&mut self, stopping: bool) -> Option<Segment> {
-        let end = self.spoken_until?;
-        let length = self.samples.len();
-        let final_part = stopping || length - end >= SECOND * 3 / 5 || length >= MAX_AUDIO;
-        if !final_part && length - self.processed < SECOND * 4 / 5 {
+        if stopping {
+            self.interrupt();
+        }
+        if let Some(range) = self.ended.pop_front() {
+            let samples = self.copy(range);
+            self.release();
+            return Some(Segment {
+                samples,
+                final_part: true,
+            });
+        }
+        self.spoken_until?;
+        let end = self.end();
+        if end - self.transcribed.max(self.start) < REFRESH {
             return None;
         }
-        let samples = if final_part {
-            self.processed = 0;
-            self.spoken_until = None;
-            self.samples.drain(..).collect()
-        } else {
-            self.processed = length;
-            self.samples.iter().copied().collect()
-        };
+        self.transcribed = end;
         Some(Segment {
-            samples,
-            final_part,
+            samples: self.copy(self.start..end),
+            final_part: false,
         })
+    }
+
+    fn end(&self) -> usize {
+        self.origin + self.samples.len()
+    }
+
+    fn finish_phrase(&mut self, end: usize) {
+        self.ended.push_back(self.start..end);
+        self.start = end;
+        self.spoken_until = self.spoken_until.filter(|&until| until > end);
+    }
+
+    fn quietest(&self, end: usize) -> usize {
+        (end - CUT_WINDOW..end)
+            .step_by(FRAME)
+            .min_by(|&left, &right| self.loudness(left).total_cmp(&self.loudness(right)))
+            .expect("invariant: the window for cutting long speech holds several frames")
+    }
+
+    fn loudness(&self, frame: usize) -> f32 {
+        peak(
+            self.samples
+                .range(frame - self.origin..frame + FRAME - self.origin)
+                .copied(),
+        )
+    }
+
+    fn copy(&self, range: Range<usize>) -> Vec<f32> {
+        self.samples
+            .range(range.start - self.origin..range.end - self.origin)
+            .copied()
+            .collect()
+    }
+
+    fn release(&mut self) {
+        let kept = self.ended.front().map_or(self.start, |range| range.start);
+        self.samples.drain(..kept - self.origin);
+        self.origin = kept;
+    }
+}
+
+fn threads() -> i32 {
+    let cores = thread::available_parallelism().map_or_else(
+        |error| {
+            tracing::debug!(%error, "Processor count unavailable; using the smallest speech pool");
+            1
+        },
+        NonZeroUsize::get,
+    );
+    match cores / 2 {
+        0..=4 => 4,
+        5..=7 => 6,
+        _ => 8,
+    }
+}
+
+fn transcribe(
+    session: &mut Session,
+    samples: &[f32],
+    options: &RunOptions,
+) -> Result<String, RecognitionError> {
+    match session.run(samples, options) {
+        Ok(result) => Ok(result.text),
+        Err(transcribe_cpp::Error::InputTooShort(_)) => Ok(String::new()),
+        Err(error) => match error.partial() {
+            Some(partial) => {
+                tracing::debug!(%error, "Keeping the words recognized before decoding stopped");
+                Ok(partial.text.clone())
+            }
+            None => Err(RecognitionError::Decode(error)),
+        },
     }
 }
 
@@ -148,7 +251,7 @@ struct Shared {
 }
 
 #[derive(Clone)]
-pub(crate) struct Feed(Arc<Shared>);
+pub struct Feed(Arc<Shared>);
 
 impl Feed {
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -171,12 +274,34 @@ impl Feed {
         (self.0.wake)();
     }
 
-    pub(crate) fn push(&self, samples: &[f32]) {
+    pub(crate) fn heard(&self) -> usize {
+        self.lock().frames
+    }
+
+    pub(crate) fn listen_to(&self, microphone: Microphone) {
+        self.lock().microphone = microphone;
+    }
+
+    pub(crate) fn reconnecting(&self, error: CaptureError) {
         let mut state = self.lock();
         if self.0.cancel.is_cancelled() || !state.reading.phase.active() {
             return;
         }
-        state.reading.phase = Phase::Listening;
+        state.audio.interrupt();
+        state.reading.phase = Phase::Reconnecting(Arc::new(error));
+        state.reading.levels = <[f32; 32]>::default();
+        state.changed = true;
+        drop(state);
+        self.0.samples.notify_one();
+        (self.0.wake)();
+    }
+
+    pub fn push(&self, samples: &[f32]) {
+        let mut state = self.lock();
+        if self.0.cancel.is_cancelled() || !state.reading.phase.active() {
+            return;
+        }
+        state.reading.phase = Phase::Listening(state.microphone);
         let peak = state.audio.push(samples);
         state.frames += 1;
         if state.frames.is_multiple_of(2) {
@@ -192,7 +317,7 @@ impl Feed {
     fn next_segment(&self) -> Option<Segment> {
         let mut state = self.lock();
         while !self.0.cancel.is_cancelled() {
-            if matches!(state.reading.phase, Phase::Stopped | Phase::Failed(_)) {
+            if matches!(state.reading.phase, Phase::Stopped) {
                 break;
             }
             let finishing = matches!(state.reading.phase, Phase::Finishing);
@@ -215,7 +340,7 @@ impl Feed {
         let model = Model::load(&path).map_err(|source| RecognitionError::Load { path, source })?;
         let mut session = model
             .session_with(&SessionOptions {
-                n_threads: 4,
+                n_threads: threads(),
                 ..SessionOptions::default()
             })
             .map_err(RecognitionError::Open)?;
@@ -226,11 +351,9 @@ impl Feed {
         };
         self.update(|reading| reading.model = ModelState::Ready);
         while let Some(segment) = self.next_segment() {
-            let result = session
-                .run(&segment.samples, &options)
-                .map_err(RecognitionError::Decode)?;
+            let text = transcribe(&mut session, &segment.samples, &options)?;
             self.update(|reading| {
-                let text = result.text.trim();
+                let text = text.trim();
                 if segment.final_part {
                     if !text.is_empty() {
                         if !reading.committed.is_empty() {
@@ -272,15 +395,19 @@ impl Test {
     }
 
     pub fn start(input: Input, wake: Wake) -> Result<Self, StartError> {
+        Self::capture(input, wake, input::record)
+    }
+
+    pub fn capture(
+        input: Input,
+        wake: Wake,
+        record: impl FnMut(&Input, &Receiver<()>, &Feed) -> Result<(), CaptureError> + Send + 'static,
+    ) -> Result<Self, StartError> {
         let (test, stop) = Self::new(wake);
         let feed = test.feed.clone();
         thread::Builder::new()
             .name("speech-input".into())
-            .spawn(move || {
-                if let Err(error) = input::record(&input, &stop, &feed) {
-                    feed.update(|reading| reading.phase = Phase::Failed(Arc::new(error)));
-                }
-            })
+            .spawn(move || input::supervise(&input, &stop, &feed, record))
             .map_err(StartError::Capture)?;
         Ok(test)
     }
@@ -385,6 +512,14 @@ impl std::fmt::Debug for Test {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Test")
             .field("recording", &self.stop.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Feed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Feed")
+            .field("heard", &self.heard())
             .finish_non_exhaustive()
     }
 }

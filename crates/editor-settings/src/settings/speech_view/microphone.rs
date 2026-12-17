@@ -3,7 +3,10 @@ use super::{
     Tone, ViewAction, ui,
 };
 use crate::settings::microphone::{Preview, input};
-use editor_speech::voice::{ModelState, Phase, Reading};
+use editor_speech::{
+    input::Microphone,
+    voice::{ModelState, Phase, Reading},
+};
 
 pub fn microphone_menu(
     controller: &SettingsController,
@@ -29,16 +32,8 @@ pub fn microphone_menu(
 }
 
 fn transcript(theme: &ArtisanTheme, reading: &Reading) -> Element {
-    let failure = match (&reading.phase, &reading.model) {
-        (Phase::Failed(error), _) => Some(error.to_string()),
-        (_, ModelState::Failed(error)) => Some(error.to_string()),
-        (
-            Phase::Starting | Phase::Listening | Phase::Finishing | Phase::Stopped,
-            ModelState::Missing | ModelState::Loading | ModelState::Ready,
-        ) => None,
-    };
-    if let Some(error) = failure {
-        return ui::typed(theme, ui::DESC, Ink::Danger, error);
+    if let ModelState::Failed(error) = &reading.model {
+        return ui::typed(theme, ui::DESC, Ink::Danger, error.to_string());
     }
     let spoken = [reading.committed.as_str(), reading.tentative.as_str()]
         .into_iter()
@@ -49,14 +44,20 @@ fn transcript(theme: &ArtisanTheme, reading: &Reading) -> Element {
         return ui::typed(theme, ui::LABEL, Ink::Plain, spoken);
     }
     let prompt = match (&reading.phase, &reading.model) {
+        (Phase::Reconnecting(reason), _) => {
+            return ui::desc(theme, format!("{reason} Trying again…"));
+        }
         (_, ModelState::Missing) => "Download a model below to see your words here.",
         (_, ModelState::Loading) => "Loading the model on this computer…",
         (Phase::Finishing, _) => "Finishing your transcript…",
         (Phase::Stopped, _) => "No speech detected. Check the input and try again.",
-        (Phase::Starting | Phase::Listening, ModelState::Ready) => "Say a few words to try it out.",
-        (Phase::Failed(_), _) | (_, ModelState::Failed(_)) => {
-            unreachable!("invariant: a failed test shows its error")
+        (Phase::Listening(Microphone::SystemDefault), ModelState::Ready) => {
+            "Your chosen input is unavailable, so this is the system default. Say a few words."
         }
+        (Phase::Starting | Phase::Listening(Microphone::Chosen), ModelState::Ready) => {
+            "Say a few words to try it out."
+        }
+        (_, ModelState::Failed(_)) => unreachable!("invariant: a failed model shows its error"),
     };
     ui::desc(theme, prompt)
 }
@@ -73,10 +74,10 @@ fn feed(theme: &ArtisanTheme, reading: &Reading) -> Element {
             .fold(0.0_f32, f32::max);
         let meter =
             editor_ui::progress::tinted(theme, theme.colors.action_top, f64::from(peak) * 100.0);
-        let label = if matches!(reading.phase, Phase::Starting) {
-            "Connecting"
-        } else {
-            "Listening"
+        let label = match reading.phase {
+            Phase::Starting => "Connecting",
+            Phase::Reconnecting(_) => "Reconnecting",
+            Phase::Listening(_) | Phase::Finishing | Phase::Stopped => "Listening",
         };
         content = content.child(
             ui::inline(12.0)

@@ -25,3 +25,14 @@ fn microphone_rates_preserve_duration_and_cancel_high_frequency_noise_across_cal
     }
     assert_eq!(output, vec![0.0; 320]);
 }
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_dropped_buffer_keeps_recording_while_an_unplugged_microphone_does_not() {
+    use cpal::{Error, ErrorKind};
+    use editor_speech::input::ends_recording;
+    assert!(!ends_recording(&Error::new(ErrorKind::Xrun)));
+    assert!(!ends_recording(&Error::new(ErrorKind::DeviceChanged)));
+    assert!(ends_recording(&Error::new(ErrorKind::DeviceNotAvailable)));
+    assert!(ends_recording(&Error::new(ErrorKind::StreamInvalidated)));
+}
