@@ -59,3 +59,43 @@ fn failures_back_off_across_processes_until_a_check_succeeds() {
             .is_some()
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn forge_started_before_its_release_source_is_installed_still_checks_for_updates() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("ae");
+    let schedule = root.path().join("state/release-check");
+    fs::create_dir_all(&directory).unwrap();
+    let (planned, mut plans) = tokio::sync::mpsc::unbounded_channel();
+    let (started, mut launches) = tokio::sync::mpsc::unbounded_channel();
+    let watching = follow(
+        App::Forge,
+        || async {
+            let step = next(&directory, &schedule, SystemTime::now());
+            planned.send(()).unwrap();
+            step
+        },
+        |path| {
+            started.send(path).unwrap();
+            std::future::ready(Ok(()))
+        },
+    );
+    let install = async {
+        plans.recv().await.unwrap();
+        assert!(launches.is_empty());
+        fs::write(
+            directory.join("release-feed"),
+            "https://example.com/release.json",
+        )
+        .unwrap();
+        tokio::time::timeout(RETRY * 2, launches.recv()).await
+    };
+    let outcome = tokio::select! {
+        never = watching => never,
+        outcome = install => outcome,
+    };
+    assert_eq!(
+        outcome.unwrap().unwrap(),
+        directory.join(App::Ae.binary_name())
+    );
+}
