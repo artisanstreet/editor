@@ -6,17 +6,14 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
-    chrome::card::{POLAR_HAZE, POLAR_NAVY},
     kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
-    theme::{ArtisanTheme, Contrast, Opacity, ThemeMode},
+    theme::{ArtisanTheme, Contrast, ThemeMode},
 };
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Canvas, Container, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
-
-use std::sync::Arc;
 
 mod engines;
 mod pages;
@@ -32,57 +29,53 @@ fn account_heading_offset(roomy: bool, height: f32) -> f32 {
     }
 }
 
-fn artwork(svg: &'static str, style: Style) -> Element {
-    let source: Arc<str> = svg.into();
-    Canvas::new()
-        .style(style)
-        .on_paint(move |bounds| {
-            vec![aqua_core::DisplayItem::SvgMask {
-                bounds,
-                source: Arc::clone(&source),
-                tint: None,
-                opacity: 1.0,
-            }]
-        })
-        .build()
-        .aria_hidden()
-        .exclude_from_hit_testing()
-}
-
 fn account_frame(
     theme: &ArtisanTheme,
-    cloud: bool,
+    panel_theme: &ArtisanTheme,
+    starlit: bool,
     compact: bool,
     identity: Element,
     body: Element,
 ) -> Element {
-    let contrast = theme.colors.contrast == Contrast::High;
     let title = card::header(AlignItems::START, vec![identity]);
-    let header = if compact || contrast {
+    let header = if compact || theme.colors.contrast == Contrast::High {
         title
     } else {
-        let landscape = if cloud {
-            Container::new().height(84.0).build()
-        } else {
-            artwork(
-                include_str!("view/ridge.svg"),
-                Style::new()
-                    .width(Length::Pct(100.0))
-                    .height(Length::Px(84.0)),
-            )
-        };
-        ui::stack(Space::S8).child(landscape).child(title).build()
+        ui::stack(Space::S8)
+            .child(Container::new().height(84.0).build())
+            .child(title)
+            .build()
     };
-    if !cloud || contrast {
+    if !starlit {
         return card::framed(theme, header, vec![body]);
     }
-    let glass = Surface::Inset
-        .build(theme, vec![body])
-        .style(Depth::Recessed.style(theme, POLAR_NAVY.at(Opacity::Shade)));
-    let stack = ui::stack(Space::S8).child(header).child(glass).build();
+    let panel = Surface::Inset
+        .build(panel_theme, vec![body])
+        .style(Depth::Recessed.style(panel_theme, panel_theme.colors.white));
+    let stack = ui::stack(Space::S8).child(header).child(panel).build();
     Surface::Card
         .build(theme, vec![polar_sky::backdrop(), stack])
         .style(Style::new().clip(true))
+}
+
+fn feature_list(theme: &ArtisanTheme, rows: [(Icon, &str, bool); 5]) -> Element {
+    let ink = Carve::of(theme).ink_dim;
+    Container::column()
+        .children(rows.map(|(icon, label, available)| {
+            let row = ui::inline(Row::Key.gap().px())
+                .style(Style::new().min_height(Length::Px(Row::Key.height(theme))))
+                .child(glyph(icon, 16.0, ink).aria_hidden())
+                .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
+                .build();
+            if available {
+                row
+            } else {
+                row.style(Style::new().opacity(0.0))
+                    .aria_hidden()
+                    .exclude_from_hit_testing()
+            }
+        }))
+        .build()
 }
 
 fn heading(theme: &ArtisanTheme, title: &str, subtitle: &str, centered: bool) -> Element {
@@ -219,12 +212,15 @@ impl Entry {
 
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
         let starlit = cloud && theme.colors.contrast != Contrast::High;
-        let night = ArtisanTheme {
+        let in_mode = |mode| ArtisanTheme {
             typography: theme.typography,
-            ..*ArtisanTheme::for_mode(ThemeMode::Dark)
+            ..*ArtisanTheme::for_mode(mode)
         };
-        let theme = if starlit { &night } else { theme };
-        let carve = Carve::of(theme);
+        let (frame_theme, theme) = if starlit {
+            (&in_mode(ThemeMode::Dark), &in_mode(ThemeMode::Light))
+        } else {
+            (theme, theme)
+        };
         let compact = width < FULL_CARD_WIDTH;
         let (title, id, label, action) = if cloud {
             ("Artisan account", "setup-artisan", "Sign In", Action::Next)
@@ -232,14 +228,14 @@ impl Entry {
             ("Local account", "setup-local", "Continue", Action::Local)
         };
         let identity = TextRole::Heading
-            .text(theme, title)
+            .text(frame_theme, title)
             .build()
             .role(aqua_core::Role::Heading(2));
         let control = ui::button(
             theme,
             id,
             label,
-            ButtonTone::Neutral,
+            ButtonTone::Primary,
             false,
             self.choose(action),
         )
@@ -291,29 +287,20 @@ impl Entry {
             ),
             (Icon::Plug, "Use your computer anywhere, anytime", cloud),
         ];
-        let icon_ink = if starlit { POLAR_HAZE } else { carve.ink_dim };
-        let list = Container::column()
-            .children(rows.map(|(icon, label, available)| {
-                let row = ui::inline(Row::Key.gap().px())
-                    .style(Style::new().min_height(Length::Px(Row::Key.height(theme))))
-                    .child(glyph(icon, 16.0, icon_ink).aria_hidden())
-                    .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
-                    .build();
-                if available {
-                    row
-                } else {
-                    row.style(Style::new().opacity(0.0))
-                        .aria_hidden()
-                        .exclude_from_hit_testing()
-                }
-            }))
-            .build();
+        let list = feature_list(theme, rows);
         let body = card::body(vec![list, control])
             .spaced(if compact { Space::S20 } else { Space::S32 })
             .build();
         Container::column()
             .width(width)
-            .child(account_frame(theme, cloud, compact, identity, body))
+            .child(account_frame(
+                frame_theme,
+                theme,
+                starlit,
+                compact,
+                identity,
+                body,
+            ))
             .build()
     }
 
