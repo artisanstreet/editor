@@ -81,7 +81,6 @@ impl SettingsPlatformEffect {
             | ViewAction::ForgeEnroll
             | ViewAction::ForgeConfirm
             | ViewAction::ForgeRefresh
-            | ViewAction::ForgeClaim
             | ViewAction::Computer(_)
             | ViewAction::SubagentMenu(_)
             | ViewAction::RetentionMenu(_)
@@ -1744,7 +1743,7 @@ impl Workspace {
     ) -> aqua_ui::element::Element {
         crate::shell::view::home(
             theme,
-            crate::settings::account_view::forges(&self.home, core, theme, &self.home_emit()),
+            crate::settings::account_view::forges(core, theme, &self.home_emit()),
         )
     }
 

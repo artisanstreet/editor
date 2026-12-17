@@ -30,7 +30,7 @@ use editor_ui::{
         glyph::Icon,
         menu::{ActionMenu, Entry, MenuItem},
     },
-    kit::{ButtonTone, Space, Spaced, TextRole, Tone},
+    kit::{ButtonTone, Space, Spaced, Tone},
     segmented_control::{Segment, SegmentedControl},
     select::{Select, SelectEntry, SelectMenu},
     switch::Switch,
@@ -74,7 +74,6 @@ pub enum ViewAction {
     ForgeEnroll,
     ForgeConfirm,
     ForgeRefresh,
-    ForgeClaim,
     Computer(ComputerAction),
     SubagentLimit(
         editor_core::HostId,
@@ -298,7 +297,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::ForgeEnroll => core.account_mut().enroll_this_forge(),
         ViewAction::ForgeConfirm => core.account_mut().confirm_forge(),
         ViewAction::ForgeRefresh => core.account_mut().refresh_local_forge(),
-        ViewAction::ForgeClaim => controller.claim_forge(core),
         ViewAction::Computer(action) => {
             controller.computer_action(core, action);
             return true;
@@ -2364,8 +2362,7 @@ struct ViewSnapshot {
     account: editor_core::AccountPhase,
     account_error: Option<Problem>,
     local_forge: editor_core::LocalForge,
-    computer_pairing: editor_core::ComputerPairing,
-    computer_code: String,
+    adding_computer: super::computers_view::AddingComputer,
     machine_connections: Vec<(String, bool, bool)>,
     device_settings: ShownPreferences,
     device_settings_error: (bool, Option<Problem>),
@@ -2390,7 +2387,6 @@ struct ViewSnapshot {
     mcp_fields: Vec<String>,
     browsers: Option<BrowserSnapshot>,
     prompt: (bool, bool, bool, bool, Option<Problem>),
-    forge_code: String,
     second_factor: String,
     menus: OpenMenus,
     gear: Option<Gear>,
@@ -2462,8 +2458,7 @@ impl ViewSnapshot {
             account: core.account().phase().clone(),
             account_error: core.account().last_error().cloned(),
             local_forge: core.account().local_forge(),
-            computer_pairing: core.account().computer_pairing().clone(),
-            computer_code: controller.computer_code.borrow().text().to_owned(),
+            adding_computer: controller.adding_computer.clone(),
             machine_connections: if matches!(core.screen(), Screen::Settings(SettingsPage::Hosts)) {
                 core.account()
                     .machines()
@@ -2561,7 +2556,6 @@ impl ViewSnapshot {
                 controller.reported_prompt_dirty,
                 controller.prompt.error.clone(),
             ),
-            forge_code: controller.forge_code.borrow().text().to_owned(),
             second_factor: controller.sign_in.second_factor.borrow().text().to_owned(),
             menus: controller.reported_menus.clone(),
             gear: controller.gear.clone(),

@@ -407,10 +407,6 @@ pub(crate) fn add_machine(account_id: &str, entry: MachineEntry, client: ForgeCl
     session.profile.machines.push(entry);
 }
 
-pub fn offer_computer(account_id: &str) {
-    session(account_id, |session| session.pairing = Pairing::Requested);
-}
-
 pub fn refuse_relay_dials(account_id: &str, machine_id: &str, times: u32) {
     sessions()
         .get_mut(account_id)

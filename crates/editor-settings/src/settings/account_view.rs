@@ -1,16 +1,16 @@
 use super::{
-    controller::{Gear, SettingsController},
+    controller::SettingsController,
     ui::{self, Ink},
     view::ViewAction,
 };
 use aqua_ui::element::{Container, Element};
-use editor_core::{AccountLink, AccountMachine, AccountPhase, Core, ForgePath, LocalForge};
+use editor_core::{AccountLink, AccountPhase, Core, LocalForge};
 use editor_ui::{
     carved::{
-        Carve, RADIUS_MD, Type,
+        RADIUS_MD, Type,
         avatar::{Avatar, avatar},
         button::{CarvedButton, Content, Tone},
-        glyph::{Icon, glyph},
+        glyph::Icon,
     },
     kit::{ButtonTone, Space, TextRole},
     text::{
@@ -228,25 +228,15 @@ pub(super) fn local_forge(
     }
 }
 
-pub fn forges(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    machines(controller, core, theme, emit)
+pub fn forges(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+    machines(core, theme, emit)
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "the Forges page lays out its enrollment states in one top-to-bottom column"
 )]
-fn machines(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+fn machines(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     let account = core.account();
     let email = account
         .profile()
@@ -343,30 +333,8 @@ fn machines(
                 theme,
                 ui::DESC,
                 Ink::Muted,
-                "Run `ae account enroll` on it, then claim the code it printed.",
+                "Run `ae account login` on it and sign in to your account.",
             ))
-            .child(
-                ui::actions()
-                    .child(ui::grow(editor(
-                        false,
-                        Rc::clone(&controller.forge_code),
-                        "forges-code",
-                        "Code from another machine",
-                        ViewAction::ForgeClaim,
-                        theme,
-                        Rc::clone(emit),
-                    )))
-                    .child(button(
-                        theme,
-                        "forges-claim",
-                        "Claim",
-                        ButtonTone::Primary,
-                        false,
-                        ViewAction::ForgeClaim,
-                        Rc::clone(emit),
-                    ))
-                    .build(),
-            )
             .build(),
     );
     if let Some(error) = account.last_error() {

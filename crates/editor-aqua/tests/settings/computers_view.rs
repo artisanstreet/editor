@@ -1,4 +1,4 @@
-use editor_aqua::core::{ComputerPairing, Screen, SettingsPage};
+use editor_aqua::core::{Screen, SettingsPage};
 use editor_aqua::settings::{
     about::BuildInfo,
     controller::SettingsController,
@@ -6,7 +6,6 @@ use editor_aqua::settings::{
 };
 use editor_aqua::ui::theme::ArtisanTheme;
 use std::{cell::RefCell, rc::Rc};
-use test_support::editor::account::offer_computer;
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::empty_state;
 use test_support::editor::ui::{click, mounted, painted_texts};
@@ -47,13 +46,7 @@ impl Page {
                 Rc::clone(&emit),
             ),
         );
-        ComputerDialog::default().mount(
-            &mut app,
-            &self.settings,
-            &self.stubbed.core,
-            &theme,
-            &emit,
-        );
+        ComputerDialog::default().mount(&mut app, &self.settings, &theme, &emit);
         app.layout().expect("lay out the computer dialog");
         app
     }
@@ -76,66 +69,21 @@ impl Page {
     fn click(&mut self, key: &str) {
         self.act(|app| click(app, key));
     }
-
-    fn type_text(&mut self, text: &str) {
-        self.act(|app| {
-            aqua_ui::events::dispatch_input(
-                app.tree_mut(),
-                &aqua_core::InputEvent::TextInput { text: text.into() },
-            );
-        });
-    }
-
-    fn cells(&self) -> String {
-        painted_texts(&self.render())
-            .into_iter()
-            .filter(|text| text.chars().count() == 1)
-            .collect()
-    }
-
-    fn settle(&mut self, what: &str, done: impl Fn(&ComputerPairing) -> bool) {
-        self.stubbed
-            .settle(what, |core, _| done(core.account().computer_pairing()));
-    }
-
-    fn account(&self) -> String {
-        self.stubbed
-            .core
-            .account()
-            .profile()
-            .expect("the page is signed in")
-            .account_id
-            .clone()
-    }
 }
 
 #[test]
-fn a_typed_code_adds_the_computer_once_it_approves_the_account() {
+fn the_add_dialog_copies_the_install_command_and_closes_once_the_computer_joins() {
     let mut page = Page::open();
-    offer_computer(&page.account());
     page.click("settings-computer-add");
-    page.type_text("stud");
-    assert_eq!(page.cells(), "STUD-");
-    page.click("settings-computer-pair");
-    assert_eq!(
-        page.stubbed.core.account().computer_pairing(),
-        &ComputerPairing::Entering,
-        "an unfinished code is not sent"
+    assert!(page.shows("Add a computer"));
+    page.act(|app| click(app, "settings-computer-copy"));
+    assert!(
+        page.shows("Add a computer"),
+        "copying keeps the dialog open"
     );
-    page.type_text("-io 22xyz");
-    assert_eq!(page.cells(), "STUD-IO22");
 
-    page.click("settings-computer-pair");
-    page.settle("the code to be accepted", |pairing| {
-        *pairing == ComputerPairing::AwaitingApproval
-    });
-    assert!(page.shows("Code accepted. Approve your account on the other computer to finish."));
-    assert!(!page.shows("Studio"));
-
-    page.stubbed.approve_computer("studio", "Studio");
-    page.settle("the dialog to close", |pairing| {
-        *pairing == ComputerPairing::Closed
-    });
+    page.stubbed.join_account("studio", "Studio");
+    page.stubbed.core.account_mut().refresh();
     page.stubbed
         .settle("the new computer to be listed", |core, _| {
             core.account()
@@ -143,40 +91,25 @@ fn a_typed_code_adds_the_computer_once_it_approves_the_account() {
                 .iter()
                 .any(|machine| machine.id == "studio")
         });
+    page.settings.sync(&mut page.stubbed.core);
+
     assert!(page.shows("Studio"));
     assert!(!page.shows("Add a computer"));
 }
 
 #[test]
-fn a_refused_code_stays_in_the_dialog_until_it_is_corrected() {
+fn leaving_computers_closes_the_add_dialog() {
     let mut page = Page::open();
     page.click("settings-computer-add");
-    page.type_text("WRONG234");
-    page.click("settings-computer-pair");
-    page.settle("the code to be refused", |pairing| {
-        matches!(pairing, ComputerPairing::Failed(_))
-    });
-    assert_eq!(page.cells(), "WRON-G234");
-    assert!(page.stubbed.core.account().last_error().is_none());
-    page.act(|app| {
-        aqua_ui::events::dispatch_input(
-            app.tree_mut(),
-            &aqua_core::InputEvent::KeyDown(aqua_core::KeyEvent {
-                key: aqua_core::Key::Named(aqua_core::NamedKey::Backspace),
-                modifiers: aqua_core::Modifiers::NONE,
-                repeat: false,
-            }),
-        );
-    });
-    assert_eq!(page.cells(), "WRON-G23");
-    assert_eq!(
-        page.stubbed.core.account().computer_pairing(),
-        &ComputerPairing::Entering
-    );
-    page.stubbed.core.close_settings();
+
+    page.stubbed
+        .core
+        .navigate(Screen::Settings(SettingsPage::General));
     page.settings.sync(&mut page.stubbed.core);
-    assert_eq!(
-        page.stubbed.core.account().computer_pairing(),
-        &ComputerPairing::Closed
-    );
+    page.stubbed
+        .core
+        .navigate(Screen::Settings(SettingsPage::Hosts));
+    page.settings.sync(&mut page.stubbed.core);
+
+    assert!(!page.shows("Add a computer"));
 }

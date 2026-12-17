@@ -307,7 +307,7 @@ impl StubbedHost {
 }
 
 impl StubbedHost {
-    pub fn approve_computer(&self, id: &str, name: &str) {
+    pub fn join_account(&self, id: &str, name: &str) {
         let config = stub_host(id, name, &self.forge);
         let account = &self
             .core

@@ -584,13 +584,9 @@ impl RootViews {
             self.dialogs
                 .browser_pairing
                 .mount(ui, &shell.core, &theme, &emit);
-            self.dialogs.computer_pairing.mount(
-                ui,
-                &workspace.settings,
-                &shell.core,
-                &theme,
-                &emit,
-            );
+            self.dialogs
+                .computer_pairing
+                .mount(ui, &workspace.settings, &theme, &emit);
         } else {
             self.dialogs.browser_pairing.dispose(ui);
             self.dialogs.computer_pairing.dispose(ui);

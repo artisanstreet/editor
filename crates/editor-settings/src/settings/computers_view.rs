@@ -1,7 +1,7 @@
-mod pairing;
+mod adding;
 
-pub(super) use pairing::CODE;
-pub use pairing::{ComputerAction, ComputerDialog};
+pub(super) use adding::AddingComputer;
+pub use adding::{ComputerAction, ComputerDialog};
 
 use super::{
     account_view::local_forge,

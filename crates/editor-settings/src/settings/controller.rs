@@ -168,8 +168,7 @@ pub struct SettingsController {
     pub(crate) gear: Option<Gear>,
     pub(crate) management: super::management::Form,
     pub sign_in: super::sign_in::SignInForm,
-    pub(crate) forge_code: Rc<RefCell<Editor>>,
-    pub(crate) computer_code: Rc<RefCell<Editor>>,
+    pub(crate) adding_computer: super::computers_view::AddingComputer,
     pub(crate) archive: ArchiveForm,
     pub engines: EnginesForm,
     pub extensions: ExtensionsForm,
@@ -236,8 +235,7 @@ impl Default for SettingsController {
             gear: None,
             management: super::management::Form::default(),
             sign_in: super::sign_in::SignInForm::default(),
-            forge_code: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
-            computer_code: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
+            adding_computer: super::computers_view::AddingComputer::default(),
             archive: ArchiveForm::default(),
             engines: EnginesForm::default(),
             extensions: ExtensionsForm::default(),
@@ -335,11 +333,6 @@ impl SettingsController {
                 "sign-in-second-factor".to_owned(),
                 Rc::clone(&self.sign_in.second_factor),
             ),
-            ("forges-code".to_owned(), Rc::clone(&self.forge_code)),
-            (
-                super::computers_view::CODE.to_owned(),
-                Rc::clone(&self.computer_code),
-            ),
             (
                 "settings-global-prompt-editor".to_owned(),
                 Rc::clone(&self.prompt_editor),
@@ -393,9 +386,7 @@ impl SettingsController {
     }
 
     pub fn sync(&mut self, core: &mut Core) {
-        if !matches!(core.screen(), Screen::Settings(SettingsPage::Hosts)) {
-            core.account_mut().close_computer_pairing();
-        }
+        self.adding_computer.sync(core);
         self.management.sync(core);
         #[cfg(not(target_arch = "wasm32"))]
         self.sync_speech(core);
@@ -565,12 +556,6 @@ impl SettingsController {
             | editor_core::CoreEvent::Account(_) => {}
         }
         self.sync(core);
-    }
-
-    pub(crate) fn claim_forge(&self, core: &mut Core) {
-        let forge_code = self.forge_code.borrow().text().to_owned();
-        core.account_mut().claim_code(&forge_code);
-        self.forge_code.borrow_mut().set_text("");
     }
 
     pub(crate) fn unarchive(&mut self, core: &mut Core, thread: artisan_api::ThreadId) {

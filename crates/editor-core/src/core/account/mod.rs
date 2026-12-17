@@ -3,7 +3,6 @@ mod fleet;
 mod local;
 use local::LocalAccount;
 pub mod management;
-mod pairing;
 use artisan_account::network::settings::Outcome;
 use management::Management;
 #[cfg(not(target_arch = "wasm32"))]
@@ -24,7 +23,6 @@ use artisan_account::network::{
 };
 pub use enrollment::LocalForge;
 use enrollment::{AeBinding, BindForgeError};
-pub use pairing::ComputerPairing;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 
@@ -265,7 +263,6 @@ enum Message {
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
     Request(u64, Result<(), NetworkError>, bool),
     Managed(u64, Result<Outcome, NetworkError>),
-    Pairing(u64, pairing::PairingStep),
 }
 
 pub(crate) struct AccountEvents {
@@ -303,7 +300,6 @@ pub struct Account {
     browser_session_pending: bool,
     forge: Option<AbortOnDropHandle<()>>,
     request: Option<AbortOnDropHandle<()>>,
-    pairing: pairing::Pairing,
     sign_generation: u64,
     sync_generation: u64,
     forge_generation: u64,
@@ -459,7 +455,6 @@ impl Account {
             browser_session_pending,
             forge: None,
             request: None,
-            pairing: pairing::Pairing::default(),
             sign_generation: 0,
             sync_generation: 0,
             forge_generation: 0,
@@ -651,7 +646,6 @@ impl Account {
         }
         self.forge = None;
         self.request = None;
-        self.forget_pairing();
         self.sign_generation += 1;
         self.sync_generation += 1;
         self.forge_generation += 1;
@@ -995,33 +989,6 @@ impl Account {
                 .await;
         })));
     }
-    pub fn claim_code(&mut self, code: &str) {
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        let code = artisan_account::normalise_code(code);
-        self.forge_generation += 1;
-        let generation = self.forge_generation;
-        let (ae, core_url, http, sender) = (
-            self.services.ae.clone(),
-            self.base_url.clone(),
-            self.http.clone(),
-            self.delivery.sender(),
-        );
-        self.last_error = None;
-        self.forge = Some(AbortOnDropHandle::new(runtime().spawn(async move {
-            let result = async {
-                http.claim_enrollment(&session, &code)
-                    .await
-                    .map_err(BindForgeError::Claim)?;
-                enrollment::read_status(&ae, &core_url).await
-            }
-            .await;
-            sender
-                .offer(Message::Binding(generation, result, false))
-                .await;
-        })));
-    }
     pub fn confirm_forge(&mut self) {
         let Some(account_id) = self.profile().map(|profile| profile.account_id.clone()) else {
             return;
@@ -1132,12 +1099,7 @@ impl Account {
                 self.managed(result);
                 None
             }
-            Message::Pairing(generation, step) if generation == self.pairing.generation => {
-                self.paired(step);
-                None
-            }
             Message::Managed(..)
-            | Message::Pairing(..)
             | Message::Requested(..)
             | Message::Status(..)
             | Message::Finalized(..)
