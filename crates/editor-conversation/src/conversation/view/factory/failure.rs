@@ -108,7 +108,7 @@ fn summary<'a>(
                     color: colors.amber.text,
                     icon: AssetId::TABLER_ALERT_CIRCLE,
                 },
-                diagnostic,
+                Diagnostic::Empty,
             );
         }
         ErrorKind::MaxTurns => (
