@@ -632,7 +632,15 @@ impl Scene<'_> {
             .active_host()
             .into_iter()
             .flat_map(|host| host.engines.keys())
-            .map(|engine| (SettingsPage::Engine(*engine), "engine harness"));
+            .map(|engine| {
+                let keywords = match engine {
+                    artisan_api::EngineId::Codex => "engine harness codex openai",
+                    artisan_api::EngineId::Claude
+                    | artisan_api::EngineId::OpenCode
+                    | artisan_api::EngineId::Antigravity => "engine harness",
+                };
+                (SettingsPage::Engine(*engine), keywords)
+            });
         device
             .into_iter()
             .filter(|(page, _)| *page != SettingsPage::Hosts || !self.core.account().is_local())

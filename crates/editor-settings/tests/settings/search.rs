@@ -34,7 +34,7 @@ fn pages() -> Vec<Page<&'static str>> {
         },
         Page {
             target: CODEX,
-            keywords: "engine",
+            keywords: "engine harness codex openai",
             sections: vec![
                 Section::rows(
                     "Behaviour",
