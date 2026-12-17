@@ -84,17 +84,19 @@ pub(crate) fn header(align: AlignItems, children: Vec<Element>) -> Element {
 
 #[must_use]
 fn foldable(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
-    if theme.form != Form::Short {
-        return surface::framed(theme, header, inner);
-    }
-    let panel = Container::column()
-        .child(Surface::Inset.build(theme, inner))
-        .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-        .build();
-    let stack = Container::row()
+    let panel = Container::column().child(Surface::Inset.build(theme, inner));
+    let (stack, panel) = if theme.form == Form::Short {
+        (
+            Container::row(),
+            panel.style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0))),
+        )
+    } else {
+        (Container::column(), panel)
+    };
+    let stack = stack
         .spaced(Space::from(Inset::Frame))
         .child(header)
-        .child(panel)
+        .child(panel.build())
         .build();
     Surface::Card.build(theme, vec![stack])
 }
