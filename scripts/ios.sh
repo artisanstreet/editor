@@ -15,6 +15,7 @@ device     Build and sign the Editor for an iPhone or iPad. Needs
            IOS_SIGNING_IDENTITY, IOS_TEAM_ID and IOS_PROVISIONING_PROFILE.
 
 Both need a Mac with Xcode, rustup and CMake. The app lands in target/ios.
+IOS_SIMULATOR names the Simulator by its UDID when several are booted.
 EDITOR_IOS_ENTITLEMENTS replaces the entitlements built into a Simulator app.
 USAGE
 }
@@ -38,7 +39,13 @@ ios="$root/crates/editor-aqua/ios"
 cd "$root"
 
 case "$destination" in
-    simulator) target=aarch64-apple-ios-sim platform=iphonesimulator ;;
+    simulator)
+        target=aarch64-apple-ios-sim platform=iphonesimulator
+        booted="$(xcrun simctl list devices booted | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' || true)"
+        simulator="${IOS_SIMULATOR:-$booted}"
+        [[ -n "$simulator" ]] || die "boot a Simulator first"
+        [[ "$simulator" != *$'\n'* ]] || die "several Simulators are booted; set IOS_SIMULATOR to one UDID"
+        ;;
     device)
         target=aarch64-apple-ios platform=iphoneos
         : "${IOS_SIGNING_IDENTITY:?name the signing identity}"
@@ -74,8 +81,8 @@ plutil -replace CFBundleVersion -string "$(git rev-list --count HEAD)" "$app/Inf
 case "$destination" in
     simulator)
         codesign --force --sign - "$app"
-        xcrun simctl install booted "$app"
-        xcrun simctl launch --terminate-running-process booted com.artisanstreet.editor
+        xcrun simctl install "$simulator" "$app"
+        xcrun simctl launch --terminate-running-process "$simulator" com.artisanstreet.editor
         ;;
     device)
         sed "s/ARTISANDEV\./$IOS_TEAM_ID./" "$ios/Editor.entitlements" > "$work/Editor.entitlements"
