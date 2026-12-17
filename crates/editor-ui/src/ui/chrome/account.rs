@@ -370,19 +370,15 @@ fn limit_row(
             let limit = limit.clone();
             move || {
                 let name = engine.display_name();
+                let now = chrono::Utc::now().timestamp_millis();
                 let (title, phrases) = match &limit.accounts {
                     Accounts::One => (
                         format!("{} usage for {name}", limit.label),
-                        limits::explanation(
-                            &limit,
-                            engine,
-                            chrono::Utc::now().timestamp_millis(),
-                            crate::ui::local_time::occasion,
-                        ),
+                        limits::explanation(&limit, engine, now),
                     ),
                     Accounts::Pooled(pool) => (
                         format!("Weekly usage across\n{} {name} accounts", pool.counted),
-                        limits::pool_explanation(pool, crate::ui::local_time::occasion),
+                        limits::pool_explanation(pool, now),
                     ),
                 };
                 hint_card::hint_card(&theme, &title, &phrases)
