@@ -266,10 +266,14 @@ impl Entry {
                 width: card::WIDTH,
                 now: core.clock().now(),
                 emit,
-                leave: self.leave_sign_in(core, theme),
             },
         );
-        card::screen(theme, titlebar.entry(theme, window), card)
+        card::screen(
+            theme,
+            titlebar.entry(theme, window),
+            card,
+            self.sign_in_exit(core, theme),
+        )
     }
 
     pub(crate) fn sync_editors(&self, ui: &mut aqua::UiApp) {

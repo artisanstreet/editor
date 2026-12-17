@@ -6,6 +6,7 @@ use crate::settings::ui;
 use crate::ui::{
     carved::{
         Carve,
+        button::{Content, Tone},
         glyph::{Icon, glyph},
     },
     kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
@@ -200,7 +201,38 @@ impl Entry {
         )
     }
 
-    pub(in crate::shell::entry) fn leave_sign_in(
+    fn exit(&self, theme: &ArtisanTheme, label: &str, content: Content) -> Element {
+        Container::column()
+            .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
+            .child(ui::carved(
+                theme,
+                format!("setup-{label}"),
+                Tone::Quiet,
+                content,
+                false,
+                self.choose(Action::Back),
+            ))
+            .child(Container::new().height(Space::S24.px()).build())
+            .build()
+    }
+
+    fn exit_back(&self, theme: &ArtisanTheme, label: &str) -> Element {
+        self.exit(
+            theme,
+            label,
+            Content::IconLabel(Icon::ArrowLeft, label.to_owned()),
+        )
+    }
+
+    fn exit_onward(&self, theme: &ArtisanTheme, label: &str) -> Element {
+        self.exit(
+            theme,
+            label,
+            Content::LabelIcon(label.to_owned(), Icon::ArrowRight),
+        )
+    }
+
+    pub(in crate::shell::entry) fn sign_in_exit(
         &self,
         core: &Core,
         theme: &ArtisanTheme,
@@ -211,10 +243,19 @@ impl Entry {
             return None;
         }
         Some(if core.account().upgrading() {
-            self.control(theme, "Keep using Local", Action::Back, ButtonTone::Neutral)
+            self.exit_back(theme, "Keep using Local")
         } else {
-            self.back_button(theme)
+            self.exit_back(theme, "Back")
         })
+    }
+
+    fn computer_exit(&self, core: &Core, theme: &ArtisanTheme) -> Element {
+        let account = core.account();
+        if account.is_local() && account.setup_complete() {
+            self.exit_onward(theme, "Use Artisan Cloud")
+        } else {
+            self.exit_back(theme, "Back")
+        }
     }
 
     fn welcome(&self, theme: &ArtisanTheme, window_width: f32) -> Element {
@@ -346,21 +387,6 @@ impl Entry {
             .build()
     }
 
-    fn leave_computer(&self, core: &Core, theme: &ArtisanTheme) -> Element {
-        let account = core.account();
-        let button = if account.is_local() && account.setup_complete() {
-            self.control(
-                theme,
-                "Use Artisan Cloud",
-                Action::Back,
-                ButtonTone::Neutral,
-            )
-        } else {
-            self.back_button(theme)
-        };
-        Container::row().child(button).build()
-    }
-
     fn computer(&self, core: &Core, theme: &ArtisanTheme) -> Element {
         let account = core.account();
         let busy = account.pairing();
@@ -455,7 +481,6 @@ impl Entry {
                 false,
             ))
             .child(ui::card(theme, rows))
-            .child(self.leave_computer(core, theme))
             .build()
     }
 
@@ -577,6 +602,9 @@ impl Entry {
                     .build()
             }))
             .child(viewport)
+            .children(
+                matches!(self.setup.page, Page::Computer).then(|| self.computer_exit(core, theme)),
+            )
             .child(mark(core, theme))
             .build()
     }

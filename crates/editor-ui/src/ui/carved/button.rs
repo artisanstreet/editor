@@ -27,13 +27,17 @@ pub enum Tone {
 pub enum Content {
     Label(String),
     IconLabel(Icon, String),
+    LabelIcon(String, Icon),
     Icon(Icon, String),
 }
 
 impl Content {
     fn name(&self) -> &str {
         match self {
-            Self::Label(name) | Self::IconLabel(_, name) | Self::Icon(_, name) => name,
+            Self::Label(name)
+            | Self::IconLabel(_, name)
+            | Self::LabelIcon(name, _)
+            | Self::Icon(_, name) => name,
         }
     }
 }
@@ -177,6 +181,7 @@ impl CarvedButton {
         match &self.content {
             Content::Label(name) => vec![words(name)],
             Content::IconLabel(icon, name) => vec![glyph(*icon, 15.0, ink), words(name)],
+            Content::LabelIcon(name, icon) => vec![words(name), glyph(*icon, 15.0, ink)],
             Content::Icon(icon, _) => vec![glyph(
                 *icon,
                 if self.height < 36.0 { 16.0 } else { 15.0 },
