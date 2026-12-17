@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
 pub(crate) const LABEL: &str = "com.artisanstreet.forge";
+const NO_SUCH_DOMAIN: i32 = 112;
+const NO_SUCH_SERVICE: i32 = 113;
 
 pub(crate) fn agent_path(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents")
@@ -45,6 +47,15 @@ pub(crate) fn agent_runs(text: &str, forge: &Path) -> bool {
         .skip_while(|line| *line != "<key>ProgramArguments</key>")
         .nth(2)
         .is_some_and(|line| line == program)
+}
+
+pub(crate) const fn means_not_loaded(print_exit_code: i32) -> bool {
+    matches!(print_exit_code, NO_SUCH_DOMAIN | NO_SUCH_SERVICE)
+}
+
+pub(crate) fn job_runs(job: &str, forge: &Path) -> bool {
+    let program = format!("program = {}", forge.display());
+    job.lines().any(|line| line.trim() == program)
 }
 
 #[cfg(test)]
