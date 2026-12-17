@@ -10,7 +10,7 @@ use editor_assets::AssetId;
 
 use super::{
     kit::{
-        Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole,
+        Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole, surface,
         surface::backdrop as backdrop_style,
     },
     page,
@@ -36,14 +36,15 @@ enum Backdrop {
 enum Frame {
     Bare,
     Panel,
-    Sheet,
+    Stacked,
 }
 
 impl Frame {
     const fn heading_inset(self) -> Option<Space> {
         match self {
             Self::Panel => Some(Space::S4),
-            Self::Bare | Self::Sheet => None,
+            Self::Stacked => Some(Space::S12),
+            Self::Bare => None,
         }
     }
 }
@@ -104,8 +105,8 @@ impl Dialog {
         self
     }
     #[must_use]
-    pub const fn sheet(mut self) -> Self {
-        self.frame = Frame::Sheet;
+    pub const fn stacked(mut self) -> Self {
+        self.frame = Frame::Stacked;
         self
     }
     #[must_use]
@@ -173,16 +174,27 @@ impl Dialog {
                 (viewport.w - inset).max(1.0).min(maximum)
             });
         let width = requested.min((viewport.w - margin).max(1.0));
-        let heading = (self.frame != Frame::Bare).then(|| self.heading());
-        let mut column = Container::column().spaced(Space::S16).children(heading);
+        let heading = self.heading();
+        let mut body = Container::column().spaced(Space::S16);
         if let Some(description) = self.description {
-            column = column.child(page::note(&theme, description).build());
+            body = body.child(page::note(&theme, description).build());
         }
-        let column = column.child(self.content).build();
+        let body = body.child(self.content);
         let panel = match self.frame {
-            Frame::Bare => column,
-            Frame::Panel => Surface::Dialog.build(&theme, vec![column]),
-            Frame::Sheet => Surface::Sheet.build(&theme, vec![column]),
+            Frame::Bare => body.build(),
+            Frame::Panel => Surface::Dialog.build(
+                &theme,
+                vec![
+                    Container::column()
+                        .spaced(Space::S16)
+                        .child(heading)
+                        .child(body.build())
+                        .build(),
+                ],
+            ),
+            Frame::Stacked => {
+                surface::framed(&theme, heading, vec![body.padded(Space::S6).build()])
+            }
         };
         Scroll::new()
             .width(width)

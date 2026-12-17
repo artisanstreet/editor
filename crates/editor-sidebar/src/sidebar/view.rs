@@ -679,7 +679,7 @@ pub(crate) fn rename_dialog(
     let content = Surface::Field.build(theme, vec![input]);
     Some(
         editor_ui::dialog::Dialog::new("sidebar-rename", *theme, "Rename Thread", content)
-            .sheet()
+            .stacked()
             .max_width(480.0)
             .on_dismiss(move |_| {
                 emit(ViewAction::DismissRenameFor {

@@ -1,14 +1,13 @@
 use super::close;
 use editor_ui::kit::{Media, Picker, Surface, Tone, Tooltip};
 
-const ALL: [Surface; 18] = [
+const ALL: [Surface; 17] = [
     Surface::Menu,
     Surface::Picker(Picker::List),
     Surface::Picker(Picker::Sheet),
     Surface::Tooltip(Tooltip::Brief),
     Surface::Tooltip(Tooltip::Card),
     Surface::Dialog,
-    Surface::Sheet,
     Surface::Card,
     Surface::Inset,
     Surface::Code,
