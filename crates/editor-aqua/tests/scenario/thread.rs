@@ -202,6 +202,185 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
     );
 }
 
+fn open_stored_reply(count: usize) -> test_support::scenario::Editor {
+    let sections = (0..count)
+        .map(|i| {
+            let number = i + 1;
+            let sentence = "The text should stay in view while adjacent paragraphs are measured. ";
+            format!("### Measurement {number}\n\nCheck {number} for legibility. Return to the same line after the view moves. {}", sentence.repeat(i % 4))
+        })
+        .collect::<Vec<_>>();
+    open_sections(&sections)
+}
+
+fn open_sections(sections: &[String]) -> test_support::scenario::Editor {
+    let count = sections.len();
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("thread-a", "Reading")
+        .exchange("thread-a", "Show the results", &sections.join("\n\n"))
+        .exchange("thread-a", "Compare sample 39", "Final measurement.")
+        .open(Opening::Thread("thread-a"));
+    editor.shows(&format!("Measurement {count}"));
+    editor
+}
+
+fn above_bottom(view: test_support::scenario::View<'_>) -> f64 {
+    let scroll = view
+        .find_showing(Role::List, "Measurement")
+        .expect("readable sections remain in view")
+        .scroll
+        .expect("the reply is scrollable");
+    scroll.y_max - scroll.y
+}
+
+fn check_movement(last: &std::cell::Cell<f64>, actual: f64, expected: f64) {
+    let previous = last.replace(actual);
+    assert!(
+        (previous.min(expected) - 0.05..=previous.max(expected) + 0.05).contains(&actual),
+        "scrolling toward {expected} px jumped from {previous} to {actual}"
+    );
+}
+
+fn scroll_stored_reply(editor: &mut test_support::scenario::Editor, distance: f32) -> f64 {
+    scroll_stored_steps(editor, &[distance])
+}
+
+fn scroll_stored_steps(editor: &mut test_support::scenario::Editor, distances: &[f32]) -> f64 {
+    let initial = editor.view(|view| above_bottom(*view));
+    let mut expected = initial;
+    let last = std::cell::Cell::new(initial);
+    for &distance in distances {
+        expected -= f64::from(distance);
+        editor.wheel(Role::List, "Measurement", distance);
+        check_movement(&last, editor.view(|view| above_bottom(*view)), expected);
+    }
+    editor.settle(
+        &format!("the section {expected} px above the end"),
+        |view| {
+            let actual = above_bottom(*view);
+            check_movement(&last, actual, expected);
+            (actual - expected).abs() < 0.05 && !view.shows("Loading content")
+        },
+    );
+    editor.view(|view| above_bottom(*view))
+}
+
+#[test]
+fn scrolling_through_a_stored_reply_uses_the_height_of_the_text_that_arrives() {
+    let mut editor = open_stored_reply(250);
+    let mut expected = 0.0;
+    for distance in [-117.0, -1581.0, -1769.0, -1489.0, 1489.0, 1769.0, 1581.0] {
+        let actual = scroll_stored_reply(&mut editor, distance);
+        expected -= f64::from(distance);
+        assert!(
+            (actual - expected).abs() < 0.05,
+            "after {distance} expected {expected} px above the bottom, got {actual}"
+        );
+    }
+    assert!(editor.view(|view| view.shows("Compare sample 39")));
+}
+
+#[test]
+fn more_wheel_input_while_loading_a_stored_reply_preserves_the_combined_distance() {
+    let mut editor = open_stored_reply(100);
+    let start = scroll_stored_reply(&mut editor, -117.0);
+    let steps = [-1581.0, -1769.0, -1489.0, -6789.0, -137.0];
+    let far = scroll_stored_steps(&mut editor, &steps);
+    assert!((far - start - 11765.0).abs() < 0.05);
+    let returned = scroll_stored_steps(&mut editor, &[137.0, 6789.0, 1489.0, 1769.0, 1581.0]);
+    assert!((returned - start).abs() < 0.05);
+    assert!(editor.view(|view| view.shows("Compare sample 39")));
+}
+
+#[test]
+fn reversing_direction_while_loading_a_stored_reply_discards_the_previous_movement() {
+    let mut editor = open_stored_reply(250);
+    scroll_stored_reply(&mut editor, -117.0);
+    editor.wheel(Role::List, "Measurement", -6789.0);
+    let paused = editor.view(|view| above_bottom(*view));
+    let final_position = scroll_stored_reply(&mut editor, 73.0);
+    assert!((final_position - (paused - 73.0)).abs() < 0.05);
+}
+
+#[test]
+fn a_fling_longer_than_a_stored_reply_estimate_keeps_its_full_distance() {
+    let mut editor = open_stored_reply(100);
+    scroll_stored_reply(&mut editor, -117.0);
+    scroll_stored_reply(&mut editor, -6789.0);
+    let returned = scroll_stored_reply(&mut editor, 6789.0);
+    assert!((returned - 117.0).abs() < 0.05);
+    assert!(editor.view(|view| view.shows("Compare sample 39")));
+}
+
+#[test]
+fn scrolling_across_the_window_of_a_stored_reply_preserves_the_visible_headings() {
+    let sections = (1..=670)
+        .map(|number| {
+            format!("### Measurement {number}\n\nA single short line for section {number}.")
+        })
+        .collect::<Vec<_>>();
+    let mut editor = open_sections(&sections);
+    scroll_stored_reply(&mut editor, -117.0);
+    let heading = |view: &test_support::scenario::View<'_>, number: u16| {
+        view.find(Role::Heading, &format!("Measurement {number}"))
+            .and_then(|found| found.bounds)
+            .map(|bounds| bounds.y0)
+    };
+    let start = editor.view(|view| heading(view, 669)).unwrap();
+    let height = start - editor.view(|view| heading(view, 668)).unwrap();
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the measured height of 41 short sections fits the wheel's pixel range"
+    )]
+    let distance = height.mul_add(41.0, 1.0) as f32;
+    let last = std::cell::Cell::new(0.0);
+    for step in 1..=20_u16 {
+        let index = step.min(20 - step);
+        let number = 669 - 41 * index;
+        let delta = if step <= 10 { -distance } else { distance };
+        editor.wheel(Role::List, "Measurement", delta);
+        let expected = start + f64::from(index);
+        let position = |view: &test_support::scenario::View<'_>| {
+            let clip = view
+                .find_showing(Role::List, "Measurement")
+                .and_then(|list| list.bounds)
+                .expect("the transcript stays on screen");
+            let mut offsets = view.all(Role::Heading).into_iter().filter_map(|heading| {
+                let bounds = heading
+                    .bounds
+                    .filter(|bounds| bounds.y1 > clip.y0 && bounds.y0 < clip.y1)?;
+                let section = heading
+                    .label?
+                    .strip_prefix("Measurement ")?
+                    .parse::<u16>()
+                    .expect("a numbered heading");
+                Some((669.0 - f64::from(section)).mul_add(height, bounds.y0 - start))
+            });
+            let offset = offsets
+                .next()
+                .expect("a section stays visible during the scroll");
+            for other in offsets {
+                assert!(
+                    (other - offset).abs() < 0.05,
+                    "visible headings disagree on the distance scrolled by {} px",
+                    other - offset
+                );
+            }
+            offset
+        };
+        let target = f64::from(distance) * f64::from(index);
+        check_movement(&last, editor.view(position), target);
+        editor.settle(
+            &format!("section {number} to line up at {expected}"),
+            |view| {
+                check_movement(&last, position(view), target);
+                heading(view, number).is_some_and(|top| (top - expected).abs() < 0.05)
+                    && !view.shows("Loading content")
+            },
+        );
+    }
+}
+
 #[test]
 fn a_screen_reader_scrolls_back_through_the_transcript_and_it_stays_there() {
     use test_support::scenario::{Action, ActionData, Found};
@@ -220,17 +399,18 @@ fn a_screen_reader_scrolls_back_through_the_transcript_and_it_stays_there() {
     let at_end = editor
         .view(transcript)
         .expect("the transcript is a scrollable list");
-    let end = at_end
+    let scroll = at_end
         .scroll
-        .expect("a scrollable list has a scroll position")
-        .y;
+        .expect("a scrollable list has a scroll position");
+    let page = at_end.bounds.expect("the transcript has bounds").height() * 0.875;
+    let expected = scroll.y_max - scroll.y + page;
     editor.assist(&at_end, Action::ScrollUp, None);
     editor.settle(
         "the transcript to stay where the screen reader scrolled it",
         |view| {
             transcript(view)
                 .and_then(|list| list.scroll)
-                .is_some_and(|scroll| scroll.y < end - 1.0)
+                .is_some_and(|scroll| (scroll.y_max - scroll.y - expected).abs() < 0.05)
         },
     );
     let paged = editor
@@ -245,8 +425,9 @@ fn a_screen_reader_scrolls_back_through_the_transcript_and_it_stays_there() {
         })),
     );
     editor.settle("the transcript to stay at its start", |view| {
-        transcript(view)
-            .and_then(|list| list.scroll)
-            .is_some_and(|scroll| scroll.y < 1.0)
+        view.shows("Question 0")
+            && transcript(view)
+                .and_then(|list| list.scroll)
+                .is_some_and(|scroll| scroll.y < 0.05)
     });
 }
