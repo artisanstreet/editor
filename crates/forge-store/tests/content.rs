@@ -475,3 +475,22 @@ async fn text_a_message_no_longer_uses_is_collected_a_day_later_on_forges_clock(
         "collected once Forge's clock passes the day"
     );
 }
+
+#[tokio::test]
+async fn resolve_text_short_circuits_inline_without_entering_store_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let before = store.read_count();
+
+    let resolved = store
+        .resolve_text(&TextContent::Inline("inline text".into()))
+        .await
+        .unwrap();
+
+    assert_eq!(resolved, "inline text");
+    assert_eq!(
+        store.read_count(),
+        before,
+        "inline text must not acquire READ_SLOTS or enter Store::read"
+    );
+}

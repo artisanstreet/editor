@@ -136,6 +136,9 @@ impl Store {
         &self,
         text: &artisan_api::TextContent,
     ) -> Result<String, ResolveTextError> {
+        if let artisan_api::TextContent::Inline(text) = text {
+            return Ok(text.clone());
+        }
         let text = text.clone();
         self.read(move |conn| content::resolve(conn, &text))
             .await
