@@ -62,12 +62,25 @@ pub enum DesktopFileError {
     NoProject { path: String },
     #[error("{path} can't be written as a path on this computer")]
     Unrepresentable { path: String },
-    #[error("{distro:?} can't be the name of a WSL distribution")]
-    InvalidDistribution { distro: String },
+    #[error("{path} is in {distro:?}, which can't be the name of a WSL distribution")]
+    InvalidDistribution { path: String, distro: String },
     #[error(
         "{path} isn't on this computer, and {computer} didn't say which WSL distribution it's in"
     )]
     UnknownDistribution { path: String, computer: String },
+}
+
+impl DesktopFileError {
+    #[must_use]
+    pub fn path(&self) -> &str {
+        match self {
+            Self::AnotherComputer { path, .. }
+            | Self::NoProject { path }
+            | Self::Unrepresentable { path }
+            | Self::InvalidDistribution { path, .. }
+            | Self::UnknownDistribution { path, .. } => path,
+        }
+    }
 }
 
 fn on_windows_drive(path: &str) -> bool {
@@ -93,6 +106,7 @@ impl HostConfig {
                     || matches!(distro.as_str(), "." | "..")
                 {
                     return Err(DesktopFileError::InvalidDistribution {
+                        path: path_text(),
                         distro: distro.clone(),
                     });
                 }

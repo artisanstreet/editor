@@ -1,8 +1,9 @@
 use crate::core::Problem;
 use crate::ui::dialog::{Dialog, DialogHost};
 use crate::ui::kit::{Button, ButtonTone, ProblemNotice, Space, Spaced, TextRole};
-use crate::ui::theme::ArtisanTheme;
+use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::UiApp;
+use aqua_text::StyledSpan;
 use aqua_ui::element::{Container, Element};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
@@ -42,6 +43,7 @@ pub enum ActionFailure {
         problem: Problem,
     },
     File {
+        path: String,
         problem: Problem,
     },
     Copy {
@@ -71,7 +73,7 @@ impl ActionFailure {
     pub const fn problem(&self) -> &Problem {
         match self {
             Self::Link { problem, .. }
-            | Self::File { problem }
+            | Self::File { problem, .. }
             | Self::Copy { problem, .. }
             | Self::Search { problem }
             | Self::Drafts { problem } => problem,
@@ -114,10 +116,14 @@ impl std::fmt::Debug for ActionFailureDialog {
 }
 
 impl ActionFailureDialog {
-    pub fn file(&mut self, error: &dyn std::error::Error) {
-        let problem = Problem::new(diagnostics::chain(error));
+    pub fn file(&mut self, path: &str, error: &dyn std::error::Error) {
+        let explanation = diagnostics::chain(error);
+        let problem = Problem::new(format!("{}.", explanation.trim_end_matches('.')));
         tracing::warn!(error = problem.headline(), "could not open file");
-        self.failure = Some(ActionFailure::File { problem });
+        self.failure = Some(ActionFailure::File {
+            path: path.to_owned(),
+            problem,
+        });
     }
 
     pub fn link(&mut self, url: String, error: &dyn std::error::Error) {
@@ -290,10 +296,7 @@ fn content(
             .child(ProblemNotice::new("action-failure-problem", *theme, failure.problem()).build())
     };
     match failure {
-        ActionFailure::File { problem } => TextRole::Label
-            .text(theme, problem.headline().to_owned())
-            .wrap(true)
-            .build(),
+        ActionFailure::File { path, problem } => file_explanation(theme, path, problem.headline()),
         ActionFailure::Link { url, .. } => explained()
             .child(TextRole::Code.text(theme, url.clone()).wrap(true).build())
             .child(
@@ -311,4 +314,30 @@ fn content(
             .build(),
         ActionFailure::Copy { .. } | ActionFailure::Search { .. } => explained().build(),
     }
+}
+
+fn file_explanation(theme: &ArtisanTheme, path: &str, sentence: &str) -> Element {
+    let span = |text: &str, role: TextRole, color: Oklch| {
+        let color = color.to_reference_text_color();
+        StyledSpan::new(text, role.style(theme)).hsl_color([
+            color.hue_degrees,
+            color.saturation,
+            color.lightness,
+            color.alpha,
+        ])
+    };
+    let plain = |text| span(text, TextRole::Label, theme.colors.text);
+    let spans = match sentence.split_once(path) {
+        Some((before, after)) => vec![
+            plain(before),
+            span(path, TextRole::Code, theme.colors.text_muted),
+            plain(after),
+        ],
+        None => vec![plain(sentence)],
+    };
+    TextRole::Label
+        .text(theme, "")
+        .spans(spans)
+        .wrap(true)
+        .build()
 }

@@ -29,6 +29,19 @@ pub(crate) enum RevealError {
     Browser { path: String },
 }
 
+impl RevealError {
+    pub(crate) fn path(&self) -> &str {
+        match self {
+            Self::NoThread { path } | Self::HostGone { path, .. } => path,
+            Self::Locate(error) => error.path(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Open { path, .. } => path,
+            #[cfg(target_arch = "wasm32")]
+            Self::Browser { path } => path,
+        }
+    }
+}
+
 pub(crate) fn reveal(core: &Core, reference: &OpenReference) -> Result<(), RevealError> {
     let path = &reference.path;
     let scope = reference

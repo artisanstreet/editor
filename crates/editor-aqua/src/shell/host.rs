@@ -401,7 +401,7 @@ impl Shell {
 
     pub(crate) fn open_reference(&mut self, reference: &OpenReference) {
         if let Err(error) = reveal(&self.core, reference) {
-            self.failures.file(&error);
+            self.failures.file(error.path(), &error);
         }
     }
 

@@ -247,14 +247,14 @@ fn a_file_on_another_computer_shows_its_error_in_full() {
     .expect_err("a file on another computer has no local path");
     let mut ui = workspace();
     let mut failure = ActionFailureDialog::default();
-    failure.file(&error);
+    failure.file(error.path(), &error);
     failure.mount(&mut ui, &ArtisanTheme::resolved());
     ui.build_frame().unwrap();
     assert_on_screen(
         &ui,
         &[
             "Couldn't open the file",
-            "/home/user/a.html is on Studio, not on this computer",
+            "/home/user/a.html is on Studio, not on this computer.",
         ],
     );
 }
