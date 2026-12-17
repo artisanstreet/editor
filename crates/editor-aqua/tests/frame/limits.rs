@@ -133,7 +133,7 @@ fn account_usage_counts_down_to_the_reset_even_with_a_forecast() {
             Phrase::Strong("98%".into()),
             Phrase::Muted(format!(" of your {word} usage for Claude Code.")),
             Phrase::Muted(" It resets ".into()),
-            Phrase::Strong("in 4 days 18 hours".into()),
+            Phrase::Strong("in 4 days and 18 hours".into()),
             Phrase::Muted(".".into()),
         ];
         assert_eq!(describe(reset - (4 * 24 + 18) * 3_600_000), expected);

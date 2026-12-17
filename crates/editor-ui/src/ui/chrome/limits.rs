@@ -27,13 +27,7 @@ pub struct Pool {
     pub uncounted: usize,
     pub used_credits: f64,
     pub total_credits: u32,
-    pub refills: Vec<Refill>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Refill {
-    pub at: Timestamp,
-    pub percent: f64,
+    pub resets: Vec<Timestamp>,
 }
 
 impl Pool {
@@ -86,22 +80,17 @@ pub fn pool<'a>(
     let total_credits: u32 = shares.iter().map(|(credits, _)| credits).sum();
     let spent =
         |(credits, window): &(u32, &UsageWindow)| window.used_percent / 100.0 * f64::from(*credits);
-    let mut refills: Vec<Refill> = shares
+    let mut resets: Vec<Timestamp> = shares
         .iter()
-        .filter_map(|share| {
-            share.1.resets_at.map(|at| Refill {
-                at,
-                percent: spent(share) / f64::from(total_credits) * 100.0,
-            })
-        })
+        .filter_map(|(_, window)| window.resets_at)
         .collect();
-    refills.sort_by_key(|refill| refill.at);
+    resets.sort_unstable();
     Some(Pool {
         counted: shares.len(),
         uncounted: signed_in.len() - shares.len(),
         used_credits: shares.iter().map(spent).sum(),
         total_credits,
-        refills,
+        resets,
     })
 }
 
@@ -111,7 +100,7 @@ fn pooled_limit(pool: Pool) -> Limit {
         cadence: UsageCadence::Week,
         scope: None,
         used_percent: pool.used_percent(),
-        resets_at: pool.refills.first().map(|refill| refill.at),
+        resets_at: pool.resets.first().copied(),
         accounts: Accounts::Pooled(pool),
     }
 }
@@ -344,7 +333,7 @@ fn time_until(at: Timestamp, now: Timestamp) -> String {
     if shown.is_empty() {
         "in under a minute".to_owned()
     } else {
-        format!("in {}", shown.join(" "))
+        format!("in {}", shown.join(" and "))
     }
 }
 
@@ -352,28 +341,17 @@ fn time_until(at: Timestamp, now: Timestamp) -> String {
 pub fn pool_explanation(pool: &Pool, now: Timestamp) -> Vec<Phrase> {
     let muted = |words: String| Phrase::Muted(words);
     let mut phrases = vec![
-        muted("You have used up ".to_owned()),
+        muted("You have used ".to_owned()),
         Phrase::Strong(format!(
             "{:.0}%",
             pool.used_percent().round().clamp(0.0, 100.0)
         )),
-        muted(format!(
-            " of the weekly usage pooled across {} accounts: ",
-            pool.counted
-        )),
-        Phrase::Strong(format!(
-            "{:.0} of {} credits",
-            pool.used_credits.round(),
-            pool.total_credits
-        )),
-        muted(".".to_owned()),
+        muted(" of the weekly pooled usage.".to_owned()),
     ];
-    if let Some(next) = pool.refills.iter().find(|refill| refill.at > now) {
+    if let Some(next) = pool.resets.iter().find(|at| **at > now) {
         phrases.extend([
-            muted(" The next account resets ".to_owned()),
-            Phrase::Strong(time_until(next.at, now)),
-            muted(" and gives back ".to_owned()),
-            Phrase::Strong(format!("{:.0}%", next.percent.round())),
+            muted(" Your next reset lands ".to_owned()),
+            Phrase::Strong(time_until(*next, now)),
             muted(".".to_owned()),
         ]);
     }
