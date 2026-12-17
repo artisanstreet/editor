@@ -1,5 +1,4 @@
 mod browser_view;
-mod computers_view;
 mod display;
 mod licences;
 

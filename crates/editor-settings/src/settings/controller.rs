@@ -168,7 +168,6 @@ pub struct SettingsController {
     pub(crate) gear: Option<Gear>,
     pub(crate) management: super::management::Form,
     pub sign_in: super::sign_in::SignInForm,
-    pub(crate) adding_computer: super::computers_view::AddingComputer,
     pub(crate) archive: ArchiveForm,
     pub engines: EnginesForm,
     pub extensions: ExtensionsForm,
@@ -235,7 +234,6 @@ impl Default for SettingsController {
             gear: None,
             management: super::management::Form::default(),
             sign_in: super::sign_in::SignInForm::default(),
-            adding_computer: super::computers_view::AddingComputer::default(),
             archive: ArchiveForm::default(),
             engines: EnginesForm::default(),
             extensions: ExtensionsForm::default(),
@@ -386,7 +384,6 @@ impl SettingsController {
     }
 
     pub fn sync(&mut self, core: &mut Core) {
-        self.adding_computer.sync(core);
         self.management.sync(core);
         #[cfg(not(target_arch = "wasm32"))]
         self.sync_speech(core);

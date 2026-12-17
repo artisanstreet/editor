@@ -78,10 +78,6 @@ impl SettingsPlatformEffect {
             | ViewAction::ForgeOpen(_)
             | ViewAction::ForgeConnect(_)
             | ViewAction::ForgeRemove(_)
-            | ViewAction::ForgeEnroll
-            | ViewAction::ForgeConfirm
-            | ViewAction::ForgeRefresh
-            | ViewAction::Computer(_)
             | ViewAction::SubagentMenu(_)
             | ViewAction::RetentionMenu(_)
             | ViewAction::SubagentLimit(..)

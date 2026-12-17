@@ -948,9 +948,6 @@ impl Account {
                 .await;
         })));
     }
-    pub fn enroll_this_forge(&mut self) {
-        self.enroll_named(None);
-    }
     pub fn enroll_named(&mut self, label: Option<String>) {
         let Some(session) = self.session.clone() else {
             return;

@@ -4,7 +4,7 @@ use super::{
     view::ViewAction,
 };
 use aqua_ui::element::{Container, Element};
-use editor_core::{AccountLink, AccountPhase, Core, LocalForge};
+use editor_core::{AccountLink, AccountPhase, Core};
 use editor_ui::{
     carved::{
         RADIUS_MD, Type,
@@ -195,52 +195,8 @@ fn sign_in(
     body.build()
 }
 
-pub(super) fn local_forge(
-    forge: &LocalForge,
-    email: &str,
-) -> (String, Option<(&'static str, &'static str, ViewAction)>) {
-    match forge {
-        LocalForge::Unknown => ("Its Forge hasn't answered yet.".to_owned(), None),
-        LocalForge::Unenrolled => (
-            "Its Forge isn't on the account.".to_owned(),
-            Some(("forges-pair", "Pair this machine", ViewAction::ForgeEnroll)),
-        ),
-        LocalForge::Pending => (
-            "Its Forge waits for its enrollment code to be claimed below.".to_owned(),
-            None,
-        ),
-        LocalForge::Claimed { email: claimed } => (
-            format!(
-                "Its Forge is claimed for {}.",
-                claimed.as_deref().unwrap_or(email)
-            ),
-            Some(("forges-confirm", "Confirm", ViewAction::ForgeConfirm)),
-        ),
-        LocalForge::Enrolled { .. } => (
-            "Its Forge is on the account and connects directly.".to_owned(),
-            None,
-        ),
-        LocalForge::Revoked { .. } => (
-            "Its Forge was removed from the account.".to_owned(),
-            Some(("forges-pair", "Pair it again", ViewAction::ForgeEnroll)),
-        ),
-        LocalForge::OtherAccount => ("Its Forge belongs to another account.".to_owned(), None),
-    }
-}
-
 pub fn forges(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
-    machines(core, theme, emit)
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the Forges page lays out its enrollment states in one top-to-bottom column"
-)]
-fn machines(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     let account = core.account();
-    let email = account
-        .profile()
-        .map_or_default(|profile| profile.email.as_str());
     let machines = account.machines();
     let mut rows = ui::stack(Space::S12);
     if machines.is_empty() {
@@ -300,43 +256,6 @@ fn machines(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) ->
                 .build(),
         );
     }
-    let (detail, action) = local_forge(&account.local_forge(), email);
-    let mut local_actions = ui::actions().child(button(
-        theme,
-        "forges-check",
-        "Check again",
-        ButtonTone::Neutral,
-        false,
-        ViewAction::ForgeRefresh,
-        Rc::clone(emit),
-    ));
-    if let Some((id, label, action)) = action {
-        local_actions = local_actions.child(button(
-            theme,
-            id,
-            label,
-            ButtonTone::Primary,
-            false,
-            action,
-            Rc::clone(emit),
-        ));
-    }
-    rows = rows.child(
-        line(theme, "This machine", detail)
-            .child(local_actions.build())
-            .build(),
-    );
-    rows = rows.child(
-        ui::stack(Space::S4)
-            .child(text(theme, "Another machine", false))
-            .child(ui::markdown(
-                theme,
-                ui::DESC,
-                Ink::Muted,
-                "Run `ae account login` on it and sign in to your account.",
-            ))
-            .build(),
-    );
     if let Some(error) = account.last_error() {
         rows = rows.child(ui::problem(theme, "account-error", error).build());
     }

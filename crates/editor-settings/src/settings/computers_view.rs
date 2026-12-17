@@ -1,10 +1,4 @@
-mod adding;
-
-pub(super) use adding::AddingComputer;
-pub use adding::{ComputerAction, ComputerDialog};
-
 use super::{
-    account_view::local_forge,
     controller::Gear,
     ui::{self, Ink},
     view::ViewAction,
@@ -17,12 +11,10 @@ use editor_ui::{
         button::{Content, Tone},
         glyph::{Icon, glyph},
     },
-    kit::{ButtonTone, TextRole},
+    kit::TextRole,
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
-
-const ADD: &str = "settings-computer-add";
 
 fn laptop(theme: &ArtisanTheme) -> Element {
     ui::tile(glyph(Icon::Laptop, 20.0, Carve::of(theme).ink_dim))
@@ -105,45 +97,6 @@ fn open_forge(theme: &ArtisanTheme, config: &HostConfig, host: &HostData) -> Ele
     )
 }
 
-fn this_computer(
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Option<Element> {
-    let account = core.account();
-    let email = account
-        .profile()
-        .map_or_default(|profile| profile.email.as_str());
-    let (detail, action) = local_forge(&account.local_forge(), email);
-    let (id, label, action) = action?;
-    let check = Rc::clone(emit);
-    let send = Rc::clone(emit);
-    let controls = ui::actions()
-        .child(ui::carved(
-            theme,
-            "forges-check",
-            Tone::Secondary,
-            Content::Icon(Icon::Refresh, "Check again".to_owned()),
-            false,
-            move || check(ViewAction::ForgeRefresh),
-        ))
-        .child(ui::button(
-            theme,
-            id,
-            label,
-            ButtonTone::Neutral,
-            false,
-            move || send(action.clone()),
-        ))
-        .build();
-    Some(ui::machine_row(
-        Some(laptop(theme)),
-        ui::titled(theme, ui::label(theme, "This computer"), Some(&detail)),
-        Some(controls),
-        true,
-    ))
-}
-
 pub(crate) fn section(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     let account = core.account();
     let enrolled = account.machines();
@@ -156,13 +109,12 @@ pub(crate) fn section(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAc
         .into_iter()
         .map(|machine| machine_row(core, theme, machine, emit))
         .chain(open)
-        .chain(this_computer(core, theme, emit))
         .collect();
     if rows.is_empty() {
         rows.push(ui::row(
             theme,
             "No computers yet",
-            "Choose Add new to connect one.",
+            "Computers appear here when you sign in on them.",
             None,
         ));
     }
@@ -171,16 +123,5 @@ pub(crate) fn section(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAc
             ui::problem(theme, "account-error", error).build(),
         ));
     }
-    let send = Rc::clone(emit);
-    let add = ui::button(
-        theme,
-        ADD,
-        "Add new",
-        ButtonTone::Primary,
-        false,
-        move || {
-            send(ViewAction::Computer(ComputerAction::Add));
-        },
-    );
-    ui::section(theme, "Computers", Some(add), ui::card(theme, rows))
+    ui::section(theme, "Computers", None, ui::card(theme, rows))
 }

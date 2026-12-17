@@ -60,17 +60,6 @@ pub fn text(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: impl Into<Str
     styled(theme, role, ink, value.into(), true)
 }
 
-pub(crate) fn markdown(theme: &ArtisanTheme, kind: Type, ink: Ink, source: &str) -> Element {
-    let color = ink_color(theme, ink).to_reference_text_color();
-    let style = kind.style(theme);
-    let runs = editor_ui::inline_code_text::inline_runs(source);
-    let spans = runs.styled_spans(&style, color, theme);
-    kind.text(theme, ink_color(theme, ink), runs.text)
-        .spans(spans)
-        .wrap(true)
-        .build()
-}
-
 pub(crate) fn line(
     theme: &ArtisanTheme,
     role: TextRole,
@@ -514,30 +503,6 @@ pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
         .build()
 }
 
-pub(crate) fn command(theme: &ArtisanTheme, value: &str) -> Element {
-    let carve = Carve::of(theme);
-    Container::column()
-        .width(Length::Pct(100.0))
-        .style(
-            editor_ui::carved::well::sunken(&carve, RADIUS_MD)
-                .min_width(Length::Px(0.0))
-                .padding_insets(aqua_core::Insets {
-                    left: 12.0,
-                    right: 12.0,
-                    top: 10.0,
-                    bottom: 10.0,
-                }),
-        )
-        .child(
-            Type::mono(13.12, 20.0, 400)
-                .text(theme, carve.ink, value.to_owned())
-                .wrap(true)
-                .build(),
-        )
-        .child(outline_layer(&carve, RADIUS_MD))
-        .build()
-}
-
 pub(crate) fn form_block(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
     let carve = Carve::of(theme);
     Container::column()
@@ -590,32 +555,6 @@ pub fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
                 .build(),
         )
         .child(outline_layer(&carve, editor_ui::carved::RADIUS_SM))
-        .build()
-}
-
-pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
-    let carve = Carve::of(theme);
-    Container::new()
-        .style(
-            Style::new()
-                .flex_shrink(0.0)
-                .radius(Length::Px(5.0))
-                .background(carve.bg.to_paint())
-                .border_of(1.0, aqua_core::Oklch::TRANSPARENT)
-                .padding_insets(aqua_core::Insets {
-                    left: 7.0,
-                    right: 7.0,
-                    top: 1.0,
-                    bottom: 1.0,
-                }),
-        )
-        .child(
-            Type::mono(13.12, 19.0, 400)
-                .text(theme, carve.ink, value.to_owned())
-                .wrap(false)
-                .build(),
-        )
-        .child(outline_layer(&carve, 5.0))
         .build()
 }
 

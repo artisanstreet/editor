@@ -1,5 +1,4 @@
 pub use super::browser_view::PairingDialog;
-pub use super::computers_view::{ComputerAction, ComputerDialog};
 #[cfg(not(target_arch = "wasm32"))]
 pub use super::microphone::VoiceSetup;
 #[cfg(not(target_arch = "wasm32"))]
@@ -71,10 +70,6 @@ pub enum ViewAction {
     ForgeOpen(String),
     ForgeConnect(String),
     ForgeRemove(String),
-    ForgeEnroll,
-    ForgeConfirm,
-    ForgeRefresh,
-    Computer(ComputerAction),
     SubagentLimit(
         editor_core::HostId,
         editor_core::HostInstance,
@@ -294,13 +289,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }),
         ViewAction::ForgeConnect(machine) => core.connect_machine(&machine),
         ViewAction::ForgeRemove(machine) => core.account_mut().remove_machine(machine),
-        ViewAction::ForgeEnroll => core.account_mut().enroll_this_forge(),
-        ViewAction::ForgeConfirm => core.account_mut().confirm_forge(),
-        ViewAction::ForgeRefresh => core.account_mut().refresh_local_forge(),
-        ViewAction::Computer(action) => {
-            controller.computer_action(core, action);
-            return true;
-        }
         ViewAction::SubagentMenu(open) => controller.reported_menus.report(Menu::Subagents, open),
         ViewAction::SubagentLimit(host, instance, limit) => controller.set_host_setting_for(
             core,
@@ -2362,7 +2350,6 @@ struct ViewSnapshot {
     account: editor_core::AccountPhase,
     account_error: Option<Problem>,
     local_forge: editor_core::LocalForge,
-    adding_computer: super::computers_view::AddingComputer,
     machine_connections: Vec<(String, bool, bool)>,
     device_settings: ShownPreferences,
     device_settings_error: (bool, Option<Problem>),
@@ -2458,7 +2445,6 @@ impl ViewSnapshot {
             account: core.account().phase().clone(),
             account_error: core.account().last_error().cloned(),
             local_forge: core.account().local_forge(),
-            adding_computer: controller.adding_computer.clone(),
             machine_connections: if matches!(core.screen(), Screen::Settings(SettingsPage::Hosts)) {
                 core.account()
                     .machines()
