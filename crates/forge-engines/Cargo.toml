@@ -71,7 +71,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "net"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.2", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.3", path = "../workspace-hack" }
 
 [lints]
 workspace = true
