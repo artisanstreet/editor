@@ -416,7 +416,7 @@ fn a_flagged_message_names_the_engine_and_the_reason() {
     notice.run_id = Some(RunId("bounded-run".into()));
     let shown = show(notice);
     let words = shown.transcript.texts().join(" ");
-    assert!(words.contains("Codex flagged this request"), "{words}");
+    assert!(words.contains("ChatGPT flagged this request"), "{words}");
     assert!(
         words.contains("Your message was flagged for high risk cyber activity."),
         "{words}"

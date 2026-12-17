@@ -63,7 +63,7 @@ fn settings_move_between_pages_and_close_back_to_the_thread() {
         "the Computers page",
         Role::Dialog,
         Some("Settings"),
-        |view| view.find(Role::Button, "Add new").is_some(),
+        |view| view.shows("Connected directly"),
     ));
     editor.click(Role::Button, "Claude Code");
     drop(editor.settle_part(
@@ -94,8 +94,8 @@ fn searching_settings_shows_the_controls_themselves_and_escape_returns_to_the_pa
         Role::Dialog,
         Some("Settings"),
         |view| {
-            view.shows("Enroll Computer")
-                && view.find(Role::Button, "Claim").is_some()
+            view.find(Role::Switch, "Artisan Datagram Relay").is_some()
+                && view.shows("Connected directly")
                 && !view.shows("Suggest next message")
         },
     ));
@@ -104,7 +104,7 @@ fn searching_settings_shows_the_controls_themselves_and_escape_returns_to_the_pa
         "Escape to clear the search and keep settings open",
         Role::Dialog,
         Some("Settings"),
-        |view| view.shows("Interface & Models") && !view.shows("Enroll Computer"),
+        |view| view.shows("Interface & Models") && !view.shows("Connected directly"),
     ));
     editor.type_text("suggest");
     drop(editor.settle_part(
