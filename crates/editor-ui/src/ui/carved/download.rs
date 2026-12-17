@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use aqua_core::{CursorIcon, Role, Transform2D};
 use aqua_ui::element::{Button as UiButton, Container, Element, Key};
@@ -26,16 +26,16 @@ const GLYPH: f32 = 16.0;
 pub enum Stage {
     Offered,
     Arriving(u64),
-    Ready,
-    InUse,
+    Kept { used: bool, aimed: bool },
 }
 
 impl Stage {
-    const fn weights(self) -> [f32; 3] {
+    const fn weights(self) -> [f32; 4] {
         match self {
-            Self::Offered => [1.0, 0.0, 0.0],
-            Self::Arriving(_) => [0.0, 1.0, 0.0],
-            Self::Ready | Self::InUse => [0.0, 0.0, 1.0],
+            Self::Offered => [1.0, 0.0, 0.0, 0.0],
+            Self::Arriving(_) => [0.0, 1.0, 0.0, 0.0],
+            Self::Kept { aimed: false, .. } => [0.0, 0.0, 1.0, 0.0],
+            Self::Kept { aimed: true, .. } => [0.0, 0.0, 0.0, 1.0],
         }
     }
 
@@ -43,14 +43,14 @@ impl Stage {
         match self {
             Self::Offered => 0,
             Self::Arriving(percent) => percent,
-            Self::Ready | Self::InUse => 100,
+            Self::Kept { .. } => 100,
         }
     }
 
     const fn locked(self) -> bool {
         match self {
-            Self::Offered | Self::Ready => false,
-            Self::Arriving(_) | Self::InUse => true,
+            Self::Offered | Self::Kept { .. } => false,
+            Self::Arriving(_) => true,
         }
     }
 
@@ -58,8 +58,8 @@ impl Stage {
         match self {
             Self::Offered => format!("Download {name}"),
             Self::Arriving(percent) => format!("Downloading {name}, {percent}%"),
-            Self::Ready => format!("Use {name}"),
-            Self::InUse => format!("{name} is in use"),
+            Self::Kept { used: false, .. } => format!("Delete {name}"),
+            Self::Kept { used: true, .. } => format!("Delete {name}, in use"),
         }
     }
 }
@@ -69,23 +69,25 @@ pub struct Shown {
     pub offer: f32,
     pub percent: f32,
     pub check: f32,
+    pub remove: f32,
 }
 
 impl Shown {
     #[must_use]
     pub const fn resting(stage: Stage) -> Self {
-        let [offer, percent, check] = stage.weights();
+        let [offer, percent, check, remove] = stage.weights();
         Self {
             offer,
             percent,
             check,
+            remove,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Turn {
-    glides: [Glide; 3],
+    glides: [Glide; 4],
     shown: Shown,
 }
 
@@ -107,11 +109,12 @@ impl Turn {
                 glide.settle(now)
             };
         }
-        let [offer, percent, check] = self.glides.map(|glide| glide.value(now, SWAP));
+        let [offer, percent, check, remove] = self.glides.map(|glide| glide.value(now, SWAP));
         let shown = Shown {
             offer,
             percent,
             check,
+            remove,
         };
         let changed = self.shown != shown;
         self.shown = shown;
@@ -162,6 +165,7 @@ pub fn download_button(
     name: &str,
     stage: Stage,
     shown: Shown,
+    on_aim: impl Fn(bool) + 'static,
     on_activate: impl Fn() + 'static,
 ) -> Element {
     let carve = Carve::of(theme);
@@ -181,8 +185,8 @@ pub fn download_button(
         .wrap(false)
         .build();
     let check = match stage {
-        Stage::Ready => carve.ink_faint,
-        Stage::Offered | Stage::Arriving(_) | Stage::InUse => carve.ink,
+        Stage::Kept { used: false, .. } => carve.ink_faint,
+        Stage::Offered | Stage::Arriving(_) | Stage::Kept { used: true, .. } => carve.ink,
     };
     let mut button = UiButton::builder()
         .style(
@@ -206,6 +210,11 @@ pub fn download_button(
             shown.check,
             "download-check",
         ))
+        .child(swapped(
+            glyph(Icon::Close, GLYPH, carve.ink),
+            shown.remove,
+            "download-remove",
+        ))
         .child(outline_layer(&carve, RADIUS_SM));
     if !stage.locked() {
         button = button.on_activate_event(move |_| on_activate());
@@ -218,6 +227,11 @@ pub fn download_button(
         .keyboard_activation()
         .disabled(stage.locked())
         .focusable(!stage.locked());
+    let aim = Rc::new(on_aim);
+    let focused = Rc::clone(&aim);
+    let element = element
+        .on_hover_change(move |inside| aim(inside))
+        .on_focus_change(move |inside| focused(inside));
     if stage.locked() {
         element
     } else {

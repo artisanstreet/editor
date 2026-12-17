@@ -851,6 +851,28 @@ pub fn machine_row(
         .build()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pressable_text(
+    theme: &ArtisanTheme,
+    key: String,
+    label: String,
+    text: Element,
+    on_activate: impl Fn() + 'static,
+) -> Element {
+    aqua_ui::element::Button::builder()
+        .style(Style::new().min_width(Length::Px(0.0)))
+        .child(text)
+        .on_activate(on_activate)
+        .build()
+        .with_key(key)
+        .role(aqua_core::Role::Button)
+        .aria_label(label)
+        .keyboard_activation()
+        .focusable(true)
+        .cursor(aqua_core::CursorIcon::Pointer)
+        .focus_visible_style(editor_ui::carved::button::focus(theme))
+}
+
 pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
     let carve = Carve::of(theme);
     aqua_ui::element::Button::builder()

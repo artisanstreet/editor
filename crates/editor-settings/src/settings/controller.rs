@@ -1037,7 +1037,7 @@ impl SettingsController {
             | self.management.drain_picture()
             | !completions.is_empty();
         #[cfg(not(target_arch = "wasm32"))]
-        let changed = self.downloads.drain() | self.drain_voice() | changed;
+        let changed = self.drain_downloads(core) | self.drain_voice() | changed;
         self.setting_writes
             .retain_instances(|id, instance| core.host_if_instance(id, instance).is_some());
         for completion in completions {

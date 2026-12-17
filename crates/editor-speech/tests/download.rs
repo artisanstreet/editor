@@ -2,7 +2,7 @@
 
 use editor_speech::{
     MODELS, Model,
-    download::{DownloadError, store},
+    download::{DownloadError, RemoveError, discard, store},
 };
 
 #[tokio::test]
@@ -56,4 +56,22 @@ fn a_referral_can_move_the_mirror_but_cannot_downgrade_transport_or_supply_crede
             "unsafe model origin accepted"
         );
     }
+}
+
+#[tokio::test]
+async fn deleting_a_model_keeps_the_others_and_reports_what_it_could_not_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let [deleted, kept, blocked] = MODELS;
+    for model in [deleted, kept] {
+        std::fs::write(dir.path().join(model.file), "model").unwrap();
+    }
+    std::fs::create_dir(dir.path().join(blocked.file)).unwrap();
+    discard(deleted, dir.path()).await.unwrap();
+    discard(deleted, dir.path()).await.unwrap();
+    assert!(!dir.path().join(deleted.file).exists());
+    assert!(dir.path().join(kept.file).exists());
+    assert!(matches!(
+        discard(blocked, dir.path()).await,
+        Err(RemoveError::Delete { model, .. }) if model == blocked.id
+    ));
 }

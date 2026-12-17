@@ -1,6 +1,6 @@
 pub use super::browser_view::PairingDialog;
 #[cfg(not(target_arch = "wasm32"))]
-pub use super::microphone::VoiceSetup;
+pub use super::microphone::{KeptAction, VoiceSetup};
 #[cfg(not(target_arch = "wasm32"))]
 pub use super::speech_view::microphone_menu;
 pub use super::speech_view::speech_menu;
@@ -100,6 +100,8 @@ pub enum ViewAction {
     DismissBrowserPairing(editor_core::HostInstance),
     RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
     DownloadSpeech(editor_speech::ModelId),
+    #[cfg(not(target_arch = "wasm32"))]
+    KeptSpeech(editor_speech::ModelId, KeptAction),
     OpenUrl(String),
     ToggleLicence(usize),
     ExportDiagnostics,
@@ -193,6 +195,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
     }
     let before = ViewSnapshot::capture(controller, core);
     match action {
+        #[cfg(not(target_arch = "wasm32"))]
+        ViewAction::KeptSpeech(id, action) => return controller.kept_model(id, action),
         ViewAction::DownloadSpeech(id) => {
             #[cfg(not(target_arch = "wasm32"))]
             {

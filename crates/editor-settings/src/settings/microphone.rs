@@ -117,6 +117,12 @@ pub(super) fn selected(core: &Core, downloads: &Downloads) -> Option<Model> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptAction {
+    Aim(bool),
+    Delete,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum VoiceSetup {
     Ready(ModelId),
@@ -234,6 +240,21 @@ impl SettingsController {
         };
         self.downloads.start(id, source);
         self.set_editor_setting(core, "speech_model", model(id).slug.into());
+    }
+
+    pub(super) fn kept_model(&mut self, id: ModelId, action: KeptAction) -> bool {
+        match action {
+            KeptAction::Aim(inside) => self.downloads.aim(id, inside),
+            KeptAction::Delete => self.downloads.remove(id),
+        }
+    }
+
+    pub(super) fn drain_downloads(&mut self, core: &mut Core) -> bool {
+        let drained = self.downloads.drain();
+        if preferred(core).is_some_and(|model| drained.removed.contains(&model.id)) {
+            self.set_editor_setting(core, "speech_model", "auto".into());
+        }
+        drained.changed
     }
 
     pub(super) fn drain_voice(&mut self) -> bool {

@@ -22,9 +22,9 @@ pub use microphone::microphone_menu;
 
 use super::ui;
 #[cfg(not(target_arch = "wasm32"))]
-use super::ui::Ink;
+use super::{microphone::KeptAction, ui::Ink};
 #[cfg(not(target_arch = "wasm32"))]
-use editor_ui::carved::download::download_button;
+use editor_ui::carved::download::{Stage, download_button};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Signals {
@@ -243,28 +243,60 @@ fn model_row(
     let key = format!("speech-download-{}", model.file);
     #[cfg(not(target_arch = "wasm32"))]
     let (text, button) = {
-        let activate = move || emit(ViewAction::DownloadSpeech(model.id));
-        match controller.downloads.status(model.id).stage(selected) {
-            Ok(stage) => (
-                text,
-                download_button(
+        let downloads = &controller.downloads;
+        let download = {
+            let emit = Rc::clone(&emit);
+            move || emit(ViewAction::DownloadSpeech(model.id))
+        };
+        match downloads.stage(model.id, selected) {
+            Ok(stage) => {
+                let text = text.children(
+                    downloads
+                        .refusal(model.id)
+                        .map(|refusal| ui::typed(theme, ui::DESC, Ink::Danger, refusal)),
+                );
+                let text = match stage {
+                    Stage::Kept { used: false, .. } => ui::pressable_text(
+                        theme,
+                        format!("speech-use-{}", model.file),
+                        format!("Use {}", model.name),
+                        text.build(),
+                        download.clone(),
+                    ),
+                    Stage::Offered | Stage::Arriving(_) | Stage::Kept { used: true, .. } => {
+                        text.build()
+                    }
+                };
+                let aim = Rc::clone(&emit);
+                let button = download_button(
                     key,
                     theme,
                     model.name,
                     stage,
-                    controller.downloads.shown(model.id, stage),
-                    activate,
-                ),
-            ),
+                    downloads.shown(model.id, stage),
+                    move |inside| aim(ViewAction::KeptSpeech(model.id, KeptAction::Aim(inside))),
+                    move || match stage {
+                        Stage::Offered => download(),
+                        Stage::Kept { .. } => {
+                            emit(ViewAction::KeptSpeech(model.id, KeptAction::Delete));
+                        }
+                        Stage::Arriving(_) => {
+                            unreachable!("a downloading speech model {:?} has no action", model.id)
+                        }
+                    },
+                );
+                (text, button)
+            }
             Err(message) => (
-                text.child(ui::typed(theme, ui::DESC, Ink::Danger, message)),
+                text.child(ui::typed(theme, ui::DESC, Ink::Danger, message))
+                    .build(),
                 ui::carved(
                     theme,
                     key,
                     Tone::Horizon,
                     Content::IconLabel(Icon::Download, "Retry".into()),
                     false,
-                    activate,
+                    download,
                 ),
             ),
         }
@@ -280,7 +312,9 @@ fn model_row(
         false,
         move || emit(ViewAction::OpenUrl(model.browser_url())),
     );
-    ui::machine_row(None, text.build(), Some(button), true)
+    #[cfg(target_arch = "wasm32")]
+    let text = text.build();
+    ui::machine_row(None, text, Some(button), true)
 }
 
 pub(super) fn body(

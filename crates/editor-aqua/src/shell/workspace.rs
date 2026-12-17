@@ -49,7 +49,9 @@ impl SettingsPlatformEffect {
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
             #[cfg(not(target_arch = "wasm32"))]
-            ViewAction::MicrophoneMenu(_) | ViewAction::ChooseMicrophone(_) => None,
+            ViewAction::MicrophoneMenu(_)
+            | ViewAction::ChooseMicrophone(_)
+            | ViewAction::KeptSpeech(..) => None,
             ViewAction::Navigate(_)
             | ViewAction::SetVoice(_)
             | ViewAction::SetTelemetry(_)
