@@ -4,7 +4,7 @@ use crate::core::{
 use crate::settings::about::BuildInfo;
 use crate::shell::entry::Entry;
 use crate::shell::refresh::{Cause, Invalidation};
-use crate::shell::reveal::reveal;
+use crate::shell::reveal::Reveals;
 use crate::shell::workspace::{NotificationEffects, Workspace};
 use crate::ui::preferences::Preferences;
 use crate::ui::rich::actions::OpenReference;
@@ -19,6 +19,7 @@ pub(crate) const WINDOW_NAME: &str = "Artisan Editor";
 pub struct Shell {
     pub(crate) titlebar: crate::shell::titlebar::Titlebar,
     pub(crate) failures: crate::shell::action_failure::ActionFailureDialog,
+    reveals: Reveals,
     pub core: Core,
     pub entry: Entry,
     pub preferences: Preferences,
@@ -152,6 +153,7 @@ impl Shell {
             Self {
                 titlebar: crate::shell::titlebar::Titlebar::default(),
                 failures: crate::shell::action_failure::ActionFailureDialog::default(),
+                reveals: Reveals::default(),
                 core,
                 entry,
                 preferences,
@@ -181,6 +183,9 @@ impl Shell {
 
     pub(crate) fn bind(&self, ctx: &AppCtx<'_>, window: AquaWindowId) {
         ctx.bind_mailbox(window, self.core.wake_mailbox());
+        if let Some(mailbox) = self.reveals.wake_mailbox() {
+            ctx.bind_mailbox(window, mailbox);
+        }
         self.audio_assets.bind(ctx, window);
         self.models.bind(ctx, window);
         self.entry.bind(ctx, window);
@@ -364,6 +369,11 @@ impl Shell {
             self.core.wake();
         }
         causes.note(Cause::LiveText, self.live.due(now));
+        let unrevealed = self.reveals.drain();
+        causes.note(Cause::FileReveals, !unrevealed.is_empty());
+        for error in unrevealed {
+            self.failures.file(error.path(), &error);
+        }
         self.entry.finish_events(&mut self.core, ui);
         causes.note(Cause::EntryState, self.entry.drain(&mut self.core));
         if preferences_changed {
@@ -400,7 +410,7 @@ impl Shell {
     }
 
     pub(crate) fn open_reference(&mut self, reference: &OpenReference) {
-        if let Err(error) = reveal(&self.core, reference) {
+        if let Err(error) = self.reveals.open(&self.core, reference) {
             self.failures.file(error.path(), &error);
         }
     }

@@ -53,6 +53,7 @@ pub enum Cause {
     ScreenState,
     MarkdownMedia,
     PaletteState,
+    FileReveals,
     ComposerImage,
     Unmounted,
     ViewsFrame,
@@ -123,6 +124,7 @@ impl Cause {
             Self::ScreenState => "screen_state",
             Self::MarkdownMedia => "markdown_media",
             Self::PaletteState => "palette_state",
+            Self::FileReveals => "file_reveals",
             Self::ComposerImage => "composer_image",
             Self::Unmounted => "unmounted",
             Self::ViewsFrame => "views_frame",
@@ -187,6 +189,7 @@ impl Cause {
             | Self::ScreenState
             | Self::MarkdownMedia
             | Self::PaletteState
+            | Self::FileReveals
             | Self::ComposerImage
             | Self::Unmounted
             | Self::ComposerStrip
