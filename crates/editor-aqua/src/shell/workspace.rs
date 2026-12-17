@@ -207,6 +207,7 @@ pub struct Workspace {
     code_deadline: Option<aqua::Instant>,
     inspector_actions: Rc<RefCell<VecDeque<crate::inspector::OwnerAction>>>,
     pub(crate) titles: crate::frame::projects::Titles,
+    titles_dirty: bool,
     pub(crate) sidebar: crate::sidebar::controller::Sidebar,
     pub(crate) settings_sidebar: crate::sidebar::controller::Sidebar,
     pub(crate) usage: crate::sidebar::usage::controller::UsagePage,
@@ -315,6 +316,7 @@ impl Workspace {
             code_deadline: None,
             inspector_actions: Rc::new(RefCell::new(VecDeque::new())),
             titles: crate::frame::projects::Titles::default(),
+            titles_dirty: true,
             sidebar: workspace_sidebar(true),
             settings_sidebar: workspace_sidebar(false),
             usage: crate::sidebar::usage::controller::UsagePage::default(),
@@ -590,8 +592,8 @@ impl Workspace {
         if self.repository_pending {
             self.repository_pending = false;
             self.repository.sync(core);
-            self.sidebar.sync(core, self.clock.timestamp());
-            self.settings_sidebar.sync(core, self.clock.timestamp());
+            self.sidebar.mark_dirty();
+            self.settings_sidebar.mark_dirty();
             self.conversation.sync_screen(core);
             self.sync_composer(core, ui);
             self.marketplace.sync(core);
@@ -619,19 +621,11 @@ impl Workspace {
                 .on_core_event(core, &self.conversation, ui, event);
             return;
         }
-        if let Some(host) = core.active_host() {
-            let now = core.clock().now();
-            #[expect(
-                clippy::iter_over_hash_type,
-                reason = "each title advances independently at the same timestamp"
-            )]
-            for thread in host.threads.values() {
-                self.titles
-                    .observe(&thread.id, thread.title.as_deref(), now);
-            }
+        self.titles_dirty = true;
+        self.sidebar.mark_dirty();
+        if matches!(core.screen(), Screen::Settings(_)) {
+            self.settings_sidebar.mark_dirty();
         }
-        self.sidebar.sync(core, self.clock.timestamp());
-        self.settings_sidebar.sync(core, self.clock.timestamp());
         if matches!(
             event,
             CoreEvent::SettingsChanged | CoreEvent::HostsChanged | CoreEvent::ScreenChanged
@@ -1785,7 +1779,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn drain_domains(
+    pub fn drain_domains(
         &mut self,
         core: &mut Core,
         assets: &aqua::images::ImageAssets,
@@ -1828,11 +1822,28 @@ impl Workspace {
             }
         }
         self.sync_question_pages(core);
+        if std::mem::take(&mut self.titles_dirty)
+            && let Some(host) = core.active_host()
+        {
+            let now = core.clock().now();
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "each title advances independently at the same timestamp"
+            )]
+            for thread in host.threads.values() {
+                self.titles
+                    .observe(&thread.id, thread.title.as_deref(), now);
+            }
+        }
         let now = self.clock.timestamp();
         let revision = self.sidebar.picker_revision();
         let sidebar = self.sidebar.drain(core, now);
         let picker_changed = revision != self.sidebar.picker_revision();
-        let settings_sidebar = self.settings_sidebar.drain(core, now);
+        let settings_sidebar = if matches!(core.screen(), Screen::Settings(_)) {
+            self.settings_sidebar.drain(core, now)
+        } else {
+            self.settings_sidebar.drain_hidden(core)
+        };
         let usage = self.usage.drain(core);
         let marketplace = self.marketplace.drain(core);
         let settings = self.settings.drain(core);
@@ -2125,3 +2136,7 @@ fn mention_anchor(ui: &aqua::UiApp) -> &'static str {
         None => "composer",
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/shell/drain_coalescing.rs"]
+mod drain_coalescing_tests;

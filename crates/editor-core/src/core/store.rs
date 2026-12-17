@@ -159,6 +159,7 @@ pub(crate) struct Effects {
     queue: std::rc::Rc<std::cell::RefCell<VecDeque<Effect>>>,
     wake: aqua::mailbox::Sender<()>,
     draining: std::rc::Rc<std::cell::Cell<bool>>,
+    state_revision: std::rc::Rc<std::cell::Cell<u64>>,
 }
 impl Effects {
     fn new(wake: aqua::mailbox::Sender<()>, draining: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
@@ -166,9 +167,14 @@ impl Effects {
             queue: std::rc::Rc::default(),
             wake,
             draining,
+            state_revision: std::rc::Rc::default(),
         }
     }
     fn enqueue(&self, effect: Effect) {
+        if !matches!(&effect, Effect::Host(_, _, HostEvent::Live { .. })) {
+            self.state_revision
+                .set(self.state_revision.get().wrapping_add(1));
+        }
         self.queue.borrow_mut().push_back(effect);
         if !self.draining.get() {
             match self.wake.send(()) {
@@ -1421,6 +1427,10 @@ impl Core {
     }
     pub fn wake(&self) {
         self.opened.wake();
+    }
+    #[must_use]
+    pub fn state_revision(&self) -> u64 {
+        self.events.state_revision.get()
     }
     pub fn drain_step(&mut self, mut receive: impl FnMut(&mut Self, CoreEvent)) -> bool {
         if self.draining.replace(true) {
