@@ -86,13 +86,16 @@ fn picker_root(
 ) -> aqua_ui::element::Element {
     use aqua_core::{InputEvent, PointerButton};
     use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
-    use editor_ui::kit::surface::backdrop;
     let pressed = Rc::new(std::cell::Cell::new(false));
     let down = Rc::clone(&pressed);
     let panel = dialog.build_panel(space.area.size());
     space
         .root()
-        .style(backdrop(theme))
+        .children(editor_ui::backdrop::Backdrop::dialog(theme).panes(
+            space.window,
+            space.controls,
+            aqua_core::Insets::default(),
+        ))
         .child(panel)
         .build()
         .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {

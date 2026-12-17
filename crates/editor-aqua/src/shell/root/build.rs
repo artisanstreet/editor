@@ -497,7 +497,13 @@ impl RootViews {
             Some(card) => crate::frame::overview::with_warning(center, overview, card),
             None => (center, overview),
         };
-        let image_preview = self.image_preview_layer(&theme, window, now, reduced);
+        let image_preview = self.image_preview_layer(
+            &theme,
+            window,
+            crate::ui::backdrop::window_controls(ui),
+            now,
+            reduced,
+        );
         let body = {
             {
                 let titlebar = (!untitled)

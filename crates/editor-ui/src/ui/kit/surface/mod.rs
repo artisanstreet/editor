@@ -266,17 +266,6 @@ pub fn tint(theme: &ArtisanTheme, tone: Tone) -> Oklch {
 }
 
 #[must_use]
-pub fn backdrop(theme: &ArtisanTheme) -> Style {
-    Style::new().background_paint(BackgroundPaint::Solid(
-        theme
-            .colors
-            .background
-            .at(Opacity::Backdrop)
-            .to_reference_paint(),
-    ))
-}
-
-#[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
     Style::new().background_paint(Depth::Frame.paint(theme, theme.colors.frame))
 }

@@ -1,6 +1,7 @@
 pub mod artwork;
 pub(crate) mod asset;
 pub mod attachment_tile;
+pub mod backdrop;
 pub(crate) mod badge;
 pub(crate) mod button;
 pub mod carved;

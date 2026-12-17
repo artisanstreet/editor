@@ -9,10 +9,8 @@ use aqua_ui::{
 use editor_assets::AssetId;
 
 use super::{
-    kit::{
-        Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole,
-        surface::backdrop as backdrop_style,
-    },
+    backdrop,
+    kit::{Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole},
     page,
     theme::ArtisanTheme,
 };
@@ -27,12 +25,6 @@ pub enum DialogDismissReason {
     Escape,
     Backdrop,
     CloseButton,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Backdrop {
-    Shade,
-    Soft { controls: Size },
 }
 
 pub struct Companion {
@@ -59,7 +51,6 @@ pub struct Dialog {
     viewport_width: Option<(f32, f32)>,
     dismissible: bool,
     bare: bool,
-    backdrop: Backdrop,
     companion: Option<Companion>,
 }
 
@@ -91,7 +82,6 @@ impl Dialog {
             viewport_width: None,
             dismissible: true,
             bare: false,
-            backdrop: Backdrop::Shade,
             companion: None,
         }
     }
@@ -103,11 +93,6 @@ impl Dialog {
     #[must_use]
     pub const fn bare(mut self) -> Self {
         self.bare = true;
-        self
-    }
-    #[must_use]
-    pub const fn soft_backdrop(mut self, controls: Size) -> Self {
-        self.backdrop = Backdrop::Soft { controls };
         self
     }
     #[must_use]
@@ -239,6 +224,7 @@ type DialogRebuild = Rc<dyn Fn(Element, Option<Companion>, DialogSpace) -> Eleme
 pub struct DialogSpace {
     pub window: Size,
     pub area: aqua_core::Rect,
+    pub controls: Size,
 }
 
 impl DialogSpace {
@@ -247,6 +233,7 @@ impl DialogSpace {
         Self {
             window: app.viewport(),
             area: app.overlay_area(),
+            controls: backdrop::window_controls(app),
         }
     }
 
@@ -295,7 +282,6 @@ impl DialogHost {
         let space = DialogSpace::of(app);
         let theme = Rc::new(std::cell::Cell::new(dialog.theme));
         let bare = dialog.bare;
-        let backdrop = dialog.backdrop;
         let dismissible = dialog.dismissible;
         let callback = dialog.dismiss.take();
         let pending = Rc::new(std::cell::Cell::new(None));
@@ -320,7 +306,6 @@ impl DialogHost {
                 viewport_width,
                 dismissible,
                 bare,
-                backdrop,
                 companion,
             };
             dialog_root(dialog, space, Rc::clone(&render_pending))
@@ -414,115 +399,23 @@ fn dialog_root(
     space: DialogSpace,
     pending: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
 ) -> Element {
-    use aqua_core::DisplayItem;
-    use aqua_ui::element::Canvas;
-    let theme = dialog.theme;
-    let bare = dialog.bare;
-    let backdrop = dialog.backdrop;
     let dismissible = dialog.dismissible;
-    let viewport = space.window;
     let companion = dialog.companion.take();
     let strip = companion
         .as_ref()
         .map_or_else(aqua_core::Insets::default, |companion| companion.strip);
-    let panel = dialog.build_panel(space.area.size());
-    let shade = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
-        theme
-            .colors
-            .black
-            .at(super::theme::Opacity::Shade)
-            .to_reference_paint(),
-    ));
-    let mut root = space.root();
-    match backdrop {
-        Backdrop::Shade => {
-            root = root.style(if bare { shade } else { backdrop_style(&theme) });
-        }
-        Backdrop::Soft { controls } => {
-            root = root.fill(aqua_core::Oklch::TRANSPARENT);
-            let shade = theme
-                .colors
-                .black
-                .at(super::theme::Opacity::SettingsBackdrop)
-                .to_paint();
-            for area in blurred_areas(viewport, controls)
-                .into_iter()
-                .filter_map(|area| beside_strip(area, viewport, strip))
-            {
-                let pane = Canvas::new()
-                    .style(Style::new().absolute_at(Some(area.x), Some(area.y), None, None))
-                    .width(area.w)
-                    .height(area.h)
-                    .on_paint(move |bounds| {
-                        vec![
-                            DisplayItem::BackdropBlur {
-                                bounds,
-                                radius: 4.0,
-                            },
-                            DisplayItem::Rect {
-                                bounds,
-                                radius: 0.0,
-                                fill: shade,
-                                border_width: 0.0,
-                                border_color: aqua_core::Oklch::TRANSPARENT,
-                                shadow: None,
-                            },
-                        ]
-                    })
-                    .build();
-                root = root.child(if dismissible {
-                    backdrop_events(pane, Rc::clone(&pending))
-                } else {
-                    pane
-                });
-            }
-        }
-    }
-    let mut root = root
+    let panes = backdrop::Backdrop::dialog(&dialog.theme).panes(space.window, space.controls, strip);
+    let root = space
+        .root()
+        .children(panes)
         .children(companion.map(|companion| companion.element))
-        .child(panel)
+        .child(dialog.build_panel(space.area.size()))
         .build();
     if dismissible {
-        root = backdrop_events(root, pending);
+        backdrop_events(root, pending)
+    } else {
+        root
     }
-    root
-}
-
-#[must_use]
-pub fn blurred_areas(viewport: Size, controls: Size) -> Vec<aqua_core::Rect> {
-    let controls = Size {
-        w: controls.w.clamp(0.0, viewport.w),
-        h: controls.h.clamp(0.0, viewport.h),
-    };
-    let beside = aqua_core::Rect {
-        x: 0.0,
-        y: 0.0,
-        w: viewport.w - controls.w,
-        h: controls.h,
-    };
-    let below = aqua_core::Rect {
-        x: 0.0,
-        y: controls.h,
-        w: viewport.w,
-        h: viewport.h - controls.h,
-    };
-    [beside, below]
-        .into_iter()
-        .filter(|area| area.w > 0.0 && area.h > 0.0)
-        .collect()
-}
-
-#[must_use]
-pub fn beside_strip(
-    area: aqua_core::Rect,
-    viewport: Size,
-    strip: aqua_core::Insets,
-) -> Option<aqua_core::Rect> {
-    let x = area.x.max(strip.left);
-    let y = area.y.max(strip.top);
-    let w = area.right().min(viewport.w - strip.right) - x;
-    let h = area.bottom().min(viewport.h - strip.bottom) - y;
-    (w > 0.0 && h > 0.0).then_some(aqua_core::Rect { x, y, w, h })
 }
 
 fn backdrop_events(

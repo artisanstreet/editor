@@ -1,59 +1,142 @@
 use super::RootViews;
+use crate::shell::application::{NotificationStart, SectionViews, ShellApplication};
+use crate::ui::media::preview::{Action, Preview};
 use aqua_ui::element::Container;
+use test_support::clock::ManualClock;
+use test_support::editor::core::StubbedHost;
+use test_support::editor::shell::{headless, window_id};
+
+struct Previewed {
+    app: ShellApplication<RootViews>,
+    preview: super::ImagePreview,
+    window: aqua::prelude::ObservedWindowState,
+    forge: test_support::editor::forge::StubForge,
+    directory: tempfile::TempDir,
+}
+
+impl Previewed {
+    fn ready(clock: crate::core::Clock) -> Self {
+        let stub = StubbedHost::start_with_clock(
+            test_support::editor::forge::empty_state(),
+            axum::Router::new(),
+            clock,
+        );
+        let resources =
+            crate::shell::host::ShellResources::new(1.0).expect("load the shell resources");
+        let image = resources
+            .images
+            .insert(
+                aqua_media::decode::DecodedImage::from_rgba(2, 1, vec![255; 8])
+                    .expect("decode the preview image"),
+            )
+            .expect("keep the preview image");
+        let mut app = ShellApplication::new(
+            crate::core::EditorFiles {
+                dir: stub.directory.path().to_owned(),
+            },
+            resources,
+            RootViews::default(),
+        );
+        app.notifications_start = NotificationStart::Disabled;
+        let instance = stub.host().instance();
+        app.shell.core = stub.core;
+        app.shell.core.set_image_assets(app.shell.images().clone());
+        let thread = artisan_api::ThreadId::from("preview");
+        app.shell.core.navigate(crate::core::Screen::Thread {
+            host: stub.host.clone(),
+            thread: thread.clone(),
+        });
+        app.shell.entry.sync(&app.shell.core);
+        let workspace = app.shell.entry.workspace_mut().expect("open the workspace");
+        workspace
+            .conversation
+            .open_thread(&mut app.shell.core, stub.host.clone(), thread);
+        workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
+        let now = app.shell.core.clock().now();
+        let preview = super::ImagePreview {
+            origin: super::PreviewOrigin::Composer,
+            owner: None,
+            view: Preview::from_ready(1, stub.host, instance, image, "opener".into(), now),
+            sampled_at: now,
+            focus_pending: true,
+        };
+        let id = window_id();
+        let size = aqua::prelude::WindowOptions::default().inner_size;
+        let window = aqua::prelude::ObservedWindowState::new(id, "preview".into(), size);
+        Self {
+            app,
+            preview,
+            window,
+            forge: stub.forge,
+            directory: stub.directory,
+        }
+    }
+}
+
+#[test]
+fn an_open_preview_blurs_the_title_strip_but_not_the_window_controls() {
+    use aqua_core::DisplayItem;
+
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let Previewed {
+        mut app,
+        preview,
+        window,
+        forge: _forge,
+        directory: _directory,
+    } = Previewed::ready(clock.clock());
+    let ui = app.ui.ui_mut();
+    let body = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.mount(|_| body).unwrap();
+    ui.build_frame().unwrap();
+    let controls = crate::ui::backdrop::window_controls(ui);
+    app.views.media_views.image_preview = Some(preview);
+    let body = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.refresh(vec![body]).unwrap();
+    ui.build_frame().unwrap();
+    let size = window.inner_size;
+    let (width, height) = (
+        crate::measure::narrow(size.width),
+        crate::measure::narrow(size.height),
+    );
+    let blurred: Vec<_> = ui
+        .tree_mut()
+        .emit_scene()
+        .into_iter()
+        .filter_map(|(_, item)| {
+            if let DisplayItem::BackdropBlur { bounds, .. } = item {
+                Some(bounds)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let covers = |x: f32, y: f32| {
+        blurred
+            .iter()
+            .any(|area| x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h)
+    };
+    assert!(covers(1.0, 1.0), "the title strip is blurred: {blurred:?}");
+    assert!(covers(1.0, height - 1.0), "{blurred:?}");
+    assert!(covers(width - 1.0, height - 1.0), "{blurred:?}");
+    assert_eq!(covers(width - 1.0, 1.0), controls.w == 0.0, "{blurred:?}");
+    assert_eq!(controls.w == 0.0, cfg!(target_os = "macos"));
+}
 
 #[test]
 fn preview_fades_to_both_endpoints_without_a_present_callback_between_steps() {
-    use crate::shell::application::{NotificationStart, SectionViews, ShellApplication};
-    use crate::ui::media::preview::{Action, Preview};
     use std::time::Duration;
-    use test_support::clock::ManualClock;
-    use test_support::editor::core::StubbedHost;
-    use test_support::editor::shell::{headless, window_id};
 
     let clock = ManualClock::starting_at(1_700_000_000_000);
-    let stub = StubbedHost::start_with_clock(
-        test_support::editor::forge::empty_state(),
-        axum::Router::new(),
-        clock.clock(),
-    );
-    let resources = crate::shell::host::ShellResources::new(1.0).unwrap();
-    let image = resources
-        .images
-        .insert(aqua_media::decode::DecodedImage::from_rgba(2, 1, vec![255; 8]).unwrap())
-        .unwrap();
-    let mut app = ShellApplication::new(
-        crate::core::EditorFiles {
-            dir: stub.directory.path().to_owned(),
-        },
-        resources,
-        RootViews::default(),
-    );
-    app.notifications_start = NotificationStart::Disabled;
-    let instance = stub.host().instance();
-    app.shell.core = stub.core;
-    app.shell.core.set_image_assets(app.shell.images().clone());
-    let thread = artisan_api::ThreadId::from("preview");
-    app.shell.core.navigate(crate::core::Screen::Thread {
-        host: stub.host.clone(),
-        thread: thread.clone(),
-    });
-    app.shell.entry.sync(&app.shell.core);
-    let workspace = app.shell.entry.workspace_mut().unwrap();
-    workspace
-        .conversation
-        .open_thread(&mut app.shell.core, stub.host.clone(), thread);
-    workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
-    let now = app.shell.core.clock().now();
-    app.views.media_views.image_preview = Some(super::ImagePreview {
-        origin: super::PreviewOrigin::Composer,
-        owner: None,
-        view: Preview::from_ready(1, stub.host, instance, image, "opener".into(), now),
-        sampled_at: now,
-        focus_pending: true,
-    });
+    let Previewed {
+        mut app,
+        preview,
+        window,
+        forge: _forge,
+        directory: _directory,
+    } = Previewed::ready(clock.clock());
+    app.views.media_views.image_preview = Some(preview);
     let id = window_id();
-    let size = aqua::prelude::WindowOptions::default().inner_size;
-    let window = aqua::prelude::ObservedWindowState::new(id, "preview".into(), size);
     let mut runtime = headless(window.clone());
     let ui = app.ui.ui_mut();
     ui.set_viewport(800.0, 600.0, 1.0);

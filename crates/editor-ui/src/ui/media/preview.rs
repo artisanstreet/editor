@@ -29,7 +29,7 @@ use crate::ui::{
         Space, Spaced, Surface, TextRole,
     },
     motion::MotionCurve,
-    theme::{ArtisanTheme, Opacity},
+    theme::ArtisanTheme,
 };
 use artisan_api::{BlobHash, ImageSize};
 use editor_core::host::{BlobImage, BlobImages};
@@ -161,6 +161,7 @@ const MAX_ZOOM: f32 = 8.0;
 const ZOOM_PER_NOTCH: f32 = 1.2;
 const NOTCH: f32 = 16.0;
 const CLICK_SLOP: f32 = 8.0;
+const FADE_SECONDS: f32 = 0.25;
 
 enum Content {
     Local,
@@ -775,6 +776,17 @@ impl Preview {
         (width * scale, height * scale)
     }
 
+    #[must_use]
+    pub fn presence(&self, now: Instant, reduced_motion: bool) -> f32 {
+        if reduced_motion {
+            1.0
+        } else if let Some(closing) = self.closing {
+            1.0 - faded(now, closing)
+        } else {
+            faded(now, self.started)
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one preview view across its image, controls and load states"
@@ -794,19 +806,8 @@ impl Preview {
         let pan = self.clamped(self.pan, viewport);
         let left = (viewport.w - width) / 2.0 + pan.x + self.swipe_offset;
         let top = (viewport.h - height) / 2.0 + pan.y;
-        let duration = 0.25;
-        let progress = |since: Instant| {
-            MotionCurve::SmoothOut.sample_f32(f64::from(
-                (now.saturating_duration_since(since).as_secs_f32() / duration).min(1.0),
-            ))
-        };
-        let presence = if reduced_motion {
-            1.0
-        } else if let Some(closing) = self.closing {
-            1.0 - progress(closing)
-        } else {
-            progress(self.started)
-        };
+        let progress = |since| faded(now, since);
+        let presence = self.presence(now, reduced_motion);
         let close = Rc::clone(&emit);
         let scale = 0.04_f32.mul_add(presence, 0.96);
         let transform = aqua_core::Transform2D {
@@ -987,11 +988,6 @@ impl Preview {
         let backdrop = Rc::clone(&emit);
         let zooming = Rc::clone(&emit);
         let keys = Rc::clone(&emit);
-        let dimmer = if theme.colors.mode.is_dark() {
-            theme.colors.background
-        } else {
-            crate::ui::theme::Oklch::new(0.18, 0.0, 0.0)
-        };
         let mut root = Container::new()
             .width(viewport.w)
             .height(viewport.h)
@@ -999,10 +995,7 @@ impl Preview {
             .style(
                 Style::new()
                     .absolute_at(Some(0.0), Some(0.0), None, None)
-                    .flex_shrink(0.0)
-                    .background_paint(aqua::style::BackgroundPaint::Solid(
-                        dimmer.at(Opacity::BackdropDense).to_reference_paint(),
-                    )),
+                    .flex_shrink(0.0),
             )
             .child(stage)
             .child(close_button);
@@ -1148,6 +1141,12 @@ impl Preview {
             InputResponse::default()
         })
     }
+}
+
+fn faded(now: Instant, since: Instant) -> f32 {
+    MotionCurve::SmoothOut.sample_f32(f64::from(
+        (now.saturating_duration_since(since).as_secs_f32() / FADE_SECONDS).min(1.0),
+    ))
 }
 
 fn track(element: Element, emit: &Rc<dyn Fn(Action)>, viewport: Size) -> Element {

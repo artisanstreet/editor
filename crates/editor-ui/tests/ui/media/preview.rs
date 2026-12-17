@@ -289,7 +289,6 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
     app.set_viewport(viewport.w, viewport.h, 1.0);
     app.build_frame().unwrap();
     let scene = app.tree_mut().emit_scene();
-    assert!(scene.iter().any(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { background: aqua::style::BackgroundPaint::Solid(color), .. } if *color == theme.colors.background.at(Opacity::BackdropDense).to_reference_paint())));
     let transforms: Vec<_> = scene
         .iter()
         .filter_map(|(_, item)| match item {

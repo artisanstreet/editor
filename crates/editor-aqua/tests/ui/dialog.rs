@@ -73,6 +73,64 @@ fn refresh_preserves_focus_and_selection_then_disposes_before_owner() {
     assert!(app.tree_mut().remove(owner));
 }
 
+#[test]
+fn a_dialog_blurs_the_window_around_the_controls() {
+    use aqua_core::{DisplayItem, Rect};
+    use aqua_ui::style::Style;
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        Container::new()
+            .width(600.0)
+            .height(400.0)
+            .child(
+                Container::new()
+                    .width(138.0)
+                    .height(40.0)
+                    .style(Style::new().absolute_at(None, Some(0.0), Some(0.0), None))
+                    .build()
+                    .debug_selector(editor_aqua::ui::backdrop::WINDOW_CONTROLS),
+            )
+            .build()
+    })
+    .unwrap();
+    app.set_viewport(600.0, 400.0, 1.0);
+    app.build_frame().unwrap();
+    let owner = app.tree().root().unwrap();
+    let dialog = Dialog::new("blur", ArtisanTheme::resolved(), "Rename", content());
+    let host = DialogHost::open(&mut app, owner, dialog).unwrap();
+    app.build_frame().unwrap();
+    let blurred: Vec<Rect> = app
+        .tree_mut()
+        .emit_scene()
+        .into_iter()
+        .filter_map(|(_, item)| {
+            if let DisplayItem::BackdropBlur { bounds, .. } = item {
+                Some(bounds)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        blurred,
+        [
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 462.0,
+                h: 40.0
+            },
+            Rect {
+                x: 0.0,
+                y: 40.0,
+                w: 600.0,
+                h: 360.0
+            },
+        ]
+    );
+    host.dispose(&mut app);
+}
+
 fn family_of(app: &UiApp, key: &str) -> Vec<FontFamily> {
     let key = hash_key(Key::from(key));
     app.tree()
