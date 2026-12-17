@@ -9,19 +9,18 @@ use crate::ui::{
     },
     form::Form,
     kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
-    theme::{ArtisanTheme, Contrast, Opacity},
+    theme::{ArtisanTheme, Contrast, ThemeMode},
 };
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Canvas, Container, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
-
-use std::sync::Arc;
 
 mod connecting;
 mod engines;
 mod pages;
+mod polar_sky;
 
 const FULL_CARD_WIDTH: f32 = 310.0;
 const PROCEED_WIDTH: f32 = 280.0;
@@ -44,66 +43,34 @@ fn page_width(theme: &ArtisanTheme, window: f32, choice: bool) -> f32 {
     (window - margin).clamp(280.0, widest)
 }
 
-fn artwork(svg: &'static str, style: Style, opacity: f32) -> Element {
-    let source: Arc<str> = svg.into();
-    Canvas::new()
-        .style(style)
-        .on_paint(move |bounds| {
-            vec![aqua_core::DisplayItem::SvgMask {
-                bounds,
-                source: Arc::clone(&source),
-                tint: None,
-                opacity,
-            }]
-        })
-        .build()
-        .aria_hidden()
-        .exclude_from_hit_testing()
-}
-
 fn account_frame(
     theme: &ArtisanTheme,
-    cloud: bool,
+    panel_theme: &ArtisanTheme,
+    starlit: bool,
     compact: bool,
     identity: Element,
     body: Element,
 ) -> Element {
-    let contrast = theme.colors.contrast == Contrast::High;
-    let title = card::header(AlignItems::START, vec![identity]);
-    let header = if compact || contrast || theme.form == Form::Short {
-        title
-    } else {
-        let landscape = if cloud {
-            Container::new().height(84.0).build()
-        } else {
-            artwork(
-                include_str!("view/ridge.svg"),
-                Style::new()
-                    .width(Length::Pct(100.0))
-                    .height(Length::Px(84.0)),
-                1.0,
-            )
-        };
-        ui::stack(Space::S8).child(landscape).child(title).build()
-    };
-    if !cloud || contrast {
+    let height = theme.typography.scale * if compact || theme.form == Form::Short {
+            90.0
+        } else { 152.0 };
+    let header = Container::column()
+        .height(height)
+        .style(Style::new().justify(JustifyContent::END).flex_shrink(0.0))
+        .child(card::header(AlignItems::START, vec![identity]))
+        .build();
+    if !starlit {
         return card::framed(theme, header, vec![body]);
     }
-    let dye = artwork(
-        include_str!("view/aurora.svg"),
-        Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
-        if theme.colors.mode.is_dark() && !compact {
-            1.0
-        } else {
-            0.36
-        },
-    );
-    let glass = Surface::Inset
-        .build(theme, vec![body])
-        .style(Depth::Recessed.style(theme, theme.colors.frame.at(Opacity::ScrollEdgeTint)));
-    let stack = ui::stack(Space::S8).child(header).child(glass).build();
+    let panel = Surface::Inset
+        .build(panel_theme, vec![body])
+        .style(Depth::Recessed.style(panel_theme, panel_theme.colors.white));
+    let stack = ui::stack(Space::S8).child(header).child(panel).build();
     Surface::Card
-        .build(theme, vec![dye, stack])
+        .build(
+            theme,
+            vec![polar_sky::backdrop(height + Space::S16.px()), stack],
+        )
         .style(Style::new().clip(true))
 }
 
@@ -111,6 +78,44 @@ fn centered(content: Element) -> Element {
     Container::column()
         .style(Style::new().align(AlignItems::CENTER))
         .child(content)
+fn account_title(theme: &ArtisanTheme, owner: &str, compact: bool) -> Element {
+    let mut title_theme = *theme;
+    title_theme.typography.scale *= if compact { 1.3 } else { 1.8 };
+    let line_height = TextRole::Heading.line_px(&title_theme) * 0.8;
+    Container::column()
+        .children([owner, "Account"].map(|words| {
+            Container::column()
+                .height(line_height)
+                .style(Style::new().justify(JustifyContent::CENTER))
+                .child(
+                    TextRole::Heading
+                        .text(&title_theme, words.to_owned())
+                        .build(),
+                )
+                .build()
+        }))
+        .build()
+        .role(aqua_core::Role::Heading(2))
+        .aria_label(format!("{owner} Account"))
+}
+
+fn feature_list(theme: &ArtisanTheme, rows: [(Icon, &str, bool); 5]) -> Element {
+    let ink = Carve::of(theme).ink_dim;
+    Container::column()
+        .children(rows.map(|(icon, label, available)| {
+            let row = ui::inline(Row::Key.gap().px())
+                .style(Style::new().min_height(Length::Px(Row::Key.height(theme))))
+                .child(glyph(icon, 16.0, ink).aria_hidden())
+                .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
+                .build();
+            if available {
+                row
+            } else {
+                row.style(Style::new().opacity(0.0))
+                    .aria_hidden()
+                    .exclude_from_hit_testing()
+            }
+        }))
         .build()
 }
 
@@ -315,26 +320,33 @@ impl Entry {
     }
 
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
-        let carve = Carve::of(theme);
-        let compact = width < FULL_CARD_WIDTH;
-        let (title, id, label, action) = if cloud {
-            ("Artisan account", "setup-artisan", "Sign In", Action::Next)
-        } else {
-            ("Local account", "setup-local", "Continue", Action::Local)
+        let starlit = cloud && theme.colors.contrast != Contrast::High;
+        let in_mode = |mode| ArtisanTheme {
+            typography: theme.typography,
+            form: theme.form,
+            ..*ArtisanTheme::for_mode(mode)
         };
-        let identity = TextRole::Heading
-            .text(theme, title)
-            .build()
-            .role(aqua_core::Role::Heading(2));
+        let (frame_theme, theme) = if starlit {
+            (&in_mode(ThemeMode::Dark), &in_mode(ThemeMode::Light))
+        } else {
+            (theme, theme)
+        };
+        let compact = width < FULL_CARD_WIDTH;
+        let (owner, id, label, action) = if cloud {
+            ("Artisan", "setup-artisan", "Sign In", Action::Next)
+        } else {
+            ("Local", "setup-local", "Continue", Action::Local)
+        };
+        let identity = account_title(frame_theme, owner, compact);
         let control = ui::button(
             theme,
             id,
             label,
-            ButtonTone::Neutral,
+            ButtonTone::Primary,
             false,
             self.choose(action),
         )
-        .aria_label(format!("{label} with {title}"));
+        .aria_label(format!("{label} with {owner} Account"));
         let rows = [
             (Icon::Terminal, "Run engines locally", true),
             if cloud {
@@ -382,28 +394,20 @@ impl Entry {
             ),
             (Icon::Plug, "Use your computer anywhere, anytime", cloud),
         ];
-        let list = Container::column()
-            .children(rows.map(|(icon, label, available)| {
-                let row = ui::inline(Row::Key.gap().px())
-                    .style(Style::new().min_height(Length::Px(Row::Key.height(theme))))
-                    .child(glyph(icon, 16.0, carve.ink_dim).aria_hidden())
-                    .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
-                    .build();
-                if available {
-                    row
-                } else {
-                    row.style(Style::new().opacity(0.0))
-                        .aria_hidden()
-                        .exclude_from_hit_testing()
-                }
-            }))
-            .build();
+        let list = feature_list(theme, rows);
         let body = card::body(vec![list, control])
             .spaced(if compact { Space::S20 } else { Space::S32 })
             .build();
         Container::column()
             .width(width)
-            .child(account_frame(theme, cloud, compact, identity, body))
+            .child(account_frame(
+                frame_theme,
+                theme,
+                starlit,
+                compact,
+                identity,
+                body,
+            ))
             .build()
     }
 
