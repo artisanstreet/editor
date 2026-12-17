@@ -1,4 +1,4 @@
-use super::{Device, DeviceId, Input, Resampler};
+use super::{Device, DeviceId, Input, Interruption, Resampler, until_interrupted};
 use crate::voice::Feed;
 use crossbeam_channel::Receiver;
 use futures::executor::block_on;
@@ -6,7 +6,7 @@ use pulseaudio::{
     Client, ClientError,
     protocol::{ChannelMap, RecordStreamParams, SampleFormat, SampleSpec, stream::BufferAttr},
 };
-use std::{ffi::CString, num::NonZeroU32};
+use std::{convert::Infallible, ffi::CString, num::NonZeroU32};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ListError {
@@ -38,12 +38,14 @@ pub fn devices() -> Result<Vec<Device>, ListError> {
 pub enum CaptureError {
     #[error("Can’t reach the system audio service.")]
     Connect(#[source] ClientError),
-    #[error("Choose another input. The saved device is unavailable.")]
+    #[error("The saved microphone is unavailable.")]
     InvalidId(#[source] std::ffi::NulError),
     #[error("Couldn’t open the microphone. Check your microphone permissions.")]
     Open(#[source] ClientError),
     #[error("Couldn’t stop the microphone.")]
     Stop(#[source] ClientError),
+    #[error("The microphone isn’t sending any sound.")]
+    Silent,
 }
 
 pub(crate) fn record(input: &Input, stop: &Receiver<()>, feed: &Feed) -> Result<(), CaptureError> {
@@ -69,20 +71,20 @@ pub(crate) fn record(input: &Input, stop: &Receiver<()>, feed: &Feed) -> Result<
     if !feed.active() {
         return Ok(());
     }
-    let feed = feed.clone();
+    let sink = feed.clone();
     let mut resampler =
         Resampler::new(NonZeroU32::new(16_000).expect("invariant: speech sample rate is positive"));
     let callback = move |bytes: &[u8]| {
         for &bytes in bytes.as_chunks::<4>().0 {
             let value = f32::from_le_bytes(bytes);
-            resampler.push(value, |samples| feed.push(samples));
+            resampler.push(value, |samples| sink.push(samples));
         }
     };
     let stream =
         block_on(client.create_record_stream(params, callback)).map_err(CaptureError::Open)?;
-    match stop.recv() {
-        Ok(()) | Err(crossbeam_channel::RecvError) => {
-            block_on(stream.delete()).map_err(CaptureError::Stop)
-        }
+    match until_interrupted(stop, &crossbeam_channel::never::<Infallible>(), feed) {
+        Interruption::Stopped => block_on(stream.delete()).map_err(CaptureError::Stop),
+        Interruption::Silent => Err(CaptureError::Silent),
+        Interruption::Lost(never) => match never {},
     }
 }

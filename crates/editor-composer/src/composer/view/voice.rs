@@ -9,7 +9,7 @@ use super::{
 use editor_core::{Core, Problem, Screen};
 use editor_speech::{
     Language, MODELS, download,
-    input::Input,
+    input::{Input, Microphone},
     voice::{ModelState, Phase, Reading, Test, Wake},
 };
 use editor_ui::text::editor::{EditOutcome, Editor};
@@ -70,18 +70,24 @@ impl Dictation {
 }
 
 fn transcript(theme: &ArtisanTheme, reading: &Reading) -> Element {
-    let status = match reading.phase {
-        Phase::Starting => "Connecting to microphone…",
-        Phase::Listening if matches!(reading.model, ModelState::Loading) => {
-            "Listening · Loading speech model…"
+    let status = match &reading.phase {
+        Phase::Starting => "Connecting to microphone…".to_owned(),
+        Phase::Reconnecting(reason) => format!("{reason} Trying again…"),
+        Phase::Listening(_) if matches!(reading.model, ModelState::Loading) => {
+            "Listening · Loading speech model…".to_owned()
         }
-        Phase::Listening => "Listening · Press stop to insert your words",
-        Phase::Finishing => "Finishing transcription…",
-        Phase::Stopped | Phase::Failed(_) => "Microphone off",
+        Phase::Listening(Microphone::Chosen) => {
+            "Listening · Press stop to insert your words".to_owned()
+        }
+        Phase::Listening(Microphone::SystemDefault) => {
+            "Listening with the system microphone · Press stop to insert your words".to_owned()
+        }
+        Phase::Finishing => "Finishing transcription…".to_owned(),
+        Phase::Stopped => "Microphone off".to_owned(),
     };
     let text = [reading.committed.as_str(), reading.tentative.as_str()].join(" ");
     let prompt = if text.trim().is_empty() {
-        status.to_owned()
+        status
     } else {
         let start = text
             .char_indices()
@@ -209,33 +215,27 @@ impl ComposerOwner {
         let Some(latest) = test.changed() else {
             return false;
         };
-        match (&latest.phase, &latest.model) {
-            (Phase::Failed(error), _) => {
-                composer.notice = Some(Problem::caused_by(error.to_string(), &**error));
-            }
-            (_, ModelState::Failed(error)) => {
-                composer.notice = Some(Problem::caused_by(error.to_string(), &**error));
-            }
-            (Phase::Stopped, _) => {
-                let inserted = insert(&mut composer.editor.borrow_mut(), &latest.committed);
-                match inserted {
-                    Ok(()) => {
-                        composer.edited();
-                        composer.sync_mentions();
-                        effects
-                            .extend([ComposerEffect::EditorChanged, ComposerEffect::FocusEditor]);
-                    }
-                    Err(problem) => composer.notice = Some(problem),
-                }
-            }
+        let failure = match (&latest.phase, &latest.model) {
+            (_, ModelState::Failed(error)) => Some(Problem::caused_by(error.to_string(), &**error)),
+            (Phase::Stopped, ModelState::Missing | ModelState::Loading | ModelState::Ready) => None,
             (
-                Phase::Starting | Phase::Listening | Phase::Finishing,
+                Phase::Starting | Phase::Listening(_) | Phase::Reconnecting(_) | Phase::Finishing,
                 ModelState::Missing | ModelState::Loading | ModelState::Ready,
             ) => {
                 **reading = latest;
                 return true;
             }
+        };
+        let heard = [latest.committed.as_str(), latest.tentative.as_str()].join(" ");
+        let inserted = insert(&mut composer.editor.borrow_mut(), &heard);
+        if inserted.is_ok() {
+            composer.edited();
+            composer.sync_mentions();
+            effects.extend([ComposerEffect::EditorChanged, ComposerEffect::FocusEditor]);
         }
+        composer.notice = failure
+            .or_else(|| inserted.err())
+            .or_else(|| composer.notice.take());
         *voice = Dictation::Ready;
         true
     }

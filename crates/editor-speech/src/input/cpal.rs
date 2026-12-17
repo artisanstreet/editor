@@ -1,11 +1,13 @@
-use super::{Device, DeviceId, Input, Resampler};
+use super::{Device, DeviceId, Input, Interruption, Resampler, until_interrupted};
 use crate::voice::Feed;
 use ::cpal::{
-    FromSample, Sample as _, SampleFormat, SizedSample, Stream, StreamConfig,
+    ErrorKind, FromSample, Sample as _, SampleFormat, SizedSample, Stream, StreamConfig,
     traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _},
 };
 use crossbeam_channel::Receiver;
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, time::Duration};
+
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ListError {
@@ -38,9 +40,9 @@ pub enum CaptureError {
     #[cfg(target_os = "ios")]
     #[error("Couldn’t use the microphone. Check that Artisan may use it in Settings.")]
     Session(#[source] editor_audio::session::SessionError),
-    #[error("Choose a connected microphone and try again.")]
+    #[error("No microphone is connected.")]
     NoDevice,
-    #[error("Choose another input. The saved device is unavailable.")]
+    #[error("The saved microphone is unavailable.")]
     InvalidId(#[source] ::cpal::Error),
     #[error("Couldn’t read the microphone format.")]
     Format(#[source] ::cpal::Error),
@@ -50,8 +52,31 @@ pub enum CaptureError {
     Open(#[source] ::cpal::Error),
     #[error("Couldn’t start the microphone. Check your microphone permissions.")]
     Start(#[source] ::cpal::Error),
-    #[error("The microphone stopped responding. Try a different input.")]
+    #[error("The microphone stopped responding.")]
     Lost(#[source] ::cpal::Error),
+    #[error("The microphone isn’t sending any sound.")]
+    Silent,
+}
+
+#[must_use]
+pub fn ends_recording(error: &::cpal::Error) -> bool {
+    !matches!(
+        error.kind(),
+        ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
+    )
+}
+
+#[cfg(windows)]
+const fn buffered(config: StreamConfig) -> StreamConfig {
+    StreamConfig {
+        buffer_size: ::cpal::BufferSize::Fixed(config.sample_rate / 2),
+        ..config
+    }
+}
+
+#[cfg(not(windows))]
+const fn buffered(config: StreamConfig) -> StreamConfig {
+    config
 }
 
 pub(crate) fn record(input: &Input, stop: &Receiver<()>, feed: &Feed) -> Result<(), CaptureError> {
@@ -66,7 +91,7 @@ pub(crate) fn record(input: &Input, stop: &Receiver<()>, feed: &Feed) -> Result<
     let format = device
         .default_input_config()
         .map_err(CaptureError::Format)?;
-    let config = format.config();
+    let config = buffered(format.config());
     let (disconnect, disconnected) = crossbeam_channel::bounded(1);
     macro_rules! capture {
         ($sample:ty) => {
@@ -94,9 +119,10 @@ pub(crate) fn record(input: &Input, stop: &Receiver<()>, feed: &Feed) -> Result<
         return Ok(());
     }
     stream.play().map_err(CaptureError::Start)?;
-    crossbeam_channel::select! {
-        recv(stop) -> _stop => Ok(()),
-        recv(disconnected) -> error => Err(CaptureError::Lost(error.expect("invariant: an open input stream owns the error callback"))),
+    match until_interrupted(stop, &disconnected, feed) {
+        Interruption::Stopped => Ok(()),
+        Interruption::Lost(error) => Err(CaptureError::Lost(error)),
+        Interruption::Silent => Err(CaptureError::Silent),
     }
 }
 
@@ -125,11 +151,13 @@ where
                 }
             },
             move |source| {
-                if error.try_send(source).is_err() {
-                    tracing::debug!("microphone disconnect already reported or the test ended");
+                if !ends_recording(&source) {
+                    tracing::debug!(%source, "microphone kept recording after a glitch");
+                } else if error.try_send(source).is_err() {
+                    tracing::debug!("microphone disconnect already reported or recording ended");
                 }
             },
-            None,
+            Some(OPEN_TIMEOUT),
         )
         .map_err(CaptureError::Open)
 }
