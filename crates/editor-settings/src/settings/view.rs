@@ -730,7 +730,7 @@ impl Scene<'_> {
             }
             SettingsPage::About => about(controller, theme, self.build_info, emit),
             SettingsPage::Speech => super::speech_view::page(controller, core, theme, emit),
-            SettingsPage::Hosts => hosts(theme, core, emit),
+            SettingsPage::Hosts => hosts(controller, theme, core, emit),
             SettingsPage::Section(_)
             | SettingsPage::Threads
             | SettingsPage::GlobalPrompt
@@ -1371,6 +1371,7 @@ fn relay_bytes(bytes: u64) -> String {
 }
 
 fn hosts(
+    controller: &SettingsController,
     theme: &ArtisanTheme,
     core: &Core,
     emit: &Rc<dyn Fn(ViewAction)>,
