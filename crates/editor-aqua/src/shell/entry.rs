@@ -291,8 +291,12 @@ impl Entry {
                 emit,
             },
         );
-        let card = self.sign_in_navigation(core, theme, card);
-        card::screen(theme, titlebar.entry(theme, window), card)
+        card::screen(
+            theme,
+            titlebar.entry(theme, window),
+            card,
+            self.sign_in_exit(core, theme),
+        )
     }
 
     pub(crate) fn sync_editors(&self, ui: &mut aqua::UiApp) {

@@ -6,6 +6,7 @@ use crate::settings::ui;
 use crate::ui::{
     carved::{
         Carve,
+        button::{Content, Tone},
         glyph::{Icon, glyph},
     },
     form::Form,
@@ -171,13 +172,6 @@ fn covers_mark(window_width: f32, width: f32) -> bool {
     (window_width - width) / 2.0 < left + mark_width + Space::S16.px()
 }
 
-fn center(children: Vec<Element>) -> Element {
-    ui::stack(Space::S24)
-        .style(Style::new().align(AlignItems::CENTER))
-        .children(children)
-        .build()
-}
-
 impl Entry {
     fn choose(&self, action: Action) -> impl Fn() + 'static {
         let target = Rc::clone(&self.setup.action);
@@ -208,7 +202,7 @@ impl Entry {
     }
 
     fn back_button(&self, theme: &ArtisanTheme) -> Element {
-        self.control(theme, "Back", Action::Back, ButtonTone::Quiet)
+        self.control(theme, "Back", Action::Back, ButtonTone::Neutral)
     }
 
     fn footer(&self, theme: &ArtisanTheme, label: &str) -> Element {
@@ -218,26 +212,61 @@ impl Entry {
         )
     }
 
-    pub(in crate::shell::entry) fn sign_in_navigation(
+    fn exit(&self, theme: &ArtisanTheme, label: &str, content: Content) -> Element {
+        Container::column()
+            .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
+            .child(ui::carved(
+                theme,
+                format!("setup-{label}"),
+                Tone::Quiet,
+                content,
+                false,
+                self.choose(Action::Back),
+            ))
+            .child(Container::new().height(Space::S24.px()).build())
+            .build()
+    }
+
+    fn exit_back(&self, theme: &ArtisanTheme, label: &str) -> Element {
+        self.exit(
+            theme,
+            label,
+            Content::IconLabel(Icon::ArrowLeft, label.to_owned()),
+        )
+    }
+
+    fn exit_onward(&self, theme: &ArtisanTheme, label: &str) -> Element {
+        self.exit(
+            theme,
+            label,
+            Content::LabelIcon(label.to_owned(), Icon::ArrowRight),
+        )
+    }
+
+    pub(in crate::shell::entry) fn sign_in_exit(
         &self,
         core: &Core,
         theme: &ArtisanTheme,
-        card: Element,
-    ) -> Element {
+    ) -> Option<Element> {
         if cfg!(any(target_arch = "wasm32", target_os = "ios"))
             || matches!(core.account().phase(), crate::core::AccountPhase::Restoring)
         {
-            return card;
+            return None;
         }
-        let label = if core.account().upgrading() {
-            "Keep using Local"
+        Some(if core.account().upgrading() {
+            self.exit_back(theme, "Keep using Local")
         } else {
-            "Back"
-        };
-        center(vec![
-            card,
-            self.control(theme, label, Action::Back, ButtonTone::Quiet),
-        ])
+            self.exit_back(theme, "Back")
+        })
+    }
+
+    fn computer_exit(&self, core: &Core, theme: &ArtisanTheme) -> Element {
+        let account = core.account();
+        if account.is_local() && account.setup_complete() {
+            self.exit_onward(theme, "Use Artisan Cloud")
+        } else {
+            self.exit_back(theme, "Back")
+        }
     }
 
     fn welcome(&self, theme: &ArtisanTheme, window_width: f32) -> Element {
@@ -463,11 +492,6 @@ impl Entry {
                 false,
             ))
             .child(ui::card(theme, rows))
-            .child(if account.is_local() && account.setup_complete() {
-                self.control(theme, "Use Artisan Cloud", Action::Back, ButtonTone::Quiet)
-            } else {
-                self.back_button(theme)
-            })
             .build()
     }
 
@@ -590,6 +614,9 @@ impl Entry {
                     .build()
             }))
             .child(viewport)
+            .children(
+                matches!(self.setup.page, Page::Computer).then(|| self.computer_exit(core, theme)),
+            )
             .child(mark(core, theme))
             .build()
     }

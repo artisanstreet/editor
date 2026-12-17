@@ -455,6 +455,7 @@ catalog! {
     (TABLER_ARROW_BACK_UP, "tabler.arrow-back-up", Some("0 0 24 24"), true, "svg/tabler/arrow-back-up.svg"),
     (TABLER_ARROW_BAR_TO_DOWN, "tabler.arrow-bar-to-down", Some("0 0 24 24"), true, "svg/tabler/arrow-bar-to-down.svg"),
     (TABLER_ARROW_BIG_UP, "tabler.arrow-big-up", Some("0 0 24 24"), true, "svg/tabler/arrow-big-up.svg"),
+    (TABLER_ARROW_LEFT, "tabler.arrow-left", Some("0 0 24 24"), true, "svg/tabler/arrow-left.svg"),
     (TABLER_ARROW_RIGHT, "tabler.arrow-right", Some("0 0 24 24"), true, "svg/tabler/arrow-right.svg"),
     (TABLER_ARROW_UP, "tabler.arrow-up", Some("0 0 24 24"), true, "svg/tabler/arrow-up.svg"),
     (TABLER_ARROWS_HORIZONTAL, "tabler.arrows-horizontal", Some("0 0 24 24"), true, "svg/tabler/arrows-horizontal.svg"),

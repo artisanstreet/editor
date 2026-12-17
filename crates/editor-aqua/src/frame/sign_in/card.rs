@@ -801,7 +801,12 @@ fn linked(
 }
 
 #[must_use]
-pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> Element {
+pub(crate) fn screen(
+    theme: &ArtisanTheme,
+    titlebar: Element,
+    card: Element,
+    exit: Option<Element>,
+) -> Element {
     let balance = if theme.form == Form::Short {
         Space::S12.px()
     } else {
@@ -816,7 +821,10 @@ pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> 
                 .flex_shrink(0.0),
         )
         .child(card)
-        .child(Container::new().height(balance).build())
+        .children(
+            exit.is_none()
+                .then(|| Container::new().height(balance).build()),
+        )
         .build();
     Container::column()
         .style(
@@ -830,5 +838,6 @@ pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> 
             "artisan-sign-in".to_owned(),
             page,
         ))
+        .children(exit)
         .build()
 }
