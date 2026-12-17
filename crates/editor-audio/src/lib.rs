@@ -6,6 +6,12 @@ mod desktop;
 mod mix;
 #[cfg(not(target_arch = "wasm32"))]
 mod output;
+#[cfg(target_os = "ios")]
+#[expect(
+    unsafe_code,
+    reason = "AVAudioSession is an Objective-C interface without safe bindings"
+)]
+pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 mod state;
 #[cfg(not(target_arch = "wasm32"))]

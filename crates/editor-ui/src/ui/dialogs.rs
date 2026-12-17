@@ -46,6 +46,18 @@ pub fn save_file_spec(file_name: &str) -> DialogSpec {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub fn choose_picture_spec() -> DialogSpec {
+    DialogSpec {
+        kind: DialogKind::OpenFile { multiple: false },
+        title: "Choose a profile picture".to_owned(),
+        filters: vec![aqua_protocol::DialogFilter {
+            label: "Images".to_owned(),
+            extensions: ["png", "jpg", "jpeg", "webp"].map(str::to_owned).to_vec(),
+        }],
+    }
+}
+
 pub fn chosen_path(outcome: DialogOutcome) -> Result<Option<std::path::PathBuf>, String> {
     match outcome {
         DialogOutcome::Chosen(paths) => Ok(paths.into_iter().next().map(Into::into)),

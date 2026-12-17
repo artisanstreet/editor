@@ -1,11 +1,11 @@
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_vendor = "apple"))]
 mod cpal;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 mod pulse;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_vendor = "apple"))]
 use self::cpal as platform;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 use self::pulse as platform;
 pub(crate) use platform::record;
 pub use platform::{CaptureError, ListError, devices};

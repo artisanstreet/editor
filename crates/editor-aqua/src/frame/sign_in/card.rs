@@ -48,6 +48,7 @@ pub struct Props<'a> {
     pub email: Element,
     pub code: Element,
     pub busy: bool,
+    pub passkeys: bool,
     pub width: f32,
     pub now: Instant,
     pub emit: Rc<dyn Fn(Event)>,
@@ -64,14 +65,9 @@ pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     let header = header(AlignItems::START, vec![wordmark(theme)]);
     let width = props.width;
     let inner = vec![pages(theme, props)];
-    let frame = if theme.form == Form::Short {
-        beside(theme, header, inner)
-    } else {
-        framed(theme, header, inner)
-    };
     Container::column()
         .width(width)
-        .child(frame)
+        .child(foldable(theme, header, inner))
         .build()
         .with_key("artisan-sign-in-card")
 }
@@ -100,18 +96,22 @@ pub(crate) fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>)
     CARD.build(theme, vec![stack])
 }
 
-fn beside(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
-    let row = Container::row()
+fn foldable(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
+    let panel = Container::column().child(INNER.build(theme, inner));
+    let (stack, panel) = if theme.form == Form::Short {
+        (
+            Container::row(),
+            panel.style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0))),
+        )
+    } else {
+        (Container::column(), panel)
+    };
+    let stack = stack
         .spaced(Space::from(CARD_GAP))
         .child(header)
-        .child(
-            Container::column()
-                .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-                .child(INNER.build(theme, inner))
-                .build(),
-        )
+        .child(panel.build())
         .build();
-    CARD.build(theme, vec![row])
+    CARD.build(theme, vec![stack])
 }
 
 #[must_use]
@@ -184,7 +184,10 @@ fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
             theme,
             props.email,
             busy_swap,
-            props.busy,
+            Offer {
+                busy: props.busy,
+                passkeys: props.passkeys,
+            },
             &slot(props.sign_in, Slot::Email, email_reveal, &email_feedback),
             &props.emit,
         ),
@@ -261,11 +264,17 @@ fn slot<'a>(
     }
 }
 
+#[derive(Clone, Copy)]
+struct Offer {
+    busy: bool,
+    passkeys: bool,
+}
+
 fn email_page(
     theme: &ArtisanTheme,
     editor: Element,
     key: Key,
-    busy: bool,
+    Offer { busy, passkeys }: Offer,
     feedback: &FeedbackSlot<'_>,
     emit: &Rc<dyn Fn(Event)>,
 ) -> Element {
@@ -287,8 +296,13 @@ fn email_page(
                 .spaced(Space::S12)
                 .children(Provider::ALL.map(|provider| provider_key(theme, provider, busy, emit)))
                 .build(),
-        )
-        .build();
+        );
+    let entry = if passkeys {
+        entry.child(passkey_key(theme, busy, emit))
+    } else {
+        entry
+    }
+    .build();
     Container::column()
         .spaced(Space::S32)
         .child(entry)
@@ -628,6 +642,34 @@ fn provider_key(
             .build(),
         )
         .build()
+}
+
+fn passkey_key(theme: &ArtisanTheme, busy: bool, emit: &Rc<dyn Fn(Event)>) -> Element {
+    let pick = Rc::clone(emit);
+    let label = "Sign in with a passkey";
+    let face = Container::row()
+        .spaced(Space::S8)
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(IconSize::Md.glyph(
+            AssetId::TABLER_KEY,
+            theme.colors.text_muted.to_reference_paint(),
+        ))
+        .child(TextRole::Label.text(theme, label).build())
+        .build();
+    KitKey::new(
+        "artisan-sign-in-passkey",
+        *theme,
+        label,
+        KEY,
+        KeyFace::Content(face),
+    )
+    .wide()
+    .on_activate(move |_| {
+        if !busy {
+            pick(Event::Passkey);
+        }
+    })
+    .build()
 }
 
 fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlot<'_>) -> Element {

@@ -3,8 +3,10 @@ mod fleet;
 mod local;
 use local::LocalAccount;
 pub mod management;
+pub mod passkeys;
 use artisan_account::network::settings::Outcome;
 use management::Management;
+use passkeys::{AddPasskeyError, PasskeySignInError};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod vault;
 
@@ -29,6 +31,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]
 const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
+pub const HAS_LOCAL_FORGE: bool = !cfg!(any(target_arch = "wasm32", target_os = "ios"));
 pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
 
 #[must_use]
@@ -82,6 +85,7 @@ pub enum AccountPhase {
     Browser {
         provider: Provider,
     },
+    Passkey,
     Pending {
         request_id: String,
         request_secret: String,
@@ -255,6 +259,8 @@ enum Message {
     ),
     Finalized(u64, Result<SessionToken, NetworkError>),
     BrowserFailed(u64, Provider, BrowserFailure),
+    PasskeyFailed(u64, PasskeySignInError),
+    PasskeyAdded(u64, Result<(), AddPasskeyError>),
     Synced(
         u64,
         Result<AccountProfile, NetworkError>,
@@ -262,6 +268,7 @@ enum Message {
         tokio::sync::oneshot::Sender<()>,
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
+    Claimed(u64),
     Request(u64, Result<(), NetworkError>, bool),
     Managed(u64, Result<Outcome, NetworkError>),
 }
@@ -488,6 +495,7 @@ impl Account {
             | AccountPhase::Restoring
             | AccountPhase::Requesting
             | AccountPhase::Browser { .. }
+            | AccountPhase::Passkey
             | AccountPhase::Pending { .. }
             | AccountPhase::EmailApproved { .. }
             | AccountPhase::Finalizing { .. }
@@ -933,10 +941,10 @@ impl Account {
                 .await;
         })));
     }
-    #[cfg(target_arch = "wasm32")]
-    pub fn refresh_local_forge(&mut self) {}
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_local_forge(&mut self) {
+        if !HAS_LOCAL_FORGE {
+            return;
+        }
         self.forge_generation += 1;
         let generation = self.forge_generation;
         let (ae, core, sender) = (
@@ -1007,16 +1015,19 @@ impl Account {
         );
         self.last_error = None;
         self.forge = Some(AbortOnDropHandle::new(runtime().spawn(async move {
-            let result = async {
-                http.claim_enrollment(&session, &code)
-                    .await
-                    .map_err(BindForgeError::Claim)?;
-                enrollment::read_status(&ae, &core_url).await
-            }
-            .await;
-            sender
-                .offer(Message::Binding(generation, result, false))
-                .await;
+            let claimed = http.claim_enrollment(&session, &code).await;
+            let message = match claimed {
+                Ok(_) if !HAS_LOCAL_FORGE => Message::Claimed(generation),
+                Ok(_) => Message::Binding(
+                    generation,
+                    enrollment::read_status(&ae, &core_url).await,
+                    false,
+                ),
+                Err(error) => {
+                    Message::Binding(generation, Err(BindForgeError::Claim(error)), false)
+                }
+            };
+            sender.offer(message).await;
         })));
     }
     pub fn confirm_forge(&mut self) {
@@ -1109,6 +1120,16 @@ impl Account {
                 self.changed();
                 None
             }
+            Message::PasskeyFailed(generation, error) if generation == self.sign_generation => {
+                self.passkey_failed(&error);
+                None
+            }
+            Message::PasskeyAdded(generation, result)
+                if generation == self.management.generation =>
+            {
+                self.passkey_added(result);
+                None
+            }
             Message::Synced(generation, result, quota, applied)
                 if generation == self.sync_generation =>
             {
@@ -1128,6 +1149,12 @@ impl Account {
                 self.bound(result, refresh);
                 None
             }
+            Message::Claimed(generation) if generation == self.forge_generation => {
+                self.forge = None;
+                self.changed();
+                self.refresh();
+                None
+            }
             Message::Request(generation, result, remove)
                 if generation == self.request_generation =>
             {
@@ -1144,8 +1171,11 @@ impl Account {
             | Message::Status(..)
             | Message::Finalized(..)
             | Message::BrowserFailed(..)
+            | Message::PasskeyFailed(..)
+            | Message::PasskeyAdded(..)
             | Message::Synced(..)
             | Message::Binding(..)
+            | Message::Claimed(..)
             | Message::Request(..) => None,
         }
     }
@@ -1353,6 +1383,7 @@ impl std::fmt::Debug for AccountPhase {
             Self::Restoring => "Restoring",
             Self::Requesting => "Requesting",
             Self::Browser { .. } => "Browser",
+            Self::Passkey => "Passkey",
             Self::Pending { .. } => "Pending",
             Self::EmailApproved { .. } => "EmailApproved",
             Self::Finalizing { .. } => "Finalizing",

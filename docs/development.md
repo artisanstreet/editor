@@ -69,6 +69,29 @@ cargo nextest run --manifest-path vendor/highlighting/validation/Cargo.toml --lo
 cargo run --manifest-path vendor/highlighting/validation/Cargo.toml --locked --release --bin check_patterns
 ```
 
+## iPhone and iPad
+
+The Editor also builds as a native iOS app. It connects to Forges through the account and never runs one, so everything that needs a local computer is left out.
+
+On a Mac with Xcode, rustup and CMake, boot a simulator and run:
+
+```sh
+scripts/ios.sh simulator
+```
+
+This builds, installs and opens the app. `scripts/ios.sh device --release` builds and signs it for a real device and needs `IOS_SIGNING_IDENTITY`, `IOS_TEAM_ID` and `IOS_PROVISIONING_PROFILE`.
+
+`AST_CORE_BASE_URL` and `AST_RELAY_URL` point the app at another Core and Relay. Pass them to the simulator with a `SIMCTL_CHILD_` prefix.
+
+Passkeys are bound to a domain. The app's entitlements name `artisan.st`, and that site must list the app under `webcredentials` in `/.well-known/apple-app-site-association`. To try passkeys against a local Core:
+
+1. Serve that file over HTTPS on port 443 of a host the simulator trusts, listing `ARTISANDEV.com.artisanstreet.editor`.
+2. Copy `crates/editor-aqua/ios/Editor.entitlements`, change the domain to `webcredentials:<host>?mode=developer`, and point `EDITOR_IOS_ENTITLEMENTS` at the copy.
+3. Set `CORE_PASSKEY_RP_ID` and `CORE_PASSKEY_ORIGINS` in Core to the same host.
+4. Enrol Face ID in the simulator under Features.
+
+iOS suspends the app soon after it leaves the screen, so a notification only arrives for work that finishes within that time.
+
 ## Release checks
 
 After the user approves a release, land the version bump on development and keep the release PR in draft. From a clean Linux checkout at its head, run `python3 src/preflight.py PR_NUMBER`. This requires GitHub CLI access to manage the repository variable RELEASE_PREFLIGHT. The command checks the version and PR, runs formatting, repository rules, dependency checks, Clippy, workspace tests and tooling tests, checks both revisions again, records the PR number, head, base and title, and marks the PR ready. The Rust suite excludes live provider contracts and performance budgets. Only this transition with matching verification starts CI.

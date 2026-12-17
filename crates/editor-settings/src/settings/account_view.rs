@@ -3,7 +3,9 @@ use super::{
     ui::{self, Ink},
     view::ViewAction,
 };
+use aqua_core::TextPurpose;
 use aqua_ui::element::{Container, Element};
+use editor_core::account::HAS_LOCAL_FORGE;
 use editor_core::{AccountLink, AccountMachine, AccountPhase, Core, ForgePath, LocalForge};
 use editor_ui::{
     carved::{
@@ -49,7 +51,7 @@ fn line(theme: &ArtisanTheme, title: impl Into<String>, detail: impl Into<String
 pub(super) fn editor(
     bare: bool,
     state: Rc<std::cell::RefCell<editor_ui::text::Editor>>,
-    key: &'static str,
+    (key, purpose): (&'static str, TextPurpose),
     placeholder: &'static str,
     submit: ViewAction,
     theme: &ArtisanTheme,
@@ -63,6 +65,7 @@ pub(super) fn editor(
         | EditorEvent::List(_)
         | EditorEvent::PastedFiles { .. } => {}
     })
+    .purpose(purpose)
     .element_with_notice_keyed(key, Mode::SingleLine, theme, placeholder, bare, false)
 }
 
@@ -93,17 +96,18 @@ fn sign_in(
         AccountPhase::SignedOut
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
+        | AccountPhase::Passkey
         | AccountPhase::Error { .. } => {
             let busy = matches!(
                 core.account().phase(),
-                AccountPhase::Requesting | AccountPhase::Browser { .. }
+                AccountPhase::Requesting | AccountPhase::Browser { .. } | AccountPhase::Passkey
             );
             body = body
                 .child(text(theme, "Email", false))
                 .child(editor(
                     false,
                     Rc::clone(&controller.sign_in.email),
-                    "sign-in-email",
+                    ("sign-in-email", TextPurpose::Email),
                     "you@example.com",
                     ViewAction::AccountRequestLink,
                     theme,
@@ -167,7 +171,7 @@ fn sign_in(
                 body = body.child(editor(
                     false,
                     Rc::clone(&controller.sign_in.second_factor),
-                    "sign-in-second-factor",
+                    ("sign-in-second-factor", TextPurpose::OneTimeCode),
                     "6-digit code",
                     ViewAction::AccountFinish,
                     theme,
@@ -315,7 +319,7 @@ pub(crate) fn computers(
     }
     let mut enroll = Vec::new();
     let (detail, action) = local_forge(&account.local_forge(), email);
-    if let Some((id, label, action)) = action {
+    if let Some((id, label, action)) = action.filter(|_| HAS_LOCAL_FORGE) {
         let send = Rc::clone(emit);
         let check = Rc::clone(emit);
         enroll.push(ui::row(
@@ -348,18 +352,12 @@ pub(crate) fn computers(
     enroll.push(ui::block(
         ui::stack_gap(12.0)
             .width(aqua_ui::style::Length::Pct(100.0))
-            .child(
-                ui::inline(5.0)
-                    .child(ui::typed(theme, ui::DESC, Ink::Muted, "Run"))
-                    .child(ui::code_pill(theme, "ae account enroll"))
-                    .child(ui::typed(
-                        theme,
-                        ui::DESC,
-                        Ink::Muted,
-                        "on the other machine and paste the code below.",
-                    ))
-                    .build(),
-            )
+            .child(ui::markdown(
+                theme,
+                ui::DESC,
+                Ink::Muted,
+                "Run `ae account enroll` on the other machine and paste the code below.",
+            ))
             .child(
                 ui::inline(10.0)
                     .width(aqua_ui::style::Length::Pct(100.0))
@@ -368,7 +366,7 @@ pub(crate) fn computers(
                         editor(
                             true,
                             Rc::clone(&controller.forge_code),
-                            "forges-code",
+                            ("forges-code", TextPurpose::Plain),
                             "ART-8K2P-9X4M",
                             ViewAction::ForgeClaim,
                             theme,
@@ -492,11 +490,13 @@ fn machines(
             Rc::clone(emit),
         ));
     }
-    rows = rows.child(
-        line(theme, "This machine", detail)
-            .child(local_actions.build())
-            .build(),
-    );
+    if HAS_LOCAL_FORGE {
+        rows = rows.child(
+            line(theme, "This machine", detail)
+                .child(local_actions.build())
+                .build(),
+        );
+    }
     rows = rows.child(
         ui::stack(Space::S4)
             .child(text(theme, "Another machine", false))
@@ -508,10 +508,11 @@ fn machines(
             ))
             .child(
                 ui::actions()
+                    .width(aqua_ui::style::Length::Pct(100.0))
                     .child(ui::grow(editor(
                         false,
                         Rc::clone(&controller.forge_code),
-                        "forges-code",
+                        ("forges-code", TextPurpose::Plain),
                         "Code from another machine",
                         ViewAction::ForgeClaim,
                         theme,

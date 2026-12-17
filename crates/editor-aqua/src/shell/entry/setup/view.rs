@@ -188,7 +188,7 @@ impl Entry {
         theme: &ArtisanTheme,
         card: Element,
     ) -> Element {
-        if cfg!(target_arch = "wasm32")
+        if cfg!(any(target_arch = "wasm32", target_os = "ios"))
             || matches!(core.account().phase(), crate::core::AccountPhase::Restoring)
         {
             return card;

@@ -39,7 +39,7 @@ pub(super) enum Selection {
 
 impl Selection {
     #[cfg(not(target_arch = "wasm32"))]
-    fn load(path: std::path::PathBuf, wake: aqua::mailbox::Sender<()>) -> Self {
+    pub(super) fn load(path: std::path::PathBuf, wake: aqua::mailbox::Sender<()>) -> Self {
         use editor_core::{delivery::Delivery, runtime};
         let result = Box::new(Delivery::with_wake(std::num::NonZeroUsize::MIN, wake));
         let sender = result.sender();
@@ -94,7 +94,16 @@ impl Form {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "ios")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the desktop picker fails before it returns a selection"
+)]
+pub(super) fn choose(_wake: aqua::mailbox::Sender<()>) -> Result<Option<Selection>, Problem> {
+    Ok(Some(Selection::Empty))
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub(super) fn choose(wake: aqua::mailbox::Sender<()>) -> Result<Option<Selection>, Problem> {
     use aqua::prelude::{DialogRequest, FileFilter};
     let Some(path) = DialogRequest::open_file()

@@ -40,12 +40,15 @@ workspace-hack = { version = "0.0.2", path = "../workspace-hack" }
 http = "=1.5.0"
 tokio = { workspace = true, features = ["rt", "macros"] }
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 futures.workspace = true
 pulseaudio.workspace = true
 
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+[target.'cfg(any(windows, target_vendor = "apple"))'.dependencies]
 cpal.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+editor-audio.workspace = true
 
 [lints]
 workspace = true

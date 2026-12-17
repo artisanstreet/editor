@@ -3,7 +3,7 @@ use crate::shell::host::Shell;
 use crate::shell::notifications::parse_tag;
 use crate::shell::workspace::NotificationEffects;
 use aqua::AppCtx;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "ios"))]
 use aqua::prelude::NotificationCenter;
 use aqua::prelude::{
     AppIdentity, AquaWindowId, NotificationError, NotificationResponse, TaskbarBadge, WindowRequest,
@@ -14,10 +14,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 struct NotificationCenter;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 impl NotificationCenter {
     fn new(
         _identity: AppIdentity,

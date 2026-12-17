@@ -819,7 +819,7 @@ impl FontSet {
             Self::Artisan => "Artisan Neo Mono",
             Self::System if cfg!(target_arch = "wasm32") => "Spline Sans Mono",
             Self::System if cfg!(target_os = "windows") => "Cascadia Mono",
-            Self::System if cfg!(target_os = "macos") => "Menlo",
+            Self::System if cfg!(target_vendor = "apple") => "Menlo",
             Self::System => "DejaVu Sans Mono",
         }
     }

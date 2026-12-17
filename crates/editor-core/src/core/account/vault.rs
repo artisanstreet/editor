@@ -52,12 +52,22 @@ pub(super) enum SessionError {
     Migrate(#[source] config_file::WriteConfigError),
 }
 
+#[cfg(not(target_os = "ios"))]
+fn installation(dir: &Path) -> &[u8] {
+    dir.as_os_str().as_encoded_bytes()
+}
+
+#[cfg(target_os = "ios")]
+const fn installation(_dir: &Path) -> &'static [u8] {
+    b"application"
+}
+
 impl Vault {
     fn entry(&self, dir: &Path, server: &str) -> Result<Arc<Entry>, SessionError> {
         match self {
             Self::System => {
                 let scope = Sha256::new()
-                    .chain_update(dir.as_os_str().as_encoded_bytes())
+                    .chain_update(installation(dir))
                     .chain_update([0])
                     .chain_update(server.as_bytes())
                     .finalize();

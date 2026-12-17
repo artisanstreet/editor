@@ -340,7 +340,14 @@ impl LostScreen {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "ios")]
+    fn update_editor(&mut self, _core: &Core) {
+        self.editor_update = EditorUpdate::Failed(Problem::new(
+            "Install the latest Artisan Editor on this device.".to_owned(),
+        ));
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     fn update_editor(&mut self, core: &Core) {
         self.editor_update = match core.update_editor() {
             Ok(()) => EditorUpdate::Started,

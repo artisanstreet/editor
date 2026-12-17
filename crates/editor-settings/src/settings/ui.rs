@@ -582,32 +582,6 @@ pub fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
         .build()
 }
 
-pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
-    let carve = Carve::of(theme);
-    Container::new()
-        .style(
-            Style::new()
-                .flex_shrink(0.0)
-                .radius(Length::Px(5.0))
-                .background(carve.bg.to_paint())
-                .border_of(1.0, aqua_core::Oklch::TRANSPARENT)
-                .padding_insets(aqua_core::Insets {
-                    left: 7.0,
-                    right: 7.0,
-                    top: 1.0,
-                    bottom: 1.0,
-                }),
-        )
-        .child(
-            Type::mono(13.12, 19.0, 400)
-                .text(theme, carve.ink, value.to_owned())
-                .wrap(false)
-                .build(),
-        )
-        .child(outline_layer(&carve, 5.0))
-        .build()
-}
-
 pub fn tile(mark: Element) -> Element {
     Container::new()
         .width(24.0)

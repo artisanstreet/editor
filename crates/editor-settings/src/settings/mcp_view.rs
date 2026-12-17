@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use aqua_core::TextPurpose;
 use aqua_ui::{element::Element, style::Length};
 use artisan_api::{McpAuthStatus, McpServer};
 
@@ -143,21 +144,31 @@ fn form(
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let fields = [
-        ("Name", "github"),
-        ("Program", "npx"),
+        ("Name", "github", TextPurpose::Plain),
+        ("Program", "npx", TextPurpose::Plain),
         (
             "Arguments (JSON array)",
             "[\"-y\", \"@modelcontextprotocol/server-github\"]",
+            TextPurpose::Plain,
         ),
-        ("Server URL (HTTP)", "https://example.com/mcp"),
-        ("Environment (JSON object)", "{\"GITHUB_TOKEN\": \"…\"}"),
+        (
+            "Server URL (HTTP)",
+            "https://example.com/mcp",
+            TextPurpose::Url,
+        ),
+        (
+            "Environment (JSON object)",
+            "{\"GITHUB_TOKEN\": \"…\"}",
+            TextPurpose::Plain,
+        ),
         (
             "Headers (JSON object, HTTP only)",
             "{\"Authorization\": \"Bearer …\"}",
+            TextPurpose::Plain,
         ),
     ];
     let mut cells: Vec<Element> = Vec::new();
-    for (index, (label, placeholder)) in fields.into_iter().enumerate() {
+    for (index, (label, placeholder, purpose)) in fields.into_iter().enumerate() {
         let send = Rc::clone(&emit);
         let editor = EditorController::from_shared(
             Rc::clone(&controller.mcp_editors[index]),
@@ -169,7 +180,8 @@ fn form(
                 | EditorEvent::List(_)
                 | EditorEvent::PastedFiles { .. } => {}
             },
-        );
+        )
+        .purpose(purpose);
         cells.push(ui::field(
             theme,
             label,

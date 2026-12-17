@@ -6,7 +6,11 @@ use aqua::prelude::{
     Instant, ManagedUiApp, NodeId, ObservedWindowState, Scene, WindowEvent,
 };
 use aqua::{AppCtx, Application, ExternalFrame, UiApp};
-use aqua_ui::element::Element;
+use aqua_protocol::ViewInsets;
+use aqua_ui::{
+    element::{Container, Element},
+    style::{Length, Style},
+};
 
 #[cfg(target_arch = "wasm32")]
 mod browser_history;
@@ -248,7 +252,7 @@ impl<V: SectionViews> ShellApplication<V> {
         if !self.mounted {
             return false;
         }
-        let Some(window) = ctx.window_state(id).cloned() else {
+        let Some(window) = ctx.window_state(id).map(|state| self.shell.page(state)) else {
             return false;
         };
         let _span = tracing::trace_span!(
@@ -308,7 +312,7 @@ impl<V: SectionViews> ShellApplication<V> {
         match owner.model_menu(
             theme,
             host,
-            ui.viewport(),
+            ui.overlay_area().size(),
             kept.y,
             &images,
             self.shell.core.clock().now(),
@@ -632,6 +636,77 @@ impl<V: SectionViews> ShellApplication<V> {
         }
     }
 
+    #[cfg(target_os = "ios")]
+    fn open_sign_in_page(&mut self, url: String) -> bool {
+        use crate::frame::sign_in::Event;
+        use aqua::platform::web_sign_in::{self, WebSignInEnd};
+        let emit = self.shell.entry.sign_in.emit();
+        let wake = self.shell.entry.controller.wake_mailbox().sender();
+        let opened = web_sign_in::open(&url, "artisan", move |end| match end {
+            WebSignInEnd::Returned(_) => {}
+            WebSignInEnd::Dismissed => {
+                emit(Event::Cancel);
+                match wake.send(()) {
+                    Ok(()) | Err(aqua::mailbox::SendError::Full(())) => {}
+                    Err(aqua::mailbox::SendError::Closed(())) => {
+                        tracing::debug!("the sign-in page closed after the Editor's window");
+                    }
+                }
+            }
+        });
+        match opened {
+            Ok(()) => false,
+            Err(error) => {
+                self.shell.failures.link(url, &error);
+                true
+            }
+        }
+    }
+
+    fn export_diagnostics(&self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
+        if let Some(workspace) = self.shell.entry.workspace() {
+            let emit = workspace.settings_emit();
+            let report = self.shell.build.diagnostics(self.shell.core.active_host());
+            let request = ctx.dialog(
+                id,
+                crate::ui::dialogs::save_file_spec("artisan-diagnostics.txt"),
+            );
+            self.shell.dialogs.route(request, move |outcome| {
+                use crate::settings::view::ViewAction;
+                let result = match crate::ui::dialogs::chosen_path(outcome) {
+                    Ok(Some(path)) => std::fs::write(&path, report.as_bytes()).map_err(|source| {
+                        let error = crate::settings::about::WriteDiagnosticsError { path, source };
+                        crate::core::Problem::caused_by(
+                            "Couldn't save the diagnostics file.",
+                            &error,
+                        )
+                    }),
+                    Ok(None) => return,
+                    Err(error) => Err(crate::core::Problem::detailed(
+                        "Couldn't choose where to save diagnostics.",
+                        error,
+                    )),
+                };
+                emit(ViewAction::DiagnosticsExported(result));
+            });
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn choose_picture(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
+        use crate::settings::{management, view::ViewAction};
+        if let Some(workspace) = self.shell.entry.workspace() {
+            let emit = workspace.settings_emit();
+            let request = ctx.dialog(id, crate::ui::dialogs::choose_picture_spec());
+            self.shell.dialogs.route(request, move |outcome| {
+                let chosen = crate::ui::dialogs::chosen_path(outcome).map_err(|error| {
+                    crate::core::Problem::detailed("Couldn’t open the file picker.", error)
+                });
+                emit(ViewAction::Manage(management::Action::Picked(chosen)));
+            });
+        }
+    }
+
     fn update(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, updates: ShellUpdates) -> bool {
         let mut failed = false;
         for effect in updates.settings_platform_effects {
@@ -649,38 +724,16 @@ impl<V: SectionViews> ShellApplication<V> {
                         failed = true;
                     }
                 }
+                #[cfg(target_os = "ios")]
+                crate::shell::workspace::SettingsPlatformEffect::BrowserSignIn(url) => {
+                    failed |= self.open_sign_in_page(url);
+                }
                 crate::shell::workspace::SettingsPlatformEffect::ExportDiagnostics => {
-                    if let Some(workspace) = self.shell.entry.workspace() {
-                        let emit = workspace.settings_emit();
-                        let report = self.shell.build.diagnostics(self.shell.core.active_host());
-                        let request = ctx.dialog(
-                            id,
-                            crate::ui::dialogs::save_file_spec("artisan-diagnostics.txt"),
-                        );
-                        self.shell.dialogs.route(request, move |outcome| {
-                            use crate::settings::view::ViewAction;
-                            let result = match crate::ui::dialogs::chosen_path(outcome) {
-                                Ok(Some(path)) => {
-                                    std::fs::write(&path, report.as_bytes()).map_err(|source| {
-                                        let error = crate::settings::about::WriteDiagnosticsError {
-                                            path,
-                                            source,
-                                        };
-                                        crate::core::Problem::caused_by(
-                                            "Couldn't save the diagnostics file.",
-                                            &error,
-                                        )
-                                    })
-                                }
-                                Ok(None) => return,
-                                Err(error) => Err(crate::core::Problem::detailed(
-                                    "Couldn't choose where to save diagnostics.",
-                                    error,
-                                )),
-                            };
-                            emit(ViewAction::DiagnosticsExported(result));
-                        });
-                    }
+                    self.export_diagnostics(ctx, id);
+                }
+                #[cfg(target_os = "ios")]
+                crate::shell::workspace::SettingsPlatformEffect::ChoosePicture => {
+                    self.choose_picture(ctx, id);
                 }
                 crate::shell::workspace::SettingsPlatformEffect::CopyText(text) => {
                     if let Err(error) = ctx.clipboard().set_text(text) {
@@ -744,7 +797,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let mut reasons = invalidation.labels();
         reasons.extend(notes.iter().copied());
         crate::core::diagnostics::rebuild_stats::record_rebuild(&reasons);
-        let Some(window) = ctx.window_state(id).cloned() else {
+        let Some(window) = ctx.window_state(id).map(|state| self.shell.page(state)) else {
             return;
         };
         tracing::trace!(
@@ -792,7 +845,7 @@ impl<V: SectionViews> ShellApplication<V> {
         drop(build_span);
         aqua_core::checkpoint::reach();
         let element = match built {
-            Ok(element) => window_root(element),
+            Ok(element) => window_root(element, self.shell.insets, &self.shell.preferences.theme()),
             Err(error) => {
                 let problem = crate::core::Problem::caused_by(
                     "Something went wrong drawing this view.",
@@ -879,7 +932,7 @@ impl<V: SectionViews> ShellApplication<V> {
         id: AquaWindowId,
         reason: FrameReason,
     ) -> bool {
-        let Some(window) = ctx.window_state(id).cloned() else {
+        let Some(window) = ctx.window_state(id).map(|state| self.shell.page(state)) else {
             return false;
         };
         let _tm = Tm::new("rebuild_transcript");
@@ -932,7 +985,7 @@ impl<V: SectionViews> ShellApplication<V> {
         id: AquaWindowId,
         reason: FrameReason,
     ) {
-        let card = failure_card(problem, &self.shell.preferences.theme());
+        let card = failure_card(problem, self.shell.insets, &self.shell.preferences.theme());
         let shown = if self.mounted {
             self.ui.ui_mut().refresh(vec![card])
         } else {
@@ -1305,9 +1358,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     fn color_profile_for(&self, id: AquaWindowId) -> aqua_core::ColorProfile {
         self.ui.color_profile_for(id)
     }
-    fn on_editing_conventions(&mut self, conventions: aqua_core::EditingConventions) {
-        self.ui.on_editing_conventions(conventions);
-    }
     fn on_click_settings(&mut self, settings: aqua_core::ClickSettings) {
         self.ui.on_click_settings(settings);
     }
@@ -1418,7 +1468,8 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         }
         let _tm = Tm::new("fc");
         let _span = crate::core::diagnostics::rebuild_stats::span("on_fc");
-        if self.start_notifications(ctx, id) {
+        let signed_in = self.shell.entry.workspace().is_some();
+        if (signed_in || !cfg!(target_os = "ios")) && self.start_notifications(ctx, id) {
             self.drain(ctx, id, false);
         }
         crate::core::diagnostics::open_timing::presented();
@@ -1499,7 +1550,8 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 let rebuild = !self.mounted
                     || ctx
                         .window_state(id)
-                        .is_none_or(|window| self.views.resize_needs_rebuild(&self.shell, window));
+                        .map(|state| self.shell.page(state))
+                        .is_none_or(|window| self.views.resize_needs_rebuild(&self.shell, &window));
                 self.drain(ctx, id, rebuild);
             }
             WindowEvent::ScaleChanged(..) => self.drain(ctx, id, true),
@@ -1524,12 +1576,42 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                     self.drain(ctx, id, true);
                 }
             }
+            WindowEvent::InsetsChanged(_, insets) => {
+                if self.shell.insets != *insets {
+                    self.shell.insets = *insets;
+                    self.ui.ui_mut().set_overlay_insets(page_insets(*insets));
+                    self.drain(ctx, id, true);
+                }
+            }
             WindowEvent::Occluded(_, false) => ctx.request_frame(id, FrameReason::ANIMATION),
             WindowEvent::CloseRequested(_)
             | WindowEvent::Occluded(_, true)
             | WindowEvent::RedrawRequested(_)
             | WindowEvent::Destroyed(_) => {}
         }
+    }
+    fn on_open_url(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, url: &str) {
+        match crate::core::Screen::from_link(url) {
+            Ok(screen) => {
+                self.shell.navigate(screen);
+                self.drain(ctx, id, true);
+            }
+            Err(error) => {
+                tracing::warn!(error = %::diagnostics::chain(&error), "ignored a link the Editor was opened with");
+            }
+        }
+    }
+    fn on_editing_conventions(&mut self, conventions: aqua_core::EditingConventions) {
+        self.ui.on_editing_conventions(conventions);
+    }
+    fn touch_target(&self, id: AquaWindowId, at: aqua_core::Point) -> aqua_core::TouchTarget {
+        self.ui.touch_target(id, at)
+    }
+    fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {
+        self.ui.edit_menu(id)
+    }
+    fn leave_text(&mut self, id: AquaWindowId, exit: aqua_core::TextExit) -> bool {
+        self.ui.leave_text(id, exit)
     }
     fn on_input(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, event: &InputEvent) {
         let _tm = Tm::new("input");
@@ -1847,10 +1929,12 @@ fn fit_launch_to_display(ctx: &mut AppCtx<'_>, id: AquaWindowId) {
     }
 }
 
-fn failure_card(problem: &crate::core::Problem, theme: &crate::ui::theme::ArtisanTheme) -> Element {
+fn failure_card(
+    problem: &crate::core::Problem,
+    insets: ViewInsets,
+    theme: &crate::ui::theme::ArtisanTheme,
+) -> Element {
     use crate::ui::kit::pane::sheet;
-    use aqua_ui::element::Container;
-    use aqua_ui::style::{Length, Style};
     const WIDTH: f32 = 480.0;
     let card = crate::ui::kit::ProblemNotice::new("view-failure-problem", *theme, problem)
         .build()
@@ -1872,12 +1956,48 @@ fn failure_card(problem: &crate::core::Problem, theme: &crate::ui::theme::Artisa
             .style(sheet(theme))
             .child(card)
             .build(),
+        insets,
+        theme,
     )
 }
 
-fn window_root(element: Element) -> Element {
-    element
-        .role(aqua_core::Role::Group)
+#[expect(
+    clippy::disallowed_types,
+    reason = "the safe area comes from the platform, not from a spacing token"
+)]
+fn page_insets(insets: ViewInsets) -> aqua_core::Insets {
+    aqua_core::Insets {
+        left: crate::measure::narrow(insets.left),
+        right: crate::measure::narrow(insets.right),
+        top: crate::measure::narrow(insets.top),
+        bottom: crate::measure::narrow(insets.bottom_edge()),
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the safe area comes from the platform, not from a spacing token"
+)]
+fn window_root(
+    element: Element,
+    insets: ViewInsets,
+    theme: &crate::ui::theme::ArtisanTheme,
+) -> Element {
+    let page = if insets == ViewInsets::NONE {
+        element
+    } else {
+        Container::column()
+            .style(
+                Style::new()
+                    .width(Length::Pct(100.0))
+                    .height(Length::Pct(100.0))
+                    .padding_insets(page_insets(insets)),
+            )
+            .style(crate::ui::kit::surface::frame(theme))
+            .child(element)
+            .build()
+    };
+    page.role(aqua_core::Role::Group)
         .aria_label(crate::shell::host::WINDOW_NAME)
         .aria_language(crate::shell::host::INTERFACE_LANGUAGE)
 }

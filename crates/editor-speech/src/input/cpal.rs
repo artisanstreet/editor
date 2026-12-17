@@ -35,6 +35,9 @@ pub fn devices() -> Result<Vec<Device>, ListError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
+    #[cfg(target_os = "ios")]
+    #[error("Couldn’t use the microphone. Check that Artisan may use it in Settings.")]
+    Session(#[source] editor_audio::session::SessionError),
     #[error("Choose a connected microphone and try again.")]
     NoDevice,
     #[error("Choose another input. The saved device is unavailable.")]
@@ -52,6 +55,8 @@ pub enum CaptureError {
 }
 
 pub(crate) fn record(input: &Input, stop: &Receiver<()>, feed: &Feed) -> Result<(), CaptureError> {
+    #[cfg(target_os = "ios")]
+    editor_audio::session::record().map_err(CaptureError::Session)?;
     let host = ::cpal::default_host();
     let device = match input {
         Input::System => host.default_input_device(),

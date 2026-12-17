@@ -2,7 +2,7 @@ use aqua::prelude::{
     Application as _, AquaWindowId, InputEvent, ObservedWindowState, WindowOptions,
 };
 use aqua::{AppCtx, Aqua, AquaConfig, UiApp};
-use aqua_core::{EditingConventions, Key, KeyEvent, Modifiers};
+use aqua_core::{EditMenu, EditingConventions, Key, KeyEvent, Modifiers};
 use aqua_ui::element::{Container, Element, Text};
 use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::{
@@ -73,6 +73,14 @@ fn the_platforms_select_all_shortcut_reaches_the_focused_field() {
     ));
     aqua.dispatch_start(&mut app, id);
     aqua.dispatch_wake(&mut app, id);
+    assert_eq!(
+        app.edit_menu(id),
+        Some(EditMenu::Field {
+            selected: false,
+            filled: true,
+            secret: false,
+        })
+    );
     aqua.dispatch_input(
         &mut app,
         id,
@@ -83,4 +91,12 @@ fn the_platforms_select_all_shortcut_reaches_the_focused_field() {
         }),
     );
     assert_eq!(app.views.selected.as_deref(), Some("half a thought"));
+    assert_eq!(
+        app.edit_menu(id),
+        Some(EditMenu::Field {
+            selected: true,
+            filled: true,
+            secret: false,
+        })
+    );
 }

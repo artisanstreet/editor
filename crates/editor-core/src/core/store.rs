@@ -1625,6 +1625,12 @@ impl Core {
         events
     }
 }
+#[cfg(target_os = "ios")]
+fn device_name() -> String {
+    aqua::platform::device::name()
+}
+
+#[cfg(not(target_os = "ios"))]
 fn device_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"]
         .into_iter()
@@ -1633,6 +1639,7 @@ fn device_name() -> String {
         .unwrap_or_else(|| "Artisan Editor".to_owned())
 }
 
+#[cfg(not(target_os = "ios"))]
 fn device_name_variable(key: &'static str) -> Option<String> {
     match std::env::var(key) {
         Ok(name) => Some(name).filter(|name| !name.trim().is_empty()),
@@ -1644,6 +1651,7 @@ fn device_name_variable(key: &'static str) -> Option<String> {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn device_name_file() -> Option<String> {
     match std::fs::read_to_string("/etc/hostname") {
         Ok(name) => Some(name.trim().to_owned()).filter(|name| !name.is_empty()),
