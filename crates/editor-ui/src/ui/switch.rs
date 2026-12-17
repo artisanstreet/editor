@@ -1,6 +1,7 @@
+use crate::ui::kit::bare_button;
 use aqua_core::{Insets, Role};
 use aqua_ui::{
-    element::{Button, Element, Key},
+    element::{Element, Key},
     style::{Length, Style},
 };
 
@@ -89,7 +90,7 @@ impl Switch {
             style.merge(&focus_style);
         }
         let outer = 2.0f32.mul_add(reach, height);
-        let mut root = Button::builder()
+        let mut root = bare_button()
             .width(2.0f32.mul_add(reach, width))
             .height(outer)
             .radius(super::carved::well::SWITCH_RADIUS + reach)

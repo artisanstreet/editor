@@ -1,5 +1,6 @@
+use crate::ui::kit::bare_button;
 use aqua_core::{CursorIcon, Insets};
-use aqua_ui::element::{Button as UiButton, Container, Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -210,7 +211,7 @@ impl CarvedButton {
         if let Some(width) = self.width {
             style = style.width(Length::Px(width));
         }
-        let mut root = UiButton::builder().gap(8.0).style(style);
+        let mut root = bare_button().gap(8.0).style(style);
         if let Some(face) = self.face(&carve) {
             root = root.child(face.layer());
         }

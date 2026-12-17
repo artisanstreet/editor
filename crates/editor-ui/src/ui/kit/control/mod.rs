@@ -8,10 +8,28 @@ pub mod trigger;
 
 use crate::ui::theme::{ArtisanTheme, Opacity};
 use aqua::ShadowLayer;
-use aqua_core::{Role, Transform2D};
+use aqua_core::{Oklch, Role, Transform2D};
 use aqua_ui::element::{Button, Element, Key};
-use aqua_ui::style::Style;
+use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
+use aqua_ui::{AlignItems, JustifyContent};
+
+#[must_use]
+pub fn bare_button() -> Button {
+    Button::builder()
+        .height(Length::Auto)
+        .gap(0.0)
+        .padding(0.0)
+        .radius(0.0)
+        .fill(Oklch::TRANSPARENT)
+        .style(
+            Style::new()
+                .min_width(Length::Auto)
+                .min_height(Length::Auto)
+                .align(AlignItems::STRETCH)
+                .justify(JustifyContent::START),
+        )
+}
 
 #[must_use]
 pub(crate) fn focus_ring(theme: &ArtisanTheme) -> Style {
@@ -70,3 +88,7 @@ pub(crate) fn pressable(element: Element, theme: &ArtisanTheme, travel: f32) -> 
         element.pressed_style(Style::new().transform(Transform2D::translate(0.0, travel)))
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/ui/kit/control/bare_button.rs"]
+mod tests;

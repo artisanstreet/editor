@@ -368,6 +368,7 @@ fn dialog_root(
             root = root.style(if bare { shade } else { backdrop_style(&theme) });
         }
         Backdrop::Soft { controls } => {
+            root = root.fill(aqua_core::Oklch::TRANSPARENT);
             let shade = theme
                 .colors
                 .black

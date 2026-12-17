@@ -9,6 +9,7 @@ use aqua_ui::{
     element::{Container, Element},
     style::{Length, Style},
 };
+use editor_ui::kit::bare_button;
 
 use editor_core::Problem;
 use editor_ui::{
@@ -689,7 +690,7 @@ pub(crate) fn licence(
                     bottom_left: bottom,
                 }),
         );
-    let trigger = aqua_ui::element::Button::builder()
+    let trigger = bare_button()
         .width(Length::Pct(100.0))
         .height(56.0)
         .gap(16.0)
@@ -864,7 +865,7 @@ pub fn machine_row(
 
 pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
     let carve = Carve::of(theme);
-    aqua_ui::element::Button::builder()
+    bare_button()
         .child(
             Type::sans(15.0, 20.0, 500)
                 .text(theme, carve.ink, name.to_owned())

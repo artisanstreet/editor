@@ -1,7 +1,8 @@
+use crate::ui::kit::bare_button;
 use std::rc::Rc;
 
 use aqua_core::Role;
-use aqua_ui::element::{Button, Container, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 
@@ -102,7 +103,7 @@ impl<V: Clone + 'static> ActionMenu<V> {
         let pick = Rc::clone(&self.pick);
         let close = Rc::clone(&self.close);
         let value = item.value;
-        let button = Button::builder()
+        let button = bare_button()
             .width(Length::Pct(100.0))
             .radius(ITEM_RADIUS)
             .gap(14.0)

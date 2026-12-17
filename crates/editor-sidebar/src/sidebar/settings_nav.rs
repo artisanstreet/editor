@@ -1,15 +1,15 @@
 #![expect(
     clippy::disallowed_methods,
-    clippy::disallowed_types,
     reason = "the Settings rail follows the carved prototype's geometry, which has no kit tokens"
 )]
 
+use editor_ui::kit::bare_button;
 use std::rc::Rc;
 
 use aqua_core::Role;
 use aqua_ui::{
     AlignItems,
-    element::{Button, Container, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use artisan_api::{InstallState, SignInState};
@@ -76,7 +76,7 @@ fn entry(
         .wrap(false)
         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
         .build();
-    let mut button = Button::builder()
+    let mut button = bare_button()
         .width(Length::Pct(100.0))
         .height(ITEM)
         .gap(10.0)

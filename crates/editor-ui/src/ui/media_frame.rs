@@ -1,10 +1,11 @@
+use crate::ui::kit::bare_button;
 use aqua::ImageHandle;
 use aqua_core::{
     BackgroundPaint, CursorIcon, ImageRef, Insets, Point, Role, Size, Transform2D, image::ImageFit,
     vector::PathCommand,
 };
 use aqua_ui::{
-    element::{Button, Canvas, Container, Element, Key, Media},
+    element::{Canvas, Container, Element, Key, Media},
     style::{ClipPath, Length, Style},
     tree::ActionEvent,
 };
@@ -530,7 +531,7 @@ impl MediaFrame {
                 self.theme.colors.ring.to_reference_paint(),
                 false,
             );
-            Button::builder()
+            bare_button()
                 .style(style)
                 .clip(clipped)
                 .children(children)

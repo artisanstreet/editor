@@ -1,3 +1,4 @@
+use crate::ui::kit::bare_button;
 use crate::ui::kit::control::focus_ring;
 use crate::ui::kit::hover::{Hover, live};
 use crate::ui::kit::surface::Surface;
@@ -6,7 +7,7 @@ use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::{CursorIcon, Insets, Role};
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Button, Container, Element, Key, Text};
+use aqua_ui::element::{Container, Element, Key, Text};
 use aqua_ui::style::{Length, Style};
 
 const HINT_DELAY: f64 = 0.5;
@@ -420,9 +421,7 @@ impl RowItem {
     }
 
     fn build_interactive(mut self) -> Element {
-        let mut button = Button::builder()
-            .gap(self.row.gap().px())
-            .style(self.style());
+        let mut button = bare_button().gap(self.row.gap().px()).style(self.style());
         if let Some(face) = self.face.take() {
             button = button.child(face);
         }

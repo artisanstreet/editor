@@ -1,10 +1,11 @@
+use crate::ui::kit::bare_button;
 use std::cell::Cell;
 use std::rc::Rc;
 
 use aqua_core::{InputEvent, Key as InputKey, NamedKey, Oklch, Role};
 use aqua_text::FontWeight;
 use aqua_ui::{
-    element::{Button, Container, Element, Key},
+    element::{Container, Element, Key},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
 };
@@ -176,7 +177,7 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
                 .padding(Length::Px(SEGMENT.pad().x.px()))
                 .border_of(1.0, Oklch::TRANSPARENT)
                 .radius(Length::Px(Radius::Field.px()));
-            let mut button = Button::builder()
+            let mut button = bare_button()
                 .height(segment_height)
                 .style(style)
                 .child(live::layer(

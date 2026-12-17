@@ -4,6 +4,7 @@ use crate::ui::chrome::limits::{self, Accounts, EngineLimits, Gauge, Limit};
 use crate::ui::chrome::menu::{Event, Menu, Spot};
 use crate::ui::engine::engine_icon;
 use crate::ui::hint_card;
+use crate::ui::kit::bare_button;
 use crate::ui::kit::hover::live;
 use crate::ui::kit::{Face, Hover, Radius, Space, Surface};
 use crate::ui::theme::{ArtisanTheme, Oklch};
@@ -122,7 +123,7 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
     let palette = Palette::of(theme);
     let pick = Rc::clone(&trigger.emit);
     live::track(
-        aqua::ui::Button::builder()
+        bare_button()
             .styles([Style::new()
                 .width(pct(100.0))
                 .height(px(TRIGGER_HEIGHT))
@@ -204,7 +205,7 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
 fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element {
     let pick = Rc::clone(&sheet.emit);
     live::track(
-        aqua::ui::Button::builder()
+        bare_button()
             .styles([Style::new()
                 .width(pct(100.0))
                 .align(AlignItems::CENTER)
@@ -260,7 +261,7 @@ fn item(
 ) -> Element {
     let pick = Rc::clone(emit);
     live::track(
-        aqua::ui::Button::builder()
+        bare_button()
             .styles([Style::new()
                 .width(pct(100.0))
                 .align(AlignItems::CENTER)

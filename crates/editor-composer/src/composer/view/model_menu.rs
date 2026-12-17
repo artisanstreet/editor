@@ -9,10 +9,11 @@ use aqua_core::{CursorIcon, DisplayItem, Insets, Oklch, Point, Role, Transform2D
 use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button, Canvas, Container, Element, Scroll, Text},
+    element::{Canvas, Container, Element, Scroll, Text},
     style::{Axis as LayoutAxis, Length, Style},
 };
 use editor_assets::{AssetId, Presentation};
+use editor_ui::kit::bare_button;
 use editor_ui::{
     carved::{Carve, lamp::Lamp, tabs::selection, well::sunken},
     chrome::glide::{CubicBezier, Glide, Transition},
@@ -465,7 +466,7 @@ pub(super) fn engine_tab(
     } else {
         0.65
     };
-    let button = Button::builder()
+    let button = bare_button()
         .width(ENG_BTN_WIDTH)
         .height(ENG_BTN_HEIGHT)
         .style(
@@ -636,7 +637,7 @@ fn model_list_pane(
                     },
                     to_hsla(palette.ink_faint),
                 );
-                let toggle = Button::builder()
+                let toggle = bare_button()
                     .height(group_row_height(theme))
                     .style(
                         Style::new()
@@ -712,7 +713,7 @@ fn model_list_pane(
                     .column_gap(10.0)
                     .radius(Length::Px(8.0))
                     .align(AlignItems::CENTER);
-                let mut button = Button::builder()
+                let mut button = bare_button()
                     .height(model_row_height(theme))
                     .style(row_style)
                     .child(live::layer(Hover::Neutral, theme, 8.0, false))
@@ -841,7 +842,7 @@ fn vertical_track(
         } else {
             palette.ink_dim
         };
-        let button = Button::builder()
+        let button = bare_button()
             .height(OPT_HEIGHT)
             .style(
                 Style::new()
@@ -972,7 +973,7 @@ fn horizontal_track(
             .filter(|_| compact)
             .and_then(artisan_api::SpeedLevel::from_native);
         let anchor = format!("composer-tuning-{axis:?}-{index}");
-        let button = Button::builder()
+        let button = bare_button()
             .width(col_width)
             .height(OPT_HEIGHT)
             .style(
