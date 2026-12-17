@@ -2700,9 +2700,9 @@ pub fn setup_appearance(
     core: &Core,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Vec<Element> {
     let [(_, theme_row), (_, font), (_, scale), _] = appearance_rows(controller, theme, core, emit);
-    ui::card(theme, vec![theme_row, font, scale])
+    vec![theme_row, font, scale]
 }
 
 pub fn setup_account(

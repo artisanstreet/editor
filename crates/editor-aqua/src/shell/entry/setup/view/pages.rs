@@ -101,24 +101,13 @@ impl Entry {
             theme,
             vec![ui::stack(Space::S4).padded(Space::S12).child(field).build()],
         );
-        let mut rows = Vec::new();
+        let mut rows = view::setup_appearance(&self.controller, core, theme, self.emit());
         if self.setup.preferred.is_some() {
-            let explanation = match self.setup.permissions {
-                Permissions::Auto => "Let the engine ask for approval when needed.",
-                Permissions::Full => {
-                    "Allow the engine to run commands and edit files without asking."
-                }
-            };
-            rows.push(ui::row(
-                theme,
-                "Default permissions",
-                explanation,
-                Some(permissions),
-            ));
+            rows.push(ui::row(theme, "Default permissions", "", Some(permissions)));
         }
         rows.push(ui::block(
             ui::stack(Space::S8)
-                .child(ui::label(theme, "Global instructions (optional)"))
+                .child(ui::label(theme, "Global instructions"))
                 .child(editor)
                 .build(),
         ));
@@ -131,12 +120,6 @@ impl Entry {
         let saving = matches!(self.setup.save, Progress::Applying { .. });
         Self::step(
             ui::stack(Space::S24)
-                .child(view::setup_appearance(
-                    &self.controller,
-                    core,
-                    theme,
-                    self.emit(),
-                ))
                 .child(ui::card(theme, rows))
                 .children(problem)
                 .build(),
