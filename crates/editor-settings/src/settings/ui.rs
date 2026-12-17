@@ -64,17 +64,6 @@ pub fn text(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: impl Into<Str
     styled(theme, role, ink, value.into(), true)
 }
 
-pub(crate) fn markdown(theme: &ArtisanTheme, kind: Type, ink: Ink, source: &str) -> Element {
-    let color = ink_color(theme, ink).to_reference_text_color();
-    let style = kind.style(theme);
-    let runs = editor_ui::inline_code_text::inline_runs(source);
-    let spans = runs.styled_spans(&style, color, theme);
-    kind.text(theme, ink_color(theme, ink), runs.text)
-        .spans(spans)
-        .wrap(true)
-        .build()
-}
-
 pub(crate) fn line(
     theme: &ArtisanTheme,
     role: TextRole,

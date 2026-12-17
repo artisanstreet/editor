@@ -7,6 +7,7 @@ pub mod account_view;
 pub mod archive;
 pub mod archive_view;
 mod browser_view;
+mod computers_view;
 pub mod controller;
 pub mod display;
 #[cfg(not(target_arch = "wasm32"))]

@@ -168,7 +168,6 @@ pub struct SettingsController {
     pub(crate) gear: Option<Gear>,
     pub(crate) management: super::management::Form,
     pub sign_in: super::sign_in::SignInForm,
-    pub(crate) forge_code: Rc<RefCell<Editor>>,
     pub(crate) archive: ArchiveForm,
     pub engines: EnginesForm,
     pub extensions: ExtensionsForm,
@@ -235,7 +234,6 @@ impl Default for SettingsController {
             gear: None,
             management: super::management::Form::default(),
             sign_in: super::sign_in::SignInForm::default(),
-            forge_code: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
             archive: ArchiveForm::default(),
             engines: EnginesForm::default(),
             extensions: ExtensionsForm::default(),
@@ -338,7 +336,6 @@ impl SettingsController {
                 "sign-in-second-factor".to_owned(),
                 Rc::clone(&self.sign_in.second_factor),
             ),
-            ("forges-code".to_owned(), Rc::clone(&self.forge_code)),
             (
                 "settings-global-prompt-editor".to_owned(),
                 Rc::clone(&self.prompt_editor),
@@ -561,12 +558,6 @@ impl SettingsController {
             | editor_core::CoreEvent::Account(_) => {}
         }
         self.sync(core);
-    }
-
-    pub(crate) fn claim_forge(&self, core: &mut Core) {
-        let forge_code = self.forge_code.borrow().text().to_owned();
-        core.account_mut().claim_code(&forge_code);
-        self.forge_code.borrow_mut().set_text("");
     }
 
     pub(crate) fn unarchive(&mut self, core: &mut Core, thread: artisan_api::ThreadId) {

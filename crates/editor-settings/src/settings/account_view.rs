@@ -1,19 +1,18 @@
 use super::{
-    controller::{Gear, SettingsController},
+    controller::SettingsController,
     ui::{self, Ink},
     view::ViewAction,
 };
 use aqua_core::TextPurpose;
 use aqua_ui::element::{Container, Element};
-use editor_core::account::HAS_LOCAL_FORGE;
 use editor_core::account::Provider;
-use editor_core::{AccountLink, AccountMachine, AccountPhase, Core, ForgePath, LocalForge};
+use editor_core::{AccountLink, AccountPhase, Core};
 use editor_ui::{
     carved::{
-        Carve, RADIUS_MD, Type,
+        RADIUS_MD, Type,
         avatar::{Avatar, avatar},
         button::{CarvedButton, Content, Tone},
-        glyph::{Icon, glyph},
+        glyph::Icon,
     },
     kit::{ButtonTone, Space, TextRole},
     text::{
@@ -200,217 +199,8 @@ fn sign_in(
     body.build()
 }
 
-fn local_forge(
-    forge: &LocalForge,
-    email: &str,
-) -> (String, Option<(&'static str, &'static str, ViewAction)>) {
-    match forge {
-        LocalForge::Unknown => ("Its Forge hasn't answered yet.".to_owned(), None),
-        LocalForge::Unenrolled => (
-            "Its Forge isn't on the account.".to_owned(),
-            Some(("forges-pair", "Pair this machine", ViewAction::ForgeEnroll)),
-        ),
-        LocalForge::Pending => (
-            "Its Forge waits for its enrollment code to be claimed below.".to_owned(),
-            None,
-        ),
-        LocalForge::Claimed { email: claimed } => (
-            format!(
-                "Its Forge is claimed for {}.",
-                claimed.as_deref().unwrap_or(email)
-            ),
-            Some(("forges-confirm", "Confirm", ViewAction::ForgeConfirm)),
-        ),
-        LocalForge::Enrolled { .. } => (
-            "Its Forge is on the account and connects directly.".to_owned(),
-            None,
-        ),
-        LocalForge::Revoked { .. } => (
-            "Its Forge was removed from the account.".to_owned(),
-            Some(("forges-pair", "Pair it again", ViewAction::ForgeEnroll)),
-        ),
-        LocalForge::OtherAccount => ("Its Forge belongs to another account.".to_owned(), None),
-    }
-}
-
-pub fn forges(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    machines(controller, core, theme, emit)
-}
-
-fn machine_row(
-    core: &Core,
-    theme: &ArtisanTheme,
-    machine: AccountMachine,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let carve = Carve::of(theme);
-    let id = machine.id;
-    let live = core.machine_live(&id);
-    let connecting = core.machine_connecting(&id);
-    let connection = match (core.machine_path(&id), connecting) {
-        (Some(ForgePath::SameMachine), _) => "Connected directly",
-        (Some(ForgePath::Lan), _) => "Connected directly on your network",
-        (Some(ForgePath::Overlay), _) => "Connected directly over a private network",
-        (Some(ForgePath::Public), _) => "Connected directly over the internet",
-        (Some(ForgePath::Relay), _) => "Connected via ADR",
-        (None, true) => "Connecting…",
-        (None, false) => "Disconnected",
-    };
-    let reconnect = (!live).then(|| {
-        let send = Rc::clone(emit);
-        let target = id.clone();
-        ui::carved(
-            theme,
-            format!("forges-connect-{id}"),
-            Tone::Horizon,
-            Content::Icon(
-                if connecting {
-                    Icon::Spinner
-                } else {
-                    Icon::Refresh
-                },
-                format!("Reconnect {}", machine.label),
-            ),
-            connecting,
-            move || send(ViewAction::ForgeConnect(target.clone())),
-        )
-    });
-    let gear = Gear::Computer(id);
-    let send = Rc::clone(emit);
-    let open = gear.clone();
-    let controls = ui::actions()
-        .children(reconnect)
-        .child(ui::gear(
-            theme,
-            gear.key(),
-            format!("{} options", machine.label),
-            move || send(ViewAction::Gear(Some(open.clone()))),
-        ))
-        .build();
-    ui::machine_row(
-        Some(ui::tile(glyph(Icon::Laptop, 20.0, carve.ink_dim))),
-        ui::titled(theme, ui::label(theme, machine.label), Some(connection)),
-        Some(controls),
-        true,
-    )
-}
-
-pub(crate) fn computers(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Vec<Element> {
+pub fn forges(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     let account = core.account();
-    let email = account
-        .profile()
-        .map_or_default(|profile| profile.email.as_str());
-    let mut machines: Vec<Element> = account
-        .machines()
-        .into_iter()
-        .map(|machine| machine_row(core, theme, machine, emit))
-        .collect();
-    if machines.is_empty() {
-        machines.push(ui::row(theme, "No computers on this account yet", "", None));
-    }
-    let mut enroll = Vec::new();
-    let (detail, action) = local_forge(&account.local_forge(), email);
-    if let Some((id, label, action)) = action.filter(|_| HAS_LOCAL_FORGE) {
-        let send = Rc::clone(emit);
-        let check = Rc::clone(emit);
-        enroll.push(ui::row(
-            theme,
-            "This computer",
-            &detail,
-            Some(
-                ui::actions()
-                    .child(ui::carved(
-                        theme,
-                        "forges-check",
-                        Tone::Secondary,
-                        Content::Icon(Icon::Refresh, "Check again".to_owned()),
-                        false,
-                        move || check(ViewAction::ForgeRefresh),
-                    ))
-                    .child(ui::button(
-                        theme,
-                        id,
-                        label,
-                        ButtonTone::Neutral,
-                        false,
-                        move || send(action.clone()),
-                    ))
-                    .build(),
-            ),
-        ));
-    }
-    let claim = Rc::clone(emit);
-    enroll.push(ui::block(
-        ui::stack_gap(12.0)
-            .width(aqua_ui::style::Length::Pct(100.0))
-            .child(ui::markdown(
-                theme,
-                ui::DESC,
-                Ink::Muted,
-                "Run `ae account enroll` on the other machine and paste the code below.",
-            ))
-            .child(
-                ui::inline(10.0)
-                    .width(aqua_ui::style::Length::Pct(100.0))
-                    .child(ui::input(
-                        theme,
-                        editor(
-                            true,
-                            Rc::clone(&controller.forge_code),
-                            ("forges-code", TextPurpose::Plain),
-                            "ART-8K2P-9X4M",
-                            ViewAction::ForgeClaim,
-                            theme,
-                            Rc::clone(emit),
-                        ),
-                    ))
-                    .child(ui::button(
-                        theme,
-                        "forges-claim",
-                        "Claim",
-                        ButtonTone::Primary,
-                        false,
-                        move || claim(ViewAction::ForgeClaim),
-                    ))
-                    .build(),
-            )
-            .build(),
-    ));
-    if let Some(error) = account.last_error() {
-        enroll.push(ui::block(
-            ui::problem(theme, "account-error", error).build(),
-        ));
-    }
-    vec![
-        ui::section(theme, "Computers", None, ui::card(theme, machines)),
-        ui::section(theme, "Enroll Computer", None, ui::card(theme, enroll)),
-    ]
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the Forges page lays out its enrollment states in one top-to-bottom column"
-)]
-fn machines(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let account = core.account();
-    let email = account
-        .profile()
-        .map_or_default(|profile| profile.email.as_str());
     let machines = account.machines();
     let mut rows = ui::stack(Space::S12);
     if machines.is_empty() {
@@ -470,68 +260,6 @@ fn machines(
                 .build(),
         );
     }
-    let (detail, action) = local_forge(&account.local_forge(), email);
-    let mut local_actions = ui::actions().child(button(
-        theme,
-        "forges-check",
-        "Check again",
-        ButtonTone::Neutral,
-        false,
-        ViewAction::ForgeRefresh,
-        Rc::clone(emit),
-    ));
-    if let Some((id, label, action)) = action {
-        local_actions = local_actions.child(button(
-            theme,
-            id,
-            label,
-            ButtonTone::Primary,
-            false,
-            action,
-            Rc::clone(emit),
-        ));
-    }
-    if HAS_LOCAL_FORGE {
-        rows = rows.child(
-            line(theme, "This machine", detail)
-                .child(local_actions.build())
-                .build(),
-        );
-    }
-    rows = rows.child(
-        ui::stack(Space::S4)
-            .child(text(theme, "Another machine", false))
-            .child(ui::markdown(
-                theme,
-                ui::DESC,
-                Ink::Muted,
-                "Run `ae account enroll` on it, then claim the code it printed.",
-            ))
-            .child(
-                ui::actions()
-                    .width(aqua_ui::style::Length::Pct(100.0))
-                    .child(ui::grow(editor(
-                        false,
-                        Rc::clone(&controller.forge_code),
-                        ("forges-code", TextPurpose::Plain),
-                        "Code from another machine",
-                        ViewAction::ForgeClaim,
-                        theme,
-                        Rc::clone(emit),
-                    )))
-                    .child(button(
-                        theme,
-                        "forges-claim",
-                        "Claim",
-                        ButtonTone::Primary,
-                        false,
-                        ViewAction::ForgeClaim,
-                        Rc::clone(emit),
-                    ))
-                    .build(),
-            )
-            .build(),
-    );
     if let Some(error) = account.last_error() {
         rows = rows.child(ui::problem(theme, "account-error", error).build());
     }

@@ -95,10 +95,6 @@ impl SettingsPlatformEffect {
             | ViewAction::ForgeOpen(_)
             | ViewAction::ForgeConnect(_)
             | ViewAction::ForgeRemove(_)
-            | ViewAction::ForgeEnroll
-            | ViewAction::ForgeConfirm
-            | ViewAction::ForgeRefresh
-            | ViewAction::ForgeClaim
             | ViewAction::SubagentMenu(_)
             | ViewAction::RetentionMenu(_)
             | ViewAction::SubagentLimit(..)
@@ -1777,7 +1773,7 @@ impl Workspace {
     ) -> aqua_ui::element::Element {
         crate::shell::view::home(
             theme,
-            crate::settings::account_view::forges(&self.home, core, theme, &self.home_emit()),
+            crate::settings::account_view::forges(core, theme, &self.home_emit()),
             clearance,
         )
     }

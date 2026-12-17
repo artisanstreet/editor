@@ -959,9 +959,6 @@ impl Account {
                 .await;
         })));
     }
-    pub fn enroll_this_forge(&mut self) {
-        self.enroll_named(None);
-    }
     pub fn enroll_named(&mut self, label: Option<String>) {
         let Some(session) = self.session.clone() else {
             return;
@@ -998,36 +995,6 @@ impl Account {
             sender
                 .offer(Message::Binding(generation, result, false))
                 .await;
-        })));
-    }
-    pub fn claim_code(&mut self, code: &str) {
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        let code = artisan_account::normalise_code(code);
-        self.forge_generation += 1;
-        let generation = self.forge_generation;
-        let (ae, core_url, http, sender) = (
-            self.services.ae.clone(),
-            self.base_url.clone(),
-            self.http.clone(),
-            self.delivery.sender(),
-        );
-        self.last_error = None;
-        self.forge = Some(AbortOnDropHandle::new(runtime().spawn(async move {
-            let claimed = http.claim_enrollment(&session, &code).await;
-            let message = match claimed {
-                Ok(_) if !HAS_LOCAL_FORGE => Message::Claimed(generation),
-                Ok(_) => Message::Binding(
-                    generation,
-                    enrollment::read_status(&ae, &core_url).await,
-                    false,
-                ),
-                Err(error) => {
-                    Message::Binding(generation, Err(BindForgeError::Claim(error)), false)
-                }
-            };
-            sender.offer(message).await;
         })));
     }
     pub fn confirm_forge(&mut self) {
