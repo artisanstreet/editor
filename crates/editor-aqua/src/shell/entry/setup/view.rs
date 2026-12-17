@@ -37,15 +37,12 @@ fn account_frame(
     identity: Element,
     body: Element,
 ) -> Element {
-    let title = card::header(AlignItems::START, vec![identity]);
-    let header = if compact || theme.colors.contrast == Contrast::High {
-        title
-    } else {
-        ui::stack(Space::S8)
-            .child(Container::new().height(84.0).build())
-            .child(title)
-            .build()
-    };
+    let height = theme.typography.scale * if compact { 90.0 } else { 152.0 };
+    let header = Container::column()
+        .height(height)
+        .style(Style::new().justify(JustifyContent::END).flex_shrink(0.0))
+        .child(card::header(AlignItems::START, vec![identity]))
+        .build();
     if !starlit {
         return card::framed(theme, header, vec![body]);
     }
@@ -54,8 +51,32 @@ fn account_frame(
         .style(Depth::Recessed.style(panel_theme, panel_theme.colors.white));
     let stack = ui::stack(Space::S8).child(header).child(panel).build();
     Surface::Card
-        .build(theme, vec![polar_sky::backdrop(), stack])
+        .build(
+            theme,
+            vec![polar_sky::backdrop(height + Space::S16.px()), stack],
+        )
         .style(Style::new().clip(true))
+}
+
+fn account_title(theme: &ArtisanTheme, owner: &str, compact: bool) -> Element {
+    let mut title_theme = *theme;
+    title_theme.typography.scale *= if compact { 1.3 } else { 1.8 };
+    let line_height = TextRole::Heading.line_px(&title_theme) * 0.8;
+    Container::column()
+        .children([owner, "Account"].map(|words| {
+            Container::column()
+                .height(line_height)
+                .style(Style::new().justify(JustifyContent::CENTER))
+                .child(
+                    TextRole::Heading
+                        .text(&title_theme, words.to_owned())
+                        .build(),
+                )
+                .build()
+        }))
+        .build()
+        .role(aqua_core::Role::Heading(2))
+        .aria_label(format!("{owner} Account"))
 }
 
 fn feature_list(theme: &ArtisanTheme, rows: [(Icon, &str, bool); 5]) -> Element {
@@ -222,15 +243,12 @@ impl Entry {
             (theme, theme)
         };
         let compact = width < FULL_CARD_WIDTH;
-        let (title, id, label, action) = if cloud {
-            ("Artisan account", "setup-artisan", "Sign In", Action::Next)
+        let (owner, id, label, action) = if cloud {
+            ("Artisan", "setup-artisan", "Sign In", Action::Next)
         } else {
-            ("Local account", "setup-local", "Continue", Action::Local)
+            ("Local", "setup-local", "Continue", Action::Local)
         };
-        let identity = TextRole::Heading
-            .text(frame_theme, title)
-            .build()
-            .role(aqua_core::Role::Heading(2));
+        let identity = account_title(frame_theme, owner, compact);
         let control = ui::button(
             theme,
             id,
@@ -239,7 +257,7 @@ impl Entry {
             false,
             self.choose(action),
         )
-        .aria_label(format!("{label} with {title}"));
+        .aria_label(format!("{label} with {owner} Account"));
         let rows = [
             (Icon::Terminal, "Run engines locally", true),
             if cloud {

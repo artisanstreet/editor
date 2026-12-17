@@ -5,7 +5,7 @@ use aqua_ui::{
 };
 use std::fmt::Write;
 
-const CURVATURE: f32 = 2.33;
+const CURVATURE: f32 = 1.1;
 const BANDS: [(f32, &str); 16] = [
     (0.0, "#99b8d8"),
     (0.05, "#8eafd2"),
@@ -25,13 +25,13 @@ const BANDS: [(f32, &str); 16] = [
     (1.0, "#0b1238"),
 ];
 
-fn svg(width: f32, height: f32) -> String {
-    let horizon = width * CURVATURE;
-    let radius = horizon + height;
+fn svg(width: f32, height: f32, horizon: f32) -> String {
+    let planet = width * CURVATURE;
+    let radius = planet + horizon;
     let stops = BANDS
         .iter()
         .fold(String::new(), |mut stops, (altitude, color)| {
-            let offset = altitude.mul_add(height, horizon) / radius;
+            let offset = altitude.mul_add(horizon, planet) / radius;
             write!(stops, r#"<stop offset="{offset}" stop-color="{color}"/>"#)
                 .expect("invariant: writing to a string succeeds");
             stops
@@ -42,13 +42,13 @@ fn svg(width: f32, height: f32) -> String {
     )
 }
 
-pub(super) fn backdrop() -> Element {
+pub(super) fn backdrop(horizon: f32) -> Element {
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .on_paint(|bounds| {
+        .on_paint(move |bounds| {
             vec![DisplayItem::SvgMask {
                 bounds,
-                source: svg(bounds.w, bounds.h).into(),
+                source: svg(bounds.w, bounds.h, horizon).into(),
                 tint: None,
                 opacity: 1.0,
             }]
