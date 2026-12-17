@@ -276,11 +276,13 @@ impl DialogSpace {
         Container::new()
             .width(self.window.w)
             .height(self.window.h)
+            .fill(aqua_core::Oklch::TRANSPARENT)
             .style(
                 Style::new()
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::CENTER)
-                    .padding_insets(self.insets()),
+                    .padding_insets(self.insets())
+                    .focus_ring(0.0, aqua_core::Oklch::TRANSPARENT),
             )
     }
 

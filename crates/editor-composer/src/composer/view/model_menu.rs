@@ -1313,6 +1313,7 @@ pub(crate) fn model_menu(
         )
         .build();
     Container::column()
+        .fill(Oklch::TRANSPARENT)
         .style(
             Style::new()
                 .width(Length::Px(width))

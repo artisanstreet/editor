@@ -679,6 +679,8 @@ impl EditorController {
                 .radius(px(metrics.radius))
                 .border_of(metrics.border_width, aqua_core::Oklch::TRANSPARENT)
                 .focus_ring(metrics.border_width, metrics.focus_border);
+        } else {
+            style = style.focus_ring(0.0, aqua_core::Oklch::TRANSPARENT);
         }
         if inset && mode != Mode::Prompt && !bare {
             let colors = &theme.colors;

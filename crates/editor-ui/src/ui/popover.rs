@@ -153,6 +153,10 @@ impl Popover {
     }
 }
 
+fn without_ring(root: Element) -> Element {
+    root.style(Style::new().focus_ring(0.0, aqua_core::Oklch::TRANSPARENT))
+}
+
 #[derive(Debug)]
 pub struct PickerPopupHost {
     overlay: aqua_ui::overlay::OverlayId,
@@ -183,7 +187,7 @@ impl PickerPopupHost {
         options.placement.flip = false;
         options.on_close = Some(Rc::new(on_close));
         let overlay = app
-            .open_popup_measured(owner, content, options)
+            .open_popup_measured(owner, without_ring(content), options)
             .map_err(PopoverError::Open)?;
         Ok(Self {
             overlay,
@@ -193,7 +197,7 @@ impl PickerPopupHost {
     }
 
     fn refresh(&self, app: &mut aqua::UiApp, content: Element) -> Result<(), PopoverError> {
-        app.refresh_popup(self.overlay, content)
+        app.refresh_popup(self.overlay, without_ring(content))
             .map_err(|source| PopoverError::Refresh {
                 overlay: self.overlay,
                 source,
@@ -357,7 +361,7 @@ impl AnimatedPickerHost {
         let focus = options.focus;
         options.dismiss = aqua_ui::overlay::DismissPolicy::MANUAL;
         let overlay = app
-            .open_popup_measured(owner, content, options)
+            .open_popup_measured(owner, without_ring(content), options)
             .map_err(PopoverError::Open)?;
         let mut motion = super::picker_motion::MenuMotion::default();
         motion.begin_open();

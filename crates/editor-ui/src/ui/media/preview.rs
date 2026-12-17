@@ -995,7 +995,8 @@ impl Preview {
             .style(
                 Style::new()
                     .absolute_at(Some(0.0), Some(0.0), None, None)
-                    .flex_shrink(0.0),
+                    .flex_shrink(0.0)
+                    .focus_ring(0.0, aqua_core::Oklch::TRANSPARENT),
             )
             .child(stage)
             .child(close_button);

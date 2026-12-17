@@ -1,5 +1,11 @@
-use aqua_core::{Rect, Size};
-use editor_ui::backdrop::{areas, beside_strip};
+use aqua_core::{DisplayItem, Oklch, Rect, Size};
+use aqua_text::{SharedFonts, SharedRuns};
+use aqua_ui::element::Container;
+use editor_ui::{
+    backdrop::{areas, beside_strip},
+    dialog::{Dialog, DialogHost},
+    theme::ArtisanTheme,
+};
 
 #[test]
 fn a_backdrop_blurs_the_title_strip_beside_the_window_controls() {
@@ -82,4 +88,40 @@ fn the_backdrop_leaves_a_strip_beside_the_dialog_uncovered() {
         ..whole
     };
     assert_eq!(beside_strip(corner, viewport, strip(0.0, 84.0)), None);
+}
+
+#[test]
+fn an_open_dialog_leaves_the_blurred_window_behind_it_visible() {
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        Container::new()
+            .width(800.0)
+            .height(600.0)
+            .build()
+            .with_key("owner")
+            .focusable(true)
+    })
+    .unwrap();
+    app.set_viewport(800.0, 600.0, 1.0);
+    app.build_frame().unwrap();
+    assert!(app.focus_key("owner"));
+    let owner = app.tree().focused().unwrap();
+    let dialog = Dialog::new(
+        "dialog",
+        ArtisanTheme::resolved(),
+        "Settings",
+        Container::new().width(200.0).height(100.0).build(),
+    );
+    let _host = DialogHost::open(&mut app, owner, dialog).unwrap();
+    app.build_frame().unwrap();
+    let covers = |bounds: &Rect| bounds.w >= 800.0 && bounds.h >= 600.0;
+    let scene = app.tree_mut().emit_scene();
+    assert!(scene.iter().any(
+        |(_, item)| matches!(item, DisplayItem::BackdropBlur { bounds, .. } if covers(bounds))
+    ));
+    assert!(!scene.iter().any(|(_, item)| matches!(
+        item,
+        DisplayItem::Rect { bounds, fill, border_color, .. }
+            if covers(bounds) && (fill.alpha >= 1.0 || *border_color != Oklch::TRANSPARENT)
+    )));
 }
