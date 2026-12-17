@@ -387,10 +387,16 @@ fn axis_uses_vertical_track(
         || options.iter().any(|option| option.label.len() > 14)
 }
 
+fn engine_tab_width(list_width: f32, engines: usize) -> f32 {
+    let strip = 2.0f32.mul_add(-(ENG_BAR_INSET + ENG_BAR_PADDING), list_width);
+    (strip / super::rows(engines.max(1))).clamp(0.0, ENG_BTN_WIDTH)
+}
+
 fn model_engine_bar(
     theme: &ArtisanTheme,
     palette: PickerPalette,
     engines: &[&artisan_api::EngineStatus],
+    tab_width: f32,
     spied: Option<artisan_api::EngineId>,
     tooltip_target: (editor_core::HostInstance, u64),
     dispatch: &Dispatch,
@@ -413,7 +419,7 @@ fn model_engine_bar(
     for (index, status) in engines.iter().enumerate() {
         let engine = status.engine;
         if spied == Some(engine) {
-            let center = ENG_BTN_WIDTH.mul_add(super::rows(index) + 0.5, ENG_BAR_PADDING);
+            let center = tab_width.mul_add(super::rows(index) + 0.5, ENG_BAR_PADDING);
             bar = bar.child(Lamp::Top.layer(theme, 0.0, center, engine));
         }
         let tooltip_action = Rc::clone(dispatch);
@@ -438,7 +444,9 @@ fn model_engine_bar(
                 }
             }
         });
-        bar = bar.child(engine_tab(theme, engine, spied, reason, explain, dispatch));
+        bar = bar.child(engine_tab(
+            theme, engine, tab_width, spied, reason, explain, dispatch,
+        ));
     }
     bar.child(outline.layer(ENG_BAR_RADIUS)).build()
 }
@@ -450,6 +458,7 @@ pub(super) fn engine_reason(status: &artisan_api::EngineStatus) -> Option<String
 pub(super) fn engine_tab(
     theme: &ArtisanTheme,
     engine: artisan_api::EngineId,
+    width: f32,
     spied: Option<artisan_api::EngineId>,
     reason: Option<String>,
     explain: Rc<dyn Fn(bool)>,
@@ -467,11 +476,12 @@ pub(super) fn engine_tab(
         0.65
     };
     let button = bare_button()
-        .width(ENG_BTN_WIDTH)
+        .width(width)
         .height(ENG_BTN_HEIGHT)
         .style(
             Style::new()
-                .flex_shrink(0.0)
+                .flex_shrink(1.0)
+                .min_width(Length::Px(0.0))
                 .radius(Length::Px(ENG_BTN_RADIUS))
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER)
@@ -1241,20 +1251,6 @@ pub(crate) fn model_menu(
 ) -> Element {
     let palette = PickerPalette::of(theme);
     let engines = super::super::picker::offered_engines(host);
-    let left = Container::column()
-        .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-        .child(model_list_pane(
-            theme, palette, host, picker, current, frame, dispatch,
-        ))
-        .child(model_engine_bar(
-            theme,
-            palette,
-            &engines,
-            frame.spied,
-            tooltip_target,
-            dispatch,
-        ))
-        .build();
     let right = right_pane(
         theme,
         palette,
@@ -1268,6 +1264,23 @@ pub(crate) fn model_menu(
         },
     );
     let width = SHELL_MAX_WIDTH.min((viewport.w - MENU_VIEWPORT_MARGIN).max(SHELL_MIN_WIDTH));
+    let beside = right.as_ref().map_or(0.0, |_| RIGHT_WIDTH + SHELL_GAP);
+    let list_width = 2.0f32.mul_add(-SHELL_PADDING, width) - beside;
+    let left = Container::column()
+        .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+        .child(model_list_pane(
+            theme, palette, host, picker, current, frame, dispatch,
+        ))
+        .child(model_engine_bar(
+            theme,
+            palette,
+            &engines,
+            engine_tab_width(list_width, engines.len()),
+            frame.spied,
+            tooltip_target,
+            dispatch,
+        ))
+        .build();
     let content = Container::row()
         .style(
             Style::new()
