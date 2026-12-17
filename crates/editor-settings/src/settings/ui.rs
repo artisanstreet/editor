@@ -506,7 +506,7 @@ pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
                 }),
         )
         .child(
-            Container::new()
+            Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .child(field)
                 .build(),
