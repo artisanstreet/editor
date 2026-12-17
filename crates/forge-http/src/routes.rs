@@ -962,14 +962,10 @@ fn account() -> artisan_api::Account {
             } else {
                 host
             };
-            let wsl_distro = std::env::var("WSL_DISTRO_NAME")
-                .ok()
-                .map(|name| name.trim().to_owned())
-                .filter(|name| !name.is_empty());
             artisan_api::Account {
                 user,
                 host,
-                wsl_distro,
+                wsl_distro: forge_runs::wsl::distribution().map(str::to_owned),
             }
         })
         .clone()

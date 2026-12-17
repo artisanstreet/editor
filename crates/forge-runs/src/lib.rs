@@ -24,6 +24,7 @@ mod scratch;
 mod seat;
 mod side;
 mod turns;
+pub mod wsl;
 
 pub use agents::{
     AgentChild, AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError,

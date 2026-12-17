@@ -153,3 +153,32 @@ fn a_forge_is_only_called_restarting_while_artisan_is_restarting_it() {
         assert_eq!(found, expected, "{case}");
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn a_forge_saved_without_its_distribution_opens_links_once_it_names_it() {
+    let mut state = test_support::editor::forge::empty_state();
+    state.account = Some(artisan_api::Account {
+        user: "user".into(),
+        host: "studio".into(),
+        wsl_distro: Some("Ubuntu".into()),
+    });
+    let mut stubbed = test_support::editor::core::StubbedHost::start_on_this_computer(
+        state,
+        axum::Router::new(),
+        editor_core::Clock::system(),
+    );
+    let host = stubbed.host.clone();
+    let linked = |core: &editor_core::Core| {
+        core.hosts()
+            .find(|(config, _)| config.id == host)
+            .and_then(|(config, _)| config.desktop_file(None, "/home/user/drafts/engines.html"))
+    };
+    stubbed.settle("the link to resolve in Explorer", |core, _| {
+        linked(core).is_some()
+    });
+    assert_eq!(
+        linked(&stubbed.core),
+        Some(r"\\wsl.localhost\Ubuntu\home\user\drafts\engines.html".into())
+    );
+}
