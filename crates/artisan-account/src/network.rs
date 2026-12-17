@@ -165,11 +165,13 @@ pub struct RelayQuota {
 
 impl RelayQuota {
     #[must_use]
-    pub fn used_percent(&self) -> u64 {
+    pub fn used_percent(&self) -> u8 {
         self.bytes_used
             .saturating_mul(100)
             .checked_div(self.bytes_limit)
-            .map_or(100, |percent| percent.min(100))
+            .map_or(100, |percent| {
+                u8::try_from(percent.min(100)).expect("invariant: a percentage is at most 100")
+            })
     }
 }
 

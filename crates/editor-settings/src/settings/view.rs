@@ -6,8 +6,10 @@ pub use super::speech_view::microphone_menu;
 pub use super::speech_view::speech_menu;
 use std::rc::Rc;
 
+use artisan_account::network::RelayQuota;
+
 use aqua_ui::{
-    JustifyContent,
+    AlignItems, JustifyContent,
     element::{Container, Element, Scroll},
     style::{Length, Style},
 };
@@ -1238,6 +1240,8 @@ fn about(
         .build()
 }
 
+const RELAY_USAGE_TITLE: &str = "Monthly quota for your plan";
+
 fn relay_rows(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) -> Vec<Element> {
     let emit = Rc::clone(emit);
     let switch = Switch::new(
@@ -1251,34 +1255,43 @@ fn relay_rows(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) 
     let mut rows = vec![ui::row(
         theme,
         "Artisan Datagram Relay",
-        "Artisan Street offers this service as a relay and broker for pairing machines and connecting any host without hassle, so you can talk to your machines anywhere in the world, at any time. Artisan Datagram Relay is, to the best of its capabilities, end-to-end encrypted. Artisan Street does not claim this service is trustless.",
+        "Reach your machines from anywhere. End-to-end encrypted.",
         Some(switch),
     )];
     if let Some(quota) = core.account().relay_quota() {
-        let percent = quota.used_percent();
-        rows.push(ui::row(
-            theme,
-            "Monthly transfer",
-            format!(
-                "{} of {} used in {} on the {} plan",
-                relay_bytes(quota.bytes_used),
-                relay_bytes(quota.bytes_limit),
-                quota.period,
-                quota.plan.label(),
-            ),
-            Some(ui::typed(
-                theme,
-                ui::DESC,
-                if percent >= 90 {
-                    Ink::Danger
-                } else {
-                    Ink::Muted
-                },
-                format!("{percent}%"),
-            )),
-        ));
+        rows.push(relay_usage(theme, quota));
     }
     rows
+}
+
+fn relay_usage(theme: &ArtisanTheme, quota: &RelayQuota) -> Element {
+    let amount = format!(
+        "{} of {}",
+        relay_bytes(quota.bytes_used),
+        relay_bytes(quota.bytes_limit),
+    );
+    let heading = Container::new()
+        .spaced(Space::S24)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::SPACE_BETWEEN),
+        )
+        .child(ui::label(theme, RELAY_USAGE_TITLE))
+        .child(ui::typed(theme, ui::DESC, Ink::Muted, amount))
+        .build();
+    let bar = editor_ui::progress::bar(
+        theme,
+        f64::from(quota.used_percent()),
+        editor_ui::progress::HEIGHT,
+    )
+    .aria_label(RELAY_USAGE_TITLE);
+    ui::block(
+        ui::stack_gap(10.0)
+            .child(heading)
+            .child(Container::new().child(bar).build())
+            .build(),
+    )
 }
 
 fn relay_bytes(bytes: u64) -> String {
