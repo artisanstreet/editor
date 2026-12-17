@@ -200,7 +200,7 @@ impl RootViews {
                     }
                 }
                 ConversationAction::Link(_, LinkAction::OpenReference(reference)) => {
-                    shell.open_reference(reference);
+                    shell.open_reference(&reference);
                     changed = true;
                 }
                 ConversationAction::Link(_, LinkAction::OpenUrl(url)) => {

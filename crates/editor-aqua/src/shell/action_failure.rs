@@ -41,6 +41,9 @@ pub enum ActionFailure {
         url: String,
         problem: Problem,
     },
+    File {
+        problem: Problem,
+    },
     Copy {
         subject: CopySubject,
         problem: Problem,
@@ -57,6 +60,7 @@ impl ActionFailure {
     const fn title(&self) -> &'static str {
         match self {
             Self::Link { .. } => "Couldn't open the link",
+            Self::File { .. } => "Couldn't open the file",
             Self::Copy { .. } => "Couldn't copy to the clipboard",
             Self::Search { .. } => "Couldn't search in the browser",
             Self::Drafts { .. } => "Couldn't keep unsaved drafts",
@@ -67,6 +71,7 @@ impl ActionFailure {
     pub const fn problem(&self) -> &Problem {
         match self {
             Self::Link { problem, .. }
+            | Self::File { problem }
             | Self::Copy { problem, .. }
             | Self::Search { problem }
             | Self::Drafts { problem } => problem,
@@ -109,10 +114,10 @@ impl std::fmt::Debug for ActionFailureDialog {
 }
 
 impl ActionFailureDialog {
-    pub(crate) fn reveal(&mut self, path: String, error: &crate::shell::reveal::RevealError) {
-        let problem = Problem::caused_by(error.headline(), error);
-        tracing::warn!(%path, error = problem.detail(), "could not reveal file");
-        self.failure = Some(ActionFailure::Link { url: path, problem });
+    pub fn file(&mut self, error: &dyn std::error::Error) {
+        let problem = Problem::new(diagnostics::chain(error));
+        tracing::warn!(error = problem.headline(), "could not open file");
+        self.failure = Some(ActionFailure::File { problem });
     }
 
     pub fn link(&mut self, url: String, error: &dyn std::error::Error) {
@@ -149,6 +154,7 @@ impl ActionFailureDialog {
                 None
                 | Some(
                     ActionFailure::Link { .. }
+                    | ActionFailure::File { .. }
                     | ActionFailure::Copy { .. }
                     | ActionFailure::Search { .. },
                 ),
@@ -188,7 +194,8 @@ impl ActionFailureDialog {
                 (
                     Event::Copy,
                     Some(
-                        ActionFailure::Copy { .. }
+                        ActionFailure::File { .. }
+                        | ActionFailure::Copy { .. }
                         | ActionFailure::Search { .. }
                         | ActionFailure::Drafts { .. },
                     ),
@@ -197,6 +204,7 @@ impl ActionFailureDialog {
                     Event::KeepDrafts,
                     Some(
                         ActionFailure::Link { .. }
+                        | ActionFailure::File { .. }
                         | ActionFailure::Copy { .. }
                         | ActionFailure::Search { .. },
                     ),
@@ -253,7 +261,14 @@ impl ActionFailureDialog {
             failure.title(),
             content(theme, &failure, Rc::clone(&self.events)),
         )
-        .max_width(480.0)
+        .max_width(480.0);
+        let dialog = match &failure {
+            ActionFailure::File { .. } => dialog.stacked(),
+            ActionFailure::Link { .. }
+            | ActionFailure::Copy { .. }
+            | ActionFailure::Search { .. }
+            | ActionFailure::Drafts { .. } => dialog,
+        }
         .on_dismiss(move |_| dismiss.borrow_mut().push_back(Event::Dismiss));
         match DialogHost::open(ui, owner, dialog) {
             Ok(host) => self.shown = Some(Shown { host, failure }),
@@ -269,11 +284,17 @@ fn content(
     failure: &ActionFailure,
     events: Rc<RefCell<VecDeque<Event>>>,
 ) -> Element {
-    let column = Container::column()
-        .spaced(Space::S8)
-        .child(ProblemNotice::new("action-failure-problem", *theme, failure.problem()).build());
+    let explained = || {
+        Container::column()
+            .spaced(Space::S8)
+            .child(ProblemNotice::new("action-failure-problem", *theme, failure.problem()).build())
+    };
     match failure {
-        ActionFailure::Link { url, .. } => column
+        ActionFailure::File { problem } => TextRole::Label
+            .text(theme, problem.headline().to_owned())
+            .wrap(true)
+            .build(),
+        ActionFailure::Link { url, .. } => explained()
             .child(TextRole::Code.text(theme, url.clone()).wrap(true).build())
             .child(
                 Button::text(COPY, *theme, ButtonTone::Primary, "Copy link")
@@ -281,13 +302,13 @@ fn content(
                     .build(),
             )
             .build(),
-        ActionFailure::Drafts { .. } => column
+        ActionFailure::Drafts { .. } => explained()
             .child(
                 Button::text(KEEP_DRAFTS, *theme, ButtonTone::Primary, "Try again")
                     .on_activate(move |_| events.borrow_mut().push_back(Event::KeepDrafts))
                     .build(),
             )
             .build(),
-        ActionFailure::Copy { .. } | ActionFailure::Search { .. } => column.build(),
+        ActionFailure::Copy { .. } | ActionFailure::Search { .. } => explained().build(),
     }
 }

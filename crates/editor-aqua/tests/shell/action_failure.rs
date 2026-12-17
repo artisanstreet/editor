@@ -231,3 +231,30 @@ fn a_drafts_notice_still_open_at_sign_out_shows_again_after_signing_in() {
 
     assert_on_screen(&ui, &["Couldn't keep unsaved drafts", "Try again"]);
 }
+
+#[test]
+fn a_file_on_another_computer_shows_its_error_in_full() {
+    use editor_aqua::core::{HostConfig, HostId, HostKind};
+
+    let error = HostConfig {
+        id: HostId("studio".into()),
+        name: "Studio".into(),
+        address: "studio.example.com:1234".into(),
+        fingerprint: "0".repeat(64),
+        kind: HostKind::Remote,
+    }
+    .desktop_file(None, "/home/user/a.html")
+    .expect_err("a file on another computer has no local path");
+    let mut ui = workspace();
+    let mut failure = ActionFailureDialog::default();
+    failure.file(&error);
+    failure.mount(&mut ui, &ArtisanTheme::resolved());
+    ui.build_frame().unwrap();
+    assert_on_screen(
+        &ui,
+        &[
+            "Couldn't open the file",
+            "/home/user/a.html is on Studio, not on this computer",
+        ],
+    );
+}

@@ -399,9 +399,9 @@ impl Shell {
         self.bind(ctx, window);
     }
 
-    pub(crate) fn open_reference(&mut self, reference: OpenReference) {
-        if let Err(error) = reveal(&self.core, &reference) {
-            self.failures.reveal(reference.path, &error);
+    pub(crate) fn open_reference(&mut self, reference: &OpenReference) {
+        if let Err(error) = reveal(&self.core, reference) {
+            self.failures.file(&error);
         }
     }
 

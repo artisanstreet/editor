@@ -56,7 +56,7 @@ pub enum HostKind {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopFileError {
-    #[error("{path} is on {computer}")]
+    #[error("{path} is on {computer}, not on this computer")]
     AnotherComputer { path: String, computer: String },
     #[error("{path} is relative and its thread has no project folder")]
     NoProject { path: String },
@@ -64,8 +64,10 @@ pub enum DesktopFileError {
     Unrepresentable { path: String },
     #[error("{distro:?} can't be the name of a WSL distribution")]
     InvalidDistribution { distro: String },
-    #[error("{path} isn't a path on this computer, and {host} reported no WSL distribution")]
-    UnknownDistribution { path: String, host: HostId },
+    #[error(
+        "{path} isn't on this computer, and {computer} didn't say which WSL distribution it's in"
+    )]
+    UnknownDistribution { path: String, computer: String },
 }
 
 fn on_windows_drive(path: &str) -> bool {
@@ -129,7 +131,7 @@ impl HostConfig {
         } else {
             Err(DesktopFileError::UnknownDistribution {
                 path: resolved.display().to_string(),
-                host: self.id.clone(),
+                computer: self.name.clone(),
             })
         }
     }
