@@ -4,7 +4,7 @@ use crate::settings::ui;
 use crate::ui::{
     carved::{
         Carve,
-        button::{Content, Tone},
+        button::{CarvedButton, Content, Tone},
         glyph::{Icon, glyph},
     },
     kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
@@ -23,6 +23,7 @@ mod engines;
 mod pages;
 
 const FULL_CARD_WIDTH: f32 = 310.0;
+const PROCEED_WIDTH: f32 = 280.0;
 
 fn account_heading_offset(roomy: bool, height: f32) -> f32 {
     if roomy {
@@ -183,25 +184,23 @@ impl Entry {
         }
     }
 
-    fn control(
+    fn primary(&self, theme: &ArtisanTheme, label: &str, action: Action) -> Element {
+        self.proceed(theme, label, action, false)
+    }
+
+    fn proceed(
         &self,
         theme: &ArtisanTheme,
         label: &str,
         action: Action,
-        tone: ButtonTone,
+        disabled: bool,
     ) -> Element {
-        ui::button(
-            theme,
-            format!("setup-{label}"),
-            label,
-            tone,
-            false,
-            self.choose(action),
-        )
-    }
-
-    fn primary(&self, theme: &ArtisanTheme, label: &str, action: Action) -> Element {
-        self.control(theme, label, action, ButtonTone::Primary)
+        let choose = self.choose(action);
+        CarvedButton::label(format!("setup-{label}"), *theme, Tone::Horizon, label)
+            .width(PROCEED_WIDTH)
+            .disabled(disabled)
+            .on_activate(move |_| choose())
+            .build()
     }
 
     fn step(content: Element, proceed: Element) -> Element {

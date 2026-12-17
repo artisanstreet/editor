@@ -1,4 +1,4 @@
-use super::{Action, ArtisanTheme, ButtonTone, Core, Element, Entry, Progress, Rc, Space, ui};
+use super::{Action, ArtisanTheme, Core, Element, Entry, Progress, Rc, Space, ui};
 use crate::settings::view::{self, ViewAction};
 use crate::shell::entry::setup::{Feature, Mode, Permissions};
 use crate::ui::{
@@ -140,14 +140,7 @@ impl Entry {
                 .child(ui::card(theme, rows))
                 .children(problem)
                 .build(),
-            ui::button(
-                theme,
-                "setup-Continue",
-                "Continue",
-                ButtonTone::Primary,
-                saving,
-                self.choose(Action::Next),
-            ),
+            self.proceed(theme, "Continue", Action::Next, saving),
         )
     }
 }
