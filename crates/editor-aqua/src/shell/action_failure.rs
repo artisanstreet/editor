@@ -19,7 +19,6 @@ pub enum CopySubject {
     ResourcePath,
     File,
     Link,
-    ShellOutput,
     Text,
 }
 
@@ -33,7 +32,6 @@ impl CopySubject {
             Self::ResourcePath => "file path",
             Self::File => "file",
             Self::Link => "link",
-            Self::ShellOutput => "shell output",
             Self::Text => "text",
         }
     }

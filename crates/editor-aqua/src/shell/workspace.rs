@@ -2,11 +2,7 @@ use crate::core::{Attention, Core, CoreEvent, HostEvent, Screen, SettingsPage};
 use crate::shell::notifications::Notifications;
 use crate::shell::palette::{HostSnapshot, Palette, SearchHost};
 use aqua::prelude::Notification;
-use std::{
-    cell::{Cell, RefCell},
-    collections::VecDeque,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 #[derive(Debug, Default)]
 pub struct NotificationEffects {
@@ -191,9 +187,6 @@ pub struct Workspace {
     code_frame_pending: bool,
     code_deadline: Option<aqua::Instant>,
     inspector_actions: Rc<RefCell<VecDeque<crate::inspector::OwnerAction>>>,
-    terminal_dialog: Option<crate::ui::dialog::DialogHost>,
-    terminal_content: Option<aqua_ui::element::Element>,
-    terminal_dismissed: Rc<Cell<bool>>,
     pub(crate) titles: crate::frame::projects::Titles,
     pub(crate) sidebar: crate::sidebar::controller::Sidebar,
     pub(crate) settings_sidebar: crate::sidebar::controller::Sidebar,
@@ -304,9 +297,6 @@ impl Workspace {
             code_frame_pending: false,
             code_deadline: None,
             inspector_actions: Rc::new(RefCell::new(VecDeque::new())),
-            terminal_dialog: None,
-            terminal_content: None,
-            terminal_dismissed: Rc::new(Cell::new(false)),
             titles: crate::frame::projects::Titles::default(),
             sidebar: workspace_sidebar(true),
             settings_sidebar: workspace_sidebar(false),
@@ -971,97 +961,15 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn prepare_terminal_dialog(
-        &mut self,
-        ui: &mut aqua::UiApp,
-        theme: &crate::ui::theme::ArtisanTheme,
-        viewport_height: f32,
-        now: aqua::Instant,
-    ) -> Result<(), crate::inspector::BuildInspectorError> {
-        self.terminal_content = self.inspector.build_terminal(
-            ui,
-            theme,
-            viewport_height,
-            now,
-            &self.inspector_callback(),
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn sync_terminal_dialog(
-        &mut self,
-        ui: &mut aqua::UiApp,
-        theme: &crate::ui::theme::ArtisanTheme,
-    ) {
-        if self.terminal_dismissed.replace(false) {
-            self.inspector.close_terminal(ui);
-            self.terminal_content = None;
-        }
-        let Some(content) = self.terminal_content.take() else {
-            if let Some(dialog) = self.terminal_dialog.take() {
-                dialog.dispose(ui);
-            }
-            return;
-        };
-        if let Some(dialog) = &self.terminal_dialog {
-            if dialog.is_open(ui) {
-                dialog.set_theme(*theme);
-                if let Err(error) = dialog.refresh_content(ui, content) {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not refresh terminal dialog");
-                }
-                return;
-            }
-            self.terminal_dialog = None;
-        }
-        let Some(owner) = ui.find_debug_selector("workspace-root") else {
-            self.terminal_content = Some(content);
-            return;
-        };
-        let dismissed = Rc::clone(&self.terminal_dismissed);
-        let dialog = crate::ui::dialog::Dialog::new(
-            "inspector-terminal-dialog",
-            *theme,
-            "Terminal output",
-            content,
-        )
-        .bare()
-        .viewport_max_width(96.0, 1040.0)
-        .on_dismiss(move |_| dismissed.set(true));
-        match crate::ui::dialog::DialogHost::open(ui, owner, dialog) {
-            Ok(dialog) => self.terminal_dialog = Some(dialog),
-            Err(error) => {
-                tracing::warn!(error = %diagnostics::chain(&error), "could not open terminal dialog");
-            }
-        }
-    }
-
-    pub(crate) fn sync_terminal_input(&mut self, ui: &mut aqua::UiApp) -> bool {
+    pub(crate) fn sync_switch_dialog_input(&self, ui: &mut aqua::UiApp) {
         if let Some(owner) = &self.composer {
             owner.sync_switch_dialog_input(ui);
         }
-        if let Some(dialog) = &self.terminal_dialog {
-            dialog.sync(ui);
-        }
-        if self.terminal_dismissed.replace(false) {
-            self.inspector.close_terminal(ui);
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn dispose_terminal_dialog(&mut self, ui: &mut aqua::UiApp) {
-        if let Some(dialog) = self.terminal_dialog.take() {
-            dialog.dispose(ui);
-        }
-        self.terminal_content = None;
-        self.terminal_dismissed.set(false);
-        self.inspector.close_terminal(ui);
     }
 
     pub(crate) fn drain_inspector(
         &mut self,
         core: &mut Core,
-        failures: &mut crate::shell::action_failure::ActionFailureDialog,
         routes: &crate::ui::dialogs::DialogRoutes,
         ui: &mut aqua::UiApp,
         ctx: &mut aqua::AppCtx<'_>,
@@ -1079,14 +987,7 @@ impl Workspace {
                 action,
             );
         }
-        if let Some(error) = self.inspector.take_copy_failure() {
-            failures.copy(
-                crate::shell::action_failure::CopySubject::ShellOutput,
-                &*error,
-            );
-            changed = true;
-        }
-        changed | self.inspector.drain(core, ui, ctx)
+        changed | self.inspector.drain(core, ctx)
     }
 
     pub fn sync_composer(&mut self, core: &Core, ui: &mut aqua::UiApp) {

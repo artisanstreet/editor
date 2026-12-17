@@ -2619,7 +2619,6 @@ dependencies = [
  "editor-core",
  "editor-sources",
  "editor-ui",
- "palette",
  "thiserror 2.0.20",
  "workspace-hack",
 ]
@@ -2829,7 +2828,6 @@ dependencies = [
  "unicode-width",
  "url",
  "usvg",
- "vte",
  "web-time",
  "whatlang",
  "windows-registry",

@@ -437,9 +437,6 @@ impl RootViews {
             now,
         );
         let panel_height = crate::frame::overview::panel_height(viewport.height, window.zoom);
-        workspace
-            .prepare_terminal_dialog(ui, &theme, panel_height, self.ui_now)
-            .map_err(BuildError::Inspector)?;
         let overview = match (overview_shown(&screen, card_width), workspace.side_panel) {
             (false, _) => None,
             (true, crate::shell::workspace::SidePanel::Overview) => crate::frame::overview::card(

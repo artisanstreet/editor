@@ -60,7 +60,6 @@ pub enum Cause {
     ComposerStrip,
     UsageClock,
     CodeFrame,
-    InspectorTick,
     SidebarMotion,
     SidebarTick,
     LandingExpiry,
@@ -131,7 +130,6 @@ impl Cause {
             Self::ComposerStrip => "composer_strip",
             Self::UsageClock => "usage_clock",
             Self::CodeFrame => "code_frame",
-            Self::InspectorTick => "inspector_tick",
             Self::SidebarMotion => "sidebar_motion",
             Self::SidebarTick => "sidebar_tick",
             Self::LandingExpiry => "landing_expiry",
@@ -196,7 +194,6 @@ impl Cause {
             | Self::UsageClock
             | Self::CacheExpiry
             | Self::CodeFrame
-            | Self::InspectorTick
             | Self::RevealActed
             | Self::SidebarEvents
             | Self::SidebarSettled

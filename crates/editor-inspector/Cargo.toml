@@ -20,7 +20,6 @@ aqua-text = { workspace = true }
 aqua-ui = { workspace = true }
 artisan-api = { workspace = true, features = ["tls"] }
 editor-assets.workspace = true
-palette.workspace = true
 thiserror.workspace = true
 editor-core.workspace = true
 editor-ui.workspace = true
