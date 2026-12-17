@@ -1084,7 +1084,7 @@ async fn guard_disk(
             Finding::Full { path, free } => {
                 return Some(Ending::DiskFull(crate::disk::stopped(&path, free)));
             }
-            Finding::Recovered(disk) => hub.cleanups().recovered(&disk),
+            Finding::Recovered(disk, reading) => hub.cleanups().recovered(&disk, reading),
             Finding::Low(shortage) => {
                 if !items.awaiting_user() && request_cleanup(hub, run, &shortage) {
                     show_disk_low(hub, run, shortage.free).await;
@@ -1105,7 +1105,7 @@ fn request_cleanup(hub: &Hub, run: &Run, shortage: &crate::disk::Shortage) -> bo
     let mut cleanups = hub.cleanups();
     let turns = hub.lock();
     let is_live = |asked: &RunId| turns.iter().any(|(_, live)| live.id == *asked);
-    if !cleanups.needs_agent(&shortage.disk, is_live) {
+    if !cleanups.needs_agent(shortage, is_live) {
         return false;
     }
     let Some(live) = turns.get(&run.thread_id) else {
@@ -1126,7 +1126,7 @@ fn request_cleanup(hub: &Hub, run: &Run, shortage: &crate::disk::Shortage) -> bo
         tracing::debug!(thread = %run.thread_id, run = %run.id, "ask the agent to free disk space: {error}");
         return false;
     }
-    cleanups.sent(&shortage.disk, run.id.clone(), message);
+    cleanups.sent(shortage, run.id.clone(), message);
     true
 }
 

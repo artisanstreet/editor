@@ -2,7 +2,7 @@ use artisan_api::{ItemId, RunId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const GIB: u64 = 1 << 30;
 const WARN: u64 = 10 * GIB;
@@ -105,8 +105,15 @@ impl Disk {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Reading {
+    started: Instant,
+    finished: Instant,
+}
+
 pub(crate) struct Shortage {
     pub(crate) disk: Disk,
+    pub(crate) reading: Reading,
     pub(crate) free: u64,
     pub(crate) stop_below: u64,
 }
@@ -114,7 +121,7 @@ pub(crate) struct Shortage {
 pub(crate) enum Finding {
     Full { path: PathBuf, free: u64 },
     Low(Shortage),
-    Recovered(Disk),
+    Recovered(Disk, Reading),
 }
 
 pub(crate) struct Watch {
@@ -143,6 +150,7 @@ impl Watch {
 
     pub(crate) async fn check(&mut self) -> Vec<Finding> {
         let (probe, paths) = (Arc::clone(&self.probe.free_space), self.paths.clone());
+        let started = Instant::now();
         let measured = tokio::task::spawn_blocking(move || {
             paths
                 .into_iter()
@@ -164,6 +172,10 @@ impl Watch {
                 tracing::warn!(paths = ?self.paths, "read free disk space task: {error}");
                 return Vec::new();
             }
+        };
+        let reading = Reading {
+            started,
+            finished: Instant::now(),
         };
         let Some((path, _, free)) = measured.iter().min_by_key(|(_, _, free)| *free) else {
             return Vec::new();
@@ -187,11 +199,12 @@ impl Watch {
                 if free < WARN {
                     Some(Finding::Low(Shortage {
                         disk,
+                        reading,
                         free,
                         stop_below,
                     }))
                 } else if free >= REARM {
-                    Some(Finding::Recovered(disk))
+                    Some(Finding::Recovered(disk, reading))
                 } else {
                     None
                 }
@@ -207,32 +220,58 @@ enum Request {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Cleanups(BTreeMap<DiskId, Request>);
+pub(crate) struct Cleanups {
+    requests: BTreeMap<DiskId, Request>,
+    changed: BTreeMap<DiskId, Instant>,
+}
 
 impl Cleanups {
-    pub(crate) fn needs_agent(&self, disk: &Disk, live: impl FnOnce(&RunId) -> bool) -> bool {
-        match self.0.get(&disk.id) {
+    fn outdated(&self, disk: &Disk, reading: Reading) -> bool {
+        self.changed
+            .get(&disk.id)
+            .is_some_and(|changed| reading.started < *changed)
+    }
+
+    pub(crate) fn needs_agent(
+        &self,
+        Shortage { disk, reading, .. }: &Shortage,
+        live: impl FnOnce(&RunId) -> bool,
+    ) -> bool {
+        if self.outdated(disk, *reading) {
+            return false;
+        }
+        match self.requests.get(&disk.id) {
             None => true,
             Some(Request::Sent { run, .. }) => !live(run),
             Some(Request::Read) => false,
         }
     }
 
-    pub(crate) fn sent(&mut self, disk: &Disk, run: RunId, message: ItemId) {
-        self.0
+    pub(crate) fn sent(
+        &mut self,
+        Shortage { disk, reading, .. }: &Shortage,
+        run: RunId,
+        message: ItemId,
+    ) {
+        self.changed.insert(disk.id.clone(), reading.finished);
+        self.requests
             .insert(disk.id.clone(), Request::Sent { run, message });
     }
 
     pub(crate) fn read(&mut self, accepted: &ItemId) {
-        for request in self.0.values_mut() {
+        for request in self.requests.values_mut() {
             if matches!(request, Request::Sent { message, .. } if message == accepted) {
                 *request = Request::Read;
             }
         }
     }
 
-    pub(crate) fn recovered(&mut self, disk: &Disk) {
-        self.0.remove(&disk.id);
+    pub(crate) fn recovered(&mut self, disk: &Disk, reading: Reading) {
+        if self.outdated(disk, reading) {
+            return;
+        }
+        self.changed.insert(disk.id.clone(), reading.finished);
+        self.requests.remove(&disk.id);
     }
 }
 
