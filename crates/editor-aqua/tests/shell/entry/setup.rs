@@ -304,3 +304,47 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
     assert!(!core.account().upgrading());
     assert!(core.account().setup_complete());
 }
+
+#[test]
+fn an_approved_sign_in_finishes_without_waiting_for_another_input() {
+    use crate::core::{AccountPhase, EntryGate};
+    use crate::shell::application::ShellApplication;
+    let stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut app = ShellApplication::new(
+        crate::core::EditorFiles {
+            dir: stub.directory.path().to_owned(),
+        },
+        crate::shell::host::ShellResources::new(1.0).unwrap(),
+        crate::shell::root::RootViews::default(),
+    );
+    app.shell.core = stub.core;
+    let account = app
+        .shell
+        .core
+        .account()
+        .profile()
+        .unwrap()
+        .account_id
+        .clone();
+    app.shell.core.account_mut().sign_out();
+    wait_until("the account to sign out", LIVENESS, || {
+        app.shell.drain(true, app.ui.ui_mut());
+        matches!(app.shell.core.entry_gate(), EntryGate::SignedOut)
+    });
+    app.shell.entry.setup.page = Page::SignIn;
+    app.shell.core.account_mut().request_link(
+        &test_support::editor::account::email_of(&account),
+        "Test".into(),
+    );
+    wait_until("the sign-in to finish", LIVENESS, || {
+        app.shell.drain(true, app.ui.ui_mut());
+        assert!(
+            !matches!(
+                app.shell.core.account().phase(),
+                AccountPhase::EmailApproved { .. }
+            ),
+            "the approval is waiting for another input"
+        );
+        matches!(app.shell.core.entry_gate(), EntryGate::Ready { .. })
+    });
+}
