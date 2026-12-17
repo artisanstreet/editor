@@ -37,6 +37,7 @@ pub(crate) struct App {
     pub folders: Arc<crate::folders::Sessions>,
     pub browsers: forge_browser::Broker,
     pub updates: Arc<crate::update::Updates>,
+    pub settled: Arc<events::SettledThreads>,
 }
 
 #[derive(Clone)]

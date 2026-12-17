@@ -508,3 +508,130 @@ async fn settling_a_thread_updates_the_settled_count_of_editors_that_ask_for_it(
         ]
     );
 }
+
+async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: ThreadId) {
+    use artisan_api::UpdateThread;
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    store.settle_thread(&t1, store.head()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    store
+        .insert_user_message(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: t1.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: artisan_api::Status::Done,
+            kind: artisan_api::ItemKind::UserMessage {
+                text: "activity bump".into(),
+                images: Vec::new(),
+                steer: false,
+                from_agent: None,
+                sender: None,
+            },
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    store.settle_thread(&t1, store.head()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    store
+        .update_thread(
+            &t1,
+            UpdateThread {
+                archived: Some(true),
+                ..UpdateThread::default()
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    store.settle_thread(&t2, store.head()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    store
+        .remove_inactive_threads(i64::MAX, HashSet::new(), 100)
+        .await
+        .unwrap();
+    store.publish_live(Event::Setting {
+        key: "settled_done".to_owned(),
+        value: serde_json::Value::Bool(true),
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multiple_settled_streams_track_settle_unread_archive_and_removal() {
+    use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId};
+
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "laptop").await;
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work".to_owned(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread1 = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id.clone(),
+            config: EngineConfig::new(EngineId::Claude),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let thread2 = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Claude),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+
+    let url = editor.url(&format!("/events?since={}&settled=true", store.head()));
+    let mut streams = Vec::new();
+    for _ in 0..4 {
+        let response = editor.http().get(&url).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        streams.push(response);
+    }
+
+    let drive = tokio::spawn(drive_settled_transitions(store, thread1.id, thread2.id));
+    let mut handles = Vec::new();
+    for response in streams {
+        handles.push(tokio::spawn(async move {
+            let events = read_events(response, "settled transitions", |envelope| {
+                matches!(
+                    &envelope.event,
+                    Event::Setting { key, .. } if key == "settled_done"
+                )
+            })
+            .await;
+            events
+                .into_iter()
+                .filter_map(|envelope| {
+                    if let Event::SettledThreads { count } = envelope.event {
+                        Some(count)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        }));
+    }
+
+    drive.await.unwrap();
+    for handle in handles {
+        assert_eq!(handle.await.unwrap(), [0, 1, 0, 1, 0, 1, 0]);
+    }
+}
