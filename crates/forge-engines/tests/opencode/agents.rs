@@ -99,3 +99,34 @@ fn limited_sessions_route_delegation_through_forge_for_both_access_levels() {
         assert!(agent["prompt"].as_str().unwrap().contains("7 concurrent"));
     }
 }
+
+#[test]
+fn shells_get_back_the_folders_the_user_had_before_forge_redirected_opencode() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = write_agents(home.path(), &[], None).unwrap();
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(agents.path().join("opencode.json")).unwrap())
+            .unwrap();
+    let plugin = &config["plugins"][0];
+    assert!(
+        agents
+            .path()
+            .join(plugin["package"].as_str().unwrap())
+            .join("index.ts")
+            .is_file(),
+        "OpenCode ignores a configured plugin it can't find"
+    );
+    let redirected: Vec<(String, String)> =
+        crate::engines::environment(artisan_api::EngineId::OpenCode, None, home.path())
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("XDG_"))
+            .collect();
+    assert!(!redirected.is_empty());
+    for (name, _) in redirected {
+        assert_eq!(
+            plugin["options"].get(&name),
+            Some(&serde_json::json!(std::env::var(&name).ok())),
+            "{name} would leak into the user's tools"
+        );
+    }
+}

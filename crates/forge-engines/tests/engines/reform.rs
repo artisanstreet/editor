@@ -47,34 +47,3 @@ fn engines_keep_their_state_in_the_managed_home_and_tools_see_the_users_home() {
         Some(home.join(".codex").to_str().unwrap())
     );
 }
-
-#[test]
-fn opencode_uses_its_own_home_variable_only_when_the_build_understands_it() {
-    let Some(artifact) = host_spec(EngineId::OpenCode).artifact else {
-        return;
-    };
-    let home = tempfile::tempdir().unwrap();
-    let install = tempfile::tempdir().unwrap();
-    let binary = install.path().join(artifact.entry);
-
-    let upstream = environment(EngineId::OpenCode, Some(&binary), home.path());
-    let upstream = variables(&upstream);
-    assert!(!upstream.contains_key("OPENCODE_HOME"));
-    assert_eq!(
-        upstream.get("XDG_DATA_HOME").copied(),
-        Some(home.path().join("data").to_str().unwrap())
-    );
-
-    std::fs::write(
-        install.path().join("artisan.json"),
-        r#"{"upstream":"v2.1.2","features":["OPENCODE_HOME"]}"#,
-    )
-    .unwrap();
-    let artisan = environment(EngineId::OpenCode, Some(&binary), home.path());
-    let artisan = variables(&artisan);
-    assert_eq!(artisan.get("OPENCODE_HOME").copied(), home.path().to_str());
-    assert!(
-        !artisan.keys().any(|key| key.starts_with("XDG_")),
-        "{artisan:?}"
-    );
-}

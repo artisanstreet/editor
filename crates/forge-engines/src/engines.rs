@@ -1,9 +1,9 @@
 use artisan_api::EngineId;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 pub(crate) const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
 pub(crate) const NPM_REGISTRY: &str = "https://registry.npmjs.org";
-const OPENCODE_REPOSITORY: &str = "artisanstreet/opencode";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spec {
@@ -34,16 +34,18 @@ pub(crate) enum Feed {
     Npm {
         package: &'static str,
         dist_tag: &'static str,
-        suffix: &'static str,
-    },
-    Release {
-        repository: &'static str,
-        platform: &'static str,
+        build: NpmBuild,
     },
     Antigravity {
         platform: &'static str,
         folder: &'static str,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NpmBuild {
+    VersionSuffix(&'static str),
+    Package(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,7 +220,7 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                         feed: Feed::Npm {
                             package: "@openai/codex",
                             dist_tag: "latest",
-                            suffix,
+                            build: NpmBuild::VersionSuffix(suffix),
                         },
                         archive: Archive::TarGz,
                         strip: "package/",
@@ -237,22 +239,23 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
         }
         EngineId::OpenCode => {
             let target = match platform {
-                P::LinuxX64 => Some(("linux-x64", "bin/opencode")),
-                P::LinuxX64Musl => Some(("linux-x64-musl", "bin/opencode")),
-                P::LinuxArm64 => Some(("linux-arm64", "bin/opencode")),
-                P::LinuxArm64Musl => Some(("linux-arm64-musl", "bin/opencode")),
-                P::WindowsX64 => Some(("windows-x64", "bin/opencode.exe")),
-                P::WindowsArm64 => Some(("windows-arm64", "bin/opencode.exe")),
-                P::MacArm64 => Some(("darwin-arm64", "bin/opencode")),
-                P::MacX64 => Some(("darwin-x64", "bin/opencode")),
+                P::LinuxX64 => Some(("@opencode/cli-linux-x64", "bin/opencode")),
+                P::LinuxX64Musl => Some(("@opencode/cli-linux-x64-musl", "bin/opencode")),
+                P::LinuxArm64 => Some(("@opencode/cli-linux-arm64", "bin/opencode")),
+                P::LinuxArm64Musl => Some(("@opencode/cli-linux-arm64-musl", "bin/opencode")),
+                P::WindowsX64 => Some(("@opencode/cli-windows-x64", "bin/opencode.exe")),
+                P::WindowsArm64 => Some(("@opencode/cli-windows-arm64", "bin/opencode.exe")),
+                P::MacArm64 => Some(("@opencode/cli-darwin-arm64", "bin/opencode")),
+                P::MacX64 => Some(("@opencode/cli-darwin-x64", "bin/opencode")),
                 P::Other => None,
             };
             Spec {
                 artifact: match target {
-                    Some((platform, entry)) => Some(Artifact {
-                        feed: Feed::Release {
-                            repository: OPENCODE_REPOSITORY,
-                            platform,
+                    Some((build, entry)) => Some(Artifact {
+                        feed: Feed::Npm {
+                            package: "@opencode/cli",
+                            dist_tag: "latest",
+                            build: NpmBuild::Package(build),
                         },
                         archive: Archive::TarGz,
                         strip: "package/",
@@ -351,6 +354,25 @@ pub(crate) fn meets_minimum(engine: EngineId, version: &str) -> bool {
         .is_none_or(|minimum| compare_versions(version, minimum) != Ordering::Less)
 }
 
+const OPENCODE_DIRECTORIES: [(&str, &str); 4] = [
+    ("XDG_CONFIG_HOME", "config"),
+    ("XDG_DATA_HOME", "data"),
+    ("XDG_CACHE_HOME", "cache"),
+    ("XDG_STATE_HOME", "state"),
+];
+
+pub type UserDirectories = BTreeMap<&'static str, Option<String>>;
+
+pub fn user_directories() -> UserDirectories {
+    OPENCODE_DIRECTORIES
+        .into_iter()
+        .map(|(key, _)| {
+            let value = std::env::var_os(key).map(|value| value.to_string_lossy().into_owned());
+            (key, value)
+        })
+        .collect()
+}
+
 pub(crate) fn environment(
     engine: EngineId,
     binary: Option<&std::path::Path>,
@@ -372,17 +394,9 @@ pub(crate) fn environment(
         EngineId::Claude => env.push(("DISABLE_UPDATES".into(), "1".into())),
         EngineId::Codex => {}
         EngineId::Antigravity => env.extend(crate::antigravity::environment()),
-        EngineId::OpenCode if root.is_some_and(understands_opencode_home) => {
-            env.push(("OPENCODE_HOME".into(), home.display().to_string()));
-        }
         EngineId::OpenCode => env.extend(
-            [
-                ("XDG_CONFIG_HOME", "config"),
-                ("XDG_DATA_HOME", "data"),
-                ("XDG_CACHE_HOME", "cache"),
-                ("XDG_STATE_HOME", "state"),
-            ]
-            .map(|(key, directory)| (key.into(), home.join(directory).display().to_string())),
+            OPENCODE_DIRECTORIES
+                .map(|(key, directory)| (key.into(), home.join(directory).display().to_string())),
         ),
     }
     if let (Some(artifact), Some(root)) = (spec.artifact, root) {
@@ -399,33 +413,6 @@ pub(crate) fn environment(
         }
     }
     env
-}
-
-fn understands_opencode_home(root: &std::path::Path) -> bool {
-    let path = root.join("artisan.json");
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "the OpenCode build manifest can't be read; OpenCode keeps its files in the XDG folders");
-            return false;
-        }
-    };
-    let manifest = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "the OpenCode build manifest isn't JSON; OpenCode keeps its files in the XDG folders");
-            return false;
-        }
-    };
-    manifest
-        .get("features")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|features| {
-            features
-                .iter()
-                .any(|feature| feature.as_str() == Some("OPENCODE_HOME"))
-        })
 }
 
 #[cfg(test)]

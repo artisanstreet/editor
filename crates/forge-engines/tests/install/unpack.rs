@@ -1,11 +1,11 @@
 use super::*;
-use crate::engines::Feed;
+use crate::engines::{Feed, NpmBuild};
 
 const ARTIFACT: Artifact = Artifact {
     feed: Feed::Npm {
         package: "engine",
         dist_tag: "latest",
-        suffix: "",
+        build: NpmBuild::VersionSuffix(""),
     },
     archive: Archive::TarGz,
     strip: "package",

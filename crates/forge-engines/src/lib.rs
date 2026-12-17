@@ -51,7 +51,7 @@ pub use customise::{
     InstallSkillError, LaunchError, MaterializeError, ReadSkillsError, ReconcileSkillsError,
     RecoverSkillError, UndoSkillError,
 };
-pub use engines::host_entry;
+pub use engines::{UserDirectories, host_entry, user_directories};
 pub use harness::{
     Capabilities, ClearGoalError, EngineEvent, Failure, GoalClear, Harness, Input, Launch,
     LiveKind, Lodging, Outcome, ReasoningControl, Residency, ResidentNews, Retry, RunIo,
