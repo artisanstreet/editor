@@ -161,11 +161,7 @@ impl RootViews {
                 .width(size.w)
                 .height(size.h)
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
-                .children(Backdrop::viewer(theme, presence).panes(
-                    size,
-                    controls,
-                    aqua_core::Insets::default(),
-                ))
+                .children(Backdrop::viewer(theme, presence).panes(size, controls, None))
                 .child(content)
                 .build()
                 .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {

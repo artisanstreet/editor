@@ -991,7 +991,7 @@ fn adds_to_the_transcript(event: &EngineEvent, items: &Work) -> bool {
         EngineEvent::Item { key, .. } | EngineEvent::Image { key, .. } => {
             !items.by_key.contains_key(key)
         }
-        EngineEvent::Live { .. } => true,
+        EngineEvent::Live { .. } | EngineEvent::McpServers(..) => true,
         EngineEvent::Session { .. }
         | EngineEvent::SessionGone
         | EngineEvent::Model { .. }

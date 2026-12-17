@@ -269,7 +269,6 @@ enum Message {
         tokio::sync::oneshot::Sender<()>,
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
-    Claimed(u64),
     Request(u64, Result<(), NetworkError>, bool),
     Managed(u64, Result<Outcome, NetworkError>),
     MachinesChanged(u64),
@@ -1096,12 +1095,6 @@ impl Account {
                 self.bound(result, refresh);
                 None
             }
-            Message::Claimed(generation) if generation == self.forge_generation => {
-                self.forge = None;
-                self.changed();
-                self.refresh();
-                None
-            }
             Message::Request(generation, result, remove)
                 if generation == self.request_generation =>
             {
@@ -1126,7 +1119,6 @@ impl Account {
             | Message::PasskeyAdded(..)
             | Message::Synced(..)
             | Message::Binding(..)
-            | Message::Claimed(..)
             | Message::Request(..) => None,
         }
     }

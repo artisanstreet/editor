@@ -107,8 +107,7 @@ impl RootViews {
                 &shell.build,
                 &window_theme,
                 account.as_ref(),
-                &self.dialogs.settings_dismissed,
-                &self.dialogs.settings_pane,
+                &self.dialogs,
                 settings_space,
             );
             let key = workspace.selections.key;
@@ -284,8 +283,7 @@ impl RootViews {
             &shell.build,
             &window_theme,
             account.as_ref(),
-            &self.dialogs.settings_dismissed,
-            &self.dialogs.settings_pane,
+            &self.dialogs,
             settings_space,
         );
         aqua_core::checkpoint::reach();
@@ -532,11 +530,11 @@ impl RootViews {
         build: &crate::settings::about::BuildInfo,
         theme: &crate::ui::theme::ArtisanTheme,
         account: Option<&crate::ui::chrome::account::Account>,
-        dismissed: &Rc<std::cell::Cell<bool>>,
-        facing: &Rc<std::cell::Cell<settings_frame::Pane>>,
+        dialogs: &super::owners::DialogHosts,
         space: layout::SettingsSpace,
     ) -> Option<Element> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
+        let facing = &dialogs.settings_pane;
         settings_open.then(|| {
             let page = workspace.settings_view(core, theme, build, account);
             let narrow = theme.form == crate::ui::form::Form::Narrow;
@@ -578,7 +576,7 @@ impl RootViews {
             } else {
                 settings_frame::settings_title(theme, heading, account_name.as_deref(), account)
             };
-            let dismissed = Rc::clone(dismissed);
+            let dismissed = Rc::clone(&dialogs.settings_dismissed);
             let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
             settings_frame::settings_panel_with_title(
                 theme,

@@ -497,11 +497,7 @@ impl RowFactory {
         details_button: Option<Element>,
         details: Option<Element>,
     ) -> Element {
-        let description = TextRole::Label
-            .text(&self.theme, summary.body)
-            .hsl_color(self.theme.colors.text_muted.to_reference_text_color())
-            .wrap(true)
-            .build();
+        let description = phrases(&self.theme, &summary.body);
         self.notice_layout(
             summary.icon,
             summary.color,
@@ -529,7 +525,6 @@ impl RowFactory {
             .hsl_color(theme.colors.text.to_reference_text_color())
             .wrap(true)
             .build();
-        let description = phrases(theme, &summary.body);
         let lines = Container::column()
             .spaced(Space::S4)
             .style(

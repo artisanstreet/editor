@@ -237,15 +237,6 @@ impl Transcript {
             .collect()
     }
 
-    pub(crate) fn shows_key(&self, key: &str) -> bool {
-        let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
-        let tree = self.app.tree();
-        tree.traverse().into_iter().any(|node| {
-            tree.get(node)
-                .is_some_and(|record| record.key == Some(hash))
-        })
-    }
-
     pub(crate) fn click(&mut self, key: &str) -> Vec<Action> {
         click(&mut self.app, key);
         std::mem::take(&mut *self.dispatched.borrow_mut())

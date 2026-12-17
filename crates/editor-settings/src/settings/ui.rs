@@ -205,13 +205,6 @@ pub(crate) fn fixed_to(width: f32, child: Element) -> Element {
         .build()
 }
 
-pub(crate) fn grow(child: Element) -> Element {
-    Container::new()
-        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
-        .child(child)
-        .build()
-}
-
 const fn carved_tone(tone: ButtonTone) -> CarvedTone {
     match tone {
         ButtonTone::Primary | ButtonTone::Special => CarvedTone::Horizon,

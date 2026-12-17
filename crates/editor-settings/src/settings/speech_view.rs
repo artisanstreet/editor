@@ -6,7 +6,11 @@ use super::{
 use aqua_text::StyledSpan;
 use std::{cell::RefCell, rc::Rc};
 
-use aqua_ui::{AlignItems, element::Element, style::Style};
+use aqua_ui::{
+    AlignItems,
+    element::Element,
+    style::{Length, Style},
+};
 use artisan_account::network::CountryCode;
 use editor_core::Core;
 use editor_speech::{Country, Evidence, Language, Model, Prediction, ranked};

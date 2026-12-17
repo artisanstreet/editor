@@ -438,7 +438,8 @@ fn dialog_root(
     let strip = companion
         .as_ref()
         .map_or_else(aqua_core::Insets::default, |companion| companion.strip);
-    let panes = backdrop::Backdrop::dialog(&dialog.theme).panes(space.window, space.controls, strip);
+    let panes =
+        backdrop::Backdrop::dialog(&dialog.theme).panes(space.window, space.controls, Some(strip));
     let root = space
         .root()
         .children(panes)

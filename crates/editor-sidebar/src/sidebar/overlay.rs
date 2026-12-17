@@ -94,7 +94,7 @@ fn picker_root(
         .children(editor_ui::backdrop::Backdrop::dialog(theme).panes(
             space.window,
             space.controls,
-            aqua_core::Insets::default(),
+            None,
         ))
         .child(panel)
         .build()

@@ -137,8 +137,10 @@ impl Setup {
                     target_arch = "wasm32",
                     target_os = "ios",
                     feature = "qualification"
-                ))
-                    || !matches!(core.account().phase(), crate::core::AccountPhase::SignedOut) =>
+                )) || !matches!(
+                    core.account().phase(),
+                    crate::core::AccountPhase::SignedOut
+                ) =>
             {
                 Page::SignIn
             }

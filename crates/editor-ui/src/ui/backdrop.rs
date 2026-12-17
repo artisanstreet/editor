@@ -41,11 +41,14 @@ impl Backdrop {
         self,
         window: Size,
         controls: Size,
-        strip: Insets,
+        strip: Option<Insets>,
     ) -> impl Iterator<Item = Element> {
         areas(window, controls)
             .into_iter()
-            .filter_map(move |area| beside_strip(area, window, strip))
+            .filter_map(move |area| match strip {
+                Some(strip) => beside_strip(area, window, strip),
+                None => Some(area),
+            })
             .map(move |area| self.pane(area))
     }
 
@@ -111,11 +114,7 @@ pub fn areas(window: Size, controls: Size) -> Vec<Rect> {
 }
 
 #[must_use]
-pub fn beside_strip(
-    area: Rect,
-    viewport: Size,
-    strip: Insets,
-) -> Option<Rect> {
+pub fn beside_strip(area: Rect, viewport: Size, strip: Insets) -> Option<Rect> {
     let x = area.x.max(strip.left);
     let y = area.y.max(strip.top);
     let w = area.right().min(viewport.w - strip.right) - x;

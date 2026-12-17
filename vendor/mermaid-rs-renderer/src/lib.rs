@@ -376,7 +376,6 @@ pub fn render_with_detailed_timing(
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

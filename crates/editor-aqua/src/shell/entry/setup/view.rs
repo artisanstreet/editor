@@ -54,9 +54,12 @@ fn account_frame(
     identity: Element,
     body: Element,
 ) -> Element {
-    let height = theme.typography.scale * if compact || theme.form == Form::Short {
+    let height = theme.typography.scale
+        * if compact || theme.form == Form::Short {
             90.0
-        } else { 152.0 };
+        } else {
+            152.0
+        };
     let header = Container::column()
         .height(height)
         .style(Style::new().justify(JustifyContent::END).flex_shrink(0.0))

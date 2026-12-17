@@ -1,6 +1,6 @@
 use super::{
     Action, AlignItems, ArtisanTheme, ButtonTone, Container, Core, Element, Entry, Icon,
-    JustifyContent, Space, Spaced, Style, Surface, TextRole, card, centered, ui,
+    JustifyContent, Space, Spaced, Style, Surface, TextRole, centered, ui,
 };
 use crate::core::Problem;
 use crate::settings::view::{self, ViewAction};
