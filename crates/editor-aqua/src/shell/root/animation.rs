@@ -211,6 +211,40 @@ impl RootViews {
         changed
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn turn_downloads(
+        shell: &mut Shell,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+        now: web_time::Instant,
+        reduced: bool,
+    ) -> bool {
+        let onboarding = shell.entry.controller.turn_downloads(now, reduced);
+        let settings = shell
+            .entry
+            .workspace_mut()
+            .map(|workspace| workspace.settings.turn_downloads(now, reduced));
+        let mut changed = false;
+        for turning in std::iter::once(onboarding).chain(settings) {
+            if turning.running {
+                ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+            }
+            changed |= turning.changed;
+        }
+        changed
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    const fn turn_downloads(
+        _shell: &mut Shell,
+        _ctx: &mut AppCtx<'_>,
+        _window: AquaWindowId,
+        _now: web_time::Instant,
+        _reduced: bool,
+    ) -> bool {
+        false
+    }
+
     pub(super) fn step_animation(
         &mut self,
         shell: &mut Shell,
@@ -255,6 +289,7 @@ impl RootViews {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         let introducing = Self::play_intro(shell, ctx, window, reduced);
+        let turning = Self::turn_downloads(shell, ctx, window, now, reduced);
         let sidebar_resizing = self.sidebar_views.sidebar.resizing();
         let revealing = self.advance_reveal(shell, ui);
         if revealing != reveal::Progress::Idle {
@@ -290,6 +325,7 @@ impl RootViews {
             (sidebar, sidebar_moved),
             (Cause::Signing, signing),
             (Cause::Introduction, introducing),
+            (Cause::SpeechDownload, turning),
             (Cause::Artwork, imprinted),
         ];
         let mut changed = false;

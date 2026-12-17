@@ -3,12 +3,14 @@ use std::{
     collections::{HashMap, HashSet},
     num::NonZeroUsize,
 };
+use web_time::Instant;
 
 use editor_core::{delivery::Delivery, runtime};
 use editor_speech::{
     MODELS, Model, ModelId,
     download::{self, Capacity, DownloadError, Source},
 };
+use editor_ui::carved::download::{Shown, Stage, Turn};
 
 enum Update {
     Progress(ModelId, u64),
@@ -20,6 +22,18 @@ pub(super) enum Status {
     Downloading(u64),
     Downloaded,
     Failed(String),
+}
+
+impl Status {
+    pub(super) fn stage(&self, selected: bool) -> Result<Stage, &str> {
+        match self {
+            Self::Available => Ok(Stage::Offered),
+            Self::Downloading(percent) => Ok(Stage::Arriving(*percent)),
+            Self::Downloaded if selected => Ok(Stage::InUse),
+            Self::Downloaded => Ok(Stage::Ready),
+            Self::Failed(message) => Err(message),
+        }
+    }
 }
 
 struct Inventory {
@@ -51,10 +65,17 @@ impl Inventory {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Turning {
+    pub changed: bool,
+    pub running: bool,
+}
+
 pub(super) struct Downloads {
     inventory: OnceCell<Inventory>,
     updates: Delivery<Update>,
     states: HashMap<ModelId, Status>,
+    turns: HashMap<ModelId, Turn>,
     tasks: Vec<runtime::AbortOnDropHandle<()>>,
 }
 
@@ -67,6 +88,7 @@ impl Downloads {
                 wake,
             ),
             states: HashMap::new(),
+            turns: HashMap::new(),
             tasks: Vec::new(),
         }
     }
@@ -97,6 +119,36 @@ impl Downloads {
         } else {
             self.states.get(&id).unwrap_or(&Status::Available)
         }
+    }
+
+    pub(super) fn shown(&self, id: ModelId, stage: Stage) -> Shown {
+        self.turns
+            .get(&id)
+            .map_or_else(|| Shown::resting(stage), Turn::shown)
+    }
+
+    pub(super) fn turn(&mut self, now: Instant, reduced: bool) -> Turning {
+        let mut turning = Turning::default();
+        for model in MODELS {
+            match self.status(model.id).stage(false) {
+                Ok(stage) => {
+                    let turn = self
+                        .turns
+                        .entry(model.id)
+                        .or_insert_with(|| Turn::resting(stage));
+                    turning.changed |= turn.step(stage, now, reduced);
+                    turning.running |= turn.running();
+                }
+                Err(_) => {
+                    self.turns.remove(&model.id);
+                }
+            }
+        }
+        turning
+    }
+
+    pub(super) fn rest(&mut self) {
+        self.turns.clear();
     }
 
     pub(super) fn start(&mut self, id: ModelId, source: Source) -> bool {

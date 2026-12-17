@@ -1,5 +1,6 @@
 pub mod avatar;
 pub mod button;
+pub mod download;
 pub mod face;
 pub mod glyph;
 pub mod lamp;

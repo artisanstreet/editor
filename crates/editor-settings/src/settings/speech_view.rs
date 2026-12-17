@@ -3,8 +3,6 @@ use aqua_text::StyledSpan;
 use std::{cell::RefCell, rc::Rc};
 
 use aqua_ui::element::Element;
-#[cfg(not(target_arch = "wasm32"))]
-use aqua_ui::{AlignItems, JustifyContent, element::Container, style::Style};
 use artisan_account::network::CountryCode;
 use editor_core::Core;
 use editor_speech::{Country, Evidence, Language, Model, Prediction, ranked};
@@ -26,10 +24,7 @@ use super::ui;
 #[cfg(not(target_arch = "wasm32"))]
 use super::ui::Ink;
 #[cfg(not(target_arch = "wasm32"))]
-use editor_ui::carved::glyph::glyph;
-
-#[cfg(not(target_arch = "wasm32"))]
-const CHECK: f32 = 36.0;
+use editor_ui::carved::download::download_button;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Signals {
@@ -228,21 +223,6 @@ fn detail(theme: &ArtisanTheme, model: Model, tongue: Option<Language>) -> Eleme
         .build()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn in_use(theme: &ArtisanTheme, model: Model) -> Element {
-    Container::new()
-        .width(CHECK)
-        .height(CHECK)
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER),
-        )
-        .child(glyph(Icon::Check, 16.0, Carve::of(theme).ink))
-        .build()
-        .aria_label(format!("{} is in use", model.name))
-}
-
 fn model_row(
     controller: &SettingsController,
     theme: &ArtisanTheme,
@@ -260,54 +240,45 @@ fn model_row(
         .child(name)
         .child(detail(theme, model, tongue));
     let emit = Rc::clone(emit);
+    let key = format!("speech-download-{}", model.file);
     #[cfg(not(target_arch = "wasm32"))]
-    let mut text = text;
-    #[cfg(not(target_arch = "wasm32"))]
-    let (content, tone) = {
-        use super::downloads::Status;
-        match controller.downloads.status(model.id) {
-            Status::Available => (
-                Content::Icon(Icon::Download, format!("Download {}", model.name)),
-                Tone::Horizon,
+    let (text, button) = {
+        let activate = move || emit(ViewAction::DownloadSpeech(model.id));
+        match controller.downloads.status(model.id).stage(selected) {
+            Ok(stage) => (
+                text,
+                download_button(
+                    key,
+                    theme,
+                    model.name,
+                    stage,
+                    controller.downloads.shown(model.id, stage),
+                    activate,
+                ),
             ),
-            Status::Downloading(percent) => {
-                (Content::Label(format!("{percent}%")), Tone::Secondary)
-            }
-            Status::Downloaded if selected => {
-                return ui::machine_row(None, text.build(), Some(in_use(theme, model)), true);
-            }
-            Status::Downloaded => (
-                Content::Icon(Icon::Check, format!("Use {}", model.name)),
-                Tone::Quiet,
-            ),
-            Status::Failed(message) => {
-                text = text.child(ui::typed(theme, ui::DESC, Ink::Danger, message));
-                (
-                    Content::IconLabel(Icon::Download, "Retry".into()),
+            Err(message) => (
+                text.child(ui::typed(theme, ui::DESC, Ink::Danger, message)),
+                ui::carved(
+                    theme,
+                    key,
                     Tone::Horizon,
-                )
-            }
+                    Content::IconLabel(Icon::Download, "Retry".into()),
+                    false,
+                    activate,
+                ),
+            ),
         }
     };
     #[cfg(target_arch = "wasm32")]
     let (_controller, _selected) = (controller, selected);
     #[cfg(target_arch = "wasm32")]
-    let (content, tone) = (
-        Content::Icon(Icon::Download, format!("Download {}", model.name)),
-        Tone::Horizon,
-    );
     let button = ui::carved(
         theme,
-        format!("speech-download-{}", model.file),
-        tone,
-        content,
-        tone == Tone::Secondary,
-        move || {
-            #[cfg(not(target_arch = "wasm32"))]
-            emit(ViewAction::DownloadSpeech(model.id));
-            #[cfg(target_arch = "wasm32")]
-            emit(ViewAction::OpenUrl(model.browser_url()));
-        },
+        key,
+        Tone::Horizon,
+        Content::Icon(Icon::Download, format!("Download {}", model.name)),
+        false,
+        move || emit(ViewAction::OpenUrl(model.browser_url())),
     );
     ui::machine_row(None, text.build(), Some(button), true)
 }

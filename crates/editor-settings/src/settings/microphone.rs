@@ -1,6 +1,6 @@
 use super::{
     controller::{Menu, SettingsController},
-    downloads::{Downloads, Status},
+    downloads::{Downloads, Status, Turning},
 };
 use editor_core::{Core, Screen, SettingsPage, delivery::Delivery, runtime};
 use editor_speech::{
@@ -172,6 +172,7 @@ impl SettingsController {
         self.reported_menus.report(Menu::Speech, false);
         self.reported_menus.report(Menu::Microphone, false);
         self.downloads.invalidate();
+        self.downloads.rest();
     }
 
     pub(super) fn sync_speech(&mut self, core: &Core) {
@@ -200,6 +201,13 @@ impl SettingsController {
             && matches!(self.downloads.status(model.id), Status::Available)
         {
             self.downloads.start(model.id, Source::Artisan);
+        }
+    }
+
+    pub fn turn_downloads(&mut self, now: web_time::Instant, reduced: bool) -> Turning {
+        match self.microphone.scope {
+            Scope::Closed => Turning::default(),
+            Scope::Settings | Scope::Onboarding => self.downloads.turn(now, reduced),
         }
     }
 
