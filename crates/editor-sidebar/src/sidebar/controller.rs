@@ -863,7 +863,7 @@ impl Sidebar {
         let sender = self.completions.sender();
         self.text_search
             .spawn(&host.id, host.instance(), move |key| async move {
-                tokio::time::sleep(SEARCH_PAUSE).await;
+                editor_core::runtime::defer(SEARCH_PAUSE).await;
                 let result = client
                     .text_search(&artisan_api::TextSearchQuery {
                         query: query.clone(),

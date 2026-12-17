@@ -180,10 +180,11 @@ impl Account {
         let update = self.replica.saved.pending.clone();
         self.replica.writing = update.is_some() && delay.is_zero();
         self.replica.task = Some(AbortOnDropHandle::new(runtime().spawn(async move {
-            if !delay.is_zero() {
-                artisan_runtime::sleep(delay)
-                    .await
-                    .expect("invariant: fleet timer remains available");
+            if !delay.is_zero()
+                && let Err(error) = artisan_runtime::sleep(delay).await
+            {
+                tracing::warn!(generation, %error, "couldn't schedule fleet sync");
+                return;
             }
             let sync = match update.as_ref() {
                 Some(pending) => FleetSync::Write(pending),

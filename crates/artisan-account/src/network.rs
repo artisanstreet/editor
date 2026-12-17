@@ -676,8 +676,8 @@ impl CoreMachineClient {
         body: &[u8],
         action: &'static str,
     ) -> Result<reqwest::RequestBuilder, NetworkError> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |elapsed| {
                 i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
             });

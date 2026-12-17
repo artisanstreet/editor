@@ -67,6 +67,12 @@ fn redial_delay(failures: u32) -> Duration {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
+    #[error("schedule reconnection to {host}")]
+    Schedule {
+        host: HostId,
+        #[source]
+        source: artisan_runtime::DeadlineError,
+    },
     #[cfg(not(target_arch = "wasm32"))]
     #[error("this device has no identity to pair with {host}")]
     NoIdentity { host: HostId },
@@ -111,7 +117,7 @@ impl DialError {
             Self::NoIdentity { .. } | Self::Client { .. } | Self::CheckLocal { .. } => false,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Pair(_) => true,
-            Self::SignedOut { .. } => false,
+            Self::SignedOut { .. } | Self::Schedule { .. } => false,
             Self::Relay { source, .. } => !matches!(**source, services::OpenRelayError::Off { .. }),
             Self::Save { .. } => true,
         }
@@ -1265,14 +1271,18 @@ impl Core {
         let sender = self.opened.sender();
         let delay = redial_delay(failures);
         let timer = runtime().spawn(async move {
-            artisan_runtime::sleep(delay)
-                .await
-                .expect("invariant: Editor timers remain available");
+            let outcome = match artisan_runtime::sleep(delay).await {
+                Ok(()) => DialOutcome::Due,
+                Err(source) => DialOutcome::Finished(Err(DialError::Schedule {
+                    host: id.clone(),
+                    source,
+                })),
+            };
             sender
                 .offer(Opened {
                     id,
                     generation,
-                    outcome: DialOutcome::Due,
+                    outcome,
                 })
                 .await;
         });

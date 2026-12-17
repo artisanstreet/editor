@@ -107,9 +107,12 @@ impl Row {
         *timer = live.then(|| {
             AbortOnDropHandle::new(runtime().spawn(async move {
                 loop {
-                    editor_core::runtime::sleep(Duration::from_millis(200))
-                        .await
-                        .expect("invariant: Editor timers remain available");
+                    if let Err(error) =
+                        editor_core::runtime::sleep(Duration::from_millis(200)).await
+                    {
+                        tracing::warn!(%error, "couldn't schedule playback refresh");
+                        return;
+                    }
                     wake();
                 }
             }))

@@ -25,7 +25,7 @@ artisan-api = { workspace = true, features = ["tls"] }
 artisan-mentions.workspace = true
 editor-assets.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros", "io-util"] }
 diagnostics.workspace = true
 tracing.workspace = true
 editor-core.workspace = true
@@ -36,7 +36,7 @@ neo_frizbee = "=0.10.4"
 artisan-folders = { workspace = true, features = ["desktop"] }
 tokio-util.workspace = true
 workspace-hack = { version = "0.0.2", path = "../workspace-hack" }
-tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net"] }
 
 [dev-dependencies]
 divan.workspace = true

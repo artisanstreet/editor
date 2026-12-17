@@ -293,7 +293,13 @@ impl EditRequest {
                                 "read acknowledgement will retry"
                             );
                             tokio::select! {
-                                Ok(()) = artisan_runtime::sleep(READ_RETRY) => attempt += 1,
+                                delay = artisan_runtime::sleep(READ_RETRY) => match delay {
+                                    Ok(()) => attempt += 1,
+                                    Err(source) => {
+                                        tracing::warn!(%host, thread = %id, seq, attempt, %source, "couldn't schedule read acknowledgement");
+                                        return Err(error);
+                                    }
+                                },
                                 () = superseded.cancelled() => return Err(error),
                             }
                         }
