@@ -9,10 +9,8 @@ use aqua_ui::{
 use editor_assets::AssetId;
 
 use super::{
-    kit::{
-        Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole,
-        surface::backdrop as backdrop_style,
-    },
+    backdrop,
+    kit::{Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole},
     page,
     theme::ArtisanTheme,
 };
@@ -27,12 +25,6 @@ pub enum DialogDismissReason {
     CloseButton,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Backdrop {
-    Shade,
-    Soft { controls: Size },
-}
-
 pub struct Dialog {
     id: Key,
     theme: ArtisanTheme,
@@ -44,7 +36,6 @@ pub struct Dialog {
     viewport_width: Option<(f32, f32)>,
     dismissible: bool,
     bare: bool,
-    backdrop: Backdrop,
 }
 
 impl std::fmt::Debug for Dialog {
@@ -75,7 +66,6 @@ impl Dialog {
             viewport_width: None,
             dismissible: true,
             bare: false,
-            backdrop: Backdrop::Shade,
         }
     }
     #[must_use]
@@ -86,11 +76,6 @@ impl Dialog {
     #[must_use]
     pub const fn bare(mut self) -> Self {
         self.bare = true;
-        self
-    }
-    #[must_use]
-    pub const fn soft_backdrop(mut self, controls: Size) -> Self {
-        self.backdrop = Backdrop::Soft { controls };
         self
     }
     #[must_use]
@@ -201,7 +186,7 @@ impl std::fmt::Debug for DialogHost {
     }
 }
 
-type DialogRebuild = Rc<dyn Fn(Element, Size) -> Element>;
+type DialogRebuild = Rc<dyn Fn(Element, Size, Size) -> Element>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DialogError {
@@ -225,7 +210,6 @@ impl DialogHost {
         let viewport = app.viewport();
         let theme = Rc::new(std::cell::Cell::new(dialog.theme));
         let bare = dialog.bare;
-        let backdrop = dialog.backdrop;
         let dismissible = dialog.dismissible;
         let callback = dialog.dismiss.take();
         let pending = Rc::new(std::cell::Cell::new(None));
@@ -237,7 +221,7 @@ impl DialogHost {
         let viewport_width = dialog.viewport_width;
         let render_pending = Rc::clone(&pending);
         let render_theme = Rc::clone(&theme);
-        let rebuild: DialogRebuild = Rc::new(move |content, viewport| {
+        let rebuild: DialogRebuild = Rc::new(move |content, viewport, controls| {
             let queue = Rc::clone(&render_pending);
             let dialog = Dialog {
                 id: id.clone(),
@@ -250,11 +234,10 @@ impl DialogHost {
                 viewport_width,
                 dismissible,
                 bare,
-                backdrop,
             };
-            dialog_root(dialog, viewport, Rc::clone(&render_pending))
+            dialog_root(dialog, viewport, controls, Rc::clone(&render_pending))
         });
-        let root = rebuild(dialog.content, viewport);
+        let root = rebuild(dialog.content, viewport, backdrop::window_controls(app));
         let reason = Rc::clone(&closing);
         let mut options = popup_options();
         options.at = Some(aqua_core::Point::ZERO);
@@ -303,7 +286,8 @@ impl DialogHost {
         content: Element,
     ) -> Result<(), DialogError> {
         let viewport = app.viewport();
-        app.refresh_popup(self.overlay, (self.rebuild)(content, viewport))
+        let controls = backdrop::window_controls(app);
+        app.refresh_popup(self.overlay, (self.rebuild)(content, viewport, controls))
             .map_err(|source| DialogError::Refresh {
                 overlay: self.overlay,
                 source,
@@ -333,96 +317,27 @@ impl DialogHost {
 fn dialog_root(
     dialog: Dialog,
     viewport: Size,
+    controls: Size,
     pending: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
 ) -> Element {
-    use aqua_core::DisplayItem;
-    use aqua_ui::element::Canvas;
-    let theme = dialog.theme;
-    let bare = dialog.bare;
-    let backdrop = dialog.backdrop;
     let dismissible = dialog.dismissible;
-    let panel = dialog.build_panel(viewport);
-    let shade = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
-        theme
-            .colors
-            .black
-            .at(super::theme::Opacity::Shade)
-            .to_reference_paint(),
-    ));
-    let mut root = Container::new().width(viewport.w).height(viewport.h).style(
-        Style::new()
-            .align(AlignItems::CENTER)
-            .justify(JustifyContent::CENTER),
-    );
-    match backdrop {
-        Backdrop::Shade => {
-            root = root.style(if bare { shade } else { backdrop_style(&theme) });
-        }
-        Backdrop::Soft { controls } => {
-            let shade = theme
-                .colors
-                .black
-                .at(super::theme::Opacity::SettingsBackdrop)
-                .to_paint();
-            for area in blurred_areas(viewport, controls) {
-                let pane = Canvas::new()
-                    .style(Style::new().absolute_at(Some(area.x), Some(area.y), None, None))
-                    .width(area.w)
-                    .height(area.h)
-                    .on_paint(move |bounds| {
-                        vec![
-                            DisplayItem::BackdropBlur {
-                                bounds,
-                                radius: 4.0,
-                            },
-                            DisplayItem::Rect {
-                                bounds,
-                                radius: 0.0,
-                                fill: shade,
-                                border_width: 0.0,
-                                border_color: aqua_core::Oklch::TRANSPARENT,
-                                shadow: None,
-                            },
-                        ]
-                    })
-                    .build();
-                root = root.child(if dismissible {
-                    backdrop_events(pane, Rc::clone(&pending))
-                } else {
-                    pane
-                });
-            }
-        }
-    }
-    let mut root = root.child(panel).build();
+    let panes = backdrop::Backdrop::dialog(&dialog.theme).panes(viewport, controls);
+    let root = Container::new()
+        .width(viewport.w)
+        .height(viewport.h)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER),
+        )
+        .children(panes)
+        .child(dialog.build_panel(viewport))
+        .build();
     if dismissible {
-        root = backdrop_events(root, pending);
+        backdrop_events(root, pending)
+    } else {
+        root
     }
-    root
-}
-
-#[must_use]
-pub fn blurred_areas(viewport: Size, controls: Size) -> Vec<aqua_core::Rect> {
-    let controls = Size {
-        w: controls.w.clamp(0.0, viewport.w),
-        h: controls.h.clamp(0.0, viewport.h),
-    };
-    let beside = aqua_core::Rect {
-        x: 0.0,
-        y: 0.0,
-        w: viewport.w - controls.w,
-        h: controls.h,
-    };
-    let below = aqua_core::Rect {
-        x: 0.0,
-        y: controls.h,
-        w: viewport.w,
-        h: viewport.h - controls.h,
-    };
-    [beside, below]
-        .into_iter()
-        .filter(|area| area.w > 0.0 && area.h > 0.0)
-        .collect()
 }
 
 fn backdrop_events(

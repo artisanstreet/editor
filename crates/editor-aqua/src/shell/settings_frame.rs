@@ -37,7 +37,6 @@ pub(crate) fn panel_dialog(
 ) -> crate::ui::dialog::Dialog {
     crate::ui::dialog::Dialog::new("settings-dialog", *theme, "Settings", panel)
         .bare()
-        .soft_backdrop(layout::caption_controls(theme))
         .viewport_max_width(2.0 * layout::SETTINGS_MARGIN, layout::SETTINGS_MAX_WIDTH)
         .on_dismiss(move |_| dismiss())
 }

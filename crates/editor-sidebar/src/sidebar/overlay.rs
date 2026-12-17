@@ -79,6 +79,7 @@ struct Picker {
 fn picker_root(
     dialog: editor_ui::dialog::Dialog,
     viewport: aqua_core::Size,
+    controls: aqua_core::Size,
     theme: &ArtisanTheme,
     identity: PickerIdentity,
     creating: bool,
@@ -91,7 +92,6 @@ fn picker_root(
         input::{EventPhase, InputKind, InputResponse, RoutedInput},
         style::Style,
     };
-    use editor_ui::kit::surface::backdrop;
     let pressed = Rc::new(std::cell::Cell::new(false));
     let down = Rc::clone(&pressed);
     let panel = dialog.build_panel(viewport);
@@ -103,7 +103,7 @@ fn picker_root(
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER),
         )
-        .style(backdrop(theme))
+        .children(editor_ui::backdrop::Backdrop::dialog(theme).panes(viewport, controls))
         .child(panel)
         .build()
         .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
@@ -298,6 +298,7 @@ impl SidebarOverlays {
         let root = picker_root(
             dialog,
             viewport,
+            editor_ui::backdrop::window_controls(app),
             theme,
             identity.clone(),
             creating,

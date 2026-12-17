@@ -240,7 +240,8 @@ impl Titlebar {
                 .child(self.button(theme, CaptionControl::Minimize, window.maximized, stroke))
                 .child(self.button(theme, CaptionControl::Maximize, window.maximized, stroke))
                 .child(self.button(theme, CaptionControl::Close, window.maximized, stroke))
-                .build(),
+                .build()
+                .debug_selector(crate::ui::backdrop::WINDOW_CONTROLS),
         )
     }
 
