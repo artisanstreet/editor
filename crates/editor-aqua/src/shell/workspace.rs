@@ -258,8 +258,6 @@ pub struct Workspace {
     theme_transition: Option<bool>,
     settings_platform_effects: Vec<SettingsPlatformEffect>,
     pub(crate) palette: Option<Palette>,
-    pub(crate) resource_preview: Option<crate::shell::resource_preview::ResourcePreview>,
-    resource_preview_generation: u64,
     pub(crate) side_panel: SidePanel,
     notifications: Notifications,
     repository: crate::shell::repository::RepositoryContext,
@@ -371,8 +369,6 @@ impl Workspace {
             theme_transition: None,
             settings_platform_effects: Vec::new(),
             palette: None,
-            resource_preview: None,
-            resource_preview_generation: 0,
             side_panel: SidePanel::Overview,
             notifications: Notifications::default(),
             repository: crate::shell::repository::RepositoryContext::default(),
@@ -2047,38 +2043,6 @@ impl Workspace {
             account,
             self.settings_emit(),
         )
-    }
-
-    pub(crate) fn open_reference(
-        &mut self,
-        core: &Core,
-        path: String,
-        line: Option<u32>,
-        scope: Option<(crate::core::HostId, artisan_api::ThreadId)>,
-    ) {
-        self.resource_preview_generation = self.resource_preview_generation.wrapping_add(1);
-        let source = scope.and_then(|(id, thread)| {
-            core.host(&id)
-                .map(|host| (id.clone(), host.instance(), host.client.clone(), thread))
-        });
-        self.resource_preview = Some(crate::shell::resource_preview::ResourcePreview::new(
-            path, line, source,
-        ));
-    }
-
-    pub(crate) fn dismiss_reference(&mut self) {
-        self.resource_preview = None;
-        self.resource_preview_generation = self.resource_preview_generation.wrapping_add(1);
-    }
-
-    pub(crate) fn resource_preview_generation(&self) -> u64 {
-        self.resource_preview_generation
-    }
-
-    pub(crate) fn drain_reference(&mut self, core: &Core) -> bool {
-        self.resource_preview
-            .as_mut()
-            .is_some_and(|preview| preview.drain(core))
     }
 
     pub(crate) fn open_palette(&mut self, core: &Core) {

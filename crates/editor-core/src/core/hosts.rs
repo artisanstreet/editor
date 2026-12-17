@@ -54,40 +54,99 @@ pub enum HostKind {
     },
 }
 
-impl HostConfig {
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopFileError {
+    #[error("{path} is on {computer}, not on this computer")]
+    AnotherComputer { path: String, computer: String },
+    #[error("{path} is relative and its thread has no project folder")]
+    NoProject { path: String },
+    #[error("{path} can't be written as a path on this computer")]
+    Unrepresentable { path: String },
+    #[error("{path} is in {distro:?}, which can't be the name of a WSL distribution")]
+    InvalidDistribution { path: String, distro: String },
+    #[error(
+        "{path} isn't on this computer, and {computer} didn't say which WSL distribution it's in"
+    )]
+    UnknownDistribution { path: String, computer: String },
+}
+
+impl DesktopFileError {
     #[must_use]
-    pub fn desktop_file(&self, project: Option<&str>, path: &str) -> Option<PathBuf> {
-        if path.is_empty() || path.starts_with("//") || path.starts_with('\\') {
-            return None;
+    pub fn path(&self) -> &str {
+        match self {
+            Self::AnotherComputer { path, .. }
+            | Self::NoProject { path }
+            | Self::Unrepresentable { path }
+            | Self::InvalidDistribution { path, .. }
+            | Self::UnknownDistribution { path, .. } => path,
         }
+    }
+}
+
+fn on_windows_drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+}
+
+impl HostConfig {
+    pub fn desktop_file(
+        &self,
+        project: Option<&str>,
+        path: &str,
+    ) -> Result<PathBuf, DesktopFileError> {
+        let path_text = || path.to_owned();
+        if path.is_empty() || path.starts_with("//") || path.starts_with('\\') {
+            return Err(DesktopFileError::Unrepresentable { path: path_text() });
+        }
+        let project = || project.ok_or_else(|| DesktopFileError::NoProject { path: path_text() });
         match &self.kind {
+            HostKind::Wsl { .. } if on_windows_drive(path) => Ok(path.replace('/', r"\").into()),
             HostKind::Wsl { distro } => {
-                let absolute = if path.starts_with('/') {
-                    path.to_owned()
-                } else {
-                    format!("{}/{path}", project?)
-                };
-                if !absolute.starts_with('/')
-                    || absolute.contains(['\\', ':'])
-                    || distro.is_empty()
+                if distro.is_empty()
                     || distro.contains(['/', '\\', ':'])
                     || matches!(distro.as_str(), "." | "..")
                 {
-                    return None;
+                    return Err(DesktopFileError::InvalidDistribution {
+                        path: path_text(),
+                        distro: distro.clone(),
+                    });
                 }
-                Some(format!(r"\\wsl.localhost\{distro}{}", absolute.replace('/', r"\")).into())
-            }
-            HostKind::Account { .. } => None,
-            HostKind::Remote if !is_loopback(&self.address) => None,
-            HostKind::Local | HostKind::Remote => {
-                let file = std::path::Path::new(path);
-                let resolved = if file.is_absolute() {
-                    file.to_owned()
+                let absolute = if path.starts_with('/') {
+                    path_text()
                 } else {
-                    std::path::Path::new(project?).join(file)
+                    format!("{}/{path}", project()?)
                 };
-                resolved.is_absolute().then_some(resolved)
+                if !absolute.starts_with('/') || absolute.contains(['\\', ':']) {
+                    return Err(DesktopFileError::Unrepresentable { path: absolute });
+                }
+                Ok(format!(r"\\wsl.localhost\{distro}{}", absolute.replace('/', r"\")).into())
             }
+            HostKind::Remote if is_loopback(&self.address) => self.local_file(project, path),
+            HostKind::Local => self.local_file(project, path),
+            HostKind::Account { .. } | HostKind::Remote => Err(DesktopFileError::AnotherComputer {
+                path: path_text(),
+                computer: self.name.clone(),
+            }),
+        }
+    }
+
+    fn local_file<'a>(
+        &self,
+        project: impl FnOnce() -> Result<&'a str, DesktopFileError>,
+        path: &str,
+    ) -> Result<PathBuf, DesktopFileError> {
+        let file = std::path::Path::new(path);
+        let resolved = if file.is_absolute() || path.starts_with('/') {
+            file.to_owned()
+        } else {
+            std::path::Path::new(project()?).join(file)
+        };
+        if resolved.is_absolute() {
+            Ok(resolved)
+        } else {
+            Err(DesktopFileError::UnknownDistribution {
+                path: resolved.display().to_string(),
+                computer: self.name.clone(),
+            })
         }
     }
 }

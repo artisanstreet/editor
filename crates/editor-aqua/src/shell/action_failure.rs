@@ -1,8 +1,9 @@
 use crate::core::Problem;
 use crate::ui::dialog::{Dialog, DialogHost};
 use crate::ui::kit::{Button, ButtonTone, ProblemNotice, Space, Spaced, TextRole};
-use crate::ui::theme::ArtisanTheme;
+use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::UiApp;
+use aqua_text::StyledSpan;
 use aqua_ui::element::{Container, Element};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
@@ -16,8 +17,6 @@ pub enum CopySubject {
     Content,
     Color,
     MediaPath,
-    ResourcePath,
-    File,
     Link,
     ShellOutput,
     Text,
@@ -30,8 +29,6 @@ impl CopySubject {
             Self::Content => "content",
             Self::Color => "color",
             Self::MediaPath => "media path",
-            Self::ResourcePath => "file path",
-            Self::File => "file",
             Self::Link => "link",
             Self::ShellOutput => "shell output",
             Self::Text => "text",
@@ -43,6 +40,10 @@ impl CopySubject {
 pub enum ActionFailure {
     Link {
         url: String,
+        problem: Problem,
+    },
+    File {
+        path: String,
         problem: Problem,
     },
     Copy {
@@ -61,6 +62,7 @@ impl ActionFailure {
     const fn title(&self) -> &'static str {
         match self {
             Self::Link { .. } => "Couldn't open the link",
+            Self::File { .. } => "Couldn't open the file",
             Self::Copy { .. } => "Couldn't copy to the clipboard",
             Self::Search { .. } => "Couldn't search in the browser",
             Self::Drafts { .. } => "Couldn't keep unsaved drafts",
@@ -71,6 +73,7 @@ impl ActionFailure {
     pub const fn problem(&self) -> &Problem {
         match self {
             Self::Link { problem, .. }
+            | Self::File { problem, .. }
             | Self::Copy { problem, .. }
             | Self::Search { problem }
             | Self::Drafts { problem } => problem,
@@ -113,11 +116,14 @@ impl std::fmt::Debug for ActionFailureDialog {
 }
 
 impl ActionFailureDialog {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn reveal(&mut self, path: String, error: &dyn std::error::Error) {
-        let problem = Problem::caused_by("Couldn't show the file in its folder.", error);
-        tracing::warn!(%path, error = problem.detail(), "could not reveal file");
-        self.failure = Some(ActionFailure::Link { url: path, problem });
+    pub fn file(&mut self, path: &str, error: &dyn std::error::Error) {
+        let explanation = diagnostics::chain(error);
+        let problem = Problem::new(format!("{}.", explanation.trim_end_matches('.')));
+        tracing::warn!(error = problem.headline(), "could not open file");
+        self.failure = Some(ActionFailure::File {
+            path: path.to_owned(),
+            problem,
+        });
     }
 
     pub fn link(&mut self, url: String, error: &dyn std::error::Error) {
@@ -154,6 +160,7 @@ impl ActionFailureDialog {
                 None
                 | Some(
                     ActionFailure::Link { .. }
+                    | ActionFailure::File { .. }
                     | ActionFailure::Copy { .. }
                     | ActionFailure::Search { .. },
                 ),
@@ -193,7 +200,8 @@ impl ActionFailureDialog {
                 (
                     Event::Copy,
                     Some(
-                        ActionFailure::Copy { .. }
+                        ActionFailure::File { .. }
+                        | ActionFailure::Copy { .. }
                         | ActionFailure::Search { .. }
                         | ActionFailure::Drafts { .. },
                     ),
@@ -202,6 +210,7 @@ impl ActionFailureDialog {
                     Event::KeepDrafts,
                     Some(
                         ActionFailure::Link { .. }
+                        | ActionFailure::File { .. }
                         | ActionFailure::Copy { .. }
                         | ActionFailure::Search { .. },
                     ),
@@ -258,7 +267,14 @@ impl ActionFailureDialog {
             failure.title(),
             content(theme, &failure, Rc::clone(&self.events)),
         )
-        .max_width(480.0)
+        .max_width(480.0);
+        let dialog = match &failure {
+            ActionFailure::File { .. } => dialog.stacked(),
+            ActionFailure::Link { .. }
+            | ActionFailure::Copy { .. }
+            | ActionFailure::Search { .. }
+            | ActionFailure::Drafts { .. } => dialog,
+        }
         .on_dismiss(move |_| dismiss.borrow_mut().push_back(Event::Dismiss));
         match DialogHost::open(ui, owner, dialog) {
             Ok(host) => self.shown = Some(Shown { host, failure }),
@@ -274,11 +290,14 @@ fn content(
     failure: &ActionFailure,
     events: Rc<RefCell<VecDeque<Event>>>,
 ) -> Element {
-    let column = Container::column()
-        .spaced(Space::S8)
-        .child(ProblemNotice::new("action-failure-problem", *theme, failure.problem()).build());
+    let explained = || {
+        Container::column()
+            .spaced(Space::S8)
+            .child(ProblemNotice::new("action-failure-problem", *theme, failure.problem()).build())
+    };
     match failure {
-        ActionFailure::Link { url, .. } => column
+        ActionFailure::File { path, problem } => file_explanation(theme, path, problem.headline()),
+        ActionFailure::Link { url, .. } => explained()
             .child(TextRole::Code.text(theme, url.clone()).wrap(true).build())
             .child(
                 Button::text(COPY, *theme, ButtonTone::Primary, "Copy link")
@@ -286,13 +305,39 @@ fn content(
                     .build(),
             )
             .build(),
-        ActionFailure::Drafts { .. } => column
+        ActionFailure::Drafts { .. } => explained()
             .child(
                 Button::text(KEEP_DRAFTS, *theme, ButtonTone::Primary, "Try again")
                     .on_activate(move |_| events.borrow_mut().push_back(Event::KeepDrafts))
                     .build(),
             )
             .build(),
-        ActionFailure::Copy { .. } | ActionFailure::Search { .. } => column.build(),
+        ActionFailure::Copy { .. } | ActionFailure::Search { .. } => explained().build(),
     }
+}
+
+fn file_explanation(theme: &ArtisanTheme, path: &str, sentence: &str) -> Element {
+    let span = |text: &str, role: TextRole, color: Oklch| {
+        let color = color.to_reference_text_color();
+        StyledSpan::new(text, role.style(theme)).hsl_color([
+            color.hue_degrees,
+            color.saturation,
+            color.lightness,
+            color.alpha,
+        ])
+    };
+    let plain = |text| span(text, TextRole::Label, theme.colors.text);
+    let spans = match sentence.split_once(path) {
+        Some((before, after)) => vec![
+            plain(before),
+            span(path, TextRole::Code, theme.colors.text_muted),
+            plain(after),
+        ],
+        None => vec![plain(sentence)],
+    };
+    TextRole::Label
+        .text(theme, "")
+        .spans(spans)
+        .wrap(true)
+        .build()
 }

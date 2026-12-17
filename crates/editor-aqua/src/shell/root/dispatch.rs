@@ -198,10 +198,7 @@ impl RootViews {
                     }
                 }
                 ConversationAction::Link(_, LinkAction::OpenReference(reference)) => {
-                    let scope = reference
-                        .scope
-                        .map(|scope| (crate::core::HostId(scope.host), scope.thread));
-                    shell.open_reference(ctx, window, reference.path, reference.line, scope);
+                    shell.open_reference(&reference);
                     changed = true;
                 }
                 ConversationAction::Link(_, LinkAction::OpenUrl(url)) => {

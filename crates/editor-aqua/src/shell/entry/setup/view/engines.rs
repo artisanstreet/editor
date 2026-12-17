@@ -224,7 +224,7 @@ impl Entry {
         Container::column()
             .width(edge)
             .style(Style::new().flex_shrink(0.0))
-            .child(card::framed(theme, header, vec![panel]))
+            .child(crate::ui::kit::surface::framed(theme, header, vec![panel]))
             .build()
             .with_key(format!("setup-engine-{engine}"))
     }

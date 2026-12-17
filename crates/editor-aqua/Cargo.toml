@@ -23,6 +23,7 @@ capture = ["qualification", "dep:aqua-gpu-d3d11", "dep:aqua-gpu-ref", "dep:aqua-
 profile = ["aqua/tracy", "dep:tracy-client", "dep:tracing-tracy"]
 
 [dependencies]
+percent-encoding.workspace = true
 web-time = "1"
 editor-core.workspace = true
 editor-ui.workspace = true

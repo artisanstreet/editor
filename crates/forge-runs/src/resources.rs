@@ -4,6 +4,7 @@ use self::shown::Shown;
 use crate::Hub;
 use crate::beneath::{self, Directory, OpenBeneathError, OpenRootError, Placed, Relative};
 use crate::scratch::ThreadFolderError;
+use crate::wsl::Machine;
 use artisan_api::{EngineId, ItemId, Thread, ThreadId};
 use forge_engines::claude::permissions::{ReadRefusal, Rules};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
@@ -13,10 +14,8 @@ use std::sync::{Arc, LazyLock};
 
 const MAX_RESOURCE_BYTES: u64 = artisan_api::TUNNEL_BODY_MAX_BYTES as u64;
 
-const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
 const WSL_CONFIG: &str = "/etc/wsl.conf";
 const WSL_DRIVES: &str = "/mnt";
-const WSL_DISTRIBUTION: &str = "WSL_DISTRO_NAME";
 
 static HOST: LazyLock<Host> = LazyLock::new(Host::detect);
 
@@ -266,15 +265,16 @@ fn wsl_config() -> String {
 
 impl Host {
     fn detect() -> Self {
-        let inside_wsl = cfg!(target_os = "linux")
-            && std::fs::read_to_string(KERNEL_RELEASE)
-                .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft"));
+        let (windows_drives, wsl_distribution) = match Machine::current() {
+            Machine::Native => (None, None),
+            Machine::Wsl { distribution } => {
+                (Some(automount_root(&wsl_config())), distribution.clone())
+            }
+        };
         Self {
             home: dirs::home_dir(),
-            windows_drives: inside_wsl.then(|| automount_root(&wsl_config())),
-            wsl_distribution: std::env::var(WSL_DISTRIBUTION)
-                .into_iter()
-                .find(|name| inside_wsl && !name.is_empty()),
+            windows_drives,
+            wsl_distribution,
         }
     }
 }

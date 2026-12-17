@@ -87,8 +87,4 @@ impl SelectionScope {
     pub(crate) fn next_source(&self) -> SelectionSourceId {
         SelectionSourceId(self.allocator.next())
     }
-
-    pub(crate) fn next_document(&self) -> SelectionDocumentId {
-        SelectionDocumentId(self.allocator.next())
-    }
 }
