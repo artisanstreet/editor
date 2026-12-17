@@ -1252,7 +1252,7 @@ fn relay_rows(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) 
     let mut rows = vec![ui::row(
         theme,
         "Artisan Datagram Relay",
-        "Artisan Street offers this service as a relay and broker for pairing machines and connecting any host without hassle, so you can talk to your machines anywhere in the world, at any time. Artisan Datagram Relay is, to the best of its capabilities, end-to-end encrypted. Artisan Street does not claim this service is trustless.",
+        "Reach your machines from anywhere. End-to-end encrypted, and never stored by the relay.",
         Some(switch),
     )];
     if let Some(quota) = core.account().relay_quota() {
