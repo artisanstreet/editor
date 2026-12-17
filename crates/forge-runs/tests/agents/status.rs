@@ -224,7 +224,6 @@ async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_w
     )
     .await;
 
-    // Wait briefly for the initial batched evaluation to settle on select!.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let reads_after_initial = store.read_count() - before_wait;
     assert_eq!(
@@ -236,7 +235,6 @@ async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_w
         "scoped watch channels should exist while waiting"
     );
 
-    // Unrelated agent notifications must trigger zero wakeups or Store::read calls.
     let reads_before_unrelated = store.read_count();
     for (agent, child) in &unrelated {
         fixture.hub.agent_moved(agent, Some(child));
@@ -249,7 +247,6 @@ async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_w
         "unrelated agent transitions must trigger zero wakeups or Store::read calls"
     );
 
-    // Global wakeup path (used by Hub::runtime_changed) must still wake active wait_agents loops (1 batched read).
     fixture.hub.agents_moved();
     test_support::wait::eventually(
         "global wakeup to trigger one re-evaluation",
@@ -264,7 +261,6 @@ async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_w
         "global wakeup must trigger exactly one batched snapshot read"
     );
 
-    // Settling all watched agents wakes wait_agents and returns them.
     for child in &watched_children {
         fixture.hub.cancel(child).await.unwrap();
     }

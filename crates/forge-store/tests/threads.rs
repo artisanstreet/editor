@@ -488,7 +488,6 @@ async fn agent_threads_and_agent_tree_stay_flat_at_500_2000_and_5000_threads() {
     let project = store.create_project(project("/work/bench")).await.unwrap();
     let root = store.create_thread(thread(&project.id)).await.unwrap();
 
-    // Build an 11-node tree: root + 3 children + 7 grandchildren (3 + 2 + 2).
     let mut children = Vec::new();
     for _ in 0..3 {
         children.push(spawn_bench_agent(&store, &root.id, &project.id).await);

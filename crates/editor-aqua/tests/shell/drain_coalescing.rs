@@ -88,7 +88,6 @@ fn seeded_workspace(
 #[test]
 fn burst_of_256_non_live_events_coalesces_titles_and_sidebar_sync() {
     let (_dir, mut core, host_id, mut workspace, mut ui, images) = seeded_workspace(500);
-    // Warm-up tick
     workspace.finish_events(&mut core, &mut ui);
     workspace.drain_domains(&mut core, &images);
 
@@ -304,8 +303,6 @@ fn next_tick_rollover_triggers_sidebar_drain_sync() {
 #[test]
 fn hidden_settings_sidebar_drains_async_completions_without_sync() {
     let (_dir, mut core, host_id, mut workspace, mut ui, images) = seeded_workspace(5);
-    // Open settings so settings_sidebar binds to the host, then close settings before the
-    // completion is drained.
     core.navigate(Screen::Settings(SettingsPage::General));
     workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
     workspace.finish_events(&mut core, &mut ui);
@@ -322,12 +319,10 @@ fn hidden_settings_sidebar_drains_async_completions_without_sync() {
     workspace.drain_domains(&mut core, &images);
     assert_eq!(workspace.settings_sidebar.sync_count(), syncs_after_open);
 
-    // Trigger a thread edit for an unknown thread on settings_sidebar while hidden.
     workspace
         .settings_sidebar
         .settle(&mut core, &ThreadId::from("missing-thread"), 1);
 
-    // Wait until drain_domains drains the completion while hidden without calling sync.
     test_support::wait::wait_until(
         "hidden settings_sidebar drains its pending completion",
         std::time::Duration::from_secs(5),
@@ -342,7 +337,6 @@ fn hidden_settings_sidebar_drains_async_completions_without_sync() {
         "draining completions while hidden must not call settings_sidebar.sync"
     );
 
-    // Re-entering settings must now sync settings_sidebar with the pending dirty state.
     core.navigate(Screen::Settings(SettingsPage::General));
     workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
     workspace.finish_events(&mut core, &mut ui);
@@ -358,7 +352,6 @@ fn hidden_settings_sidebar_drains_async_completions_without_sync() {
 #[test]
 fn benchmark_burst_256_events_500_threads() {
     let (_dir, mut core, host_id, mut workspace, mut ui, images) = seeded_workspace(500);
-    // Warm-up tick
     workspace.finish_events(&mut core, &mut ui);
     workspace.drain_domains(&mut core, &images);
 
@@ -381,7 +374,6 @@ fn benchmark_burst_256_events_500_threads() {
         start.elapsed()
     };
 
-    // Warm once, then measure median of 5 runs
     let _: std::time::Duration = run_burst(&mut workspace, &mut core, &mut ui);
     let mut no_search_runs: Vec<_> = (0..5)
         .map(|_| run_burst(&mut workspace, &mut core, &mut ui))

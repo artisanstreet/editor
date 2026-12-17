@@ -1287,7 +1287,6 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
         "expected closed direct WebSocket after auth deadline, got {ended:?}"
     );
 
-    // After timeout frees the slot, a legitimate RelayClient still connects cleanly.
     let client = tokio::time::timeout(
         WAIT,
         artisan_account::relay_client::RelayClient::connect(
@@ -1360,7 +1359,6 @@ async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
         policy,
     ));
 
-    // One peer (127.0.0.1) opens PER_PEER idle upgraded direct WebSockets.
     let mut stalled = Vec::with_capacity(policy.per_peer);
     for _ in 0..policy.per_peer {
         let (stream, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
@@ -1369,14 +1367,12 @@ async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
         stalled.push(stream);
     }
 
-    // The next unauthenticated connection from the same peer is refused immediately.
     let refused = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}")).await;
     assert!(
         refused.is_err(),
         "a single peer must be capped at per_peer unauthenticated direct sockets"
     );
 
-    // Another peer (::1) still connects via RelayClient over Carrier::Direct cleanly.
     let client = tokio::time::timeout(
         WAIT,
         artisan_account::relay_client::RelayClient::connect(
@@ -1447,13 +1443,10 @@ async fn authenticating_a_direct_connection_releases_its_unauthenticated_peer_sl
     let _editor =
         authenticate_direct_socket(&mut first_sink, &mut first_source, 1, &ADMITTED_CLIENT).await;
 
-    // Because the first connection verified, its per-peer unauthenticated slot is released,
-    // so the same peer can open a second connection even with per_peer == 1.
     let (_second, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
         .expect("verified connection releases its unauthenticated per-peer slot");
 
-    // While the second connection remains unauthenticated, a third from the same peer is refused.
     let third = tokio_tungstenite::connect_async(format!("ws://{address}")).await;
     assert!(
         third.is_err(),
@@ -1497,7 +1490,6 @@ async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
     let _dead_editor =
         authenticate_direct_socket(&mut dead_sink, &mut dead_source, 1, &ADMITTED_CLIENT).await;
 
-    // Do not poll dead_source so no Ws::Pong is ever sent back to Forge.
     tokio::time::sleep(
         policy.ping_interval + policy.pong_timeout + std::time::Duration::from_millis(200),
     )
@@ -1560,7 +1552,6 @@ async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() 
         .await
         .unwrap();
 
-    // Answer at least two server pings while no channels are open.
     let mut pongs_sent = 0_usize;
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while pongs_sent < 2 {
@@ -1578,7 +1569,6 @@ async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() 
     .await
     .expect("Forge sent at least two pings and kept the live connection open");
 
-    // Re-open a channel on the same authenticated direct connection and make a request.
     let mut editor =
         authenticate_direct_socket(&mut live_sink, &mut live_source, 3, &ADMITTED_CLIENT).await;
     let request = artisan_api::TunnelRequest {

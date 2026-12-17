@@ -276,7 +276,6 @@ async fn settled_count_refreshes_lazily_and_coalesces_across_concurrent_subscrib
         .unwrap();
     let thread1 = new_thread(&store, project.id.clone()).await;
 
-    // With a settled=false subscriber active, thread updates never query settled_threads.
     let (mut plain_rx, plain_task) = spawn_stream(&app, format!("/events?since={}", store.head()));
     store
         .settle_thread(&thread1.id, store.head())
@@ -295,7 +294,6 @@ async fn settled_count_refreshes_lazily_and_coalesces_across_concurrent_subscrib
     drop(plain_rx);
     plain_task.abort();
 
-    // Connect 10 concurrent settled=true subscribers: initial connect coalesces into 1 read.
     let since = store.head();
     let (mut receivers, mut tasks) = (Vec::with_capacity(SUBSCRIBERS), Vec::new());
     for _ in 0..SUBSCRIBERS {
@@ -306,13 +304,11 @@ async fn settled_count_refreshes_lazily_and_coalesces_across_concurrent_subscrib
     expect_all_settled(&mut receivers, 1).await;
     assert_eq!(app.settled.refreshes(), 1);
 
-    // 1. Activity bump: count 1 -> 0, one coalesced read.
     let before = app.settled.refreshes();
     bump_activity(&store, thread1.id.clone()).await;
     expect_all_settled(&mut receivers, 0).await;
     assert_eq!(app.settled.refreshes() - before, 1);
 
-    // 2. Re-settle: count 0 -> 1, one coalesced read.
     let before = app.settled.refreshes();
     store
         .settle_thread(&thread1.id, store.head())
@@ -321,7 +317,6 @@ async fn settled_count_refreshes_lazily_and_coalesces_across_concurrent_subscrib
     expect_all_settled(&mut receivers, 1).await;
     assert_eq!(app.settled.refreshes() - before, 1);
 
-    // 3. Archive: count 1 -> 0, one coalesced read.
     let before = app.settled.refreshes();
     store
         .update_thread(
@@ -336,7 +331,6 @@ async fn settled_count_refreshes_lazily_and_coalesces_across_concurrent_subscrib
     expect_all_settled(&mut receivers, 0).await;
     assert_eq!(app.settled.refreshes() - before, 1);
 
-    // 4. Create + settle a second thread, then remove via retention: count 0 -> 1 -> 0.
     let thread2 = new_thread(&store, project.id.clone()).await;
     store
         .settle_thread(&thread2.id, store.head())
@@ -352,7 +346,6 @@ async fn settled_count_refreshes_lazily_and_coalesces_across_concurrent_subscrib
     expect_all_settled(&mut receivers, 0).await;
     assert!(app.settled.refreshes() - before <= removed.len());
 
-    // Disconnect all settled=true subscribers: subsequent thread updates do not refresh.
     drop(receivers);
     for task in tasks {
         task.abort();
@@ -366,7 +359,6 @@ async fn settled_count_refreshes_lazily_and_coalesces_across_concurrent_subscrib
         .unwrap();
     assert_eq!(app.settled.refreshes(), after_disconnect);
 
-    // A new settled=true subscriber refreshes lazily and sees the updated count (1).
     let (mut rx, rejoin) =
         spawn_stream(&app, format!("/events?since={}&settled=true", store.head()));
     assert_eq!(next_settled(&mut rx).await, 1);
