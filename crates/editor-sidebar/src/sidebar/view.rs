@@ -668,16 +668,19 @@ pub(crate) fn rename_dialog(
     let host_id = host.id.clone();
     let instance = host.instance();
     let generation = sidebar.rename_generation;
-    let content = editor.element_with_notice_keyed(
+    let input = editor.element_with_notice_keyed(
         "sidebar-rename-input",
         editor_ui::text::Mode::SingleLine,
         theme,
         "Thread title",
-        false,
         true,
+        false,
     );
+    let content = Surface::Field.build(theme, vec![input]);
     Some(
         editor_ui::dialog::Dialog::new("sidebar-rename", *theme, "Rename Thread", content)
+            .stacked()
+            .max_width(480.0)
             .on_dismiss(move |_| {
                 emit(ViewAction::DismissRenameFor {
                     host: host_id.clone(),

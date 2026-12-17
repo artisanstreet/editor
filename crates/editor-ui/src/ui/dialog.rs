@@ -10,12 +10,11 @@ use editor_assets::AssetId;
 
 use super::{
     backdrop,
-    kit::{Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole},
+    kit::{Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole, surface},
     page,
     theme::ArtisanTheme,
 };
 
-const SURFACE: Surface = Surface::Dialog;
 const MARGIN: Space = Space::S16;
 const PHONE_MARGIN: Space = Space::S8;
 const PHONE_SHEET_MARGIN: Space = Space::S4;
@@ -40,6 +39,23 @@ impl std::fmt::Debug for Companion {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Frame {
+    Bare,
+    Panel,
+    Stacked,
+}
+
+impl Frame {
+    const fn heading_inset(self) -> Option<Space> {
+        match self {
+            Self::Panel => Some(Space::S4),
+            Self::Stacked => Some(Space::S12),
+            Self::Bare => None,
+        }
+    }
+}
+
 pub struct Dialog {
     id: Key,
     theme: ArtisanTheme,
@@ -50,7 +66,7 @@ pub struct Dialog {
     max_width: f32,
     viewport_width: Option<(f32, f32)>,
     dismissible: bool,
-    bare: bool,
+    frame: Frame,
     companion: Option<Companion>,
 }
 
@@ -81,7 +97,7 @@ impl Dialog {
             max_width: 560.0,
             viewport_width: None,
             dismissible: true,
-            bare: false,
+            frame: Frame::Panel,
             companion: None,
         }
     }
@@ -92,7 +108,12 @@ impl Dialog {
     }
     #[must_use]
     pub const fn bare(mut self) -> Self {
-        self.bare = true;
+        self.frame = Frame::Bare;
+        self
+    }
+    #[must_use]
+    pub const fn stacked(mut self) -> Self {
+        self.frame = Frame::Stacked;
         self
     }
     #[must_use]
@@ -136,9 +157,11 @@ impl Dialog {
         if let Some(dismiss) = self.dismiss.clone() {
             close = close.on_activate(move |_| dismiss(DialogDismissReason::CloseButton));
         }
-        Container::new()
-            .spaced(Space::S12)
-            .padded(Space::S4)
+        let heading = Container::new().spaced(Space::S12);
+        self.frame
+            .heading_inset()
+            .into_iter()
+            .fold(heading, Spaced::padded)
             .style(
                 Style::new()
                     .align(AlignItems::CENTER)
@@ -165,16 +188,27 @@ impl Dialog {
                 (viewport.w - inset).max(1.0).min(maximum)
             });
         let width = requested.min((viewport.w - margin).max(1.0));
-        let heading = (!self.bare).then(|| self.heading());
-        let mut frame = Container::column().spaced(Space::S16).children(heading);
+        let heading = self.heading();
+        let mut body = Container::column().spaced(Space::S16);
         if let Some(description) = self.description {
-            frame = frame.child(page::note(&theme, description).build());
+            body = body.child(page::note(&theme, description).build());
         }
-        let frame = frame.child(self.content).build();
-        let panel = if self.bare {
-            frame
-        } else {
-            SURFACE.build(&theme, vec![frame])
+        let body = body.child(self.content);
+        let panel = match self.frame {
+            Frame::Bare => body.build(),
+            Frame::Panel => Surface::Dialog.build(
+                &theme,
+                vec![
+                    Container::column()
+                        .spaced(Space::S16)
+                        .child(heading)
+                        .child(body.build())
+                        .build(),
+                ],
+            ),
+            Frame::Stacked => {
+                surface::framed(&theme, heading, vec![body.padded(Space::S6).build()])
+            }
         };
         Scroll::new()
             .width(width)
@@ -281,7 +315,7 @@ impl DialogHost {
         use aqua_ui::overlay::{CloseReason, DismissPolicy};
         let space = DialogSpace::of(app);
         let theme = Rc::new(std::cell::Cell::new(dialog.theme));
-        let bare = dialog.bare;
+        let frame = dialog.frame;
         let dismissible = dialog.dismissible;
         let callback = dialog.dismiss.take();
         let pending = Rc::new(std::cell::Cell::new(None));
@@ -305,7 +339,7 @@ impl DialogHost {
                 max_width,
                 viewport_width,
                 dismissible,
-                bare,
+                frame,
                 companion,
             };
             dialog_root(dialog, space, Rc::clone(&render_pending))

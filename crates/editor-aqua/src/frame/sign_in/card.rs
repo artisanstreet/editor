@@ -21,14 +21,10 @@ use editor_assets::AssetId;
 use std::{rc::Rc, sync::Arc};
 use web_time::Instant;
 
-const WIDTH: f32 = 400.0;
+pub(crate) const WIDTH: f32 = 400.0;
 const SHORT_WIDTH: f32 = 560.0;
-
-const CARD: Surface = Surface::Card;
-const INNER: Surface = Surface::Inset;
 const FIELD: Surface = Surface::Field;
 const KEY: KeySize = KeySize::Lg;
-const CARD_GAP: Inset = Inset::Frame;
 const PAGE_PAD: Space = Space::S12;
 const WORDMARK_HEIGHT: f32 = 72.0;
 const WORDMARK_WIDTH: f32 = WORDMARK_HEIGHT * 136.675 / 225.15;
@@ -87,31 +83,20 @@ pub(crate) fn header(align: AlignItems, children: Vec<Element>) -> Element {
 }
 
 #[must_use]
-pub(crate) fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
-    let stack = Container::column()
-        .spaced(Space::from(CARD_GAP))
-        .child(header)
-        .child(INNER.build(theme, inner))
-        .build();
-    CARD.build(theme, vec![stack])
-}
-
 fn foldable(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
-    let panel = Container::column().child(INNER.build(theme, inner));
-    let (stack, panel) = if theme.form == Form::Short {
-        (
-            Container::row(),
-            panel.style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0))),
-        )
-    } else {
-        (Container::column(), panel)
-    };
-    let stack = stack
-        .spaced(Space::from(CARD_GAP))
-        .child(header)
-        .child(panel.build())
+    if theme.form != Form::Short {
+        return surface::framed(theme, header, inner);
+    }
+    let panel = Container::column()
+        .child(Surface::Inset.build(theme, inner))
+        .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
         .build();
-    CARD.build(theme, vec![stack])
+    let stack = Container::row()
+        .spaced(Space::from(Inset::Frame))
+        .child(header)
+        .child(panel)
+        .build();
+    Surface::Card.build(theme, vec![stack])
 }
 
 #[must_use]

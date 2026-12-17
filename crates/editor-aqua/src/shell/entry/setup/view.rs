@@ -8,7 +8,10 @@ use crate::ui::{
         glyph::{Icon, glyph},
     },
     form::Form,
-    kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
+    kit::{
+        ButtonTone, Row, Space, Spaced, Surface, TextRole,
+        surface::{self, Depth},
+    },
     theme::{ArtisanTheme, Contrast, ThemeMode},
 };
 use aqua_ui::{
@@ -60,7 +63,7 @@ fn account_frame(
         .child(card::header(AlignItems::START, vec![identity]))
         .build();
     if !starlit {
-        return card::framed(theme, header, vec![body]);
+        return surface::framed(theme, header, vec![body]);
     }
     let panel = Surface::Inset
         .build(panel_theme, vec![body])
@@ -461,7 +464,7 @@ impl Entry {
             crate::settings::view::scroll_page(format!("setup-{:?}", self.setup.page), page);
         Container::column()
             .style(
-                crate::ui::kit::surface::frame(theme)
+                surface::frame(theme)
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0)),
             )
