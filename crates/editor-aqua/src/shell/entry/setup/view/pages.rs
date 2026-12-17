@@ -9,32 +9,14 @@ use crate::ui::{
 };
 
 impl Feature {
-    fn copy(self) -> (&'static str, &'static str) {
+    const fn label(self) -> &'static str {
         match self {
-            Self::Voice => (
-                "Voice",
-                "Speak instead of typing. Your speech is transcribed on this computer.",
-            ),
-            Self::Notifications => (
-                "Notifications",
-                "Get notified when an agent finishes or needs your attention.",
-            ),
-            Self::Suggestions => (
-                "Suggestions",
-                "Suggest a follow-up message after each turn.",
-            ),
-            Self::Resume => (
-                "Continue after restart",
-                "Resume interrupted work when Forge starts again.",
-            ),
-            Self::ComputerUse => (
-                "Computer use",
-                "Let agents see and control the agent display on this computer.",
-            ),
-            Self::Telemetry => (
-                "Telemetry",
-                artisan_api::switch_decl(self.key()).description,
-            ),
+            Self::Voice => "Voice",
+            Self::Notifications => "Notifications",
+            Self::Suggestions => "Suggestions",
+            Self::Resume => "Continue after restart",
+            Self::ComputerUse => "Computer use",
+            Self::Telemetry => "Telemetry",
         }
     }
 }
@@ -45,7 +27,7 @@ impl Entry {
             .into_iter()
             .filter(|feature| *feature != Feature::Telemetry || !core.account().is_local())
             .map(|feature| {
-                let (label, description) = feature.copy();
+                let label = feature.label();
                 let target = Rc::clone(&self.setup.action);
                 let toggle = Switch::new(
                     format!("setup-switch-{}", feature.key()),
@@ -57,7 +39,7 @@ impl Entry {
                     target.replace(Some(Action::Feature(feature, enabled)));
                 })
                 .build();
-                ui::row(theme, label, description, Some(toggle))
+                ui::row(theme, label, "", Some(toggle))
             })
             .collect();
         Self::step(
