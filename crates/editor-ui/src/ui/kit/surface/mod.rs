@@ -61,6 +61,7 @@ impl Underlay {
 enum Material {
     Floating(Underlay),
     Outlined(Depth, Oklch),
+    Flat(Oklch),
     Raised,
     Clip,
     Tint(Tone),
@@ -72,6 +73,7 @@ pub enum Surface {
     Picker(Picker),
     Tooltip(Tooltip),
     Dialog,
+    Sheet,
     Card,
     Inset,
     Code,
@@ -94,9 +96,11 @@ impl Surface {
             | Self::Code
             | Self::Callout(_)
             | Self::Media(Media::Frame) => Corner::Fixed(Radius::Panel),
-            Self::Dialog | Self::Picker(Picker::Sheet) | Self::Card | Self::Bubble => {
-                Corner::Fixed(Radius::Shell)
-            }
+            Self::Dialog
+            | Self::Sheet
+            | Self::Picker(Picker::Sheet)
+            | Self::Card
+            | Self::Bubble => Corner::Fixed(Radius::Shell),
             Self::Composer => Corner::Fixed(Radius::Well),
             Self::Field | Self::Media(Media::Thumb) => Corner::Fixed(Radius::Field),
             Self::Pill(_) => Corner::Full,
@@ -117,7 +121,7 @@ impl Surface {
             | Self::Composer
             | Self::Field => Some(Space::S8),
             Self::Callout(_) | Self::Bubble => Some(Space::S12),
-            Self::Tooltip(Tooltip::Card) => Some(Space::S16),
+            Self::Tooltip(Tooltip::Card) | Self::Sheet => Some(Space::S16),
             Self::Media(_) => None,
         }
     }
@@ -131,6 +135,7 @@ impl Surface {
             Self::Picker(_) | Self::Tooltip(Tooltip::Card) | Self::Dialog | Self::Composer => {
                 Material::Floating(Underlay::Card)
             }
+            Self::Sheet => Material::Flat(surfaces.bg),
             Self::Card => Material::Outlined(Depth::Raised, surfaces.bg),
             Self::Inset => Material::Outlined(Depth::Recessed, surfaces.inner),
             Self::Code => Material::Outlined(Depth::Recessed, frame),
@@ -148,6 +153,7 @@ impl Surface {
             | Self::Picker(_)
             | Self::Tooltip(_)
             | Self::Dialog
+            | Self::Sheet
             | Self::Pill(_)
             | Self::Composer => Elevation::Overlay,
             Self::Card | Self::Inset | Self::Bubble | Self::Media(Media::Frame) => Elevation::Rest,
@@ -174,6 +180,7 @@ impl Surface {
             | Self::Picker(_)
             | Self::Tooltip(_)
             | Self::Dialog
+            | Self::Sheet
             | Self::Card
             | Self::Inset
             | Self::Code
@@ -205,6 +212,7 @@ impl Surface {
             | Self::Picker(_)
             | Self::Tooltip(_)
             | Self::Dialog
+            | Self::Sheet
             | Self::Card
             | Self::Inset
             | Self::Code
@@ -231,6 +239,14 @@ impl Surface {
             Material::Outlined(depth, base) => {
                 outlined(theme, depth.paint(theme, base), radius, shadows, children).style(sized)
             }
+            Material::Flat(fill) => outlined(
+                theme,
+                BackgroundPaint::Solid(fill.to_reference_paint()),
+                radius,
+                shadows,
+                children,
+            )
+            .style(sized),
             Material::Raised => shell(shadows)
                 .style(Style::new().background_paint(BackgroundPaint::Solid(
                     theme.colors.raised.to_reference_paint(),

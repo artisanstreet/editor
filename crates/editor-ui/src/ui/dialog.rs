@@ -17,7 +17,6 @@ use super::{
     theme::ArtisanTheme,
 };
 
-const SURFACE: Surface = Surface::Dialog;
 const MARGIN: Space = Space::S16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +32,22 @@ enum Backdrop {
     Soft { controls: Size },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Frame {
+    Bare,
+    Panel,
+    Sheet,
+}
+
+impl Frame {
+    const fn heading_inset(self) -> Option<Space> {
+        match self {
+            Self::Panel => Some(Space::S4),
+            Self::Bare | Self::Sheet => None,
+        }
+    }
+}
+
 pub struct Dialog {
     id: Key,
     theme: ArtisanTheme,
@@ -43,7 +58,7 @@ pub struct Dialog {
     max_width: f32,
     viewport_width: Option<(f32, f32)>,
     dismissible: bool,
-    bare: bool,
+    frame: Frame,
     backdrop: Backdrop,
 }
 
@@ -74,7 +89,7 @@ impl Dialog {
             max_width: 560.0,
             viewport_width: None,
             dismissible: true,
-            bare: false,
+            frame: Frame::Panel,
             backdrop: Backdrop::Shade,
         }
     }
@@ -85,7 +100,12 @@ impl Dialog {
     }
     #[must_use]
     pub const fn bare(mut self) -> Self {
-        self.bare = true;
+        self.frame = Frame::Bare;
+        self
+    }
+    #[must_use]
+    pub const fn sheet(mut self) -> Self {
+        self.frame = Frame::Sheet;
         self
     }
     #[must_use]
@@ -129,9 +149,11 @@ impl Dialog {
         if let Some(dismiss) = self.dismiss.clone() {
             close = close.on_activate(move |_| dismiss(DialogDismissReason::CloseButton));
         }
-        Container::new()
-            .spaced(Space::S12)
-            .padded(Space::S4)
+        let heading = Container::new().spaced(Space::S12);
+        self.frame
+            .heading_inset()
+            .into_iter()
+            .fold(heading, Spaced::padded)
             .style(
                 Style::new()
                     .align(AlignItems::CENTER)
@@ -151,16 +173,16 @@ impl Dialog {
                 (viewport.w - inset).max(1.0).min(maximum)
             });
         let width = requested.min((viewport.w - margin).max(1.0));
-        let heading = (!self.bare).then(|| self.heading());
-        let mut frame = Container::column().spaced(Space::S16).children(heading);
+        let heading = (self.frame != Frame::Bare).then(|| self.heading());
+        let mut column = Container::column().spaced(Space::S16).children(heading);
         if let Some(description) = self.description {
-            frame = frame.child(page::note(&theme, description).build());
+            column = column.child(page::note(&theme, description).build());
         }
-        let frame = frame.child(self.content).build();
-        let panel = if self.bare {
-            frame
-        } else {
-            SURFACE.build(&theme, vec![frame])
+        let column = column.child(self.content).build();
+        let panel = match self.frame {
+            Frame::Bare => column,
+            Frame::Panel => Surface::Dialog.build(&theme, vec![column]),
+            Frame::Sheet => Surface::Sheet.build(&theme, vec![column]),
         };
         Scroll::new()
             .width(width)
@@ -224,7 +246,7 @@ impl DialogHost {
         use aqua_ui::overlay::{CloseReason, DismissPolicy};
         let viewport = app.viewport();
         let theme = Rc::new(std::cell::Cell::new(dialog.theme));
-        let bare = dialog.bare;
+        let frame = dialog.frame;
         let backdrop = dialog.backdrop;
         let dismissible = dialog.dismissible;
         let callback = dialog.dismiss.take();
@@ -249,7 +271,7 @@ impl DialogHost {
                 max_width,
                 viewport_width,
                 dismissible,
-                bare,
+                frame,
                 backdrop,
             };
             dialog_root(dialog, viewport, Rc::clone(&render_pending))
@@ -338,7 +360,7 @@ fn dialog_root(
     use aqua_core::DisplayItem;
     use aqua_ui::element::Canvas;
     let theme = dialog.theme;
-    let bare = dialog.bare;
+    let bare = dialog.frame == Frame::Bare;
     let backdrop = dialog.backdrop;
     let dismissible = dialog.dismissible;
     let panel = dialog.build_panel(viewport);
