@@ -6,7 +6,10 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
-    kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
+    kit::{
+        ButtonTone, Row, Space, Spaced, Surface, TextRole,
+        surface::{self, Depth},
+    },
     theme::{ArtisanTheme, Contrast, Opacity},
 };
 use aqua_ui::{
@@ -73,7 +76,7 @@ fn account_frame(
         ui::stack(Space::S8).child(landscape).child(title).build()
     };
     if !cloud || contrast {
-        return card::framed(theme, header, vec![body]);
+        return surface::framed(theme, header, vec![body]);
     }
     let dye = artwork(
         include_str!("view/aurora.svg"),
@@ -494,7 +497,7 @@ impl Entry {
             crate::settings::view::scroll_page(format!("setup-{:?}", self.setup.page), page);
         Container::column()
             .style(
-                crate::ui::kit::surface::frame(theme)
+                surface::frame(theme)
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0)),
             )

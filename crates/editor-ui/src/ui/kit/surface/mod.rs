@@ -289,6 +289,16 @@ pub fn floating_field(theme: &ArtisanTheme) -> Style {
 }
 
 #[must_use]
+pub fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
+    let stack = Container::column()
+        .spaced(Space::from(Inset::Frame))
+        .child(header)
+        .child(Surface::Inset.build(theme, inner))
+        .build();
+    Surface::Card.build(theme, vec![stack])
+}
+
+#[must_use]
 pub fn rimmed(theme: &ArtisanTheme, padding: Space, content: Element) -> Element {
     let radius = Surface::Card.radius_px();
     Container::column()

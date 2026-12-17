@@ -6,8 +6,8 @@ use crate::ui::chrome::card::{
 };
 use crate::ui::kit::surface::{self, Tone, tint};
 use crate::ui::kit::{
-    Divider, HitArea, IconSize, Inset, Key as KitKey, KeyFace, KeySize, Radius, Space, Spaced,
-    Surface, TextRole,
+    Divider, HitArea, IconSize, Key as KitKey, KeyFace, KeySize, Radius, Space, Spaced, Surface,
+    TextRole,
 };
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{CursorIcon, DisplayItem, Role, Transform2D};
@@ -21,11 +21,8 @@ use std::{rc::Rc, sync::Arc};
 use web_time::Instant;
 
 pub(crate) const WIDTH: f32 = 400.0;
-const CARD: Surface = Surface::Card;
-const INNER: Surface = Surface::Inset;
 const FIELD: Surface = Surface::Field;
 const KEY: KeySize = KeySize::Lg;
-const CARD_GAP: Inset = Inset::Frame;
 const PAGE_PAD: Space = Space::S12;
 const WORDMARK_HEIGHT: f32 = 72.0;
 const WORDMARK_WIDTH: f32 = WORDMARK_HEIGHT * 136.675 / 225.15;
@@ -62,7 +59,7 @@ pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     let inner = vec![pages(theme, props)];
     Container::column()
         .width(WIDTH)
-        .child(framed(theme, header, inner))
+        .child(surface::framed(theme, header, inner))
         .build()
         .with_key("artisan-sign-in-card")
 }
@@ -79,16 +76,6 @@ pub(crate) fn header(align: AlignItems, children: Vec<Element>) -> Element {
         )
         .children(children)
         .build()
-}
-
-#[must_use]
-pub(crate) fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
-    let stack = Container::column()
-        .spaced(Space::from(CARD_GAP))
-        .child(header)
-        .child(INNER.build(theme, inner))
-        .build();
-    CARD.build(theme, vec![stack])
 }
 
 #[must_use]
