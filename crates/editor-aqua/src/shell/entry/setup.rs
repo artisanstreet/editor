@@ -82,7 +82,6 @@ enum Action {
     Pair,
     #[cfg(not(target_arch = "wasm32"))]
     ConfirmVoice(Option<crate::settings::view::VoiceSetup>),
-    Prefer(EngineId),
     Permissions(Permissions),
     Install(EngineId),
     Enable(EngineId),
@@ -407,7 +406,6 @@ impl Entry {
                     }
                 }
             }
-            Action::Prefer(engine) => self.setup.preferred = Some(engine),
             Action::Permissions(value) => self.setup.permissions = value,
             Action::Install(engine) => self.install_selected(core, engine),
             Action::Enable(engine) => {

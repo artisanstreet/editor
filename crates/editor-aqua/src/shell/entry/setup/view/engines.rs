@@ -1,6 +1,6 @@
 use super::{
     Action, AlignItems, ArtisanTheme, ButtonTone, Container, Core, Element, Entry, Icon,
-    JustifyContent, Length, Space, Spaced, Style, TextRole, ui,
+    JustifyContent, Space, Spaced, Style, Surface, TextRole, card, centered, ui,
 };
 use crate::core::Problem;
 use crate::settings::view::{self, ViewAction};
@@ -11,15 +11,6 @@ use crate::ui::{
 };
 use aqua_text::overflow::OverflowMode;
 use artisan_api::{EngineId, EngineStatus, InstallState, PlanReading, SignInState};
-
-fn provider(engine: EngineId) -> &'static str {
-    match engine {
-        EngineId::Claude => "Anthropic",
-        EngineId::Codex => "OpenAI",
-        EngineId::OpenCode => "Multiple providers",
-        EngineId::Antigravity => "Google",
-    }
-}
 
 fn account(state: &SignInState) -> Option<String> {
     match state {
@@ -37,36 +28,41 @@ fn account(state: &SignInState) -> Option<String> {
     }
 }
 
-fn description(engine: EngineId, status: Option<&EngineStatus>) -> Vec<String> {
-    match status.map(|s| &s.install) {
-        Some(InstallState::Installed { .. }) => {
-            let mut accounts: Vec<_> = status
-                .into_iter()
-                .flat_map(|s| {
-                    std::iter::once(&s.sign_in).chain(s.accounts.iter().map(|seat| &seat.sign_in))
-                })
-                .filter_map(account)
-                .collect();
-            if accounts.is_empty() {
-                accounts.push("No account yet".to_owned());
-            }
-            accounts
+fn signing_in(status: &EngineStatus) -> bool {
+    std::iter::once(&status.sign_in)
+        .chain(status.accounts.iter().map(|account| &account.sign_in))
+        .any(|state| matches!(state, SignInState::LoggingIn { .. }))
+}
+
+fn caption(status: &EngineStatus) -> Option<String> {
+    match &status.install {
+        InstallState::Installed { .. } => {
+            let mut accounts = std::iter::once(&status.sign_in)
+                .chain(status.accounts.iter().map(|seat| &seat.sign_in))
+                .filter_map(account);
+            let first = accounts.next()?;
+            Some(match accounts.count() {
+                0 => first,
+                more => format!("{first} +{more}"),
+            })
         }
-        Some(InstallState::Downloading {
-            received, total, ..
-        }) => vec![total.filter(|size| *size > 0).map_or_else(
-            || format!("Downloading · {} MB", received / 1_000_000),
-            |total| format!("Downloading · {}%", received.saturating_mul(100) / total),
-        )],
-        Some(InstallState::Verifying { .. }) => vec!["Verifying download…".into()],
-        Some(InstallState::Failed { .. }) => vec!["Download failed".into()],
-        Some(InstallState::Absent) | None => vec![provider(engine).into()],
+        InstallState::Failed { .. } => Some("Download failed".into()),
+        InstallState::Absent
+        | InstallState::Downloading { .. }
+        | InstallState::Verifying { .. } => None,
     }
+}
+
+fn progress(received: u64, total: Option<u64>) -> String {
+    total.filter(|size| *size > 0).map_or_else(
+        || format!("{} MB", received / 1_000_000),
+        |total| format!("{}%", received.saturating_mul(100) / total),
+    )
 }
 
 const FOUR_ACROSS: f32 = 600.0;
 const GAP: Space = Space::S12;
-const PAD: Space = Space::S16;
+const PAD: Space = Space::S6;
 
 struct Download {
     tone: Tone,
@@ -83,13 +79,16 @@ impl Entry {
             content: Content::IconLabel(Icon::Refresh, "Retry".into()),
             ready: !busy,
         };
-        let waiting = || Download {
+        let waiting = |label: String| Download {
             tone: Tone::Secondary,
-            content: Content::Label("Installing…".into()),
+            content: Content::Label(label),
             ready: false,
         };
         match status.map(|s| &s.install) {
-            Some(InstallState::Downloading { .. } | InstallState::Verifying { .. }) => waiting(),
+            Some(InstallState::Downloading {
+                received, total, ..
+            }) => waiting(progress(*received, *total)),
+            Some(InstallState::Verifying { .. }) => waiting("Verifying…".into()),
             Some(InstallState::Failed { .. }) => retry(),
             Some(InstallState::Installed { .. }) => Download {
                 tone: Tone::Secondary,
@@ -97,7 +96,7 @@ impl Entry {
                 ready: false,
             },
             Some(InstallState::Absent) | None if failed => retry(),
-            Some(InstallState::Absent) | None if busy => waiting(),
+            Some(InstallState::Absent) | None if busy => waiting("Installing…".into()),
             Some(InstallState::Absent) | None => Download {
                 tone: Tone::Horizon,
                 content: Content::IconLabel(Icon::Download, "Download".into()),
@@ -106,60 +105,63 @@ impl Entry {
         }
     }
 
-    fn account_controls(
-        &self,
-        theme: &ArtisanTheme,
-        status: &EngineStatus,
-        width: f32,
-    ) -> Vec<Element> {
+    fn connect(&self, theme: &ArtisanTheme, status: &EngineStatus, width: f32) -> Option<Element> {
         let engine = status.engine;
-        let busy = self.controller.engines.busy.contains(&engine);
         let connected = matches!(status.sign_in, SignInState::SignedIn { .. });
-        let signing = std::iter::once(&status.sign_in)
-            .chain(status.accounts.iter().map(|account| &account.sign_in))
-            .any(|state| matches!(state, SignInState::LoggingIn { .. }));
-        let mut extras = Vec::new();
-        if self.setup.preferred != Some(engine) {
-            extras.push(ui::button(
-                theme,
-                format!("setup-prefer-{engine}"),
-                "Make default",
-                ButtonTone::Quiet,
-                false,
-                self.choose(Action::Prefer(engine)),
-            ));
-        }
-        if signing || (connected && !engine.pools_accounts()) {
-            return extras;
-        }
-        if engine == EngineId::Codex && !connected {
-            let emit = self.emit();
-            extras.push(ui::button(
-                theme,
-                "setup-key",
-                "API key",
-                ButtonTone::Quiet,
-                busy,
-                move || emit(ViewAction::OpenApiKey),
-            ));
+        if signing_in(status) || (connected && !engine.pools_accounts()) {
+            return None;
         }
         let emit = self.emit();
-        let connect = CarvedButton::new(
-            format!("setup-connect-{engine}"),
-            *theme,
-            if connected {
-                Tone::Secondary
-            } else {
-                Tone::Horizon
-            },
-            Content::IconLabel(Icon::User, "Add account".into()),
+        Some(
+            CarvedButton::new(
+                format!("setup-connect-{engine}"),
+                *theme,
+                if connected {
+                    Tone::Secondary
+                } else {
+                    Tone::Horizon
+                },
+                Content::IconLabel(Icon::User, "Add account".into()),
+            )
+            .width(width)
+            .disabled(self.controller.engines.busy.contains(&engine))
+            .on_activate(move |_| emit(ViewAction::AddAccount(engine)))
+            .build(),
         )
-        .width(width)
-        .disabled(busy)
-        .on_activate(move |_| emit(ViewAction::AddAccount(engine)))
-        .build();
-        extras.push(connect);
-        extras
+    }
+
+    fn engine_control(
+        &self,
+        theme: &ArtisanTheme,
+        engine: EngineId,
+        status: Option<&EngineStatus>,
+        width: f32,
+    ) -> Option<Element> {
+        let wide = |id: String, shown: Download, action: Action| {
+            let choose = self.choose(action);
+            CarvedButton::new(id, *theme, shown.tone, shown.content)
+                .width(width)
+                .disabled(!shown.ready)
+                .on_activate(move |_| choose())
+                .build()
+        };
+        match status.filter(|s| matches!(s.install, InstallState::Installed { .. })) {
+            Some(_) if !self.setup.selected.contains(&engine) => Some(wide(
+                format!("setup-enable-{engine}"),
+                Download {
+                    tone: Tone::Secondary,
+                    content: Content::Label("Enable".into()),
+                    ready: true,
+                },
+                Action::Enable(engine),
+            )),
+            Some(status) => self.connect(theme, status, width),
+            None => Some(wide(
+                format!("setup-download-{engine}"),
+                self.download(engine, status),
+                Action::Install(engine),
+            )),
+        }
     }
 
     fn engine_card(
@@ -172,94 +174,57 @@ impl Entry {
         let status = core
             .active_host()
             .and_then(|host| host.engines.get(&engine));
-        let installed = status.filter(|s| matches!(s.install, InstallState::Installed { .. }));
-        let inner = 2.0f32.mul_add(-PAD.px(), edge);
-        let wide = |id: String, tone, content, ready: bool, action: Action| {
-            let choose = self.choose(action);
-            CarvedButton::new(id, *theme, tone, content)
-                .width(inner)
-                .disabled(!ready)
-                .on_activate(move |_| choose())
-                .build()
-        };
-        let controls = match installed {
-            Some(_) if !self.setup.selected.contains(&engine) => vec![wide(
-                format!("setup-enable-{engine}"),
-                Tone::Secondary,
-                Content::Label("Enable".into()),
-                true,
-                Action::Enable(engine),
-            )],
-            Some(status) => self.account_controls(theme, status, inner),
-            None => {
-                let download = self.download(engine, status);
-                vec![wide(
-                    format!("setup-download-{engine}"),
-                    download.tone,
-                    download.content,
-                    download.ready,
-                    Action::Install(engine),
-                )]
-            }
-        };
+        let square = 2.0f32.mul_add(-Surface::Card.padding_px(), edge);
+        let body = 2.0f32.mul_add(-Surface::Inset.padding_px(), square);
+        let inner = 2.0f32.mul_add(-PAD.px(), body);
         let (mark, tint) = engine_glyph(theme, engine);
-        let name = ui::inline(Space::S8.px())
-            .style(Style::new().min_height(Length::Px(Space::S24.px())))
-            .child(ui::label(theme, engine.display_name()))
-            .children(
-                (self.setup.preferred == Some(engine)).then(|| ui::inset_tag(theme, "Default")),
-            )
-            .build();
-        let identity = ui::stack(Space::S12)
-            .style(Style::new().align(AlignItems::CENTER))
-            .child(IconSize::Xl.glyph(mark, tint.to_reference_paint()))
-            .child(
-                ui::stack(Space::S4)
-                    .style(Style::new().align(AlignItems::CENTER))
-                    .child(name)
-                    .children(description(engine, status).into_iter().map(|text| {
-                        Container::row()
-                            .style(Style::new().max_width(Length::Px(inner)))
-                            .child(
-                                TextRole::Caption
-                                    .text(theme, text)
-                                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                                    .overflow(OverflowMode::EndEllipsis)
-                                    .build(),
-                            )
-                            .build()
-                    }))
-                    .build(),
-            )
-            .build();
-        let body = ui::stack(Space::S16)
-            .padded(PAD)
+        let caption = status.and_then(caption).map(|text| {
+            Container::row()
+                .style(
+                    Style::new()
+                        .absolute_at(Some(0.0), None, Some(0.0), Some(0.0))
+                        .justify(JustifyContent::CENTER),
+                )
+                .child(
+                    TextRole::Caption
+                        .text(theme, text)
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                        .overflow(OverflowMode::EndEllipsis)
+                        .build(),
+                )
+                .build()
+        });
+        let logo = Container::column()
+            .width(inner)
             .style(
                 Style::new()
                     .align(AlignItems::CENTER)
-                    .justify(JustifyContent::SPACE_BETWEEN)
-                    .min_height(Length::Px(edge))
+                    .justify(JustifyContent::CENTER)
                     .flex_grow(1.0),
             )
+            .child(IconSize::Xl.glyph(mark, tint.to_reference_paint()))
+            .children(caption)
+            .build();
+        let panel = ui::stack(Space::S4)
+            .padded(PAD)
+            .height(body)
+            .child(logo)
+            .children(self.engine_control(theme, engine, status, inner))
+            .build();
+        let header = Container::row()
+            .padded(Space::S12)
             .child(
-                Container::column()
-                    .width(inner)
-                    .style(Style::new().align(AlignItems::CENTER))
-                    .child(Container::new().height(Space::S12.px()).build())
-                    .child(identity)
-                    .build(),
-            )
-            .child(
-                ui::stack(Space::S4)
-                    .style(Style::new().align(AlignItems::CENTER))
-                    .children(controls)
-                    .build(),
+                TextRole::Heading
+                    .text(theme, engine.display_name())
+                    .wrap(false)
+                    .build()
+                    .role(aqua_core::Role::Heading(2)),
             )
             .build();
         Container::column()
             .width(edge)
             .style(Style::new().flex_shrink(0.0))
-            .child(ui::card(theme, vec![body]).style(Style::new().flex_grow(1.0)))
+            .child(card::framed(theme, header, vec![panel]))
             .build()
             .with_key(format!("setup-engine-{engine}"))
     }
@@ -287,7 +252,26 @@ impl Entry {
             .map(|problem| {
                 ui::problem(theme, format!("setup-engine-error-{engine}"), problem).build()
             });
-        form.into_iter().chain(problem).collect()
+        let key = status
+            .filter(|status| {
+                engine == EngineId::Codex
+                    && matches!(status.install, InstallState::Installed { .. })
+                    && !matches!(status.sign_in, SignInState::SignedIn { .. })
+                    && !signing_in(status)
+                    && self.controller.engines.api_key.is_none()
+            })
+            .map(|_| {
+                let emit = self.emit();
+                centered(ui::button(
+                    theme,
+                    "setup-key",
+                    format!("Use an API key for {}", engine.display_name()),
+                    ButtonTone::Quiet,
+                    self.controller.engines.busy.contains(&engine),
+                    move || emit(ViewAction::OpenApiKey),
+                ))
+            });
+        form.into_iter().chain(key).chain(problem).collect()
     }
 
     pub(super) fn engines(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Element {

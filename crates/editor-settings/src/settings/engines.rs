@@ -15,7 +15,7 @@ pub struct EnginesForm {
     pub cancelling: BTreeSet<EngineId>,
     pub errors: HashMap<EngineId, Problem>,
     pub(crate) choosing_version: HashSet<EngineId>,
-    pub(crate) api_key: Option<Rc<RefCell<Editor>>>,
+    pub api_key: Option<Rc<RefCell<Editor>>>,
     generation: u64,
 }
 
