@@ -1,6 +1,7 @@
 use super::{Core, Entry, EntryGate, Screen};
 use crate::core::{HostId, LocalForge, Problem};
 use crate::ui::text::{Editor, Mode};
+use aqua::Instant;
 use artisan_api::{EngineCommand, EngineId, InstallState, Permissions, ProjectId, SettingOwner};
 use std::{
     cell::{Cell, RefCell},
@@ -8,8 +9,12 @@ use std::{
     rc::Rc,
 };
 
+mod intro;
 mod save;
 mod view;
+
+pub(crate) use intro::Wake;
+use intro::{Intro, Scene};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -117,14 +122,15 @@ impl Enrollment {
 
 pub(crate) struct Setup {
     pub(super) page: Page,
-    preview_returning: Option<bool>,
+    previewing: bool,
+    intro: Intro,
+    scene: Scene,
     action: Rc<RefCell<Option<Action>>>,
     instructions: Rc<RefCell<Editor>>,
     selected: BTreeSet<EngineId>,
     preferred: Option<EngineId>,
     permissions: Permissions,
     features: BTreeMap<Feature, bool>,
-    returning: bool,
     enrollment: Enrollment,
     loading_problem: Option<Problem>,
     save: save::Progress,
@@ -135,14 +141,15 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             page: Page::Start,
-            preview_returning: None,
+            previewing: false,
+            intro: Intro::Waiting,
+            scene: Scene::default(),
             action: Rc::default(),
             instructions: Rc::new(RefCell::new(Editor::new("", Mode::Prompt))),
             selected: BTreeSet::new(),
             preferred: None,
             permissions: Permissions::Auto,
             features: BTreeMap::new(),
-            returning: false,
             enrollment: Enrollment::Waiting,
             loading_problem: None,
             save: save::Progress::Idle,
@@ -181,7 +188,6 @@ impl Setup {
         };
         Self {
             page,
-            returning: core.previous_activity(),
             ..Self::default()
         }
     }
@@ -198,8 +204,46 @@ impl Setup {
         !matches!(self.page, Page::Start | Page::Workspace)
     }
 
+    pub(super) fn begin_again(&self, core: &Core) -> Self {
+        let next = Self::begin(core);
+        match (self.page, next.page) {
+            (Page::Start, _) => next,
+            (_, Page::Welcome) => Self {
+                page: Page::Choice,
+                ..next
+            },
+            (_, _) => next,
+        }
+    }
+
+    pub(crate) fn play_intro(&mut self, now: Instant, reduced: bool) -> (bool, Option<Wake>) {
+        let before = (self.page, self.scene);
+        self.intro = match self.page {
+            Page::Welcome => self.intro.play(now, reduced),
+            Page::Choice => self.intro.settle(now),
+            Page::Start
+            | Page::SignIn
+            | Page::Computer
+            | Page::Restore
+            | Page::Engines
+            | Page::Features
+            | Page::Speech
+            | Page::ComputerUse
+            | Page::Defaults
+            | Page::Project
+            | Page::Saving
+            | Page::Workspace => return (false, None),
+        };
+        if self.page == Page::Welcome && self.intro.greeted(now) {
+            self.page = Page::Choice;
+            self.intro = self.intro.settle(now);
+        }
+        self.scene = self.intro.scene(now);
+        (before != (self.page, self.scene), self.intro.wake(now))
+    }
+
     pub(super) fn previewing(&self) -> bool {
-        self.preview_returning.is_some()
+        self.previewing
     }
 
     pub(crate) fn signing_in(&self) -> bool {
@@ -227,7 +271,6 @@ impl Setup {
 
     fn previous(&self, core: &Core) -> Page {
         match self.page {
-            Page::Choice => Page::Welcome,
             Page::SignIn => Page::Choice,
             Page::Features => Page::Engines,
             Page::Defaults if self.feature(core, Feature::ComputerUse) => Page::ComputerUse,
@@ -241,6 +284,7 @@ impl Setup {
             | Page::Computer
             | Page::Restore
             | Page::Welcome
+            | Page::Choice
             | Page::Workspace
             | Page::Start => self.page,
         }
@@ -248,7 +292,6 @@ impl Setup {
 
     fn next(&self, core: &Core) -> Page {
         match self.page {
-            Page::Welcome => Page::Choice,
             Page::Choice => Page::SignIn,
             Page::Engines => Page::Features,
             Page::Features if self.feature(core, Feature::Voice) => Page::Speech,
@@ -258,6 +301,7 @@ impl Setup {
             Page::Features | Page::Speech | Page::ComputerUse => Page::Defaults,
             Page::Defaults => Page::Project,
             Page::Start
+            | Page::Welcome
             | Page::SignIn
             | Page::Computer
             | Page::Restore
@@ -268,9 +312,8 @@ impl Setup {
     }
 
     #[cfg(all(windows, feature = "capture"))]
-    pub(crate) fn preview(&mut self, page: Page, returning: bool) {
-        self.preview_returning = Some(returning);
-        self.returning = returning;
+    pub(crate) fn preview(&mut self, page: Page) {
+        self.previewing = true;
         self.page = page;
         self.selected = BTreeSet::from([EngineId::Claude, EngineId::Codex]);
         self.preferred = Some(EngineId::Codex);
@@ -352,7 +395,7 @@ impl Entry {
     }
 
     pub(super) fn local_setup(&mut self, core: &mut Core) -> bool {
-        if self.setup.preview_returning.is_some() {
+        if self.setup.previewing {
             return false;
         }
         match self.setup.page {
@@ -552,7 +595,7 @@ impl Entry {
     }
 
     fn back(&mut self, core: &mut Core) {
-        if self.setup.preview_returning.is_none() {
+        if !self.setup.previewing {
             match self.setup.page {
                 Page::SignIn if core.account().upgrading() => {
                     core.account_mut().sign_out();
@@ -598,7 +641,7 @@ impl Entry {
         };
         match action {
             Action::Local => {
-                if self.setup.preview_returning.is_some() {
+                if self.setup.previewing {
                     self.show_setup(core, Page::Engines);
                 } else {
                     core.account_mut().use_local();
@@ -638,7 +681,7 @@ impl Entry {
             }
             Action::Retry => self.retry_save(core),
             Action::Open(destination) => {
-                if self.setup.preview_returning.is_some() || self.setup.page == Page::Restore {
+                if self.setup.previewing || self.setup.page == Page::Restore {
                     self.finish_setup(core, destination);
                 } else {
                     self.save_setup(core, destination);

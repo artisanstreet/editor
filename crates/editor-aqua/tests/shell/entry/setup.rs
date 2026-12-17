@@ -348,3 +348,49 @@ fn an_approved_sign_in_finishes_without_waiting_for_another_input() {
         matches!(app.shell.core.entry_gate(), EntryGate::Ready { .. })
     });
 }
+
+#[test]
+fn the_welcome_gives_way_to_the_account_choice_without_input() {
+    use std::time::Duration;
+    let start = aqua::Instant::ZERO;
+    let at = |ms| start + Duration::from_millis(ms);
+    for reduced in [false, true] {
+        let mut setup = Setup {
+            page: Page::Welcome,
+            ..Setup::default()
+        };
+        let (_, mut wake) = setup.play_intro(at(0), reduced);
+        assert!(wake.is_some());
+        setup.play_intro(at(1_000), reduced);
+        assert_eq!(setup.page, Page::Welcome);
+        test_support::assert_near!(setup.scene.greeting.opacity, 1.0);
+        let mut now = at(1_000);
+        while let Some(next) = wake {
+            assert!(now < at(10_000), "the welcome never finished");
+            now += match next {
+                super::Wake::NextFrame => Duration::from_millis(16),
+                super::Wake::After(wait) => wait,
+            };
+            wake = setup.play_intro(now, reduced).1;
+        }
+        assert_eq!(setup.page, Page::Choice);
+        test_support::assert_near!(setup.scene.choice.opacity, 1.0);
+        assert!(!setup.play_intro(now, reduced).0);
+    }
+}
+
+#[test]
+fn a_stalled_frame_still_brings_the_welcome_to_full_strength() {
+    use std::time::Duration;
+    let start = aqua::Instant::ZERO;
+    let mut setup = Setup {
+        page: Page::Welcome,
+        ..Setup::default()
+    };
+    setup.play_intro(start, false);
+    setup.play_intro(start + Duration::from_millis(100), false);
+    assert!(setup.scene.greeting.opacity < 1.0);
+    let (changed, _) = setup.play_intro(start + Duration::from_millis(900), false);
+    assert!(changed);
+    test_support::assert_near!(setup.scene.greeting.opacity, 1.0);
+}

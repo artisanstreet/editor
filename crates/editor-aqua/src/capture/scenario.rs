@@ -78,7 +78,6 @@ pub enum Route {
     Marketplace,
     Computers,
     Usage,
-    FirstComputer,
     Local(LocalScreen),
     Dictation,
     Setup(crate::shell::entry::setup::Page),
@@ -105,7 +104,6 @@ impl Route {
             ("local", Some("marketplace")) => Ok(Self::Local(LocalScreen::Marketplace)),
             ("local", Some("workspace")) => Ok(Self::Local(LocalScreen::Workspace)),
             ("setup", Some("dictation")) => Ok(Self::Dictation),
-            ("setup", Some("first")) => Ok(Self::FirstComputer),
             ("setup", Some("welcome")) => Ok(Self::Setup(Page::Welcome)),
             ("setup", Some("choice")) => Ok(Self::Setup(Page::Choice)),
             ("setup", Some("sign-in")) => Ok(Self::Setup(Page::SignIn)),
@@ -361,13 +359,12 @@ impl Scenario {
                 crate::core::Screen::Marketplace
             }
             Route::Local(LocalScreen::Welcome) => crate::core::Screen::Home,
-            Route::Local(LocalScreen::Workspace)
-            | Route::Dictation
-            | Route::FirstComputer
-            | Route::Setup(_) => crate::core::Screen::NewThread {
-                host: self.host.clone(),
-                project: None,
-            },
+            Route::Local(LocalScreen::Workspace) | Route::Dictation | Route::Setup(_) => {
+                crate::core::Screen::NewThread {
+                    host: self.host.clone(),
+                    project: None,
+                }
+            }
             Route::Thread(thread) => {
                 let thread = match thread {
                     Some(thread) => thread.clone(),

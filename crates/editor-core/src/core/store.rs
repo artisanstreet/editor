@@ -556,16 +556,6 @@ impl Core {
     pub fn account_mut(&mut self) -> &mut Account {
         &mut self.account
     }
-    #[must_use]
-    pub fn previous_activity(&self) -> bool {
-        !self.hosts_file.hosts.is_empty()
-            || self.account.profile().is_some()
-            || self.account.upgrading()
-            || self.account.is_local()
-            || self.files.dir.join("accounts").is_dir()
-            || self.files.has_forge_activity()
-            || matches!(self.settings, Settings::Loaded { ref values, .. } if !values.is_empty())
-    }
     pub fn entry_gate(&self) -> &EntryGate {
         &self.gate
     }
