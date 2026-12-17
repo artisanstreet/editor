@@ -9,6 +9,7 @@ use aqua_ui::{
 };
 use editor_assets::AssetId;
 use editor_ui::{
+    form::Form,
     kit::{Divider, IconSize, Picker, Row, RowItem, Surface, TextRole},
     theme::ArtisanTheme,
 };
@@ -40,10 +41,15 @@ fn mention_metrics(
 ) -> super::super::mentions::Metrics {
     let row = Row::MenuItem.height(theme);
     let heading = Row::Heading.height(theme);
+    let prompt = if theme.form == Form::Short {
+        SHORT_PROMPT_HEIGHT
+    } else {
+        0.0
+    };
     let fits = 2.0f32.mul_add(
         -MENTION_SURFACE.padding_px(),
         2.0f32.mul_add(-MENU_VIEWPORT_MARGIN, viewport.h),
-    );
+    ) - prompt;
     super::super::mentions::Metrics {
         divider: Divider::Rule.height(theme),
         heading,
@@ -52,6 +58,7 @@ fn mention_metrics(
     }
 }
 
+const SHORT_PROMPT_HEIGHT: f32 = 48.0;
 const MENTION_SURFACE: Surface = Surface::Picker(Picker::List);
 
 #[expect(

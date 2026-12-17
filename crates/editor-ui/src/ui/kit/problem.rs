@@ -12,6 +12,7 @@ use editor_core::Problem;
 const SURFACE: Surface = Surface::Callout(Tone::Danger);
 const DETAIL_DELAY: f64 = 0.25;
 const DETAIL_WIDTH: f32 = 420.0;
+const PHONE_DETAIL_WIDTH: f32 = 300.0;
 
 #[derive(Debug)]
 pub struct ProblemNotice {
@@ -146,6 +147,10 @@ pub(crate) fn with_details(theme: &ArtisanTheme, element: Element, detail: Strin
                         .build(),
                 ],
             )
-            .style(Style::new().width(Length::Px(DETAIL_WIDTH)))
+            .style(Style::new().width(Length::Px(if theme.form.phone() {
+                PHONE_DETAIL_WIDTH
+            } else {
+                DETAIL_WIDTH
+            })))
     })
 }

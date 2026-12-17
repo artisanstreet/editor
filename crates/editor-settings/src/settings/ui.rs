@@ -19,6 +19,7 @@ use editor_ui::{
         face::{bevel, outline_layer},
         glyph::Icon,
     },
+    form::Form,
     kit::{
         ButtonTone, ProblemNotice, Space, Spaced, Surface, TextRole, Tone,
         surface::{Depth, tint},
@@ -27,6 +28,7 @@ use editor_ui::{
 };
 
 pub(crate) const CONTROL_WIDTH: f32 = 148.0;
+pub(crate) const COMPACT_CONTROL_WIDTH: f32 = 96.0;
 const ROW_HEIGHT: f32 = 64.0;
 pub(crate) use editor_ui::carved::tokens::{DESC, LABEL};
 use editor_ui::carved::tokens::{META, PAGE_PAD_X, ROW_PAD_X as PAD_X, SECTION_TITLE};
@@ -95,7 +97,7 @@ pub(crate) fn typed(
 pub fn label(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
     LABEL
         .text(theme, ink_color(theme, Ink::Plain), value.into())
-        .wrap(false)
+        .wrap(theme.form == Form::Narrow)
         .build()
 }
 
@@ -118,6 +120,7 @@ pub(crate) fn column() -> Container {
         .style(Style::new().gap(28.0))
 }
 
+const PHONE_PAD_X: f32 = 10.0;
 const PAGE_WIDTH: f32 = 2.0f32.mul_add(PAGE_PAD_X, 880.0);
 
 pub const PROMPT_EDGE_TOP: &str = "global-prompt-edge-top";
@@ -166,14 +169,19 @@ pub fn inline(gap: f32) -> Container {
     Container::new().style(Style::new().gap(gap).align(AlignItems::CENTER))
 }
 
-pub(crate) fn page_body() -> Container {
+pub(crate) fn page_body(theme: &ArtisanTheme) -> Container {
+    let pad = if theme.form == Form::Narrow {
+        PHONE_PAD_X
+    } else {
+        PAGE_PAD_X
+    };
     Container::column().width(Length::Pct(100.0)).style(
         Style::new()
             .max_width(Length::Px(PAGE_WIDTH))
             .padding_insets(aqua_core::Insets {
-                left: PAGE_PAD_X,
-                right: PAGE_PAD_X,
-                top: 28.0,
+                left: pad,
+                right: pad,
+                top: if theme.form.phone() { 18.0 } else { 28.0 },
                 bottom: 40.0,
             }),
     )
@@ -194,8 +202,12 @@ pub fn actions() -> Container {
 }
 
 pub(crate) fn fixed(child: Element) -> Element {
+    fixed_to(CONTROL_WIDTH, child)
+}
+
+pub(crate) fn fixed_to(width: f32, child: Element) -> Element {
     Container::new()
-        .width(CONTROL_WIDTH)
+        .width(width)
         .style(Style::new().flex_shrink(0.0))
         .child(child)
         .build()

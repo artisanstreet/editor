@@ -6,6 +6,7 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
+    form::Form,
     kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
     theme::{ArtisanTheme, Contrast, Opacity},
 };
@@ -28,6 +29,16 @@ fn account_heading_offset(roomy: bool, height: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+fn page_width(theme: &ArtisanTheme, window: f32, choice: bool) -> f32 {
+    let margin = if theme.form == Form::Narrow {
+        2.0 * Space::S16.px()
+    } else {
+        64.0
+    };
+    let widest = if choice { 656.0 } else { 788.0 };
+    (window - margin).clamp(280.0, widest)
 }
 
 fn artwork(svg: &'static str, style: Style, opacity: f32) -> Element {
@@ -56,7 +67,7 @@ fn account_frame(
 ) -> Element {
     let contrast = theme.colors.contrast == Contrast::High;
     let title = card::header(AlignItems::START, vec![identity]);
-    let header = if compact || contrast {
+    let header = if compact || contrast || theme.form == Form::Short {
         title
     } else {
         let landscape = if cloud {
@@ -452,9 +463,9 @@ impl Entry {
         height: f32,
     ) -> Element {
         let choice = matches!(self.setup.page, Page::Choice);
-        let max_width = if choice { 656.0 } else { 788.0 };
-        let width = (width - 64.0).clamp(280.0, max_width);
-        let roomy = (width - Space::S16.px()) / 2.0 >= FULL_CARD_WIDTH;
+        let width = page_width(theme, width, choice);
+        let roomy =
+            theme.form == Form::Desktop && (width - Space::S16.px()) / 2.0 >= FULL_CARD_WIDTH;
         let header_offset = account_heading_offset(roomy, height);
         let body = match self.setup.page {
             Page::Welcome => self.welcome(theme),
@@ -519,6 +530,7 @@ impl Entry {
                 );
                 if width < 400.0 {
                     header
+                        .padded(Space::S12)
                         .child(Container::new().height(band).build())
                         .child(title)
                         .build()

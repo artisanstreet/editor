@@ -3,6 +3,7 @@ use crate::frame::view::{INK_X, WORDMARK_INK_LEFT, WORDMARK_WIDTH};
 use crate::frame::wordmark::Wordmark;
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::chrome::menu::{self, Effect, Menu};
+use crate::ui::form::Form;
 use artisan_api::{ProjectId, ThreadId};
 use std::collections::VecDeque;
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -12,6 +13,7 @@ pub const OPEN_WIDTH: f32 = 336.0;
 const COLLAPSE_BELOW: f32 = 960.0;
 const RESTORE_AT: f32 = 992.0;
 const THREAD_MIN_WIDTH: f32 = 600.0;
+const DRAWER_REVEAL: f32 = 48.0;
 pub const COLLAPSED_WIDTH: f32 =
     2.0f32.mul_add(-WORDMARK_INK_LEFT, 2.0f32.mul_add(INK_X, WORDMARK_WIDTH));
 pub const RESIZE: Transition = Transition {
@@ -32,6 +34,7 @@ const SEARCH_CLOSE: Transition = Transition {
 pub enum Event {
     Hover(bool),
     Toggle,
+    Drawer(bool),
     Search(bool),
     Account(menu::Event),
     Navigate(Command),
@@ -60,6 +63,9 @@ pub enum Command {
 pub struct Sidebar {
     open: bool,
     forced: bool,
+    form: Form,
+    drawer: Glide,
+    drawer_width: f32,
     width_limit: f32,
     width: Glide,
     wordmark: Wordmark,
@@ -78,6 +84,9 @@ impl Default for Sidebar {
         Self {
             open: true,
             forced: false,
+            form: Form::Desktop,
+            drawer: Glide::Resting(0.0),
+            drawer_width: OPEN_WIDTH,
             width_limit: OPEN_WIDTH,
             width: Glide::Resting(OPEN_WIDTH),
             wordmark: Wordmark::default(),
@@ -101,16 +110,55 @@ impl Sidebar {
     }
 
     #[must_use]
-    pub const fn open(&self) -> bool {
-        self.open && !self.forced
+    pub fn open(&self) -> bool {
+        self.form.phone() || (self.open && !self.forced)
+    }
+
+    #[must_use]
+    pub const fn form(&self) -> Form {
+        self.form
     }
 
     #[must_use]
     pub fn width(&self, now: Instant) -> f32 {
-        self.width.value(now, RESIZE).min(self.width_limit)
+        if self.form.phone() {
+            self.drawer_width
+        } else {
+            self.width.value(now, RESIZE).min(self.width_limit)
+        }
     }
 
-    pub fn fit(&mut self, window_width: f32, now: Instant, reduced: bool) {
+    #[must_use]
+    pub fn sheet_width(&self, window_width: f32, now: Instant) -> f32 {
+        let beside = if self.form.phone() {
+            2.0 * crate::frame::view::PHONE_PADDING
+        } else {
+            self.width(now) + crate::frame::view::SHEET_PADDING
+        };
+        (window_width - beside).max(0.0)
+    }
+
+    #[must_use]
+    pub fn drawer(&self, now: Instant) -> Option<f32> {
+        self.form.phone().then(|| self.drawer.value(now, RESIZE))
+    }
+
+    fn show_drawer(&mut self, shown: bool, now: Instant, reduced: bool) {
+        let target = f32::from(u8::from(shown));
+        if self.drawer.target().total_cmp(&target).is_ne() {
+            self.drawer = self.drawer.retarget(target, now, RESIZE, reduced);
+        }
+    }
+
+    pub fn fit(&mut self, window: crate::shell::layout::Size, now: Instant, reduced: bool) {
+        let window_width = window.width;
+        self.form = window.form();
+        self.drawer_width = (window_width - DRAWER_REVEAL).clamp(0.0, OPEN_WIDTH);
+        if self.form.phone() {
+            self.search = Glide::Resting(0.0);
+            return;
+        }
+        self.drawer = Glide::Resting(0.0);
         let visible_width = self.width(now);
         let threshold = if self.forced {
             RESTORE_AT
@@ -160,6 +208,11 @@ impl Sidebar {
     }
 
     fn show_search(&mut self, shown: bool, now: Instant, reduced: bool) {
+        if self.form.phone() {
+            self.focus_search = shown;
+            self.show_drawer(shown, now, reduced);
+            return;
+        }
         let target = f32::from(u8::from(shown && !self.open()));
         if self.search.target().total_cmp(&target).is_eq() {
             return;
@@ -217,16 +270,17 @@ impl Sidebar {
         self.wordmark.advance(now, reduced);
         self.width = self.width.settle(now);
         self.search = self.search.settle(now);
+        self.drawer = self.drawer.settle(now);
         moving || self.animating()
     }
 
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.width.running() || self.search.running() || self.wordmark.scrambling()
+        self.resizing() || self.search.running() || self.wordmark.scrambling()
     }
 
     pub(crate) fn resizing(&self) -> bool {
-        self.width.running()
+        self.width.running() || self.drawer.running()
     }
 
     #[must_use]
@@ -238,6 +292,9 @@ impl Sidebar {
         match event {
             Event::Hover(true) => self.wordmark.enter(now, reduced),
             Event::Hover(false) => self.wordmark.leave(now),
+            Event::Toggle if self.form.phone() => {
+                self.show_drawer(self.drawer.target() < 0.5, now, reduced);
+            }
             Event::Toggle if !self.forced => {
                 self.open = !self.open;
                 self.search = Glide::Resting(0.0);
@@ -249,9 +306,17 @@ impl Sidebar {
                 self.width = self.width.retarget(target, now, RESIZE, reduced);
             }
             Event::Toggle => {}
+            Event::Drawer(shown) => self.show_drawer(shown, now, reduced),
             Event::Search(shown) => self.show_search(shown, now, reduced),
             Event::Account(event) => {
-                self.effects.extend(self.menu.apply(event));
+                let effects = self.menu.apply(event);
+                if effects
+                    .iter()
+                    .any(|effect| !matches!(effect, Effect::FlipTheme))
+                {
+                    self.show_drawer(false, now, reduced);
+                }
+                self.effects.extend(effects);
             }
             Event::Navigate(command) => {
                 self.show_search(false, now, reduced);

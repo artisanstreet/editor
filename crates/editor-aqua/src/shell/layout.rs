@@ -1,4 +1,6 @@
 pub use crate::ui::chrome::TITLEBAR_HEIGHT;
+use crate::ui::form::Form;
+
 const COLUMN_WIDTH: f32 = 327.0;
 const LAUNCH_CHAT_WIDTH: f32 = 864.0;
 pub(crate) const MIN_WINDOW_WIDTH: f32 = 720.0;
@@ -8,6 +10,13 @@ pub(crate) const MIN_WINDOW_HEIGHT: f32 = 480.0;
 pub struct Size {
     pub width: f32,
     pub height: f32,
+}
+
+impl Size {
+    #[must_use]
+    pub fn form(self) -> Form {
+        Form::of(self.width, self.height)
+    }
 }
 
 pub(crate) fn launch_size(visible: Option<Size>) -> Size {
@@ -29,7 +38,21 @@ const SETTINGS_BLOCK_MARGIN: f32 = if cfg!(target_arch = "wasm32") {
 } else {
     TITLEBAR_HEIGHT + SETTINGS_MARGIN / 2.0
 };
+const SETTINGS_PHONE_BLOCK_MARGIN: f32 = if cfg!(target_arch = "wasm32") {
+    crate::frame::view::PHONE_PADDING
+} else {
+    TITLEBAR_HEIGHT
+};
 const SETTINGS_RAIL_WIDTH: f32 = 276.0;
+const SETTINGS_SHORT_RAIL_WIDTH: f32 = 220.0;
+
+pub(crate) fn settings_margin(form: Form) -> f32 {
+    if form.phone() {
+        crate::frame::view::PHONE_PADDING
+    } else {
+        SETTINGS_MARGIN
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SettingsLayout {
@@ -38,17 +61,27 @@ pub struct SettingsLayout {
 }
 
 pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
+    let form = window.form();
+    let block_margin = if form.phone() {
+        SETTINGS_PHONE_BLOCK_MARGIN
+    } else {
+        SETTINGS_BLOCK_MARGIN
+    };
     let size = Size {
         width: 2.0f32
-            .mul_add(-SETTINGS_MARGIN, window.width)
+            .mul_add(-settings_margin(form), window.width)
             .clamp(1.0, SETTINGS_MAX_WIDTH),
         height: 2.0f32
-            .mul_add(-SETTINGS_BLOCK_MARGIN, window.height)
+            .mul_add(-block_margin, window.height)
             .clamp(1.0, 880.0),
     };
     SettingsLayout {
         size,
-        navigation_width: SETTINGS_RAIL_WIDTH.min(size.width * 0.4),
+        navigation_width: match form {
+            Form::Desktop => SETTINGS_RAIL_WIDTH.min(size.width * 0.4),
+            Form::Short => SETTINGS_SHORT_RAIL_WIDTH,
+            Form::Narrow => size.width,
+        },
     }
 }
 

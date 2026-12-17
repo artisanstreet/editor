@@ -13,6 +13,7 @@ fn preferences(system: SystemAccess) -> Preferences {
         artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
+        form: editor_ui::form::Form::Desktop,
         system,
     }
 }

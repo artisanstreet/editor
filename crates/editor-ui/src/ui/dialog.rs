@@ -19,6 +19,8 @@ use super::{
 
 const SURFACE: Surface = Surface::Dialog;
 const MARGIN: Space = Space::S16;
+const PHONE_MARGIN: Space = Space::S8;
+const PHONE_SHEET_MARGIN: Space = Space::S4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogDismissReason {
@@ -144,10 +146,17 @@ impl Dialog {
 
     pub fn build_panel(self, viewport: Size) -> Element {
         let theme = self.theme;
-        let margin = 2.0 * MARGIN.px();
+        let margin = 2.0
+            * match (theme.form.phone(), self.viewport_width) {
+                (false, _) => MARGIN,
+                (true, None) => PHONE_MARGIN,
+                (true, Some(_)) => PHONE_SHEET_MARGIN,
+            }
+            .px();
         let requested = self
             .viewport_width
             .map_or(self.max_width, |(inset, maximum)| {
+                let inset = if theme.form.phone() { margin } else { inset };
                 (viewport.w - inset).max(1.0).min(maximum)
             });
         let width = requested.min((viewport.w - margin).max(1.0));

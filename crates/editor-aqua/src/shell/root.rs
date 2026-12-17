@@ -218,10 +218,10 @@ impl SectionViews for RootViews {
         let Some(workspace) = shell.entry.workspace_mut() else {
             return false;
         };
-        let width = (crate::measure::narrow(window.inner_size.width)
-            - self.sidebar_views.sidebar.width(shell.core.clock().now())
-            - crate::frame::view::SHEET_PADDING)
-            .max(0.0);
+        let width = self.sidebar_views.sidebar.sheet_width(
+            crate::measure::narrow(window.inner_size.width),
+            shell.core.clock().now(),
+        );
         let element = match self.thread_content(
             workspace,
             &shell.core,
@@ -373,10 +373,10 @@ impl SectionViews for RootViews {
             width: crate::measure::narrow(window.inner_size.width),
             height: crate::measure::narrow(window.inner_size.height),
         };
-        let card_width = (viewport.width
-            - self.sidebar_views.sidebar.width(shell.core.clock().now())
-            - crate::frame::view::SHEET_PADDING)
-            .max(0.0);
+        let card_width = self
+            .sidebar_views
+            .sidebar
+            .sheet_width(viewport.width, shell.core.clock().now());
         let key = ResizeKey::of(shell.core.workspace_screen(), card_width, viewport);
         !(quiet && key == built)
     }

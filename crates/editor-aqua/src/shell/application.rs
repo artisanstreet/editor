@@ -1854,7 +1854,11 @@ fn failure_card(problem: &crate::core::Problem, theme: &crate::ui::theme::Artisa
     const WIDTH: f32 = 480.0;
     let card = crate::ui::kit::ProblemNotice::new("view-failure-problem", *theme, problem)
         .build()
-        .style(Style::new().width(Length::Px(WIDTH)));
+        .style(
+            Style::new()
+                .width(Length::Pct(100.0))
+                .max_width(Length::Px(WIDTH)),
+        );
     window_root(
         Container::new()
             .width(Length::Pct(100.0))

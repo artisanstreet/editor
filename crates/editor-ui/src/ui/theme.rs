@@ -1117,6 +1117,7 @@ pub struct ArtisanTheme {
     pub elevation: ElevationTokens,
     pub density: DensityTokens,
     pub interaction: InteractionTokens,
+    pub form: crate::ui::form::Form,
 }
 
 impl aqua::theme::Theme for ArtisanTheme {
@@ -1218,6 +1219,7 @@ impl ArtisanTheme {
                 focus_ring_width: px(3.0),
                 motion: Motion::Full,
             },
+            form: crate::ui::form::Form::default(),
         }
     }
 }

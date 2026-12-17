@@ -48,6 +48,13 @@ const MODEL_LIST_HEIGHT: f32 = 286.0;
 const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
 const SHELL_MIN_HEIGHT: f32 = 2.0f32.mul_add(SHELL_PADDING, LEFT_HEIGHT);
 
+const MODEL_LIST_LEAST: f32 = 150.0;
+
+pub(super) fn shortfall(viewport_height: f32) -> f32 {
+    (SHELL_MIN_HEIGHT + MENU_VIEWPORT_MARGIN - viewport_height)
+        .clamp(0.0, MODEL_LIST_HEIGHT - MODEL_LIST_LEAST)
+}
+
 const RIGHT_WIDTH: f32 = 170.0;
 const RIGHT_PADDING: f32 = 10.0;
 const RIGHT_RADIUS: f32 = 10.0;
@@ -532,7 +539,7 @@ fn model_list_pane(
     host: &editor_core::HostData,
     picker: &super::super::picker::PickerState,
     current: Option<&artisan_api::EngineConfig>,
-    scroll: f32,
+    frame: &ModelMenuFrame,
     dispatch: &Dispatch,
 ) -> Element {
     use super::super::model_list::{
@@ -750,13 +757,13 @@ fn model_list_pane(
         .style(
             Style::new()
                 .margin(Length::Px(-SHELL_PADDING))
-                .height(Length::Px(SHELL_MIN_HEIGHT))
+                .height(Length::Px(SHELL_MIN_HEIGHT - frame.shortfall))
                 .flex_grow(1.0)
                 .flex_shrink(0.0),
         )
         .child(
             Scroll::new()
-                .offset(Point::new(0.0, scroll))
+                .offset(Point::new(0.0, frame.scroll))
                 .style(Style::new().column().height(Length::Pct(100.0)))
                 .child(rows.build())
                 .build()
@@ -1035,8 +1042,10 @@ impl TuningHeight {
         self.0 += RIGHT_GAP + CTRL_LABEL_HEIGHT + CTRL_GAP + track;
     }
 
-    pub(super) fn list_height(&self) -> f32 {
-        MODEL_LIST_HEIGHT + (self.0 - RIGHT_GAP - RIGHT_INNER_HEIGHT).max(0.0)
+    pub(super) fn list_height(&self, viewport_height: f32) -> f32 {
+        let shortfall = shortfall(viewport_height);
+        MODEL_LIST_HEIGHT - shortfall
+            + (self.0 - RIGHT_GAP - (RIGHT_INNER_HEIGHT - shortfall)).max(0.0)
     }
 }
 
@@ -1095,13 +1104,39 @@ fn tuning_control(
     Some(control)
 }
 
+fn change_notes(
+    theme: &ArtisanTheme,
+    palette: PickerPalette,
+    picker: &super::super::picker::PickerState,
+    config: &artisan_api::EngineConfig,
+    model: &artisan_api::Model,
+) -> Vec<Element> {
+    model
+        .resolve_config(config, &picker.customizations)
+        .changes
+        .into_iter()
+        .map(|change| {
+            picker_text(
+                theme,
+                format!("{}: {}", change.axis.title(), change.reason),
+                11.5,
+                15.0,
+                false,
+                palette.ink_faint,
+            )
+            .wrap(true)
+            .build()
+        })
+        .collect()
+}
+
 fn right_pane(
     theme: &ArtisanTheme,
     palette: PickerPalette,
     host: &editor_core::HostData,
     picker: &super::super::picker::PickerState,
     current: Option<&artisan_api::EngineConfig>,
-    axis_thumbs: &[(super::super::picker::Axis, f32)],
+    frame: &ModelMenuFrame,
     actions: &TuningActions<'_>,
 ) -> Option<Element> {
     let config = picker.pane_config(host, current.cloned())?;
@@ -1115,7 +1150,8 @@ fn right_pane(
 
     for axis in TUNING_AXES {
         let options = picker.axis_options(axis, &config, model);
-        let thumb = axis_thumbs
+        let thumb = frame
+            .axis_thumbs
             .iter()
             .find(|(existing, _)| *existing == axis)
             .map(|(_, value)| *value)
@@ -1129,26 +1165,8 @@ fn right_pane(
             theme, palette, axis, &options, thumb, actions,
         ));
     }
-    let notes: Vec<Element> = model.map_or_default(|model| {
-        model
-            .resolve_config(&config, &picker.customizations)
-            .changes
-            .into_iter()
-            .map(|change| {
-                picker_text(
-                    theme,
-                    format!("{}: {}", change.axis.title(), change.reason),
-                    11.5,
-                    15.0,
-                    false,
-                    palette.ink_faint,
-                )
-                .wrap(true)
-                .build()
-            })
-            .collect()
-    });
-    controls.extend(notes);
+    controls
+        .extend(model.map_or_default(|model| change_notes(theme, palette, picker, &config, model)));
     let body = if controls.len() >= 3 {
         let mut controls = controls.into_iter();
         let lead = controls
@@ -1162,7 +1180,7 @@ fn right_pane(
             .style(
                 Style::new()
                     .width(Length::Pct(100.0))
-                    .min_height(Length::Px(RIGHT_INNER_HEIGHT))
+                    .min_height(Length::Px(RIGHT_INNER_HEIGHT - frame.shortfall))
                     .row_gap(RIGHT_GAP)
                     .justify(JustifyContent::SPACE_BETWEEN),
             )
@@ -1226,13 +1244,7 @@ pub(crate) fn model_menu(
     let left = Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
         .child(model_list_pane(
-            theme,
-            palette,
-            host,
-            picker,
-            current,
-            frame.scroll,
-            dispatch,
+            theme, palette, host, picker, current, frame, dispatch,
         ))
         .child(model_engine_bar(
             theme,
@@ -1249,7 +1261,7 @@ pub(crate) fn model_menu(
         host,
         picker,
         current,
-        &frame.axis_thumbs,
+        frame,
         &TuningActions {
             dispatch,
             target: tooltip_target,

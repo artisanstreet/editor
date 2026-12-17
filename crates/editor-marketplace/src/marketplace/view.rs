@@ -18,6 +18,7 @@ use super::{
 };
 use editor_core::{Core, Problem, Screen, SettingsPage};
 use editor_ui::{
+    form::Form,
     kit::{
         Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, IconSize, Label, Link,
         LinkTone, Orientation, ProblemNotice, Row, RowItem, Space, Spaced, Surface, TabList,
@@ -237,7 +238,11 @@ pub fn build(
     Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
-        .padded(Space::S24)
+        .padded(if theme.form == Form::Narrow {
+            Space::S12
+        } else {
+            Space::S24
+        })
         .child(list)
         .build()
 }
@@ -357,7 +362,11 @@ fn hero(
     let tabs = kind_tabs(theme, kind, counts, emit);
     let prompt = prompt_link(theme, prompt_hovered, emit);
     let controls = Container::new()
-        .padded(Space::S8)
+        .padded(if theme.form == Form::Narrow {
+            Space::S4
+        } else {
+            Space::S8
+        })
         .style(
             Style::new()
                 .justify(JustifyContent::SPACE_BETWEEN)
@@ -366,9 +375,14 @@ fn hero(
         .child(tabs)
         .child(prompt)
         .build();
+    let (around, between) = match theme.form {
+        Form::Desktop => (Space::S32, Space::S20),
+        Form::Narrow => (Space::S8, Space::S16),
+        Form::Short => (Space::S8, Space::S8),
+    };
     Container::column()
-        .padded(Space::S32)
-        .spaced(Space::S20)
+        .padded(around)
+        .spaced(between)
         .style(Style::new().align(AlignItems::CENTER))
         .child(
             TextRole::Heading
@@ -498,7 +512,11 @@ fn kind_tabs(
             "marketplace-kinds",
             "Kind",
             Orientation::Horizontal,
-            Container::new().spaced(Space::S16),
+            Container::new().spaced(if theme.form == Form::Narrow {
+                Space::S12
+            } else {
+                Space::S16
+            }),
             move |index| select(ViewAction::SetKind(KINDS[index])),
         ),
         |list, (link, selected)| list.tab(link, selected),
@@ -741,24 +759,34 @@ fn item_row(
             None,
         ),
     };
-    let heading = Container::new()
-        .spaced(Space::S8)
-        .style(
-            Style::new()
-                .align(AlignItems::BASELINE)
-                .min_width(Length::Pct(0.0)),
-        )
+    let narrow = theme.form == Form::Narrow;
+    let heading = if narrow {
+        Container::column().style(Style::new().align(AlignItems::START))
+    } else {
+        Container::new()
+            .spaced(Space::S8)
+            .style(Style::new().align(AlignItems::BASELINE))
+    };
+    let heading = heading
+        .style(Style::new().min_width(Length::Pct(0.0)))
         .child(name(theme, item.name()))
         .child(caption(theme, meta))
         .build();
     let description = (!description.is_empty()).then(|| caption(theme, description));
     let attention = attention.map(|attention| attention_line(theme, attention));
+    let engines = (!marks.is_empty()).then(|| engine_marks(theme, item, marks));
+    let (below, aside) = if narrow {
+        (engines, None)
+    } else {
+        (None, engines)
+    };
     let text = Container::column()
-        .spaced(Space::S2)
+        .spaced(if narrow { Space::S4 } else { Space::S2 })
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(heading)
         .children(description)
         .children(attention)
+        .children(below)
         .build();
     let tile = Container::new()
         .style(Style::new().flex_shrink(0.0))
@@ -767,20 +795,20 @@ fn item_row(
             vec![IconSize::Md.glyph(icon, theme.colors.text_muted.to_reference_paint())],
         ))
         .build();
-    let engines = engine_marks(theme, item, marks);
+    let controls = Container::new()
+        .style(Style::new().justify(JustifyContent::END).flex_shrink(0.0))
+        .child(control(theme, item, selected, pending, emit));
     Container::new()
         .spaced(Space::S12)
         .style(Style::new().align(AlignItems::CENTER))
         .child(tile)
         .child(text)
-        .child(engines)
-        .child(
-            Container::new()
-                .width(CONTROL_WIDTH)
-                .style(Style::new().justify(JustifyContent::END).flex_shrink(0.0))
-                .child(control(theme, item, selected, pending, emit))
-                .build(),
-        )
+        .children(aside)
+        .child(if narrow {
+            controls.build()
+        } else {
+            controls.width(CONTROL_WIDTH).build()
+        })
         .build()
 }
 
@@ -795,7 +823,11 @@ fn name(theme: &ArtisanTheme, name: &str) -> Element {
             Style::new()
                 .min_width(Length::Pct(0.0))
                 .flex_shrink(1.0)
-                .max_width(Length::Pct(60.0)),
+                .max_width(Length::Pct(if theme.form == Form::Narrow {
+                    100.0
+                } else {
+                    60.0
+                })),
         )
         .build()
         .pointer_tooltip(move || tooltip(&tooltip_theme, &full))

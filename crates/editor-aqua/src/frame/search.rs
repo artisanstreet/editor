@@ -3,6 +3,7 @@ use crate::sidebar::rail::{Glyph, destination};
 use crate::ui::carved::face::Outline;
 use crate::ui::chrome::card::Surfaces;
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
+use crate::ui::form::Form;
 use crate::ui::kit::surface::floating_field;
 use crate::ui::kit::{HitArea, Hover, IconSize, KeySize, Radius, Space, Spaced, TextRole, live};
 use crate::ui::theme::ArtisanTheme;
@@ -40,16 +41,20 @@ pub(crate) fn bar(
     indicator: Element,
     emit: Rc<dyn Fn(Event)>,
     local: bool,
+    form: Form,
 ) -> Element {
+    let destinations = if form == Form::Short {
+        Container::row()
+            .spaced(Space::S8)
+            .children(destinations(theme, emit, Layout::Rail, local))
+    } else {
+        Container::column().children(destinations(theme, emit, Layout::Expanded, local))
+    };
     Container::column()
         .style(Style::new().flex_shrink(0.0))
         .spaced(Space::S8)
         .child(input_row(editor, indicator, Layout::Expanded))
-        .child(
-            Container::column()
-                .children(destinations(theme, emit, Layout::Expanded, local))
-                .build(),
-        )
+        .child(destinations.build())
         .build()
 }
 

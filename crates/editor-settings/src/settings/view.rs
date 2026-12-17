@@ -798,7 +798,7 @@ fn frame(
                 .flex_shrink(0.0),
         )
         .style(page_height)
-        .child(ui::page_body().child(content).build())
+        .child(ui::page_body(theme).child(content).build())
         .build();
     let edges = &controller.scroll_edges;
     Container::new()

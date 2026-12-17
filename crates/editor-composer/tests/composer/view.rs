@@ -375,6 +375,7 @@ fn largest_text() -> ArtisanTheme {
         artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
+        form: editor_ui::form::Form::Desktop,
         system: editor_ui::preferences::SystemAccess {
             text_scale: 2.25,
             ..editor_ui::preferences::SystemAccess::default()
@@ -574,6 +575,7 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
             aqua_core::Size::new(600.0, 600.0),
             &super::ModelMenuFrame {
                 scroll: 0.0,
+                shortfall: 0.0,
                 spied: Some(EngineId::Codex),
                 axis_thumbs: Vec::new(),
             },
@@ -905,6 +907,7 @@ fn mount_model_picker(
             aqua_core::Size::new(600.0, height),
             &super::ModelMenuFrame {
                 scroll: 0.0,
+                shortfall: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
                 axis_thumbs: Vec::new(),
             },

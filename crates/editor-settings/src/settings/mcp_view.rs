@@ -194,6 +194,9 @@ fn form(
         },
     )];
     let mut cells = cells.into_iter();
+    if theme.form == editor_ui::form::Form::Narrow {
+        rows.extend(cells.by_ref());
+    }
     while let Some(left) = cells.next() {
         rows.push(
             ui::inline(14.0)

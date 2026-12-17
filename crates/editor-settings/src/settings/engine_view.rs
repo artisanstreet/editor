@@ -221,7 +221,12 @@ fn installation(
             let change = Rc::clone(emit);
             let open = Rc::clone(emit);
             let picked = status.clone();
-            ui::fixed(
+            ui::fixed_to(
+                if theme.form == editor_ui::form::Form::Narrow {
+                    ui::COMPACT_CONTROL_WIDTH
+                } else {
+                    ui::CONTROL_WIDTH
+                },
                 Select::new(
                     "settings-engine-version",
                     *theme,

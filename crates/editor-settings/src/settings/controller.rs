@@ -267,6 +267,11 @@ impl SettingsController {
         self.completion.mailbox()
     }
 
+    #[must_use]
+    pub fn searching(&self) -> bool {
+        !self.search_editor.borrow().text().trim().is_empty()
+    }
+
     pub fn clear_search(&self) -> bool {
         let mut search = self.search_editor.borrow_mut();
         if search.text().is_empty() {

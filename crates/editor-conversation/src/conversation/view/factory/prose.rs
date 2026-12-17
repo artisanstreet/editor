@@ -344,7 +344,11 @@ impl RowFactory {
         if !owners.projected_leaf_is_current(&self.scope, body_key, block, &info) {
             return Err(RealizeRowError::Stale(Staleness::LeafGeometry));
         }
-        let width = media_width(super::super::reading_width(width), slot, info.list_depth);
+        let width = media_width(
+            super::super::reading_width(width, self.theme.form),
+            slot,
+            info.list_depth,
+        );
         if width.is_nan() || width <= 0.0 {
             return Err(RealizeRowError::Unmeasured);
         }

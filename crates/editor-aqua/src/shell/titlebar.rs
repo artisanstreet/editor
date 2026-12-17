@@ -194,7 +194,7 @@ impl Titlebar {
                     result.draggable.push(bounds(DRAG)?);
                     if lead {
                         result.draggable.push(bounds(LEAD)?);
-                        result.no_drag.push(bounds(WORDMARK)?);
+                        result.no_drag.extend(bounds(WORDMARK));
                     }
                     if meter {
                         result.no_drag.push(bounds(METER)?);

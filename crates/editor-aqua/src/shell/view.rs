@@ -107,7 +107,10 @@ pub(crate) fn conversation_virtual(
         overlays,
         card,
         drawer,
-        viewport_width,
+        crate::conversation::view::Sheet {
+            width: viewport_width,
+            form: theme.form,
+        },
     ))
 }
 
@@ -203,7 +206,10 @@ pub(crate) fn conversation_body(
         overlays,
         card,
         None,
-        viewport_width,
+        crate::conversation::view::Sheet {
+            width: viewport_width,
+            form: theme.form,
+        },
         1.0,
     ))
 }
@@ -290,10 +296,13 @@ pub(crate) fn new_conversation(
             Vec::new(),
             Some(card),
             None,
-            width,
+            crate::conversation::view::Sheet {
+                width,
+                form: theme.form,
+            },
             1.0,
         ),
-        None => centered_conversation(card),
+        None => centered_conversation(theme, card),
     };
     Ok(Container::new()
         .width(Length::Pct(100.0))
@@ -329,11 +338,15 @@ pub(crate) fn thread_workspace(content: Element) -> Element {
         .build()
 }
 
-fn centered_conversation(content: Element) -> Element {
+fn centered_conversation(theme: &ArtisanTheme, content: Element) -> Element {
     Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
-        .padded(Space::S24)
+        .padded(if theme.form == crate::ui::form::Form::Narrow {
+            Space::S12
+        } else {
+            Space::S24
+        })
         .style(
             Style::new()
                 .align(AlignItems::CENTER)

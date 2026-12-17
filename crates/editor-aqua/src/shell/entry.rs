@@ -269,7 +269,7 @@ impl Entry {
                 email,
                 code: code_field,
                 busy: model::locked(&view),
-                width: card::WIDTH,
+                width: card::width(theme, crate::measure::narrow(window.inner_size.width)),
                 now: core.clock().now(),
                 emit,
             },

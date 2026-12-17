@@ -238,6 +238,7 @@ pub(crate) fn model_trigger(
     model: Option<&artisan_api::Model>,
     fallback: &str,
     dispatch: Option<Dispatch>,
+    detailed: bool,
 ) -> Element {
     let migrated = model.and_then(|model| config.and_then(|config| model.migrate_config(config)));
     let config = migrated.as_ref().or(config);
@@ -250,7 +251,9 @@ pub(crate) fn model_trigger(
             )
         },
     );
-    let details = config.map_or_default(|config| model_details(config, model));
+    let details = config
+        .filter(|_| detailed)
+        .map_or_default(|config| model_details(config, model));
     let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name);
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
@@ -1216,6 +1219,7 @@ impl PopupKind {
 
 pub(crate) struct ModelMenuFrame {
     scroll: f32,
+    shortfall: f32,
     spied: Option<artisan_api::EngineId>,
     axis_thumbs: Vec<(super::picker::Axis, f32)>,
 }

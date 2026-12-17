@@ -279,10 +279,15 @@ fn band(
                 .align(AlignItems::CENTER)
                 .min_width(Length::Pct(0.0)),
         )
-        .child(IconSize::Md.glyph(
-            engine_icon(theme, engine),
-            theme.colors.text.to_reference_paint(),
-        ))
+        .child(
+            Container::new()
+                .style(Style::new().flex_shrink(0.0))
+                .child(IconSize::Md.glyph(
+                    engine_icon(theme, engine),
+                    theme.colors.text.to_reference_paint(),
+                ))
+                .build(),
+        )
         .child(
             Container::new()
                 .style(Style::new().flex_shrink(0.0))

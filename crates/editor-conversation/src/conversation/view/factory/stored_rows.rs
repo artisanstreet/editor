@@ -150,7 +150,7 @@ impl RowFactory {
         order.push(block as u64);
         let media = if let (Some(width), Some(factory)) = (content_width, &self.media) {
             let width = media_width(
-                super::super::reading_width(width),
+                super::super::reading_width(width, self.theme.form),
                 slot,
                 leaf.context().lists.len(),
             );

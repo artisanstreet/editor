@@ -387,7 +387,10 @@ impl Shell {
         self.entry.finish_events(&mut self.core, ui);
         causes.note(Cause::EntryState, self.entry.drain(&mut self.core));
         if preferences_changed {
-            self.preferences = Preferences::from_core(&self.core, self.preferences.system);
+            self.preferences = Preferences {
+                form: self.preferences.form,
+                ..Preferences::from_core(&self.core, self.preferences.system)
+            };
         }
         if let Some(workspace) = self.entry.workspace_mut() {
             workspace.refresh_composer_mentions(&mut self.core, &self.preferences.theme());

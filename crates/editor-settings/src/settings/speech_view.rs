@@ -2,7 +2,7 @@ use super::{controller::SettingsController, view::ViewAction};
 use aqua_text::StyledSpan;
 use std::{cell::RefCell, rc::Rc};
 
-use aqua_ui::element::Element;
+use aqua_ui::{AlignItems, element::Element, style::Style};
 use artisan_account::network::CountryCode;
 use editor_core::Core;
 use editor_speech::{Country, Evidence, Language, Model, Prediction, ranked};
@@ -237,7 +237,12 @@ fn model_row(
     selected: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    let name = ui::inline(8.0)
+    let name = if theme.form == editor_ui::form::Form::Narrow {
+        ui::stack_gap(4.0).style(Style::new().align(AlignItems::START))
+    } else {
+        ui::inline(8.0)
+    };
+    let name = name
         .child(ui::label(theme, model.name))
         .children(recommended.then(|| ui::inset_tag(theme, "Recommended")))
         .build();

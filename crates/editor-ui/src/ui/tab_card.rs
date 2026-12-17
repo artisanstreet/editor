@@ -99,34 +99,17 @@ impl TabCard {
                 Style::new()
                     .axis(Axis::Row)
                     .align(aqua_ui::AlignItems::CENTER)
+                    .min_width(Length::Px(0.0))
                     .padding_insets(aqua_core::Insets::hv(TAB_CARD_PADDING_PX, 0.0)),
             )
             .child(self.tab)
             .build()
             .with_key(format!("{}-tab", self.id));
-        let mut row = Container::new()
+        let row = Container::new()
             .width(Length::Pct(100.0))
             .layout("row")
             .child(tab);
-        if let Some(strip) = self.strip {
-            let content = Container::new()
-                .style(
-                    Style::new()
-                        .absolute_at(Some(0.0), Some(0.0), None, None)
-                        .width(Length::Pct(strip.reveal.clamp(0.0, 1.0) * 100.0))
-                        .height(Length::Pct(100.0)),
-                )
-                .clip(true)
-                .child(strip.content)
-                .build();
-            row = row.child(
-                Container::new()
-                    .height(TAB_CARD_TAB_HEIGHT_PX)
-                    .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-                    .child(content)
-                    .build(),
-            );
-        }
+        let row = row.child(beside_tab(self.strip));
         Container::new()
             .width(Length::Pct(100.0))
             .style(
@@ -147,6 +130,34 @@ impl TabCard {
             .build()
             .with_key(self.id)
     }
+}
+
+fn beside_tab(strip: Option<TabCardStrip>) -> aqua_ui::element::Element {
+    use aqua_ui::{
+        element::Container,
+        style::{Length, Style},
+    };
+    let Some(strip) = strip else {
+        return Container::new()
+            .width(CARD_RADIUS + FILLET_RADIUS)
+            .style(Style::new().flex_shrink(0.0))
+            .build();
+    };
+    let content = Container::new()
+        .style(
+            Style::new()
+                .absolute_at(Some(0.0), Some(0.0), None, None)
+                .width(Length::Pct(strip.reveal.clamp(0.0, 1.0) * 100.0))
+                .height(Length::Pct(100.0)),
+        )
+        .clip(true)
+        .child(strip.content)
+        .build();
+    Container::new()
+        .height(TAB_CARD_TAB_HEIGHT_PX)
+        .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+        .child(content)
+        .build()
 }
 
 pub const TAB_CARD_PADDING_PX: f32 = Inset::Edge.px();

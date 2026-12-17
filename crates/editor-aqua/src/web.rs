@@ -82,9 +82,7 @@ pub(crate) fn finish_startup(canvas: &HtmlCanvasElement, core: &Core, ui: &aqua:
                     return false;
                 }
                 Some(ConnectionStatus::Live)
-                    if ui
-                        .find_debug_selector(crate::shell::titlebar::WORDMARK)
-                        .is_some() =>
+                    if ui.find_debug_selector(crate::frame::seam::SHEET).is_some() =>
                 {
                     "live"
                 }

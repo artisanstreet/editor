@@ -493,6 +493,7 @@ catalog! {
     (TABLER_LOADER_2, "tabler.loader-2", Some("0 0 24 24"), true, "svg/tabler/loader-2.svg"),
     (TABLER_LOCK, "tabler.lock", Some("0 0 24 24"), true, "svg/tabler/lock.svg"),
     (TABLER_LOGOUT, "tabler.logout", Some("0 0 24 24"), true, "svg/tabler/logout.svg"),
+    (TABLER_MENU_2, "tabler.menu-2", Some("0 0 24 24"), true, "svg/tabler/menu-2.svg"),
     (TABLER_MESSAGE_CIRCLE, "tabler.message-circle", Some("0 0 24 24"), true, "svg/tabler/message-circle.svg"),
     (TABLER_MESSAGE_CIRCLE_QUESTION, "tabler.message-circle-question", Some("0 0 24 24"), true, "svg/tabler/message-circle-question.svg"),
     (TABLER_MESSAGES, "tabler.messages", Some("0 0 24 24"), true, "svg/tabler/messages.svg"),

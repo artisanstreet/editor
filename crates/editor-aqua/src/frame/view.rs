@@ -4,16 +4,23 @@ use crate::frame::wordmark::LINE_HEIGHTS;
 use crate::shell::layout::{CONTROL_INK_INSET, CONTROL_INSET_X, TITLEBAR_HEIGHT};
 use crate::shell::titlebar::{LEAD, WORDMARK};
 use crate::ui::chrome::account::{AVATAR_INSET, TRIGGER_HEIGHT};
-use crate::ui::kit::{HitArea, Space, Spaced, TextRole};
+use crate::ui::form::Form;
+use crate::ui::kit::{HitArea, IconSize, Space, Spaced, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::Role;
+use aqua_core::{InputEvent, Key, NamedKey, PointerButton, Role, Transform2D};
 use aqua_ui::element::{Container, Element, Text};
+use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
+use editor_assets::AssetId;
 use std::rc::Rc;
 
 pub(crate) const SHEET_PADDING: f32 = Space::S12.px();
+pub(crate) const PHONE_PADDING: f32 = Space::S4.px();
 pub const SIDEBAR: &str = "artisan-frame-sidebar";
+pub const MENU: &str = "artisan-frame-menu";
+const DRAWER: &str = "artisan-frame-drawer";
+const DRAWER_DIM: f32 = 0.5;
 const TREE_GAP: f32 = Space::S24.px();
 const WORDMARK_FAMILY: &str = "Sigurd";
 const WORDMARK_SIZE: f32 = 32.8;
@@ -33,6 +40,8 @@ pub(crate) const WORDMARK_INK_RISE: f32 =
 pub(crate) struct Sidebar {
     pub width: f32,
     pub open: bool,
+    pub form: Form,
+    pub drawer: Option<f32>,
     pub local: bool,
     pub wordmark: Rows,
     pub emit: Rc<dyn Fn(Event)>,
@@ -63,9 +72,17 @@ pub(crate) fn body(
         .children(content)
         .build()
         .debug_selector(crate::frame::seam::SHEET);
+    let (gap, padding) = match sidebar.drawer {
+        Some(_) => (PHONE_PADDING, PHONE_PADDING),
+        None => (0.0, SHEET_PADDING),
+    };
+    let (docked, drawer) = match sidebar.drawer {
+        Some(progress) => (None, Some(drawer_view(theme, sidebar, progress))),
+        None => (Some(sidebar_view(theme, sidebar)), None),
+    };
     Container::row()
         .style(grow())
-        .child(sidebar_view(theme, sidebar))
+        .children(docked)
         .child(
             Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
@@ -74,14 +91,112 @@ pub(crate) fn body(
                 .child(
                     Container::new()
                         .style(grow())
-                        .child(placed(sheet, 0.0, 0.0, SHEET_PADDING, SHEET_PADDING))
+                        .child(placed(sheet, gap, 0.0, padding, padding))
                         .build(),
                 )
                 .child(edge)
                 .build(),
         )
         .child(overlay)
+        .children(drawer)
         .build()
+}
+
+#[must_use]
+pub(crate) fn menu_button(theme: &ArtisanTheme, emit: Rc<dyn Fn(Event)>) -> Element {
+    let edge = crate::frame::strip::bar_height(theme);
+    let glyph = Container::new()
+        .width(edge)
+        .height(edge)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER),
+        )
+        .child(IconSize::Md.glyph(
+            AssetId::TABLER_MENU_2,
+            theme.colors.text_muted.to_reference_paint(),
+        ))
+        .build();
+    Container::new()
+        .width(edge)
+        .height(edge)
+        .style(Style::new().flex_shrink(0.0))
+        .child(
+            HitArea::new(MENU, theme, Role::Button, "Show sidebar")
+                .child(glyph)
+                .on_activate(move || emit(Event::Drawer(true)))
+                .build()
+                .debug_selector(MENU),
+        )
+        .build()
+}
+
+fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32) -> Element {
+    let cover = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let width = sidebar.width;
+    let dismiss = Rc::clone(&sidebar.emit);
+    let escape = Rc::clone(&sidebar.emit);
+    let dim = Container::new()
+        .style(
+            cover()
+                .opacity(progress)
+                .background_paint(aqua_core::BackgroundPaint::Solid(aqua_core::Hsla {
+                    h: 0.0,
+                    s: 0.0,
+                    l: 0.0,
+                    a: DRAWER_DIM,
+                })),
+        )
+        .build()
+        .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+            if matches!(
+                &event.input,
+                RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
+            ) {
+                dismiss(Event::Drawer(false));
+                return InputResponse::handled();
+            }
+            InputResponse::default()
+        });
+    let panel = Container::column()
+        .width(width)
+        .style(
+            crate::ui::kit::surface::frame(theme)
+                .absolute_at(Some(0.0), Some(0.0), None, Some(0.0))
+                .transform(Transform2D::translate(width * (progress - 1.0), 0.0)),
+        )
+        .child(sidebar_view(theme, sidebar))
+        .child(
+            crate::ui::kit::pane::split(theme).style(Style::new().absolute_at(
+                None,
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+            )),
+        )
+        .build();
+    let layer = Container::new()
+        .style(cover().clip(true))
+        .child(dim)
+        .child(panel)
+        .build()
+        .with_key(DRAWER);
+    if progress > 0.0 {
+        layer
+            .modal_scope()
+            .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+                if let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input
+                    && key.key == Key::Named(NamedKey::Escape)
+                {
+                    escape(Event::Drawer(false));
+                    return InputResponse::handled();
+                }
+                InputResponse::default()
+            })
+    } else {
+        layer.exclude_from_hit_testing().aria_hidden()
+    }
 }
 
 #[must_use]
@@ -112,7 +227,11 @@ fn placed(child: Element, left: f32, top: f32, right: f32, bottom: f32) -> Eleme
 
 pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
     let mark = wordmark(theme, &sidebar);
-    let (_, mark_top) = wordmark_origin();
+    let form = sidebar.form;
+    let mark_top = match form {
+        Form::Desktop => wordmark_origin().1,
+        Form::Narrow | Form::Short => Space::S20.px() + WORDMARK_INK_RISE,
+    };
     let footer_height = match sidebar.footer {
         Some(_) => TRIGGER_HEIGHT + SHEET_PADDING,
         None => SHEET_PADDING,
@@ -132,7 +251,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                 .build()
                 .debug_selector(LEAD),
         )
-        .child(
+        .children((form != Form::Short).then(|| {
             Container::new()
                 .height(mark_top + WORDMARK_HEIGHT)
                 .style(Style::new().flex_shrink(0.0))
@@ -147,15 +266,25 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                         .child(mark)
                         .build(),
                 )
-                .build(),
-        )
-        .child(tree_view(sidebar.width, sidebar.search, sidebar.tree))
-        .child(rail_view(
-            theme,
-            sidebar.width,
-            &sidebar.emit,
-            sidebar.local,
+                .build()
+        }))
+        .child(tree_view(
+            if form.phone() {
+                OPEN_WIDTH
+            } else {
+                sidebar.width
+            },
+            if form == Form::Short {
+                Space::S12.px()
+            } else {
+                TREE_GAP
+            },
+            sidebar.search,
+            sidebar.tree,
         ))
+        .children(
+            (!form.phone()).then(|| rail_view(theme, sidebar.width, &sidebar.emit, sidebar.local)),
+        )
         .child(
             Container::new()
                 .height(footer_height)
@@ -175,7 +304,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
         .with_key(SIDEBAR)
 }
 
-fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Element {
+fn tree_view(width: f32, gap: f32, search: Option<Element>, tree: Option<Element>) -> Element {
     let reveal = sidebar_blend(width).max(0.0);
     let column = Container::column()
         .style(grow().opacity(reveal))
@@ -188,9 +317,9 @@ fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Elem
                     .children(tree)
                     .build(),
                 TREE_LEFT,
-                TREE_GAP,
+                gap,
                 SHEET_PADDING,
-                TREE_GAP,
+                gap,
             )
         }))
         .build();
