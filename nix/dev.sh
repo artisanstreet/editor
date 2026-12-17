@@ -237,7 +237,7 @@ if [[ "$want_editor" == true && "$macos" == true ]]; then editor_place=here; fi
 if [[ "$want_editor" == true && "$windows" == true ]]; then editor_place=windows; fi
 
 unset LD_LIBRARY_PATH
-install_args=("$stage/$native/ae" install --from "$stage" --forge "$forge_place" --editor "$editor_place" --yes)
+install_args=("$stage/$native/ae" services install --from "$stage" --forge "$forge_place" --editor "$editor_place" --yes)
 if [[ "$want_forge" == true ]] && command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     say "installing through an independent update job; running agents stay with their current Forge generation"
     install_environment=(--setenv="PATH=$PATH")

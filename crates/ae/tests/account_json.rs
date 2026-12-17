@@ -14,7 +14,7 @@ fn ae() -> Command {
     Command::new(test_support::built_binary!("ae"))
 }
 
-fn isolated(command: &mut Command, home: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn isolated(command: &mut Command, home: &std::path::Path) -> std::io::Result<()> {
     let localappdata = home.join("localappdata");
     command
         .env("HOME", home.join("home"))
@@ -41,7 +41,7 @@ fn isolated(command: &mut Command, home: &std::path::Path) -> std::io::Result<()
     Ok(())
 }
 
-fn forge_data_dir(home: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn forge_data_dir(home: &std::path::Path) -> std::path::PathBuf {
     if cfg!(windows) {
         home.join("localappdata/Artisan Street/Forge/data")
     } else if cfg!(target_os = "macos") {
@@ -51,7 +51,7 @@ fn forge_data_dir(home: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-fn account_file(home: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn account_file(home: &std::path::Path) -> std::path::PathBuf {
     forge_data_dir(home).join("ast_account.json")
 }
 
@@ -195,14 +195,14 @@ fn route(method: &str, path: &str, polls: &AtomicUsize) -> (u16, String) {
     (code, body.to_string())
 }
 
-fn run(home: &std::path::Path, args: &[&str]) -> std::io::Result<Output> {
+pub(crate) fn run(home: &std::path::Path, args: &[&str]) -> std::io::Result<Output> {
     let mut command = ae();
     command.args(args);
     isolated(&mut command, home)?;
     command.output()
 }
 
-fn stdout_json(output: &Output) -> serde_json::Result<serde_json::Value> {
+pub(crate) fn stdout_json(output: &Output) -> serde_json::Result<serde_json::Value> {
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -393,68 +393,4 @@ fn standalone_pairing_refuses_a_forge_listening_on_every_interface() {
             assert!(String::from_utf8_lossy(&output.stderr).contains("loopback"));
         }
     }
-}
-
-#[test]
-fn pair_puts_this_machine_on_the_account_that_claims_its_code() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().to_owned();
-    let fake = FakeCore::start().unwrap();
-
-    let verify = ["pair", "--local", "--standalone=verify"];
-    let before = run(&home, &verify).unwrap();
-    assert!(
-        before.status.success(),
-        "{}",
-        String::from_utf8_lossy(&before.stderr)
-    );
-    assert!(before.stdout.is_empty());
-
-    let paired = run(
-        &home,
-        &["pair", "--core", &fake.url, "--yes", "--label", "desk"],
-    )
-    .unwrap();
-
-    let printed = format!(
-        "{}{}",
-        String::from_utf8_lossy(&paired.stdout),
-        String::from_utf8_lossy(&paired.stderr)
-    );
-    assert!(paired.status.success(), "{printed}");
-    assert!(
-        printed.contains(CODE),
-        "pair never showed its code: {printed}"
-    );
-    let bound = stdout_json(&run(&home, &["account", "status", "--json"]).unwrap()).unwrap();
-    assert_eq!(bound["enrolled"], true);
-    assert_eq!(bound["machine_id"], MACHINE_ID);
-    assert_eq!(bound["account_id"], ACCOUNT_ID);
-    for args in [&verify, &["pair", "--local", "--standalone"]] {
-        let denied = run(&home, args).unwrap();
-        assert!(!denied.status.success());
-        assert!(denied.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&denied.stderr).contains("Artisan Cloud"));
-    }
-}
-
-#[test]
-fn pair_without_a_terminal_asks_for_yes_before_starting() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().to_owned();
-    let fake = FakeCore::start().unwrap();
-
-    let refused = run(&home, &["pair", "--core", &fake.url]).unwrap();
-
-    assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("--yes"),
-        "stderr: {}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
-    let untouched = stdout_json(&run(&home, &["account", "status", "--json"]).unwrap()).unwrap();
-    assert_eq!(
-        untouched["status"], "none",
-        "a refused pair must not start an enrollment"
-    );
 }

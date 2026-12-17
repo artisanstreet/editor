@@ -595,6 +595,7 @@ fn a_logged_machine_identity_never_shows_its_key() {
             key,
             machine_id: "machine-1".to_owned(),
             account_id: "account-1".to_owned(),
+            email: None,
         }
         .encode(),
     )

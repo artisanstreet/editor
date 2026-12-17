@@ -344,7 +344,7 @@ pub(crate) enum RecoverError {
     #[error(transparent)]
     Lock(#[from] InstallLockError),
     #[error(
-        "finish what an interrupted install of {} left behind; to give up on it, run `ae uninstall {}`, or delete {} and install again",
+        "finish what an interrupted install of {} left behind; to give up on it, run `ae services uninstall {}`, or delete {} and install again",
         app.display_name(),
         app.id(),
         journal.display()
@@ -546,7 +546,7 @@ pub(crate) enum InstallInWindowsError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum UpdateError {
-    #[error("nothing is installed here; run `ae install`")]
+    #[error("nothing is installed here; run `ae services install`")]
     NothingInstalled,
     #[error(transparent)]
     Installed(#[from] InstalledError),
@@ -1352,10 +1352,14 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
     if forge_somewhere && !args.apply {
         crate::firewall::run_after_install();
     }
+    let headless_here = plan.forge_here && !editor_somewhere;
+    if headless_here && !args.apply && !args.yes && ui::interactive() {
+        crate::account::after_install();
+    }
     ui::outro(if editor_somewhere && forge_somewhere {
         "Done. Pair the Editor with Forge from its Home screen."
     } else if forge_somewhere {
-        "Done. Put this machine on your account with `ae pair`."
+        "Done. `ae account` shows whether this computer is paired."
     } else {
         "Done."
     });
@@ -2466,7 +2470,7 @@ fn say_uninstalled(kept: KeptData) {
     match kept {
         KeptData::Nothing => ui::outro("Uninstalled."),
         KeptData::PurgeLater => {
-            ui::outro("Uninstalled. Data was kept; `ae uninstall --purge` removes it.");
+            ui::outro("Uninstalled. Data was kept; `ae services uninstall --purge` removes it.");
         }
         KeptData::DeleteByHand(folders) => {
             let folders: Vec<String> = folders

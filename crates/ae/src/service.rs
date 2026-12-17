@@ -165,7 +165,7 @@ pub(crate) enum StartError {
     AlreadyRunning { pid: u32 },
     #[error("check whether Forge is already running")]
     Running(#[source] RunningError),
-    #[error("Forge isn't installed here; run `ae install`")]
+    #[error("Forge isn't installed here; run `ae services install`")]
     NotInstalled,
     #[error(transparent)]
     Address(#[from] AddressError),

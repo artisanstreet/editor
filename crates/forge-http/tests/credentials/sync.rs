@@ -91,6 +91,7 @@ if [ -f "$CODEX_HOME/auth.json" ]; then echo "Logged in using an API key"; else 
         key: MachineKeypair::from_secret([id; 32]).expect("test computer key"),
         machine_id: format!("machine-{id}"),
         account_id: "alice".to_owned(),
+        email: None,
     };
     fs::write(data.join("ast_account.json"), identity.encode()).expect("enroll the computer");
     Engines::new(data)

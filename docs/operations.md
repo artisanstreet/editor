@@ -15,7 +15,7 @@ Runbooks for an installed Artisan: Forge, the Editor and `ae`.
 | Regenerable Forge images | `$XDG_CACHE_HOME/artisan-street/forge/` (default `~/.cache`), in `run-images/` and `variants/` |
 | Live Forge registry and PID | `$XDG_RUNTIME_DIR/artisan-street/forge/`, with a separate namespace for custom data paths |
 
-`ae install --location` sets the executable and durable data prefix. The setting is recorded in `$XDG_CONFIG_HOME/artisan-street/location`. Upgrading a default install relocates its executables and imports settings and diagnostics while retaining legacy copies for rollback. Upgrading a custom install keeps its existing executable and durable data paths.
+`ae services install --location` sets the executable and durable data prefix. The setting is recorded in `$XDG_CONFIG_HOME/artisan-street/location`. Upgrading a default install relocates its executables and imports settings and diagnostics while retaining legacy copies for rollback. Upgrading a custom install keeps its existing executable and durable data paths.
 
 Forge’s durable data directory contains `forge.sqlite3`, its SQLite sidecars and schema backups, original attachments, engine homes, and scratch work. Forge logs to `journalctl --user -u artisan-forge.service` under systemd. A detached Forge logs to `forge.log` in its state directory and keeps four rotated 16 MiB files. The Editor writes `logs/editor.log` in its state directory and keeps six rotated 8 MiB files.
 
@@ -23,7 +23,7 @@ Forge’s durable data directory contains `forge.sqlite3`, its SQLite sidecars a
 
 On Windows the root is `%LOCALAPPDATA%\Artisan Street`. On macOS it is `~/Library/Application Support/Artisan Street`. Each app keeps its binaries and version in `<root>/<app>/` and its data and state in `<root>/<app>/data/`. A custom root is recorded in the default root’s `location` file.
 
-`ae status` shows what is installed, whether Forge runs and answers its health check, where its log is, and every problem it found. `ae status --json` prints the same for scripts.
+`ae services` shows what is installed. `ae forge status` shows whether Forge runs and answers its health check, its account, where its log is, and every problem it found. Add `--json` to either for scripts.
 
 ## Permission modes
 
@@ -33,9 +33,9 @@ Where Forge runs in a delegated cgroup, every Auto launch gets its own cgroup, a
 
 ## Forge is unhealthy
 
-`ae status` asks the running Forge gateway's `/health` endpoint (on Linux and WSL), which checks that the serving backend speaks the gateway's protocol and database schema. An unhealthy Forge is reported as `Forge isn't healthy: <cause>; see <log>`, naming the step that failed: no gateway record, no answer, a refused token, the backend's own reason, or an unexpected status.
+`ae forge status` asks the running Forge gateway's `/health` endpoint (on Linux and WSL), which checks that the serving backend speaks the gateway's protocol and database schema. An unhealthy Forge is reported as `Forge isn't healthy: <cause>; see <log>`, naming the step that failed: no gateway record, no answer, a refused token, the backend's own reason, or an unexpected status.
 
-1. Read the cause and the log `ae status` points at.
+1. Read the cause and the log `ae forge status` points at.
 2. `ae forge restart`.
 3. If it stays unhealthy after a restart, treat it as a failed update or a damaged database below.
 
@@ -54,10 +54,10 @@ A failed download leaves the installed programs in place. A failed swap restores
 ## Rolling back a release
 
 ```sh
-ae install --version <older version>
+ae services install --version <older version>
 ```
 
-This pins the selected release across background checks. An explicit `ae update` can move it forward to a newer release and resume tracking. A local build must first be replaced by a release install.
+This pins the selected release across background checks. An explicit `ae services update` can move it forward to a newer release and resume tracking. A local build must first be replaced by a release install.
 
 If the newer release migrated the database, Forge wrote `forge.sqlite3.schema-<old schema>` before migrating (one backup is kept; older ones are deleted). When the older Forge starts and finds a database newer than it supports, it:
 
@@ -69,15 +69,15 @@ Threads and settings changed after the upgrade stay in the set-aside copy; they 
 
 ## A damaged database
 
-Forge does not check the database's integrity itself; corruption shows up as errors opening or reading `forge.sqlite3` in the Forge log or `ae status`.
+Forge does not check the database's integrity itself; corruption shows up as errors opening or reading `forge.sqlite3` in the Forge log or `ae forge status`.
 
-1. `ae forge stop`, and confirm with `ae status` that Forge is stopped.
+1. `ae forge stop`, and confirm with `ae forge status` that Forge is stopped.
 2. Copy the whole `<root>/forge/data` folder somewhere safe before touching anything.
 3. Check it: `sqlite3 forge.sqlite3 'PRAGMA integrity_check;'` (with the `-wal` file next to it, so committed transactions are included).
 4. If it reports problems, recover what SQLite can read: `sqlite3 forge.sqlite3 '.recover' | sqlite3 recovered.sqlite3`, check `recovered.sqlite3` the same way, then move the damaged files (`forge.sqlite3`, `-wal`, `-shm`) aside and rename `recovered.sqlite3` to `forge.sqlite3`.
 5. If recovery fails and a `forge.sqlite3.schema-<n>` backup exists for the current schema, renaming it over `forge.sqlite3` restores the state from before the last upgrade.
-6. As a last resort, move the database files aside and start Forge with an empty database: threads, projects and paired devices are lost, and Editors have to pair again (`ae pair`).
-7. `ae forge start`, then `ae status`.
+6. As a last resort, move the database files aside and start Forge with an empty database: threads, projects and paired devices are lost, and Editors have to pair again.
+7. `ae forge start`, then `ae forge status`.
 
 ## Crash reports and telemetry
 

@@ -20,6 +20,7 @@ async fn enrolled_forge() -> LocalForge {
         key: MachineKeypair::from_secret(FORGE_SECRET).unwrap(),
         machine_id: MACHINE.into(),
         account_id: ACCOUNT.into(),
+        email: None,
     };
     std::fs::write(data.path().join("ast_account.json"), account.encode()).unwrap();
     let core = stub_core(PeerCheck::Answers).await;

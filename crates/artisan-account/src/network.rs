@@ -721,6 +721,24 @@ impl CoreMachineClient {
             .collect())
     }
 
+    pub async fn leave_account(&self) -> Result<(), NetworkError> {
+        let action = "take this machine off its account";
+        let path = "/v1/machines/self/revoke";
+        let request = self.signed(
+            self.core.http.post(self.core.url(path)),
+            "POST",
+            path,
+            b"",
+            action,
+        )?;
+        CoreSessionClient::read::<serde::de::IgnoredAny>(
+            CoreSessionClient::send(request, action).await?,
+            action,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn dial_ticket(
         &self,
         target_machine_id: &str,

@@ -568,7 +568,7 @@ fn advise(
                 ForgeUpdate::Updating => advice(format!("{name} is updating."), RECONNECT, None),
                 ForgeUpdate::Unsupported => advice(
                     outdated,
-                    "Run `ae update` on that computer to reconnect.",
+                    "Run `ae services update` on that computer to reconnect.",
                     None,
                 ),
                 ForgeUpdate::Failed(_) => advice(outdated, "Couldn't ask it to update.", ask()),

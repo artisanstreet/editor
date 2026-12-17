@@ -153,12 +153,12 @@ fn status_reports_a_pid_file_it_cannot_read_instead_of_a_stopped_forge() {
     std::fs::write(data.join("forge.pid"), "forge\n").expect("write a damaged pid file");
 
     let output = std::process::Command::new(test_support::built_binary!("ae"))
-        .args(["status", "--json"])
+        .args(["forge", "status", "--json"])
         .env("HOME", dir.path().join("home"))
         .env("XDG_DATA_HOME", dir.path().join("data"))
         .env("XDG_CONFIG_HOME", dir.path().join("config"))
         .output()
-        .expect("run ae status");
+        .expect("run ae forge status");
     let report: Value = serde_json::from_slice(&output.stdout).expect("ae status prints JSON");
 
     let problems = report["problems"].as_array().expect("problems is a list");
