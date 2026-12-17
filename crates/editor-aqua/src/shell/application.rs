@@ -699,7 +699,7 @@ impl<V: SectionViews> ShellApplication<V> {
     }
 
     #[cfg(target_os = "ios")]
-    fn choose_picture(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
+    fn choose_picture(&mut self, ctx: &AppCtx<'_>, id: AquaWindowId) {
         use crate::settings::{management, view::ViewAction};
         if let Some(workspace) = self.shell.entry.workspace() {
             let emit = workspace.settings_emit();
