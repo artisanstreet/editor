@@ -386,7 +386,7 @@ pub(super) fn body(
         .input_problem()
         .map(|problem| ui::typed(theme, ui::DESC, Ink::Danger, problem));
     #[cfg(target_arch = "wasm32")]
-    let problem = None;
+    let problem: Option<Element> = None;
     vec![
         Section::new(
             None,
