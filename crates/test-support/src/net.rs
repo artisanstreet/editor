@@ -91,6 +91,7 @@ impl SilentListener {
 #[derive(Debug)]
 pub struct PortReservation {
     _socket: socket2::Socket,
+    _claim: std::net::UdpSocket,
     address: SocketAddr,
 }
 
@@ -102,8 +103,13 @@ impl PortReservation {
             .expect("invariant: 256 probes found no free loopback port to reserve below 20 000")
     }
 
-    fn at(port: u16) -> Option<Self> {
+    pub fn at(port: u16) -> Option<Self> {
         use socket2::{Domain, Socket, Type};
+        let claim = match std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port)) {
+            Ok(claim) => claim,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => return None,
+            Err(error) => panic!("claim port {port} against other reservations: {error}"),
+        };
         let socket =
             Socket::new(Domain::IPV4, Type::STREAM, None).expect("open a port reservation socket");
         socket
@@ -124,6 +130,7 @@ impl PortReservation {
         }
         Some(Self {
             _socket: socket,
+            _claim: claim,
             address,
         })
     }
