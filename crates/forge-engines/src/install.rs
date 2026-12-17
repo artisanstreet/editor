@@ -1,5 +1,5 @@
 use crate::engines::{
-    Archive, Artifact, CLAUDE_RELEASES, Feed, NPM_REGISTRY, compare_versions, host_spec,
+    Archive, Artifact, CLAUDE_RELEASES, Feed, NPM_REGISTRY, NpmBuild, compare_versions, host_spec,
 };
 use crate::expansion::{Expansion, ExpansionError, Limits};
 use artisan_api::{EngineId, InstallState};
@@ -691,17 +691,6 @@ pub(crate) async fn latest_version(
                 .ok_or_else(|| LatestVersionError::NoVersion { url: url.clone() })?
                 .to_owned()
         }
-        Feed::Release { repository, .. } => {
-            let url =
-                format!("https://github.com/{repository}/releases/latest/download/manifest.json");
-            get_json(http, &url)
-                .await
-                .map_err(LatestVersionError::Get)?
-                .get("version")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| LatestVersionError::NoVersion { url: url.clone() })?
-                .to_owned()
-        }
     };
     check_version(&version).map_err(LatestVersionError::Unusable)?;
     Ok(version)
@@ -719,7 +708,6 @@ pub(crate) async fn published_versions(
         Feed::Npm {
             package, dist_tag, ..
         } => (package, dist_tag),
-        Feed::Release { repository, .. } => return release_versions(http, repository).await,
         Feed::Antigravity { .. } => {
             let releases = antigravity_releases(http).await?;
             let mut versions: Vec<String> = releases
@@ -757,33 +745,6 @@ pub(crate) async fn published_versions(
     Ok(channel_versions(&packument, channel))
 }
 
-async fn release_versions(
-    http: &reqwest::Client,
-    repository: &str,
-) -> Result<Vec<String>, GetError> {
-    let url = format!(
-        "https://api.github.com/repos/{repository}/releases?per_page={MAX_LISTED_VERSIONS}"
-    );
-    Ok(tagged_versions(&get_json(http, &url).await?))
-}
-
-fn tagged_versions(releases: &serde_json::Value) -> Vec<String> {
-    let mut versions: Vec<String> = releases
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|release| release.get("draft").and_then(serde_json::Value::as_bool) != Some(true))
-        .filter_map(|release| release.get("tag_name")?.as_str()?.strip_prefix(RELEASE_TAG))
-        .filter(|version| check_version(version).is_ok())
-        .map(str::to_owned)
-        .collect();
-    versions.sort_by(|left, right| compare_versions(right, left));
-    versions.dedup();
-    versions.truncate(MAX_LISTED_VERSIONS);
-    versions
-}
-
-const RELEASE_TAG: &str = "artisan-v";
 const ANTIGRAVITY_UPDATER: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app";
 const ANTIGRAVITY_BUCKET: &str =
@@ -999,10 +960,12 @@ pub(crate) async fn resolve(
                 },
             )
         }
-        Feed::Npm {
-            package, suffix, ..
-        } => {
-            let url = format!("{NPM_REGISTRY}/{}/{version}{suffix}", npm_name(package));
+        Feed::Npm { package, build, .. } => {
+            let (package, release) = match build {
+                NpmBuild::VersionSuffix(suffix) => (package, format!("{version}{suffix}")),
+                NpmBuild::Package(build) => (build, version.to_owned()),
+            };
+            let url = format!("{NPM_REGISTRY}/{}/{release}", npm_name(package));
             let document = get_manifest(http, &url, version).await?;
             let tarball = document
                 .pointer("/dist/tarball")
@@ -1029,10 +992,6 @@ pub(crate) async fn resolve(
                 })?;
             (tarball.to_owned(), Expected::Sha512(digest))
         }
-        Feed::Release {
-            repository,
-            platform,
-        } => resolve_release(http, repository, platform, version).await?,
         Feed::Antigravity { folder, .. } => resolve_antigravity(http, folder, version).await?,
     };
     Ok(Resolved {
@@ -1040,44 +999,6 @@ pub(crate) async fn resolve(
         url,
         digest,
     })
-}
-
-async fn resolve_release(
-    http: &reqwest::Client,
-    repository: &str,
-    platform: &'static str,
-    version: &str,
-) -> Result<(String, Expected), ResolveError> {
-    let release =
-        format!("https://github.com/{repository}/releases/download/{RELEASE_TAG}{version}");
-    let url = format!("{release}/manifest.json");
-    let manifest = get_manifest(http, &url, version).await?;
-    let entry = manifest_entry(&manifest, &url, version, platform)?;
-    let asset = entry
-        .get("asset")
-        .and_then(serde_json::Value::as_str)
-        .filter(|asset| {
-            !asset.is_empty()
-                && asset
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
-        })
-        .ok_or_else(|| missing(version, platform, "usable asset name"))?;
-    let hex = entry
-        .get("sha256")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| missing(version, platform, "sha256"))?;
-    let size = entry
-        .get("size")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| missing(version, platform, "size"))?;
-    Ok((
-        format!("{release}/{asset}"),
-        Expected::Sha256 {
-            hex: hex.to_ascii_lowercase(),
-            size,
-        },
-    ))
 }
 
 enum Hasher {

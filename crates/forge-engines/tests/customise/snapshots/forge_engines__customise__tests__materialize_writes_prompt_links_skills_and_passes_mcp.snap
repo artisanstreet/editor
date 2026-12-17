@@ -73,7 +73,7 @@ expression: report
         [
             (
                 "OPENCODE_CONFIG_CONTENT",
-                "{\"mcp\":{\"servers\":{\"files\":{\"type\":\"local\",\"command\":[\"npx\",\"-y\",\"@mcp/files\"],\"environment\":{\"ROOT\":\"/srv \\\"x\\\"\"},\"codemode\":true},\"docs.web\":{\"type\":\"remote\",\"url\":\"https://mcp.example/docs\",\"codemode\":true}}}}",
+                "{\"mcp\":{\"servers\":{\"files\":{\"type\":\"local\",\"command\":[\"npx\",\"-y\",\"@mcp/files\"],\"environment\":{\"XDG_CONFIG_HOME\":\"/user/config\",\"XDG_DATA_HOME\":\"\",\"ROOT\":\"/srv \\\"x\\\"\"},\"codemode\":true},\"docs.web\":{\"type\":\"remote\",\"url\":\"https://mcp.example/docs\",\"codemode\":true}}}}",
             ),
         ],
         None,
