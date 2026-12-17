@@ -61,7 +61,7 @@ pub fn settings_panel(
         theme,
         layout::SettingsSpace {
             window: viewport,
-            fold: None,
+            rail: layout::SETTINGS_RAIL_WIDTH,
         },
         Pane::default(),
         sidebar,
@@ -505,12 +505,6 @@ pub(crate) fn settings_panel_with_title(
                 .height(Length::Pct(100.0))
                 .style(Style::new().flex_shrink(0.0))
                 .child(sidebar)
-                .build()
-        }))
-        .children((dimensions.fold_gap > 0.0).then(|| {
-            Container::new()
-                .width(dimensions.fold_gap)
-                .style(Style::new().flex_shrink(0.0))
                 .build()
         }))
         .child(

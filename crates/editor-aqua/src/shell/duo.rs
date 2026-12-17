@@ -7,8 +7,7 @@ use crate::shell::layout::Size;
 use crate::ui::form::Form;
 use aqua_protocol::{Band, BarEdge, Bend, ControlBar, Fold, Posture, ViewInsets};
 
-pub(crate) const LIST_WIDTH: f32 = 320.0;
-pub(crate) const TALL_LIST_WIDTH: f32 = 280.0;
+pub const LIST_WIDTH: f32 = 240.0;
 const SIDEWAYS_FROM: f32 = 560.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,12 +39,6 @@ pub enum Duo {
     Closed(Bar),
     Book(Bar, Crease),
     Tall(Header, Crease),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Columns {
-    pub list: f32,
-    pub gap: f32,
 }
 
 impl Crease {
@@ -139,14 +132,6 @@ impl Duo {
     }
 
     #[must_use]
-    pub fn upright_fold(self) -> Option<Span> {
-        match self {
-            Self::Book(_, crease) => crease.bent(),
-            Self::Closed(_) | Self::Tall(..) => None,
-        }
-    }
-
-    #[must_use]
     pub fn stage_clearance(self, window_height: f32) -> Clearance {
         match self {
             Self::Tall(header, crease) => crease.bent().map_or_else(Clearance::default, |fold| {
@@ -160,23 +145,10 @@ impl Duo {
     }
 
     #[must_use]
-    pub fn columns(self, edge: f32) -> Option<Columns> {
+    pub const fn list_width(self) -> Option<f32> {
         match self {
             Self::Closed(_) => None,
-            Self::Book(_, crease) => Some(match crease.bent() {
-                Some(span) => Columns {
-                    list: span.start + edge,
-                    gap: span.end - span.start - edge,
-                },
-                None => Columns {
-                    list: LIST_WIDTH,
-                    gap: 0.0,
-                },
-            }),
-            Self::Tall(..) => Some(Columns {
-                list: TALL_LIST_WIDTH,
-                gap: 0.0,
-            }),
+            Self::Book(..) | Self::Tall(..) => Some(LIST_WIDTH),
         }
     }
 

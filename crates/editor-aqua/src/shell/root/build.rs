@@ -29,7 +29,9 @@ impl RootViews {
                 height: viewport.height - duo.map_or(0.0, crate::shell::duo::Duo::sheet_lead),
                 ..viewport
             },
-            fold: duo.and_then(crate::shell::duo::Duo::upright_fold),
+            rail: duo
+                .and_then(crate::shell::duo::Duo::list_width)
+                .unwrap_or(layout::SETTINGS_RAIL_WIDTH),
         };
         shell.preferences.form = viewport.form();
         let window_theme = shell.preferences.theme();
@@ -586,9 +588,7 @@ impl RootViews {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {
             let settings_layout = layout::settings_layout(space);
-            let mut page_theme = *theme;
-            page_theme.form = settings_layout.page_form(theme.form);
-            let page = workspace.settings_view(core, &page_theme, build, account);
+            let page = workspace.settings_view(core, theme, build, account);
             let narrow = theme.form == crate::ui::form::Form::Narrow;
             let (results, page) = if narrow && facing.get() == settings_frame::Pane::List {
                 (

@@ -364,7 +364,6 @@ impl RootViews {
             open: self.sidebar_views.sidebar.open(),
             form: self.sidebar_views.sidebar.form(),
             drawer: self.sidebar_views.sidebar.drawer(now),
-            gap: self.sidebar_views.sidebar.gap(),
             sheet_lead: self
                 .sidebar_views
                 .sidebar

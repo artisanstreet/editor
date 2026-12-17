@@ -68,7 +68,6 @@ pub struct Sidebar {
     forced: bool,
     form: Form,
     duo: Option<Duo>,
-    gap: f32,
     drawer: Glide,
     drawer_width: f32,
     width_limit: f32,
@@ -91,7 +90,6 @@ impl Default for Sidebar {
             forced: false,
             form: Form::Desktop,
             duo: None,
-            gap: 0.0,
             drawer: Glide::Resting(0.0),
             drawer_width: OPEN_WIDTH,
             width_limit: OPEN_WIDTH,
@@ -149,11 +147,6 @@ impl Sidebar {
     }
 
     #[must_use]
-    pub const fn gap(&self) -> f32 {
-        self.gap
-    }
-
-    #[must_use]
     pub fn width(&self, now: Instant) -> f32 {
         if self.form.phone() {
             self.drawer_width
@@ -176,7 +169,7 @@ impl Sidebar {
         let beside = if self.form.phone() {
             2.0 * crate::frame::view::PHONE_PADDING
         } else {
-            self.width(now) + self.gap + crate::frame::view::SHEET_PADDING
+            self.width(now) + crate::frame::view::SHEET_PADDING
         };
         (window_width - beside).max(0.0)
     }
@@ -186,7 +179,7 @@ impl Sidebar {
         let beside = if self.form.phone() {
             2.0 * crate::frame::view::PHONE_PADDING
         } else {
-            self.width.target().min(self.width_limit) + self.gap + crate::frame::view::SHEET_PADDING
+            self.width.target().min(self.width_limit) + crate::frame::view::SHEET_PADDING
         };
         (window_width - beside).max(0.0)
     }
@@ -218,9 +211,8 @@ impl Sidebar {
     ) {
         let window_width = window.width;
         self.duo = duo;
-        self.gap = 0.0;
-        if let Some(columns) = duo.and_then(|duo| duo.columns(crate::frame::view::SHEET_PADDING)) {
-            self.dock(columns);
+        if let Some(list) = duo.and_then(Duo::list_width) {
+            self.dock(list);
             return;
         }
         (self.form, self.drawer_width) = match duo {
@@ -260,15 +252,14 @@ impl Sidebar {
         }
     }
 
-    fn dock(&mut self, columns: crate::shell::duo::Columns) {
+    fn dock(&mut self, list: f32) {
         self.form = Form::Desktop;
         self.forced = false;
         self.open = true;
         self.drawer = Glide::Resting(0.0);
         self.search = Glide::Resting(0.0);
-        self.gap = columns.gap;
-        self.width_limit = columns.list;
-        self.width = Glide::Resting(columns.list);
+        self.width_limit = list;
+        self.width = Glide::Resting(list);
     }
 
     #[must_use]

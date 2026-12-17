@@ -46,7 +46,7 @@ const SETTINGS_PHONE_BLOCK_MARGIN: f32 = if cfg!(any(target_arch = "wasm32", tar
 } else {
     TITLEBAR_HEIGHT
 };
-const SETTINGS_RAIL_WIDTH: f32 = 276.0;
+pub(crate) const SETTINGS_RAIL_WIDTH: f32 = 276.0;
 const SETTINGS_SHORT_RAIL_WIDTH: f32 = 220.0;
 
 pub(crate) fn settings_margin(form: Form) -> f32 {
@@ -61,31 +61,16 @@ pub(crate) fn settings_margin(form: Form) -> f32 {
 pub struct SettingsLayout {
     pub size: Size,
     pub navigation_width: f32,
-    pub fold_gap: f32,
-}
-
-impl SettingsLayout {
-    #[must_use]
-    pub fn page_form(self, window: Form) -> Form {
-        if self.fold_gap > 0.0 {
-            Form::of(
-                self.size.width - self.navigation_width - self.fold_gap,
-                self.size.height,
-            )
-        } else {
-            window
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SettingsSpace {
     pub window: Size,
-    pub fold: Option<crate::shell::duo::Span>,
+    pub rail: f32,
 }
 
 #[must_use]
-pub fn settings_layout(SettingsSpace { window, fold }: SettingsSpace) -> SettingsLayout {
+pub fn settings_layout(SettingsSpace { window, rail }: SettingsSpace) -> SettingsLayout {
     let form = window.form();
     let block_margin = if form.phone() {
         SETTINGS_PHONE_BLOCK_MARGIN
@@ -100,21 +85,13 @@ pub fn settings_layout(SettingsSpace { window, fold }: SettingsSpace) -> Setting
             .mul_add(-block_margin, window.height)
             .clamp(1.0, 880.0),
     };
-    if let Some(fold) = fold {
-        return SettingsLayout {
-            size,
-            navigation_width: fold.start - settings_margin(form),
-            fold_gap: fold.end - fold.start,
-        };
-    }
     SettingsLayout {
         size,
         navigation_width: match form {
-            Form::Desktop => SETTINGS_RAIL_WIDTH.min(size.width * 0.4),
+            Form::Desktop => rail.min(size.width * 0.4),
             Form::Short => SETTINGS_SHORT_RAIL_WIDTH,
             Form::Narrow => size.width,
         },
-        fold_gap: 0.0,
     }
 }
 

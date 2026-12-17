@@ -233,6 +233,6 @@ fn folding_and_closing_the_duo_keep_the_open_thread_and_its_reply_box_in_place()
     for ((flat, bent), shut) in flat.into_iter().zip(bent).zip(shut) {
         assert_eq!(flat.0, bent.0);
         assert_eq!(flat.0, shut.0);
-        assert!(bent.1 < flat.1);
+        test_support::assert_near!(bent.1, flat.1);
     }
 }

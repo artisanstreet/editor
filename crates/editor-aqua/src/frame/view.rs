@@ -45,7 +45,6 @@ pub(crate) struct Sidebar {
     pub open: bool,
     pub form: Form,
     pub drawer: Option<f32>,
-    pub gap: f32,
     pub sheet_lead: f32,
     pub on_duo: bool,
     pub local: bool,
@@ -87,12 +86,6 @@ pub(crate) fn body(
         Some(_) => (PHONE_PADDING, PHONE_PADDING),
         None => (0.0, SHEET_PADDING),
     };
-    let fold = (sidebar.gap > 0.0).then(|| {
-        Container::new()
-            .width(sidebar.gap)
-            .style(Style::new().flex_shrink(0.0))
-            .build()
-    });
     let header = (sidebar.sheet_lead > 0.0).then(|| {
         Container::new()
             .height(sidebar.sheet_lead)
@@ -106,7 +99,6 @@ pub(crate) fn body(
     Container::row()
         .style(grow())
         .children(docked)
-        .children(fold)
         .child(
             Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))

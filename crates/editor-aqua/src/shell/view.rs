@@ -367,7 +367,11 @@ fn centered_stage(
         .style(
             Style::new()
                 .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER),
+                .justify(if clearance.above > 0.0 {
+                    JustifyContent::START
+                } else {
+                    JustifyContent::CENTER
+                }),
         )
         .child(
             Container::new()

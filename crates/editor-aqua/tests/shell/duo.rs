@@ -6,11 +6,10 @@
 use aqua_protocol::{Band, BarEdge, Bend, ControlBar, Fold, Posture, ViewInsets};
 use editor_aqua::frame::control_bar::{Control, ListPage, fitting, selected};
 use editor_aqua::frame::sidebar::{Event, Sidebar};
-use editor_aqua::frame::view::SHEET_PADDING;
 use editor_aqua::shell::duo::{
     Clearance, Duo, OverlayInsets, entry_insets, overlay_insets, workspace_insets,
 };
-use editor_aqua::shell::layout::{SettingsSpace, Size, settings_layout};
+use editor_aqua::shell::layout::Size;
 use editor_aqua::ui::form::Form;
 use std::time::Instant;
 use test_support::assert_near;
@@ -102,23 +101,19 @@ fn phones_without_a_fold_keep_the_phone_layout() {
 }
 
 #[test]
-fn bending_the_open_phone_puts_the_list_and_the_page_on_either_side_of_the_fold() {
+fn the_thread_keeps_its_place_and_most_of_the_screen_when_the_phone_bends() {
     let now = Instant::now();
-    let width = OPEN.width - 84.0;
-    let window = Size { width, ..OPEN };
-    let mut sidebar = Sidebar::default();
-    sidebar.fit(window, Some(open(Bend::Flat)), now, false);
-    assert_near!(sidebar.width(now), 320.0);
-    assert_near!(
-        sidebar.sheet_width(width, now),
-        width - 320.0 - SHEET_PADDING
-    );
-    sidebar.fit(window, Some(open(Bend::Bent)), now, false);
-    let sheet_start = width - SHEET_PADDING - sidebar.sheet_width(width, now);
-    assert_near!(sheet_start, 495.5);
-    assert!(sidebar.width(now) - SHEET_PADDING <= 455.5);
-    sidebar.fit(window, Some(open(Bend::Flat)), now, false);
-    assert_near!(sidebar.width(now), 320.0);
+    for (screen, flat, bent) in [
+        (OPEN, open(Bend::Flat), open(Bend::Bent)),
+        (UPRIGHT, upright(Bend::Flat), upright(Bend::Bent)),
+    ] {
+        let mut sidebar = Sidebar::default();
+        sidebar.fit(screen, Some(flat), now, false);
+        let page = sidebar.sheet_width(screen.width, now);
+        assert!(page > screen.width * 0.6);
+        sidebar.fit(screen, Some(bent), now, false);
+        assert_near!(sidebar.sheet_width(screen.width, now), page);
+    }
 }
 
 #[test]
@@ -256,28 +251,6 @@ fn the_control_bar_marks_the_thread_list_over_the_page_behind_it() {
     let settings = Screen::Settings(editor_aqua::core::SettingsPage::General);
     assert!(selected(Control::Settings, &settings, ListPage::Shown));
     assert!(!selected(Control::Threads, &settings, ListPage::Shown));
-}
-
-#[test]
-fn settings_split_at_the_fold_and_set_the_page_for_the_half_it_gets() {
-    let window = Size {
-        width: OPEN.width - 84.0,
-        height: OPEN.height - 34.0,
-    };
-    let bent = settings_layout(SettingsSpace {
-        window,
-        fold: open(Bend::Bent).upright_fold(),
-    });
-    let left = (window.width - bent.size.width) / 2.0;
-    assert_near!(left + bent.navigation_width, 455.5);
-    assert_near!(left + bent.navigation_width + bent.fold_gap, 495.5);
-    assert_eq!(bent.page_form(Form::Desktop), Form::Narrow);
-    let flat = settings_layout(SettingsSpace {
-        window,
-        fold: open(Bend::Flat).upright_fold(),
-    });
-    assert_near!(flat.fold_gap, 0.0);
-    assert_eq!(flat.page_form(Form::Desktop), Form::Desktop);
 }
 
 #[test]
