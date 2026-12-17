@@ -20,6 +20,7 @@ struct Target {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Motion {
+    sheet: Option<Rect>,
     target: Option<Target>,
     left: Glide,
     right: Glide,
@@ -29,6 +30,7 @@ pub struct Motion {
 impl Default for Motion {
     fn default() -> Self {
         Self {
+            sheet: None,
             target: None,
             left: Glide::Resting(0.0),
             right: Glide::Resting(0.0),
@@ -71,6 +73,17 @@ impl Motion {
             self.height = self.height.retarget(height, now, transition, false);
         }
         self.target = Some(next);
+    }
+
+    pub(crate) fn place(&mut self, sheet: Rect) {
+        self.sheet = Some(sheet);
+    }
+
+    pub(crate) fn placement(&self) -> (Rect, Rect) {
+        let sheet = self
+            .sheet
+            .expect("invariant: the seam measures the sheet before its contents paint");
+        (sheet, self.destination().unwrap_or(Rect::ZERO))
     }
 
     pub(crate) fn destination(&self) -> Option<Rect> {

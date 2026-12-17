@@ -101,7 +101,7 @@ fn moving_lips_only_rasterize_the_top_of_the_sheet() {
 
 #[test]
 fn transcript_fade_tracks_the_tab_when_the_panel_moves_and_the_title_resizes() {
-    use editor_aqua::frame::seam::outline::{LIFT, fade_profile, transcript_path};
+    use editor_aqua::frame::seam::outline::{LIFT, content_clip, fade_profile};
     for offset in [0.0, 317.25] {
         let bounds = Rect::from_edges(offset + 2.0, 44.0 - LIFT, offset + 798.0, 68.0);
         for width in [140.5, 510.0, 805.0] {
@@ -121,7 +121,8 @@ fn transcript_fade_tracks_the_tab_when_the_panel_moves_and_the_title_resizes() {
                 let shoulder = offset + width;
                 assert!(first.right() < shoulder && last.x > shoulder);
                 test_support::assert_near!(last.y, 44.0);
-                let path = transcript_path(bounds, tab);
+                let sheet = Rect::from_edges(offset, 42.0, offset + 800.0, 542.0);
+                let path = content_clip(bounds, sheet, tab);
                 let clip_top = |x: f32| {
                     path.windows(2)
                         .find_map(|points| match points {
@@ -165,4 +166,52 @@ fn the_open_drawer_wraps_the_tab_and_releases_it_while_sliding() {
             assert!(drawer(panel.translate(-edge, 0.0), Some(tab), inset).is_none());
         }
     }
+}
+
+#[test]
+fn sheet_content_is_clipped_only_at_corners_it_reaches() {
+    use editor_aqua::frame::seam::outline::{EDGE, LIFT, content_clip};
+    let sheet = Rect::from_edges(300.0, 42.0, 1100.0, 742.0);
+    let reaches = |bounds: Rect, tab: Rect, corner: Point| {
+        content_clip(bounds, sheet, tab)
+            .into_iter()
+            .filter_map(|command| match command {
+                PathCommand::Move(to) | PathCommand::Line(to) => Some(to),
+                PathCommand::Arc { .. }
+                | PathCommand::Quadratic { .. }
+                | PathCommand::Cubic { .. }
+                | PathCommand::Close => None,
+            })
+            .any(|point| (point.x + bounds.x - corner.x).hypot(point.y + bounds.y - corner.y) < 4.0)
+    };
+    let full = Rect::from_edges(
+        sheet.x + EDGE,
+        sheet.y + EDGE - LIFT,
+        sheet.right() - EDGE,
+        sheet.bottom() - EDGE,
+    );
+    let beside_panel = Rect::from_edges(full.x, full.y, full.right() - 336.0, full.bottom());
+    let open = Rect::from_edges(0.0, 4.0, 240.0, 42.0);
+    for tab in [Rect::ZERO, open] {
+        for (x, y) in [
+            (full.right(), sheet.y + EDGE),
+            (full.right(), full.bottom()),
+            (full.x, full.bottom()),
+        ] {
+            assert!(!reaches(full, tab, Point::new(x, y)));
+        }
+        for y in [sheet.y + EDGE, full.bottom()] {
+            assert!(reaches(
+                beside_panel,
+                tab,
+                Point::new(beside_panel.right(), y)
+            ));
+        }
+    }
+    assert!(!reaches(
+        full,
+        Rect::ZERO,
+        Point::new(full.x, sheet.y + EDGE)
+    ));
+    assert!(reaches(full, open, Point::new(full.x, full.y)));
 }

@@ -1,3 +1,4 @@
+use crate::frame::seam::outline::{EDGE, LIFT};
 use crate::shell::application::BuildError;
 use crate::ui::kit::surface::frame;
 use crate::ui::kit::{Corners, Radius, Space, Spaced, TextRole, concentric};
@@ -8,7 +9,6 @@ use aqua_ui::{
     style::{Length, Style},
 };
 
-const EDGE_INSET: f32 = 2.0;
 const CONVERSATION_WIDTH: f32 = 768.0;
 const FORGES_WIDTH: f32 = 560.0;
 
@@ -264,19 +264,16 @@ pub(crate) fn under_cover(
 }
 
 pub(crate) fn conversation_edge_style(edge: crate::ui::scroll_edge::Edge) -> Style {
-    let radius = concentric(Radius::Shell.px(), EDGE_INSET);
-    let (top, bottom, corners) = match edge {
-        crate::ui::scroll_edge::Edge::Top => (
-            Some(EDGE_INSET - crate::frame::seam::outline::LIFT),
-            None,
-            Corners::Top,
-        ),
-        crate::ui::scroll_edge::Edge::Bottom => (None, Some(EDGE_INSET), Corners::Bottom),
+    let placed = |top, bottom| {
+        Style::new()
+            .width(Length::Auto)
+            .absolute_at(Some(EDGE), top, Some(EDGE), bottom)
     };
-    Style::new()
-        .width(Length::Auto)
-        .absolute_at(Some(EDGE_INSET), top, Some(EDGE_INSET), bottom)
-        .with(&corners.style(radius))
+    match edge {
+        crate::ui::scroll_edge::Edge::Top => placed(Some(EDGE - LIFT), None),
+        crate::ui::scroll_edge::Edge::Bottom => placed(None, Some(EDGE))
+            .with(&Corners::Bottom.style(concentric(Radius::Shell.px(), EDGE))),
+    }
 }
 
 pub(crate) fn new_conversation(
@@ -308,19 +305,18 @@ pub(crate) fn new_conversation(
 }
 
 pub(crate) fn thread_workspace(content: Element) -> Element {
-    let lift = crate::frame::seam::outline::LIFT;
     Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .child(
             Container::new()
-                .style(Style::new().absolute_at(Some(0.0), Some(-lift), Some(0.0), Some(0.0)))
+                .style(Style::new().absolute_at(Some(0.0), Some(-LIFT), Some(0.0), Some(0.0)))
                 .clip(true)
                 .child(
                     Container::new()
                         .style(Style::new().absolute_at(
                             Some(0.0),
-                            Some(lift),
+                            Some(LIFT),
                             Some(0.0),
                             Some(0.0),
                         ))
