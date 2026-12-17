@@ -1,6 +1,6 @@
 pub use super::browser_view::PairingDialog;
 #[cfg(not(target_arch = "wasm32"))]
-pub use super::microphone::VoiceSetup;
+pub use super::microphone::{KeptAction, VoiceSetup};
 #[cfg(not(target_arch = "wasm32"))]
 pub use super::speech_view::microphone_menu;
 pub use super::speech_view::speech_menu;
@@ -58,6 +58,7 @@ pub enum ViewAction {
     AccountEdited,
     AccountPresentationChanged,
     AccountRequestLink,
+    AccountProvider(editor_core::account::Provider),
     AccountFinish,
     AccountDismiss,
     AccountRefresh,
@@ -99,6 +100,8 @@ pub enum ViewAction {
     DismissBrowserPairing(editor_core::HostInstance),
     RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
     DownloadSpeech(editor_speech::ModelId),
+    #[cfg(not(target_arch = "wasm32"))]
+    KeptSpeech(editor_speech::ModelId, KeptAction),
     OpenUrl(String),
     ToggleLicence(usize),
     ExportDiagnostics,
@@ -117,7 +120,6 @@ pub enum ViewAction {
     #[cfg(not(target_arch = "wasm32"))]
     ChooseMicrophone(editor_speech::input::Input),
     #[cfg(not(target_arch = "wasm32"))]
-    TestMicrophone,
     SetVoice(bool),
     SetTelemetry(bool),
     Speak(editor_speech::Language),
@@ -159,6 +161,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::EngineEdited
             | ViewAction::AccountEdited
             | ViewAction::McpEdited
+            | ViewAction::AccountProvider(_)
             | ViewAction::OpenUrl(_)
             | ViewAction::ExportDiagnostics
             | ViewAction::CopyText(_)
@@ -192,6 +195,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
     }
     let before = ViewSnapshot::capture(controller, core);
     match action {
+        #[cfg(not(target_arch = "wasm32"))]
+        ViewAction::KeptSpeech(id, action) => return controller.kept_model(id, action),
         ViewAction::DownloadSpeech(id) => {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -346,6 +351,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::EngineEdited
         | ViewAction::EnginePresentationChanged
         | ViewAction::AccountEdited
+        | ViewAction::AccountProvider(_)
         | ViewAction::AccountPresentationChanged
         | ViewAction::McpEdited
         | ViewAction::McpPresentationChanged
@@ -396,11 +402,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.choose_input(core, &input);
             return true;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        ViewAction::TestMicrophone => {
-            controller.toggle_preview(core);
-            return true;
-        }
         ViewAction::SetVoice(enabled) => {
             controller.set_editor_setting(core, "voice_enabled", enabled.into());
             return true;
@@ -419,8 +420,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 language.code()
             };
             controller.set_editor_setting(core, "speech_language", preference.into());
-            #[cfg(not(target_arch = "wasm32"))]
-            controller.refresh_preview(core);
             return true;
         }
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
@@ -2705,9 +2704,9 @@ pub fn setup_appearance(
     core: &Core,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Vec<Element> {
     let [(_, theme_row), (_, font), (_, scale), _] = appearance_rows(controller, theme, core, emit);
-    ui::card(theme, vec![theme_row, font, scale])
+    vec![theme_row, font, scale]
 }
 
 pub fn setup_account(
@@ -2715,6 +2714,6 @@ pub fn setup_account(
     status: &artisan_api::EngineStatus,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Option<Element> {
     super::engine_view::setup(controller, status, theme, emit)
 }

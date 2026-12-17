@@ -8,6 +8,7 @@ pub enum IconSize {
     Sm,
     Md,
     Lg,
+    Xl,
 }
 
 impl IconSize {
@@ -17,6 +18,7 @@ impl IconSize {
             Self::Sm => 12.0,
             Self::Md => 16.0,
             Self::Lg => 20.0,
+            Self::Xl => 64.0,
         }
     }
 

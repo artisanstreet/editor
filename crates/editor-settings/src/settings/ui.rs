@@ -29,6 +29,7 @@ use editor_ui::{
 
 pub(crate) const CONTROL_WIDTH: f32 = 148.0;
 pub(crate) const COMPACT_CONTROL_WIDTH: f32 = 96.0;
+const INPUT_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 64.0;
 pub(crate) use editor_ui::carved::tokens::{DESC, LABEL};
 use editor_ui::carved::tokens::{META, PAGE_PAD_X, ROW_PAD_X as PAD_X, SECTION_TITLE};
@@ -837,6 +838,28 @@ pub fn machine_row(
         .build()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pressable_text(
+    theme: &ArtisanTheme,
+    key: String,
+    label: String,
+    text: Element,
+    on_activate: impl Fn() + 'static,
+) -> Element {
+    aqua_ui::element::Button::builder()
+        .style(Style::new().min_width(Length::Px(0.0)))
+        .child(text)
+        .on_activate(on_activate)
+        .build()
+        .with_key(key)
+        .role(aqua_core::Role::Button)
+        .aria_label(label)
+        .keyboard_activation()
+        .focusable(true)
+        .cursor(aqua_core::CursorIcon::Pointer)
+        .focus_visible_style(editor_ui::carved::button::focus(theme))
+}
+
 pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
     let carve = Carve::of(theme);
     bare_button()
@@ -857,63 +880,33 @@ pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::elem
 pub(crate) fn language_card(
     theme: &ArtisanTheme,
     select: Element,
+    spoken: bool,
     body: &'static str,
-    flag: Option<(&aqua_core::ImageRef, f32)>,
+    input: Option<Element>,
 ) -> Element {
-    use aqua_ui::element::Media;
-    const HEIGHT: f32 = 76.0;
-    const PAD: f32 = 6.0;
-    const FLAG_HEIGHT: f32 = HEIGHT - (PAD + PAD);
     let carve = Carve::of(theme);
-    let mut card = Container::column()
-        .width(Length::Pct(100.0))
-        .height(HEIGHT)
-        .style(
-            Depth::Raised
-                .style(theme, carve.card)
-                .radius(Length::Px(RADIUS_MD))
-                .shadows(carve.rest())
-                .flex_shrink(0.0),
-        );
-    if let Some((field, aspect)) = flag {
-        let radius = editor_ui::carved::RADIUS_SM;
-        card = card.child(
-            Media::new(field.clone())
-                .height(FLAG_HEIGHT)
-                .width(FLAG_HEIGHT * aspect)
-                .style(Style::new().radius(Length::Px(radius)).absolute_at(
-                    None,
-                    Some(PAD),
-                    Some(PAD),
-                    None,
-                ))
-                .child(editor_ui::progress::glass_rim(radius))
-                .build(),
-        );
-    }
     let muted = |text: &'static str| LABEL.text(theme, carve.ink_dim, text).build();
-    let mut title = Container::new().style(Style::new().align(AlignItems::CENTER));
-    if flag.is_some() {
-        title = title
+    let title = Container::new().style(Style::new().align(AlignItems::CENTER));
+    let title = if spoken {
+        title
             .child(muted("You speak"))
             .child(Container::new().width(4.0).build())
             .child(select)
-            .child(muted("."));
+            .child(muted("."))
     } else {
-        title = title.child(select);
-    }
-    card.child(
-        stack_gap(3.0)
-            .style(Style::new().padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: 17.0,
-                bottom: 17.0,
-            }))
-            .child(title.build())
-            .child(desc(theme, body))
-            .build(),
+        title.child(select)
+    };
+    let language = stack_gap(3.0)
+        .child(title.build())
+        .child(desc(theme, body))
+        .build();
+    card(
+        theme,
+        vec![machine_row(
+            None,
+            language,
+            input.map(|input| Container::new().width(INPUT_WIDTH).child(input).build()),
+            true,
+        )],
     )
-    .child(outline_layer(&carve, RADIUS_MD))
-    .build()
 }

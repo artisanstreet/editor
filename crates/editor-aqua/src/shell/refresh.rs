@@ -73,6 +73,7 @@ pub enum Cause {
     SidebarSettled,
     Signing,
     Introduction,
+    SpeechDownload,
     Artwork,
     AfterLayout,
     LayoutMotion,
@@ -145,6 +146,7 @@ impl Cause {
             Self::SidebarSettled => "anim_sidebar_settled",
             Self::Signing => "anim_signing",
             Self::Introduction => "anim_introduction",
+            Self::SpeechDownload => "anim_speech_download",
             Self::Artwork => "anim_artwork",
             Self::AfterLayout => "after_layout",
             Self::LayoutMotion => "layout_motion",
@@ -204,6 +206,7 @@ impl Cause {
             | Self::SidebarSettled
             | Self::Signing
             | Self::Introduction
+            | Self::SpeechDownload
             | Self::Artwork
             | Self::ComposerHeight
             | Self::ConnectionAnimation

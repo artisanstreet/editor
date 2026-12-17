@@ -15,7 +15,6 @@ use editor_ui::{
     select::{Select, SelectEntry, SelectMenu},
     theme::ArtisanTheme,
 };
-mod flags;
 #[cfg(not(target_arch = "wasm32"))]
 mod microphone;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,7 +22,9 @@ pub use microphone::microphone_menu;
 
 use super::ui;
 #[cfg(not(target_arch = "wasm32"))]
-use super::ui::Ink;
+use super::{microphone::KeptAction, ui::Ink};
+#[cfg(not(target_arch = "wasm32"))]
+use editor_ui::carved::download::{Stage, download_button};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Signals {
@@ -36,7 +37,6 @@ struct Signals {
 #[derive(Default)]
 pub(crate) struct SpeechCache {
     prediction: RefCell<Option<(Signals, Option<Language>)>>,
-    banner: Option<flags::Banner>,
 }
 
 impl SpeechCache {
@@ -178,16 +178,11 @@ fn tongue(
         Some(chosen) if Some(chosen) == predicted => "Is that correct?",
         Some(_) => "Because you said so.",
     };
-    ui::language_card(
-        theme,
-        select,
-        body,
-        controller
-            .speech
-            .banner
-            .as_ref()
-            .map(|banner| (&banner.field, banner.aspect)),
-    )
+    #[cfg(not(target_arch = "wasm32"))]
+    let input = Some(microphone::picker(controller, core, theme, emit));
+    #[cfg(target_arch = "wasm32")]
+    let input = None;
+    ui::language_card(theme, select, language.is_some(), body, input)
 }
 
 fn detail(theme: &ArtisanTheme, model: Model, tongue: Option<Language>) -> Element {
@@ -250,50 +245,81 @@ fn model_row(
         .child(name)
         .child(detail(theme, model, tongue));
     let emit = Rc::clone(emit);
+    let key = format!("speech-download-{}", model.file);
     #[cfg(not(target_arch = "wasm32"))]
-    let mut text = text;
-    #[cfg(not(target_arch = "wasm32"))]
-    let (content, disabled) = {
-        use super::downloads::Status;
-        match controller.downloads.status(model.id) {
-            Status::Available => (
-                Content::Icon(Icon::Download, format!("Download {}", model.name)),
-                false,
-            ),
-            Status::Downloading(percent) => (Content::Label(format!("{percent}%")), true),
-            Status::Downloaded if selected => (Content::Label("Selected".into()), true),
-            Status::Downloaded => (Content::Label("Use model".into()), false),
-            Status::Failed(message) => {
-                text = text.child(ui::typed(theme, ui::DESC, Ink::Danger, message));
-                (Content::IconLabel(Icon::Download, "Retry".into()), false)
+    let (text, button) = {
+        let downloads = &controller.downloads;
+        let download = {
+            let emit = Rc::clone(&emit);
+            move || emit(ViewAction::DownloadSpeech(model.id))
+        };
+        match downloads.stage(model.id, selected) {
+            Ok(stage) => {
+                let text = text.children(
+                    downloads
+                        .refusal(model.id)
+                        .map(|refusal| ui::typed(theme, ui::DESC, Ink::Danger, refusal)),
+                );
+                let text = match stage {
+                    Stage::Kept { used: false, .. } => ui::pressable_text(
+                        theme,
+                        format!("speech-use-{}", model.file),
+                        format!("Use {}", model.name),
+                        text.build(),
+                        download.clone(),
+                    ),
+                    Stage::Offered | Stage::Arriving(_) | Stage::Kept { used: true, .. } => {
+                        text.build()
+                    }
+                };
+                let aim = Rc::clone(&emit);
+                let button = download_button(
+                    key,
+                    theme,
+                    model.name,
+                    stage,
+                    downloads.shown(model.id, stage),
+                    move |inside| aim(ViewAction::KeptSpeech(model.id, KeptAction::Aim(inside))),
+                    move || match stage {
+                        Stage::Offered => download(),
+                        Stage::Kept { .. } => {
+                            emit(ViewAction::KeptSpeech(model.id, KeptAction::Delete));
+                        }
+                        Stage::Arriving(_) => {
+                            unreachable!("a downloading speech model {:?} has no action", model.id)
+                        }
+                    },
+                );
+                (text, button)
             }
+            Err(message) => (
+                text.child(ui::typed(theme, ui::DESC, Ink::Danger, message))
+                    .build(),
+                ui::carved(
+                    theme,
+                    key,
+                    Tone::Horizon,
+                    Content::IconLabel(Icon::Download, "Retry".into()),
+                    false,
+                    download,
+                ),
+            ),
         }
     };
     #[cfg(target_arch = "wasm32")]
     let (_controller, _selected) = (controller, selected);
     #[cfg(target_arch = "wasm32")]
-    let (content, disabled) = (
-        Content::Icon(Icon::Download, format!("Download {}", model.name)),
-        false,
-    );
     let button = ui::carved(
         theme,
-        format!("speech-download-{}", model.file),
-        if disabled {
-            Tone::Secondary
-        } else {
-            Tone::Horizon
-        },
-        content,
-        disabled,
-        move || {
-            #[cfg(not(target_arch = "wasm32"))]
-            emit(ViewAction::DownloadSpeech(model.id));
-            #[cfg(target_arch = "wasm32")]
-            emit(ViewAction::OpenUrl(model.browser_url()));
-        },
+        key,
+        Tone::Horizon,
+        Content::Icon(Icon::Download, format!("Download {}", model.name)),
+        false,
+        move || emit(ViewAction::OpenUrl(model.browser_url())),
     );
-    ui::machine_row(None, text.build(), Some(button), true)
+    #[cfg(target_arch = "wasm32")]
+    let text = text.build();
+    ui::machine_row(None, text, Some(button), true)
 }
 
 pub(super) fn body(
@@ -344,7 +370,12 @@ pub(super) fn body(
     }
     let content = ui::column().child(tongue(controller, core, theme, language, emit));
     #[cfg(not(target_arch = "wasm32"))]
-    let content = content.child(microphone::panel(controller, core, theme, emit));
+    let content = content.children(
+        controller
+            .microphone
+            .input_problem()
+            .map(|problem| ui::typed(theme, ui::DESC, Ink::Danger, problem)),
+    );
     content
         .child(ui::section(theme, "Models", None, ui::card(theme, rows)))
         .build()

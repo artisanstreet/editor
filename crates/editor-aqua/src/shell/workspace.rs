@@ -37,14 +37,21 @@ impl SettingsPlatformEffect {
         Self::OpenUrl(url)
     }
 
+    fn provider_sign_in(core: &mut Core, provider: crate::core::account::Provider) -> Option<Self> {
+        core.account_mut()
+            .sign_in_with(provider, crate::core::AUTH_ORIGIN)
+            .map(Self::sign_in)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one exhaustive list of the settings actions"
     )]
-    pub(crate) fn of(action: &crate::settings::view::ViewAction) -> Option<Self> {
+    pub(crate) fn of(core: &mut Core, action: &crate::settings::view::ViewAction) -> Option<Self> {
         use crate::settings::view::ViewAction;
         match action {
             ViewAction::OpenUrl(url) => Some(Self::OpenUrl(url.clone())),
+            ViewAction::AccountProvider(provider) => Self::provider_sign_in(core, *provider),
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
             #[cfg(target_os = "ios")]
@@ -53,8 +60,8 @@ impl SettingsPlatformEffect {
             )) => Some(Self::ChoosePicture),
             #[cfg(not(target_arch = "wasm32"))]
             ViewAction::MicrophoneMenu(_)
-            | ViewAction::TestMicrophone
-            | ViewAction::ChooseMicrophone(_) => None,
+            | ViewAction::ChooseMicrophone(_)
+            | ViewAction::KeptSpeech(..) => None,
             ViewAction::Navigate(_)
             | ViewAction::SetVoice(_)
             | ViewAction::SetTelemetry(_)
@@ -1832,7 +1839,7 @@ impl Workspace {
         let home = std::mem::take(&mut *self.home_actions.borrow_mut());
         for action in home {
             self.settings_platform_effects
-                .extend(SettingsPlatformEffect::of(&action));
+                .extend(SettingsPlatformEffect::of(core, &action));
             changed |= crate::settings::view::dispatch(&mut self.home, core, action);
         }
         let settings = std::mem::take(&mut *self.settings_actions.borrow_mut());
@@ -1841,7 +1848,7 @@ impl Workspace {
                 self.theme_transition = Some(*dark);
             }
             self.settings_platform_effects
-                .extend(SettingsPlatformEffect::of(&action));
+                .extend(SettingsPlatformEffect::of(core, &action));
             changed |= crate::settings::view::dispatch(&mut self.settings, core, action);
         }
         changed

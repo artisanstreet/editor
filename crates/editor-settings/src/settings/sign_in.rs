@@ -29,6 +29,19 @@ impl SignInForm {
     }
 }
 
+pub(super) fn finish_approved_upgrade(core: &mut editor_core::Core) -> bool {
+    let approved = core.account().upgrading()
+        && matches!(
+            core.account().phase(),
+            editor_core::AccountPhase::EmailApproved { approval, rejected: None }
+                if !approval.totp_required
+        );
+    if approved {
+        core.account_mut().finish_sign_in(None);
+    }
+    approved
+}
+
 impl std::fmt::Debug for SignInForm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignInForm").finish_non_exhaustive()

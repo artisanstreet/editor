@@ -1374,10 +1374,11 @@ impl Core {
             .hosts
             .keys()
             .filter(|id| {
-                profile
-                    .machines
-                    .iter()
-                    .any(|machine| machine.id == id.0 && machine.revoked_at.is_some())
+                **id == HostId::local()
+                    || profile
+                        .machines
+                        .iter()
+                        .any(|machine| machine.id == id.0 && machine.revoked_at.is_some())
                     || (self.relay_configs.contains_key(*id)
                         && (!relay_enabled || access::live_machine(&profile, &id.0).is_none()))
             })

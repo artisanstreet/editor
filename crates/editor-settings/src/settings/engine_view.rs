@@ -768,7 +768,7 @@ pub(super) fn setup(
     status: &EngineStatus,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+) -> Option<Element> {
     let engine = status.engine;
     let mut forms = Vec::new();
     for (state, target) in std::iter::once((&status.sign_in, LoginTarget::Primary)).chain(
@@ -785,5 +785,5 @@ pub(super) fn setup(
     if engine == EngineId::Codex {
         forms.extend(api_key_form(controller, theme, emit));
     }
-    ui::stack(editor_ui::kit::Space::S8).children(forms).build()
+    (!forms.is_empty()).then(|| ui::stack(editor_ui::kit::Space::S8).children(forms).build())
 }

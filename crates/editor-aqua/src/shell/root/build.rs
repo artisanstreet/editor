@@ -63,13 +63,6 @@ impl RootViews {
         }) {
             self.menus.dispose(ui);
         }
-        if shell.entry.setup.speech() {
-            let app_media = Self::app_media(shell, window);
-            shell
-                .entry
-                .controller
-                .prepare_voice_language(&shell.core, &app_media.image_assets);
-        }
         if let Some(entry) = shell
             .entry
             .view(&shell.core, &theme, &shell.titlebar, window)
@@ -96,9 +89,6 @@ impl RootViews {
             workspace
                 .settings
                 .prepare_account_image(&shell.core, &app_media.image_assets);
-            workspace
-                .settings
-                .prepare_speech_flag(&shell.core, &app_media.image_assets);
             workspace
                 .settings
                 .prepare_browser_icons(&shell.core, &app_media.image_assets);
