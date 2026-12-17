@@ -85,7 +85,6 @@ impl RootViews {
         }
         let Some(shown) = phase.workspace(now, reduced) else {
             self.dialogs.close_palette(ui);
-            self.dialogs.close_resource(ui);
             self.dialogs.settings_panel = Self::settings_panel(
                 workspace,
                 &shell.core,
@@ -110,7 +109,6 @@ impl RootViews {
                     body,
                     settings_dialog: None,
                     palette: None,
-                    resource_preview: None,
                     copy_menu: None,
                     image_preview: None,
                 },
@@ -261,35 +259,6 @@ impl RootViews {
                 .map(|view| view.content(palette, &theme, self.palette_emit()));
         } else {
             self.dialogs.close_palette(ui);
-        }
-        if let Some(preview) = &workspace.resource_preview {
-            let generation = workspace.resource_preview_generation();
-            if self.dialogs.resource.as_ref().map(|(current, _)| *current) != Some(generation) {
-                self.dialogs.close_resource(ui);
-                self.dialogs.resource = Some((
-                    generation,
-                    crate::shell::resource_preview::view::ViewState::new(
-                        generation,
-                        workspace.selections.next_document(),
-                        workspace.selections.next_source(),
-                    ),
-                ));
-            }
-            let emit = self.resource_emit();
-            if let Some((_, state)) = &mut self.dialogs.resource {
-                state
-                    .prepare(preview, ui)
-                    .map_err(|source| BuildError::Selection {
-                        surface: "resource preview",
-                        source,
-                    })?;
-                let content = state
-                    .content(preview, &theme, viewport.height, &emit)
-                    .map_err(BuildError::ResourcePreview)?;
-                self.dialogs.resource_content = Some((content, preview.path().to_owned()));
-            }
-        } else {
-            self.dialogs.close_resource(ui);
         }
         self.dialogs.settings_panel = Self::settings_panel(
             workspace,
@@ -518,7 +487,6 @@ impl RootViews {
                 body,
                 settings_dialog: None,
                 palette: None,
-                resource_preview: None,
                 copy_menu: None,
                 image_preview,
             },
@@ -660,14 +628,12 @@ impl RootViews {
         })();
         self.mount_browser_pairing(shell, ui);
         self.mount_palette(shell, ui);
-        self.mount_resource(shell, ui);
         shell.failures.mount(ui, &shell.preferences.theme());
         if self.sync_image_preview(shell, ui, ctx, window) {
             crate::core::diagnostics::rebuild_stats::record_event("inv_preview");
             self.transcript.conversation_invalidated.set(true);
             ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
         }
-        self.sync_resource_jump(ui, ctx, window);
         {
             let _tm = crate::shell::application::Tm::new("input.views.context");
             self.sync_context(shell, ui, ctx, window);
@@ -683,14 +649,6 @@ impl RootViews {
         if self.sync_sidebar(shell, ui, ctx, window) {
             crate::core::diagnostics::rebuild_stats::record_event("inv_sidebar_a");
             self.transcript.conversation_invalidated.set(true);
-            ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
-        }
-        if self
-            .dialogs
-            .resource
-            .as_ref()
-            .is_some_and(|(_, state)| state.pending_jump().is_some())
-        {
             ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
         }
     }

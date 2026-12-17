@@ -17,10 +17,6 @@ pub(super) struct DialogHosts {
     pub(super) palette_dialog: Option<crate::ui::dialog::DialogHost>,
     pub(super) palette_content: Option<Element>,
     pub(super) palette_events: Rc<RefCell<VecDeque<crate::shell::palette::view::Event>>>,
-    pub(super) resource: Option<(u64, crate::shell::resource_preview::view::ViewState)>,
-    pub(super) resource_dialog: Option<crate::ui::dialog::DialogHost>,
-    pub(super) resource_content: Option<(Element, String)>,
-    pub(super) resource_events: Rc<RefCell<VecDeque<crate::shell::resource_preview::view::Action>>>,
     pub(super) source_dialogs: crate::shell::source::RowSourceDialogs,
 }
 
@@ -113,24 +109,12 @@ impl DialogHosts {
         self.palette_events.borrow_mut().clear();
     }
 
-    pub(super) fn close_resource(&mut self, ui: &mut UiApp) {
-        if let Some(dialog) = self.resource_dialog.take() {
-            dialog.dispose(ui);
-        }
-        if let Some((_, mut resource)) = self.resource.take() {
-            resource.release(ui);
-        }
-        self.resource_content = None;
-        self.resource_events.borrow_mut().clear();
-    }
-
     pub(super) fn dispose(&mut self, ui: &mut UiApp) {
         self.browser_pairing.dispose(ui);
         if let Some(dialog) = self.settings.take() {
             dialog.dispose(ui);
         }
         self.close_palette(ui);
-        self.close_resource(ui);
     }
 }
 

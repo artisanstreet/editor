@@ -4,8 +4,10 @@ use crate::core::{
 use crate::settings::about::BuildInfo;
 use crate::shell::entry::Entry;
 use crate::shell::refresh::{Cause, Invalidation};
+use crate::shell::reveal::reveal;
 use crate::shell::workspace::{NotificationEffects, Workspace};
 use crate::ui::preferences::Preferences;
+use crate::ui::rich::actions::OpenReference;
 use aqua::AppCtx;
 use aqua::images::ImageAssets;
 use aqua::prelude::AquaWindowId;
@@ -13,20 +15,6 @@ use artisan_api::ThreadId;
 
 pub(crate) const INTERFACE_LANGUAGE: &str = "en";
 pub(crate) const WINDOW_NAME: &str = "Artisan Editor";
-
-#[cfg(windows)]
-fn reveal_file(file: &std::path::Path) -> std::io::Result<()> {
-    std::process::Command::new("explorer.exe")
-        .arg("/select,")
-        .arg(file)
-        .spawn()
-        .map(drop)
-}
-
-#[cfg(not(any(windows, target_arch = "wasm32")))]
-fn reveal_file(file: &std::path::Path) -> Result<(), aqua::prelude::OpenError> {
-    aqua::prelude::OpenTarget::reveal(file)?.execute()
-}
 
 pub struct Shell {
     pub(crate) titlebar: crate::shell::titlebar::Titlebar,
@@ -257,14 +245,6 @@ impl Shell {
                 }
             }
         }
-        if let Some(preview) = self
-            .entry
-            .workspace()
-            .and_then(|workspace| workspace.resource_preview.as_ref())
-            && let Some(mailbox) = preview.wake_mailbox()
-        {
-            ctx.bind_mailbox(window, mailbox);
-        }
     }
 
     pub(crate) fn zoom(&mut self, step: editor_ui::preferences::ZoomStep) -> bool {
@@ -397,7 +377,6 @@ impl Shell {
                 workspace.markdown.borrow().drain_media(),
             );
             causes.note(Cause::PaletteState, workspace.drain_palette(&self.core));
-            causes.note(Cause::ReferenceState, workspace.drain_reference(&self.core));
         }
         ShellUpdates {
             notifications,
@@ -420,52 +399,9 @@ impl Shell {
         self.bind(ctx, window);
     }
 
-    pub(crate) fn open_reference(
-        &mut self,
-        ctx: &AppCtx<'_>,
-        window: AquaWindowId,
-        path: String,
-        line: Option<u32>,
-        scope: Option<(HostId, ThreadId)>,
-    ) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if line.is_none()
-            && let Some((host, thread)) = &scope
-            && let Some(file) = self
-                .core
-                .hosts()
-                .find(|(config, _)| &config.id == host)
-                .and_then(|(config, data)| {
-                    let project = data
-                        .threads
-                        .get(thread)
-                        .and_then(|thread| data.projects.get(&thread.project_id))
-                        .map(|project| project.path.as_str());
-                    config.desktop_file(project, &path)
-                })
-        {
-            if let Err(error) = reveal_file(&file) {
-                self.failures.reveal(path, &error);
-            }
-            return;
-        }
-        if let Some(workspace) = self.entry.workspace_mut() {
-            workspace.open_reference(&self.core, path, line, scope);
-        }
-        self.bind(ctx, window);
-    }
-
-    pub(crate) fn retry_reference(&mut self) -> bool {
-        let core = &self.core;
-        self.entry
-            .workspace_mut()
-            .and_then(|workspace| workspace.resource_preview.as_mut())
-            .is_some_and(|preview| preview.retry(core))
-    }
-
-    pub(crate) fn dismiss_reference(&mut self) {
-        if let Some(workspace) = self.entry.workspace_mut() {
-            workspace.dismiss_reference();
+    pub(crate) fn open_reference(&mut self, reference: OpenReference) {
+        if let Err(error) = reveal(&self.core, &reference) {
+            self.failures.reveal(reference.path, &error);
         }
     }
 

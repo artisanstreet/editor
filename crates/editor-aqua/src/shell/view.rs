@@ -16,7 +16,6 @@ pub(crate) struct WorkspaceElements {
     pub body: Element,
     pub settings_dialog: Option<Element>,
     pub palette: Option<Element>,
-    pub resource_preview: Option<Element>,
     pub copy_menu: Option<Element>,
     pub image_preview: Option<Element>,
 }
@@ -35,7 +34,6 @@ pub(crate) fn workspace(
     for overlay in [
         elements.settings_dialog,
         elements.palette,
-        elements.resource_preview,
         elements.copy_menu,
         elements.image_preview,
     ]

@@ -30,7 +30,6 @@ mod palette;
 mod qualification;
 mod rail_refresh;
 mod read_watch;
-mod resource;
 pub mod reveal;
 mod sidebar;
 mod sources;
@@ -195,7 +194,6 @@ impl RootViews {
         !matches!(shell.core.screen(), Screen::Settings(_))
             && self.media_views.image_preview.is_none()
             && self.dialogs.palette.is_none()
-            && self.dialogs.resource.is_none()
             && shell.entry.workspace().is_some()
     }
 }
@@ -365,8 +363,6 @@ impl SectionViews for RootViews {
             && self.dialogs.settings.is_none()
             && self.dialogs.palette.is_none()
             && self.dialogs.palette_dialog.is_none()
-            && self.dialogs.resource.is_none()
-            && self.dialogs.resource_dialog.is_none()
             && self.menus.color_menu.is_none()
             && self.sidebar_views.sidebar_drag.is_none();
         let viewport = layout::Size {

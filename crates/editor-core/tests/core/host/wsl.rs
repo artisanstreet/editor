@@ -172,7 +172,11 @@ fn a_forge_saved_without_its_distribution_opens_links_once_it_names_it() {
     let linked = |core: &editor_core::Core| {
         core.hosts()
             .find(|(config, _)| config.id == host)
-            .and_then(|(config, _)| config.desktop_file(None, "/home/user/drafts/engines.html"))
+            .and_then(|(config, _)| {
+                config
+                    .desktop_file(None, "/home/user/drafts/engines.html")
+                    .ok()
+            })
     };
     stubbed.settle("the link to resolve in Explorer", |core, _| {
         linked(core).is_some()

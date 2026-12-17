@@ -166,7 +166,6 @@ impl RootViews {
         }
         if let InputEvent::KeyDown(event) = input
             && self.dialogs.palette_dialog.is_none()
-            && self.dialogs.resource_dialog.is_none()
             && self.dialogs.settings.is_none()
             && self.media_views.image_preview.is_none()
             && self.navigation_views.navigation.key(event)
@@ -262,15 +261,12 @@ impl RootViews {
         if let Some(dialog) = &self.dialogs.palette_dialog {
             dialog.sync(ui);
         }
-        if let Some(dialog) = &self.dialogs.resource_dialog {
-            dialog.sync(ui);
-        }
         if self.scroll.wheel.active() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         let palette = {
             let _tm = crate::shell::application::Tm::new("input.views.palette");
-            self.dispatch_palette(shell, ui) | self.dispatch_resource(shell, ui, ctx)
+            self.dispatch_palette(shell, ui)
         };
         let conversation = {
             let _tm = crate::shell::application::Tm::new("input.views.conversation");
@@ -386,7 +382,6 @@ impl RootViews {
             self.navigation_views.navigation_invalidated.set(true);
         }
         let palette_changed = self.dispatch_palette(shell, ui)
-            | self.dispatch_resource(shell, ui, ctx)
             | self.dispatch_conversation(shell, ui, ctx, window)
             | self.sync_sidebar(shell, ui, ctx, window);
         if let Some(workspace) = shell.entry.workspace_mut() {

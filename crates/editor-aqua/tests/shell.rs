@@ -20,8 +20,6 @@ mod entry;
 mod gating;
 #[path = "shell/host.rs"]
 mod host;
-#[path = "shell/lifetime.rs"]
-mod lifetime;
 #[path = "shell/live_throttle.rs"]
 mod live_throttle;
 #[path = "shell/lost.rs"]

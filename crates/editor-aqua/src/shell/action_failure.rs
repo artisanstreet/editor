@@ -16,8 +16,6 @@ pub enum CopySubject {
     Content,
     Color,
     MediaPath,
-    ResourcePath,
-    File,
     Link,
     ShellOutput,
     Text,
@@ -30,8 +28,6 @@ impl CopySubject {
             Self::Content => "content",
             Self::Color => "color",
             Self::MediaPath => "media path",
-            Self::ResourcePath => "file path",
-            Self::File => "file",
             Self::Link => "link",
             Self::ShellOutput => "shell output",
             Self::Text => "text",
@@ -113,9 +109,8 @@ impl std::fmt::Debug for ActionFailureDialog {
 }
 
 impl ActionFailureDialog {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn reveal(&mut self, path: String, error: &dyn std::error::Error) {
-        let problem = Problem::caused_by("Couldn't show the file in its folder.", error);
+    pub(crate) fn reveal(&mut self, path: String, error: &crate::shell::reveal::RevealError) {
+        let problem = Problem::caused_by(error.headline(), error);
         tracing::warn!(%path, error = problem.detail(), "could not reveal file");
         self.failure = Some(ActionFailure::Link { url: path, problem });
     }

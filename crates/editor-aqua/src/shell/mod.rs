@@ -4,7 +4,7 @@ pub mod context_meter;
 pub mod layout;
 pub mod lost;
 pub use crate::ui::menu_keys;
-pub mod resource_preview;
+pub(crate) mod reveal;
 
 pub mod action_failure;
 pub mod application;
