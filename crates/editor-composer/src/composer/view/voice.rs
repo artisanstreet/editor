@@ -11,7 +11,7 @@ use editor_core::{Core, Problem, Screen};
 use editor_speech::{
     Language, MODELS, download,
     input::{Input, Microphone},
-    voice::{ModelState, Pace, Phase, Reading, Test, Wake},
+    voice::{ModelState, Phase, Reading, Test, Wake},
 };
 use editor_ui::text::editor::{EditOutcome, Editor};
 
@@ -75,29 +75,21 @@ impl Dictation {
     }
 }
 
-fn status(reading: &Reading) -> String {
+fn microphone_trouble(reading: &Reading) -> Option<String> {
     match &reading.phase {
-        Phase::Starting => "Connecting to microphone…".to_owned(),
-        Phase::Reconnecting(reason) => format!("{reason} Trying again…"),
-        Phase::Listening(microphone) => {
-            let listening = match microphone {
-                Microphone::Chosen => "Listening",
-                Microphone::SystemDefault => "Listening with the system microphone",
-            };
-            match (&reading.model, reading.pace) {
-                (ModelState::Loading, _) => format!("{listening} · Loading speech model…"),
-                (_, Pace::PhraseByPhrase) => {
-                    format!("{listening} · Your words appear when you pause")
-                }
-                (
-                    ModelState::Missing | ModelState::Ready | ModelState::Failed(_),
-                    Pace::Live { .. },
-                ) => listening.to_owned(),
-            }
+        Phase::Reconnecting(reason) => Some(format!("{reason} Trying again…")),
+        Phase::Listening(Microphone::SystemDefault) => {
+            Some("Your chosen microphone is unavailable. Using the system default.".to_owned())
         }
-        Phase::Finishing => "Finishing your last words…".to_owned(),
-        Phase::Stopped => "Microphone off".to_owned(),
+        Phase::Starting
+        | Phase::Listening(Microphone::Chosen)
+        | Phase::Finishing
+        | Phase::Stopped => None,
     }
+}
+
+const fn finishing(reading: &Reading) -> bool {
+    matches!(reading.phase, Phase::Finishing)
 }
 
 pub(super) fn write(
@@ -134,19 +126,15 @@ impl ComposerOwner {
             return (None, None, disabled);
         }
         let state = self.voice.borrow();
-        let (icon, label, preview, finishing) = match &*state {
+        let (icon, label, trouble, finishing) = match &*state {
             Dictation::Disabled => return (None, None, disabled),
             Dictation::Ready => (AssetId::TABLER_MICROPHONE, "Voice input", None, false),
             Dictation::Recording { reading, .. } => (
                 AssetId::TABLER_PLAYER_STOP_FILLED,
                 "Finish dictation",
-                Some(
-                    TextRole::Caption
-                        .text(theme, status(reading))
-                        .wrap(true)
-                        .build(),
-                ),
-                matches!(reading.phase, Phase::Finishing),
+                microphone_trouble(reading)
+                    .map(|trouble| TextRole::Caption.text(theme, trouble).wrap(true).build()),
+                finishing(reading),
             ),
         };
         let emit = Rc::clone(&self.dispatch);
@@ -167,7 +155,7 @@ impl ComposerOwner {
         .build_with_glyph(voice_glyph(Faces::at(tint), icon));
         (
             Some(button),
-            preview,
+            trouble,
             disabled || (state.active() && !matches!(face, Primary::Stop)),
         )
     }
@@ -219,12 +207,12 @@ impl ComposerOwner {
         else {
             return false;
         };
-        let shown = status(reading);
+        let shown = (microphone_trouble(reading), finishing(reading));
         if let Some(latest) = test.changed() {
             **reading = latest;
         }
         if composer.editor.borrow().marked_range().is_some() {
-            return status(reading) != shown;
+            return (microphone_trouble(reading), finishing(reading)) != shown;
         }
         let written = write(&mut composer.editor.borrow_mut(), transcript, reading);
         if written == EditOutcome::Changed {
@@ -246,7 +234,10 @@ impl ComposerOwner {
             (
                 Phase::Starting | Phase::Listening(_) | Phase::Reconnecting(_) | Phase::Finishing,
                 ModelState::Missing | ModelState::Loading | ModelState::Ready,
-            ) => return written == EditOutcome::Changed || status(reading) != shown,
+            ) => {
+                return written == EditOutcome::Changed
+                    || (microphone_trouble(reading), finishing(reading)) != shown;
+            }
         };
         if notice.is_some() {
             composer.notice = notice;
