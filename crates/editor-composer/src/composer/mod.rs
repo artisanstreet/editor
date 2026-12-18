@@ -1,9 +1,12 @@
 pub mod attachment;
+#[cfg(target_arch = "wasm32")]
+mod browser_files;
 pub mod controller;
 pub mod draft_body;
 pub mod draft_session;
 pub mod encode;
 pub mod engine_light;
+pub mod file_upload;
 pub mod goal_strip;
 pub mod hosts;
 pub mod mentions;

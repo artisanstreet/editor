@@ -187,6 +187,7 @@ impl ThemePreference {
 pub struct EditorPreferences {
     pub theme: ThemePreference,
     pub notifications: Switch,
+    pub cache_warnings: Switch,
     pub lower_refresh_rate: Switch,
     pub graphics_vsync: Switch,
     pub hide_bad_model_options: Switch,
@@ -237,6 +238,7 @@ impl EditorPreferences {
                     .map_or(ThemePreference::System, ThemePreference::from_dark),
             },
             notifications: switch("notifications"),
+            cache_warnings: switch("cache_warnings"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),
             hide_bad_model_options: curated.map_or_else(

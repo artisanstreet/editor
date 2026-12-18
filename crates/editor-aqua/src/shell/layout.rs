@@ -17,7 +17,7 @@ pub struct Size {
 impl Size {
     #[must_use]
     pub fn form(self) -> Form {
-        Form::of(self.width, self.height)
+        Form::on(editor_core::Display::current(), self.width, self.height)
     }
 }
 

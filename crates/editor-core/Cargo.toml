@@ -39,7 +39,7 @@ keyring = { version = "=3.6.3", features = ["windows-native", "apple-native", "s
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net", "fs"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Location", "Storage", "Window"] }
+web-sys = { version = "0.3", features = ["Location", "MediaQueryList", "Screen", "Storage", "Window", "console"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"

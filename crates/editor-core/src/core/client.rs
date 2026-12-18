@@ -1028,6 +1028,19 @@ impl ForgeClient {
             .await
     }
 
+    pub async fn put_upload(
+        &self,
+        name: &str,
+        contents: Vec<u8>,
+    ) -> Result<artisan_api::UploadedFile, CallError> {
+        self.call(
+            self.request(reqwest::Method::PUT, "/uploads")
+                .query(&[("name", name)])
+                .body(contents),
+        )
+        .await
+    }
+
     pub async fn blob(&self, hash: &BlobHash, size: ImageSize) -> Result<Vec<u8>, CallError> {
         self.call_bytes(
             self.request(reqwest::Method::GET, &format!("/blobs/{hash}"))
