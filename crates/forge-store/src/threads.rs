@@ -62,6 +62,7 @@ operation_error!(
     SettledThreadsError(StorageError),
     "count the settled threads"
 );
+operation_error!(ReadProjectsError(StorageError), "list the projects");
 operation_error!(ReadProjectError(StorageError), "read project {project}", project: ProjectId);
 operation_error!(ReadThreadError(StorageError), "read thread {thread}", thread: ThreadId);
 operation_error!(ReadRunError(StorageError), "read run {run}", run: RunId);
@@ -420,6 +421,21 @@ impl Store {
                 since,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn projects(&self) -> Result<Vec<Project>, ReadProjectsError> {
+        self.read(|conn| {
+            read::many(
+                conn,
+                "state/projects.sql",
+                include_str!("sql/state/projects.sql"),
+                [],
+            )
+        })
+        .await
+        .map_err(|cause| ReadProjectsError {
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn project(&self, id: &ProjectId) -> Result<Option<Project>, ReadProjectError> {

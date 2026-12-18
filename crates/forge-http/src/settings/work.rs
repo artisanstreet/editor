@@ -1,0 +1,183 @@
+use super::item::{Entry, Item, fingerprint};
+use super::local::Local;
+use super::plan::{Base, Change, Step, plan};
+use super::protocol::Incoming;
+use forge_store::{AppliedSetting, HeldSetting, Standing};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub(super) struct Wanted {
+    pub key: String,
+    pub revision: u32,
+    pub item: Item,
+    pub entry: Option<String>,
+    pub value: Option<Value>,
+    pub applied: Option<AppliedSetting>,
+}
+
+pub(super) struct Outgoing {
+    pub previous: u32,
+    pub item: Item,
+    pub key: String,
+}
+
+#[derive(Default)]
+pub(super) struct Work {
+    pub held: BTreeMap<String, HeldSetting>,
+    pub wanted: Vec<Wanted>,
+    pub pushes: Vec<Outgoing>,
+}
+
+pub(super) struct Subject<'a> {
+    pub held: Option<&'a HeldSetting>,
+    pub local: Option<(&'a Item, &'a Value)>,
+    pub incoming: Option<Incoming>,
+    pub key: String,
+}
+
+fn applied(held: Option<&HeldSetting>) -> Option<AppliedSetting> {
+    match &held?.standing {
+        Standing::Applied(applied) => Some(applied.clone()),
+        Standing::Waiting { applied, .. } => applied.clone(),
+        Standing::Removed => None,
+    }
+}
+
+fn base(held: Option<&HeldSetting>) -> Base<'_> {
+    match held {
+        None => Base::Unknown,
+        Some(HeldSetting { revision, standing }) => match standing {
+            Standing::Applied(AppliedSetting { fingerprint, .. })
+            | Standing::Waiting {
+                applied: Some(AppliedSetting { fingerprint, .. }),
+                ..
+            } => Base::Applied {
+                revision: *revision,
+                fingerprint,
+            },
+            Standing::Removed => Base::Removed {
+                revision: *revision,
+            },
+            Standing::Waiting { applied: None, .. } => Base::Unknown,
+        },
+    }
+}
+
+fn newest(held: Option<&HeldSetting>, incoming: Option<Incoming>) -> Option<Incoming> {
+    let waiting = held.and_then(|held| match &held.standing {
+        Standing::Waiting { entry, .. } => Some(Incoming {
+            revision: held.revision,
+            entry: entry.clone(),
+        }),
+        Standing::Applied(_) | Standing::Removed => None,
+    });
+    incoming
+        .filter(|incoming| held.is_none_or(|held| incoming.revision > held.revision))
+        .or(waiting)
+}
+
+impl Work {
+    fn wait(&mut self, key: String, incoming: Incoming, applied: Option<AppliedSetting>) {
+        self.held.insert(
+            key,
+            HeldSetting {
+                revision: incoming.revision,
+                standing: Standing::Waiting {
+                    entry: incoming.entry,
+                    applied,
+                },
+            },
+        );
+    }
+
+    pub(super) fn consider(&mut self, local: &Local, subject: Subject<'_>) {
+        let Subject {
+            key,
+            held,
+            incoming,
+            local: here,
+        } = subject;
+        let known = applied(held);
+        let change = newest(held, incoming);
+        let decoded = change
+            .as_ref()
+            .and_then(|change| change.entry.as_deref())
+            .map(serde_json::from_str::<Entry>)
+            .transpose();
+        let shared = match decoded {
+            Ok(shared) => shared,
+            Err(error) => {
+                tracing::debug!(%key, %error, "kept an account setting this version can't read");
+                let change = change.expect("invariant: only a change is decoded");
+                self.wait(key, change, known);
+                return;
+            }
+        };
+        let named = known
+            .as_ref()
+            .map(|known| Item::parse(&known.name))
+            .transpose()
+            .expect("invariant: held settings were named by this store");
+        let Some(item) = here
+            .map(|(item, _)| item.clone())
+            .or_else(|| shared.as_ref().map(|entry| entry.item.clone()))
+            .or(named)
+        else {
+            if let Some(Incoming { revision, .. }) = change {
+                let standing = Standing::Removed;
+                self.held.insert(key, HeldSetting { revision, standing });
+            }
+            return;
+        };
+        if local.withholds(&item) {
+            if let Some(change) = change {
+                self.wait(key, change, known);
+            }
+            return;
+        }
+        let shared_print = shared.as_ref().map(|entry| fingerprint(&entry.value));
+        let local_print = here.map(|(_, value)| fingerprint(value));
+        let step = plan(
+            base(held),
+            change.as_ref().map(|change| {
+                shared_print.as_deref().map_or(
+                    Change::Removed {
+                        revision: change.revision,
+                    },
+                    |fingerprint| Change::Set {
+                        revision: change.revision,
+                        fingerprint,
+                    },
+                )
+            }),
+            local_print.as_deref(),
+        );
+        match step {
+            Step::Keep => {}
+            Step::Settle { revision } => {
+                let fingerprint =
+                    local_print.expect("invariant: settling compares a local setting");
+                let name = item.name();
+                let standing = Standing::Applied(AppliedSetting { name, fingerprint });
+                self.held.insert(key, HeldSetting { revision, standing });
+            }
+            Step::Acknowledge { revision } => {
+                let standing = Standing::Removed;
+                self.held.insert(key, HeldSetting { revision, standing });
+            }
+            Step::Apply { revision } | Step::Delete { revision } => self.wanted.push(Wanted {
+                key,
+                revision,
+                item,
+                entry: change.and_then(|change| change.entry),
+                value: shared.map(|entry| entry.value),
+                applied: known,
+            }),
+            Step::Push { previous } | Step::Remove { previous } => self.pushes.push(Outgoing {
+                previous,
+                item,
+                key,
+            }),
+        }
+    }
+}

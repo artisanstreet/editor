@@ -198,6 +198,7 @@ pub enum RememberFailure {
 operation_error!(RememberError(RememberFailure), "remember {name}", name: MemoryName);
 operation_error!(ForgetError(StorageError), "forget {name}", name: MemoryName);
 operation_error!(MemoryIndexError(StorageError), "list the memories");
+operation_error!(AllMemoriesError(StorageError), "read every memory");
 operation_error!(ReadMemoryError(StorageError), "read memory {name}", name: MemoryName);
 
 fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
@@ -320,6 +321,32 @@ impl Store {
         })
         .await
         .map_err(|cause| MemoryIndexError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn all_memories(&self) -> Result<Vec<Memory>, AllMemoriesError> {
+        self.read(move |conn| {
+            conn.prepare_cached(include_str!("sql/memories/all.sql"))
+                .at("memories/all.sql")?
+                .query_map([], |row| {
+                    Ok(Memory {
+                        entry: MemoryEntry {
+                            scope: MemoryScope::from_column(row.get(0)?),
+                            name: MemoryName(row.get(5)?),
+                            kind: MemoryKind::from_column(&row.get::<_, String>(1)?),
+                            description: row.get(2)?,
+                        },
+                        body: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .at("memories/all.sql")?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .at("memories/all.sql")
+        })
+        .await
+        .map_err(|cause| AllMemoriesError {
             cause: Box::new(cause),
         })
     }
