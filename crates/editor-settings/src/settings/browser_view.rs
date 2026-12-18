@@ -29,10 +29,25 @@ use editor_ui::{
 
 const ADD: &str = "settings-browser-pair";
 
-fn browser_host<'a>(controller: &SettingsController, core: &'a Core) -> Option<&'a HostData> {
-    let shown = controller.shows(core, SettingsPage::Extensions)
-        || controller.shows(core, SettingsPage::Section(SettingsSection::Browser));
-    core.active_host().filter(|_| shown)
+fn shown(controller: &SettingsController, core: &Core) -> bool {
+    controller.shows(core, SettingsPage::Extensions)
+        || controller.shows(core, SettingsPage::Section(SettingsSection::Browser))
+}
+
+fn forges(core: &Core) -> impl Iterator<Item = &HostData> {
+    core.hosts().map(|(_, host)| host)
+}
+
+fn paired(host: &HostData) -> &[PairedBrowser] {
+    host.browsers().map_or(&[], Browsers::paired)
+}
+
+pub(crate) fn pairing_forge(core: &Core) -> Option<&HostData> {
+    forges(core).find(|host| host.forge_location() == ForgeLocation::ThisComputer)
+}
+
+pub(crate) fn forge_of<'a>(core: &'a Core, browser: &BrowserId) -> Option<&'a HostData> {
+    forges(core).find(|host| paired(host).iter().any(|held| held.id == *browser))
 }
 
 #[derive(Default)]
@@ -40,18 +55,16 @@ pub(crate) struct Icons(HashMap<BrowserId, (BrowserIcon, ImageRef)>);
 
 impl SettingsController {
     pub fn prepare_browser_icons(&mut self, core: &Core, assets: &aqua::images::ImageAssets) {
-        let Some(browsers) = browser_host(self, core).and_then(HostData::browsers) else {
+        if !shown(self, core) {
             self.browser_icons.0.clear();
             return;
-        };
+        }
         let icons = &mut self.browser_icons.0;
-        let paired = browsers.paired();
+        let browsers = || forges(core).flat_map(paired);
         icons.retain(|id, (icon, _)| {
-            paired
-                .iter()
-                .any(|browser| browser.id == *id && browser.icon.as_ref() == Some(icon))
+            browsers().any(|browser| browser.id == *id && browser.icon.as_ref() == Some(icon))
         });
-        for browser in paired {
+        for browser in browsers() {
             let Some(icon) = &browser.icon else {
                 continue;
             };
@@ -77,9 +90,7 @@ impl SettingsController {
 }
 
 fn can_pair(host: &HostData) -> bool {
-    host.is_live()
-        && host.forge_location() == ForgeLocation::ThisComputer
-        && matches!(host.browsers(), Some(Browsers::Listening { .. }))
+    host.is_live() && matches!(host.browsers(), Some(Browsers::Listening { .. }))
 }
 
 fn listen_problem(address: &str, problem: &ListenProblem) -> Problem {
@@ -106,15 +117,6 @@ fn listen_problem(address: &str, problem: &ListenProblem) -> Problem {
 }
 
 fn readiness(theme: &ArtisanTheme, host: &HostData) -> Option<Element> {
-    if host.forge_location() == ForgeLocation::AnotherComputer {
-        return Some(ui::note(
-            theme,
-            &format!(
-                "Browsers pair with a Forge on this computer. {} runs on another computer, so its agents can't use this browser yet.",
-                host.name
-            ),
-        ));
-    }
     match host.browsers() {
         None => Some(ui::block(
             ui::problem(
@@ -166,13 +168,22 @@ fn connection(browser: &PairedBrowser, now: Timestamp) -> String {
     }
 }
 
+fn status(core: &Core, host: &HostData, browser: &PairedBrowser, now: Timestamp) -> String {
+    let connection = connection(browser, now);
+    if core.hosts().nth(1).is_some() {
+        format!("{} · {connection}", host.name)
+    } else {
+        connection
+    }
+}
+
 fn browser_row(
     icons: &Icons,
     theme: &ArtisanTheme,
     host: &HostData,
     open_gear: Option<&Gear>,
     browser: &PairedBrowser,
-    now: Timestamp,
+    status: &str,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
     let mark = match icons.0.get(&browser.id) {
@@ -202,13 +213,12 @@ fn browser_row(
             )
         }
     };
-    let status = connection(browser, now);
     let mut rows = vec![ui::machine_row(
         Some(ui::tile(mark)),
         ui::titled(
             theme,
             ui::typed(theme, ui::LABEL, Ink::Plain, browser.name.clone()),
-            Some(&status),
+            Some(status),
         ),
         Some(ui::actions().child(control).build()),
         true,
@@ -228,27 +238,29 @@ fn browser_row(
 
 pub(crate) fn section(
     controller: &SettingsController,
-    host: &HostData,
+    core: &Core,
     theme: &ArtisanTheme,
     now: Timestamp,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Section<Element> {
-    let instance = host.instance();
+    let pairing = pairing_forge(core);
+    let instance = pairing.map(HostData::instance);
     let send = Rc::clone(emit);
     let add = ui::button(
         theme,
         ADD,
         "Add new",
         ButtonTone::Primary,
-        !can_pair(host),
+        !pairing.is_some_and(can_pair),
         move || {
-            send(ViewAction::PairBrowser(instance));
+            if let Some(instance) = instance {
+                send(ViewAction::PairBrowser(instance));
+            }
         },
     );
-    let paired = host.browsers().map_or(&[][..], Browsers::paired);
-    let mut rows: Vec<Row<Element>> = paired
-        .iter()
-        .map(|browser| {
+    let mut rows: Vec<Row<Element>> = forges(core)
+        .flat_map(|host| paired(host).iter().map(move |browser| (host, browser)))
+        .map(|(host, browser)| {
             Row::custom(
                 browser.name.clone(),
                 "",
@@ -258,7 +270,7 @@ pub(crate) fn section(
                     host,
                     controller.gear.as_ref(),
                     browser,
-                    now,
+                    &status(core, host, browser, now),
                     emit,
                 ),
             )
@@ -272,6 +284,13 @@ pub(crate) fn section(
             None,
         )));
     }
-    rows.extend(readiness(theme, host).map(Row::Accompanying));
+    let note = match pairing {
+        Some(host) => readiness(theme, host),
+        None => Some(ui::note(
+            theme,
+            "To add a browser, open Artisan Editor on the computer it runs on.",
+        )),
+    };
+    rows.extend(note.map(Row::Accompanying));
     Section::rows("Paired browsers", rows).action(Some(add))
 }

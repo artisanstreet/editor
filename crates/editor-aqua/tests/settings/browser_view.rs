@@ -290,13 +290,66 @@ fn a_starting_listener_stays_quiet_and_a_failed_one_names_why_browsers_cannot_co
 }
 
 #[test]
-fn a_forge_on_another_computer_says_browsers_cannot_pair_with_it() {
+fn browsers_on_every_computer_are_listed_and_new_ones_pair_with_this_one() {
+    let clock = ManualClock::starting_at(START);
+    let mut page = Page::open(vec![helium()], &clock);
+    let chrome = browser(
+        "brw_chrome",
+        "Chrome on the Mac",
+        BrowserConnection::Connected {
+            since: START,
+            product: "Chrome 150".into(),
+        },
+    );
+    let mini = editor_core::runtime::runtime().block_on(
+        test_support::editor::forge::StubForge::serve(listening(vec![chrome]), axum::Router::new()),
+    );
+    let config = test_support::editor::core::stub_host("mini-forge", "Mac mini", &mini);
+    test_support::editor::core::connect(&mut page.stubbed.core, &config);
+    page.stubbed.settle("the Mac's browsers", |core, _| {
+        core.host(&config.id)
+            .is_some_and(|host| host.is_live() && host.browsers().is_some())
+    });
+    page.stubbed.core.navigate(Screen::NewThread {
+        host: config.id.clone(),
+        project: None,
+    });
+    page.stubbed
+        .core
+        .navigate(Screen::Settings(SettingsPage::Section(
+            SettingsSection::Browser,
+        )));
+    assert_eq!(
+        page.stubbed.core.active_host().map(|host| &host.id),
+        Some(&config.id)
+    );
+
+    let texts = page.texts();
+    for name in [
+        "Helium",
+        "Stub · Last seen 5 min ago",
+        "Chrome on the Mac",
+        "Mac mini · Connected",
+    ] {
+        assert!(texts.iter().any(|text| text == name), "{name}: {texts:?}");
+    }
+    let mut app = page.render();
+    click(&mut app, "settings-browser-pair");
+    let here = page.stubbed.host().instance();
+    assert!(
+        matches!(page.take_action(), ViewAction::PairBrowser(instance) if instance == here),
+        "a new browser pairs with this computer while another one is on screen"
+    );
+}
+
+#[test]
+fn without_a_forge_on_this_computer_settings_says_where_to_add_a_browser() {
     let clock = ManualClock::starting_at(START);
     let page = Page::open_elsewhere(&clock);
     let texts = page.texts();
     assert!(
         texts.iter().any(|text| text
-            == "Browsers pair with a Forge on this computer. Stub runs on another computer, so its agents can't use this browser yet."),
+            == "To add a browser, open Artisan Editor on the computer it runs on."),
         "{texts:?}"
     );
     let mut app = page.render();
