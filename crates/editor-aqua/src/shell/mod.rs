@@ -39,7 +39,7 @@ pub mod zoom;
 pub enum OpenUrlError {
     #[error("the URL is not one the Editor opens")]
     Target(#[source] aqua::prelude::OpenError),
-    #[cfg(any(windows, target_os = "ios"))]
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("the system could not open the URL")]
     Execute(#[source] aqua::prelude::OpenError),
     #[cfg(target_arch = "wasm32")]
@@ -48,23 +48,14 @@ pub enum OpenUrlError {
     #[cfg(target_arch = "wasm32")]
     #[error("the browser refused to open the URL: {reason}")]
     BrowserRefused { reason: String },
-    #[cfg(not(any(windows, target_arch = "wasm32", target_os = "ios")))]
-    #[error("the Aqua native URL service runs on Windows only")]
-    Unsupported,
 }
 
-#[cfg(any(windows, target_os = "ios"))]
+#[cfg(not(target_arch = "wasm32"))]
 fn open_url(url: &str) -> Result<(), OpenUrlError> {
     aqua::prelude::OpenTarget::url(url)
         .map_err(OpenUrlError::Target)?
         .execute()
         .map_err(OpenUrlError::Execute)
-}
-
-#[cfg(not(any(windows, target_arch = "wasm32", target_os = "ios")))]
-fn open_url(url: &str) -> Result<(), OpenUrlError> {
-    aqua::prelude::OpenTarget::url(url).map_err(OpenUrlError::Target)?;
-    Err(OpenUrlError::Unsupported)
 }
 
 #[cfg(target_arch = "wasm32")]
