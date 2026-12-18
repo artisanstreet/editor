@@ -68,7 +68,9 @@ impl Zoom {
     #[must_use]
     pub fn stepped(self, step: ZoomStep) -> Self {
         match step {
-            ZoomStep::Reset => Self::ACTUAL,
+            ZoomStep::Reset => {
+                Self::from_percent(editor_core::Display::current().zoom_percent(None))
+            }
             ZoomStep::In => Self::offered()
                 .find(|zoom| zoom.percent > self.percent)
                 .unwrap_or(self),

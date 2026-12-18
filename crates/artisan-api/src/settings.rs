@@ -595,7 +595,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         },
         default: "100",
         label: "Scaling",
-        description: "How large the Editor draws everything, in percent of the display's own scale: text, spacing, icons and images grow together, like zooming a page in a browser.",
+        description: "How large the Editor draws everything, in percent of the display's own scale: text, spacing, icons and images grow together, like zooming a page in a browser. A phone's browser starts at 75.",
         needs_approval: false,
     },
 ];
