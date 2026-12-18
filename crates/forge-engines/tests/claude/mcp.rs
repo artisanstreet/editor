@@ -3,7 +3,7 @@ use artisan_api::{McpServerOrigin, McpServerProblem};
 use serde_json::json;
 
 #[test]
-fn only_servers_the_user_can_fix_are_reported_with_where_they_were_set_up() {
+fn only_servers_set_up_in_artisan_are_reported() {
     let found: Vec<_> = issues(&json!({
         "mcp_servers": [
             { "name": "artisan", "status": "failed", "source": "dynamic" },
@@ -20,22 +20,10 @@ fn only_servers_the_user_can_fix_are_reported_with_where_they_were_set_up() {
     .collect();
     assert_eq!(
         found,
-        [
-            (
-                "blender".to_owned(),
-                McpServerOrigin::Artisan,
-                McpServerProblem::Failed
-            ),
-            (
-                "notion".to_owned(),
-                McpServerOrigin::Engine,
-                McpServerProblem::NeedsSignIn
-            ),
-            (
-                "Claude Docs".to_owned(),
-                McpServerOrigin::Connector,
-                McpServerProblem::NoAnswer
-            ),
-        ]
+        [(
+            "blender".to_owned(),
+            McpServerOrigin::Artisan,
+            McpServerProblem::Failed
+        )]
     );
 }
