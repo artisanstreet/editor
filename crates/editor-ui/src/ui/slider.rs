@@ -251,18 +251,20 @@ impl Slider {
             track = track.style(Style::new().opacity(Opacity::Disabled.alpha()));
         }
         if !self.disabled {
-            let focus = Style::new().hsla_shadows(vec![aqua_ui::style::HslaShadowLayer {
-                dx: 0.0,
-                dy: 0.0,
-                blur: 0.0,
-                spread: theme.interaction.focus_ring_width,
-                inset: false,
-                color: theme
-                    .colors
-                    .ring
-                    .at(Opacity::FocusRing)
-                    .to_reference_paint(),
-            }]);
+            let focus = Style::new().clear_focus_ring().hsla_shadows(vec![
+                aqua_ui::style::HslaShadowLayer {
+                    dx: 0.0,
+                    dy: 0.0,
+                    blur: 0.0,
+                    spread: theme.interaction.focus_ring_width,
+                    inset: false,
+                    color: theme
+                        .colors
+                        .ring
+                        .at(Opacity::FocusRing)
+                        .to_reference_paint(),
+                },
+            ]);
             track = track
                 .cursor(aqua_core::CursorIcon::EwResize)
                 .focus_visible_style(focus);

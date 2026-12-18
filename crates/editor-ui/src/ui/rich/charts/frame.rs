@@ -42,7 +42,11 @@ pub(crate) fn empty(theme: &ArtisanTheme, label: &str) -> Element {
 }
 
 pub(crate) fn navigation(content: Element, ring: Hsla) -> Element {
-    content.focus_visible_style(Style::new().hsla_border(Insets::uniform(1.0), ring, false))
+    content.focus_visible_style(Style::new().clear_focus_ring().hsla_border(
+        Insets::uniform(1.0),
+        ring,
+        false,
+    ))
 }
 
 pub(crate) fn plot_label_positioned(

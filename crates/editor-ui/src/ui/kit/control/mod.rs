@@ -34,6 +34,7 @@ pub fn bare_button() -> Button {
 #[must_use]
 pub(crate) fn focus_ring(theme: &ArtisanTheme) -> Style {
     Style::new()
+        .clear_focus_ring()
         .border_of(1.0, theme.colors.ring.to_paint())
         .shadows(vec![ShadowLayer {
             dx: 0.0,
