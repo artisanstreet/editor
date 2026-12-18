@@ -48,7 +48,6 @@ pub const SCREEN: &str = "lost-screen";
 pub const WORDMARK: &str = "lost-wordmark";
 pub const GEAR: &str = "lost-settings";
 pub const FIX: &str = "lost-fix";
-pub const ELSEWHERE: &str = "lost-elsewhere";
 const RESTARTING: &str = "lost-restarting";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,7 +244,6 @@ pub struct LostScreen {
     ever_live: bool,
     settings: Rc<Cell<bool>>,
     fix: Rc<RefCell<Option<(HostId, Fix)>>>,
-    elsewhere: Rc<RefCell<Option<HostId>>>,
     editor_update: EditorUpdate,
     pairing: Option<Problem>,
 }
@@ -354,13 +352,6 @@ impl LostScreen {
         if self.settings.replace(false) {
             core.navigate(Screen::Settings(SettingsPage::General));
         }
-        let elsewhere = self.elsewhere.borrow_mut().take();
-        if let Some(host) = elsewhere {
-            core.navigate(Screen::NewThread {
-                host,
-                project: None,
-            });
-        }
         let fix = self.fix.borrow_mut().take();
         match fix {
             Some((host, Fix::UpdateForge)) => {
@@ -468,25 +459,11 @@ impl LostScreen {
                 .build()
                 .debug_selector(FIX)
         });
-        let elsewhere = live_elsewhere(core).map(|host| {
-            let pressed = Rc::clone(&self.elsewhere);
-            let id = host.id.clone();
-            Button::text(
-                ELSEWHERE,
-                *cover.theme,
-                ButtonTone::Quiet,
-                format!("Switch to {}", host.name),
-            )
-            .on_activate(move |_| *pressed.borrow_mut() = Some(id.clone()))
-            .build()
-            .debug_selector(ELSEWHERE)
-        });
         let message = Container::column()
             .style(Style::new().align(AlignItems::CENTER))
             .spaced(Space::S16)
             .child(message)
             .children(fix)
-            .children(elsewhere)
             .build();
         let mut layer = Container::new()
             .style(
@@ -540,33 +517,16 @@ impl LostScreen {
     }
 }
 
-fn shown_host(core: &Core) -> Option<&HostData> {
-    match core.workspace_screen() {
-        Screen::Thread { host, .. } | Screen::NewThread { host, .. } => core.host(host),
-        Screen::Home
-        | Screen::Settings(_)
-        | Screen::Marketplace
-        | Screen::Computers
-        | Screen::RemoteDesktop { .. }
-        | Screen::Usage => None,
-    }
-}
-
-fn live_elsewhere(core: &Core) -> Option<&HostData> {
-    core.hosts()
-        .map(|(_, host)| host)
-        .find(|host| host.status == ConnectionStatus::Live)
-}
-
 fn reach(core: &Core) -> Reach {
-    if core.hosts().next().is_none() {
+    let mut hosts = core.hosts().map(|(_, host)| host).peekable();
+    if hosts.peek().is_none() {
         return Reach::NoMachines;
     }
-    let live = shown_host(core).map_or_else(
-        || live_elsewhere(core).is_some(),
-        |host| host.status == ConnectionStatus::Live,
-    );
-    if live { Reach::Live } else { Reach::Down }
+    if hosts.any(|host| host.status == ConnectionStatus::Live) {
+        Reach::Live
+    } else {
+        Reach::Down
+    }
 }
 
 fn has_warm_connecting_host(core: &Core) -> bool {

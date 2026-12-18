@@ -17,7 +17,7 @@ fn a_thread_forge_does_not_have_says_so_without_an_empty_state_or_a_retry() {
 }
 
 #[test]
-fn a_thread_on_a_stopped_forge_gives_way_to_the_loading_screen_while_another_forge_is_live() {
+fn a_lost_forge_drops_out_of_the_workspace_and_its_thread_comes_back_with_it() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
         .forge("Studio")
@@ -25,21 +25,20 @@ fn a_thread_on_a_stopped_forge_gives_way_to_the_loading_screen_while_another_for
         .open(Opening::Thread("thread-a"));
     editor.shows("Message");
     editor.stop_forge();
-    let settled = editor.settle("the loading screen to replace the thread", |view| {
-        loading_screen_explains_outage(*view)
-            && view.find(Role::TextInput, "Message").is_none()
-            && view.find(Role::Button, "Switch to Studio").is_some()
-    });
-    assert!(
-        !settled.contains("Studio work"),
-        "the loading screen replaces the whole workspace:\n{settled}"
-    );
-    assert_eq!(editor.engine().launches(), 0, "nothing reached the engine");
-    editor.activate(Role::Button, "Switch to Studio");
-    editor.settle("the workspace to open on Studio", |view| {
-        view.find(Role::ComboBox, "Studio").is_some()
+    let settled = editor.settle("the workspace to move to Studio", |view| {
+        view.shows("Forge is unavailable")
+            && view.find_showing(Role::List, "Greeting").is_none()
             && view.find_showing(Role::List, "Studio work").is_some()
             && view.find(Role::TextInput, "Message").is_some()
+            && view.find(Role::ProgressIndicator, "Artisan").is_none()
+    });
+    assert!(!settled.contains("Greeting"), "{settled}");
+    assert_eq!(editor.engine().launches(), 0, "nothing reached the engine");
+    editor.start_forge_again();
+    editor.settle("the thread to come back with its Forge", |view| {
+        view.find(Role::Group, "Project / Greeting").is_some()
+            && view.find_showing(Role::List, "Studio work").is_some()
+            && !view.shows("Forge is unavailable")
     });
 }
 

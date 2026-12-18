@@ -537,6 +537,28 @@ impl Editor {
             .push((crate::net::ClosingListener::bind_at(address), reservation));
     }
 
+    pub fn start_forge_again(&mut self) {
+        let (listener, reservation) = self
+            .stopped
+            .pop()
+            .expect("a scenario starts only a Forge it stopped");
+        let address = listener.address();
+        drop(listener);
+        let server = editor_aqua::core::runtime::runtime()
+            .block_on(ForgeServer::start(
+                self.directory.path().join("forge-0"),
+                address,
+            ))
+            .unwrap_or_else(|error| panic!("start the Forge again: {}", causes(&error)));
+        self.forges.insert(
+            0,
+            Hosted {
+                server,
+                reservation,
+            },
+        );
+    }
+
     pub fn damage_items(&self, thread: &str) {
         let database = self.directory.path().join("forge-0").join("forge.sqlite3");
         let damaged = rusqlite::Connection::open(&database)
