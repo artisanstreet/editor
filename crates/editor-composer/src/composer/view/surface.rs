@@ -188,8 +188,7 @@ impl ComposerOwner {
                 })
                 .collect()
         });
-        let height = model_menu::height_below_header(theme, viewport.h);
-        let list_height = tuning.list_height(height);
+        let list_height = tuning.list_height(viewport.h);
         let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();
         let kept = if opening {
@@ -237,7 +236,7 @@ impl ComposerOwner {
             viewport,
             &ModelMenuFrame {
                 scroll,
-                shortfall: model_menu::shortfall(height),
+                shortfall: model_menu::shortfall(viewport.h),
                 spied,
                 axis_thumbs,
             },

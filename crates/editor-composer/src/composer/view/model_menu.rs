@@ -18,8 +18,8 @@ use editor_ui::{
     carved::{Carve, lamp::Lamp, tabs::selection, well::sunken},
     chrome::glide::{CubicBezier, Glide, Transition},
     kit::{
-        Divider, Finish, Hover, IconButton, IconButtonSize, IconSize, Link, LinkTone, Picker,
-        Spaced, Surface, Underlay, live, surface::Depth,
+        Divider, Hover, IconSize, Link, LinkTone, Picker, Spaced, Surface, Underlay, live,
+        surface::Depth,
     },
     theme::{self, ArtisanTheme, Opacity},
 };
@@ -49,16 +49,6 @@ const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
 const SHELL_MIN_HEIGHT: f32 = 2.0f32.mul_add(SHELL_PADDING, LEFT_HEIGHT);
 
 const MODEL_LIST_LEAST: f32 = 150.0;
-
-const PHONE_HEADER_HEIGHT: f32 = 40.0;
-
-pub(super) fn height_below_header(theme: &ArtisanTheme, viewport_height: f32) -> f32 {
-    if theme.form.phone() {
-        viewport_height - PHONE_HEADER_HEIGHT
-    } else {
-        viewport_height
-    }
-}
 
 pub(super) fn shortfall(viewport_height: f32) -> f32 {
     (SHELL_MIN_HEIGHT + MENU_VIEWPORT_MARGIN - viewport_height)
@@ -1310,18 +1300,13 @@ pub(crate) fn model_menu(
                 .width(Length::Pct(100.0))
                 .radius(Length::Px(SHELL_RADIUS)),
         )
-        .children(
-            theme
-                .form
-                .phone()
-                .then(|| phone_header(theme, palette, dispatch)),
-        )
         .child(
             Scroll::new()
                 .layout("column")
-                .style(Style::new().max_height(Length::Px(
-                    (height_below_header(theme, viewport.h) - MENU_VIEWPORT_MARGIN).max(1.0),
-                )))
+                .style(
+                    Style::new()
+                        .max_height(Length::Px((viewport.h - MENU_VIEWPORT_MARGIN).max(1.0))),
+                )
                 .child(content)
                 .build()
                 .with_key("composer-model-page"),
@@ -1339,44 +1324,6 @@ pub(crate) fn model_menu(
         .child(editor_ui::carved::face::Outline::of(theme).layer(SHELL_RADIUS))
         .build()
         .with_key("composer-model-menu")
-}
-
-fn phone_header(theme: &ArtisanTheme, palette: PickerPalette, dispatch: &Dispatch) -> Element {
-    let close = Rc::clone(dispatch);
-    Container::row()
-        .style(
-            Style::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Px(PHONE_HEADER_HEIGHT))
-                .flex_shrink(0.0)
-                .padding_insets(Insets {
-                    top: SHELL_PADDING,
-                    right: SHELL_PADDING,
-                    bottom: 0.0,
-                    left: 2.0f32.mul_add(SHELL_PADDING, ENG_BAR_INSET),
-                })
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::SPACE_BETWEEN),
-        )
-        .child(
-            picker_text(theme, "Model", 13.0, 18.0, false, palette.ink)
-                .wrap(false)
-                .build(),
-        )
-        .child(
-            IconButton::new(
-                "composer-model-close",
-                *theme,
-                AssetId::TABLER_X,
-                "Close",
-                IconButtonSize::Md,
-                Finish::Plain,
-            )
-            .muted()
-            .on_activate(move |_| close(ComposerAction::ClosePicker))
-            .build(),
-        )
-        .build()
 }
 
 fn lab_icon(lab: &str) -> Option<AssetId> {
