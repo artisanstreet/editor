@@ -60,6 +60,18 @@ self.addEventListener("activate", event => {
   event.waitUntil(self.clients.claim());
 });
 
+self.addEventListener("notificationclick", event => {
+  const { tag } = event.notification;
+  event.notification.close();
+  const open = async () => {
+    const [page] = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (!page) return self.clients.openWindow(`/?thread=${tag.replace("|", "/")}`);
+    page.postMessage({ activatedNotification: tag });
+    return page.focus();
+  };
+  event.waitUntil(open());
+});
+
 self.addEventListener("fetch", event => {
   const request = event.request;
   const url = new URL(request.url);
