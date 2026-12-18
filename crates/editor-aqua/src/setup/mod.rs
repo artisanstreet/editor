@@ -58,7 +58,7 @@ fn installed_version() -> Result<Option<String>, BeginError> {
 }
 
 fn open_installed(arguments: &[String]) -> Result<(), BeginError> {
-    let path = App::Editor.binary().map_err(BeginError::InstallFolder)?;
+    let path = App::Editor.launcher().map_err(BeginError::InstallFolder)?;
     std::process::Command::new(&path)
         .args(arguments)
         .spawn()
@@ -72,9 +72,11 @@ fn open_installed(arguments: &[String]) -> Result<(), BeginError> {
 pub(crate) fn begin() -> Result<Outcome, BeginError> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let running = std::env::current_exe().map_err(BeginError::CurrentExe)?;
-    let runs_installed = App::Editor
-        .binary()
-        .is_ok_and(|installed| model::same_program(&running, &installed));
+    let runs_installed = [App::Editor.binary(), App::Editor.launcher()]
+        .into_iter()
+        .any(|installed| {
+            installed.is_ok_and(|installed| model::same_program(&running, &installed))
+        });
     let version = env!("CARGO_PKG_VERSION");
     match model::entry(payload::AE.present(), runs_installed, &arguments) {
         Entry::Editor => Ok(Outcome::OpenEditor),
