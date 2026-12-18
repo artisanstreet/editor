@@ -6,7 +6,9 @@ use aqua_core::{ImeEvent, InputEvent, NodeId};
 use aqua_ui::tree::NodeKind;
 use std::{cell::Cell, num::NonZeroUsize, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
-use web_sys::{Event, EventTarget, HtmlCanvasElement, HtmlElement, KeyboardEvent, js_sys};
+use web_sys::{
+    Event, EventTarget, HtmlCanvasElement, HtmlElement, KeyboardEvent, MouseEvent, js_sys,
+};
 
 #[wasm_bindgen]
 extern "C" {
@@ -48,9 +50,16 @@ extern "C" {
     fn new(name: &str, original: &JsValue) -> Result<ForwardedKey, JsValue>;
 }
 
+#[derive(Clone, Copy)]
+enum Phase {
+    Capture,
+    Bubble,
+}
+
 pub(super) struct Listener {
     target: EventTarget,
     name: &'static str,
+    phase: Phase,
     callback: Closure<dyn FnMut(Event)>,
 }
 
@@ -60,11 +69,25 @@ impl Listener {
         name: &'static str,
         callback: impl FnMut(Event) + 'static,
     ) -> Result<Self, JsValue> {
+        Self::install_in(Phase::Bubble, target, name, callback)
+    }
+
+    fn install_in(
+        phase: Phase,
+        target: &EventTarget,
+        name: &'static str,
+        callback: impl FnMut(Event) + 'static,
+    ) -> Result<Self, JsValue> {
         let callback = Closure::new(callback);
-        target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
+        target.add_event_listener_with_callback_and_bool(
+            name,
+            callback.as_ref().unchecked_ref(),
+            matches!(phase, Phase::Capture),
+        )?;
         Ok(Self {
             target: target.clone(),
             name,
+            phase,
             callback,
         })
     }
@@ -72,10 +95,11 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        if let Err(error) = self
-            .target
-            .remove_event_listener_with_callback(self.name, self.callback.as_ref().unchecked_ref())
-        {
+        if let Err(error) = self.target.remove_event_listener_with_callback_and_bool(
+            self.name,
+            self.callback.as_ref().unchecked_ref(),
+            matches!(self.phase, Phase::Capture),
+        ) {
             web_sys::console::warn_1(&error);
         }
     }
@@ -253,6 +277,7 @@ impl BrowserInput {
                 }
             }
         })?);
+        listeners.extend(drop_clicks_already_taken_as_taps(document.unchecked_ref())?);
         Ok(Self {
             canvas,
             proxy,
@@ -309,6 +334,30 @@ impl BrowserInput {
             });
         }
     }
+}
+
+fn drop_clicks_already_taken_as_taps(document: &EventTarget) -> Result<[Listener; 3], JsValue> {
+    let place = |event: &Event| {
+        let mouse = event.unchecked_ref::<MouseEvent>();
+        (mouse.client_x(), mouse.client_y())
+    };
+    let taken = Rc::new(Cell::new(None));
+    Ok([
+        Listener::install_in(Phase::Capture, document, "pointerdown", {
+            let taken = Rc::clone(&taken);
+            move |_| taken.set(None)
+        })?,
+        Listener::install(document, "pointerup", {
+            let taken = Rc::clone(&taken);
+            move |event| taken.set(event.default_prevented().then(|| place(&event)))
+        })?,
+        Listener::install_in(Phase::Capture, document, "click", move |event| {
+            if taken.take() == Some(place(&event)) {
+                event.prevent_default();
+                event.stop_propagation();
+            }
+        })?,
+    ])
 }
 
 fn send(sender: &Sender<(NodeId, InputEvent)>, node: NodeId, event: InputEvent) {
