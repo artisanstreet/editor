@@ -155,8 +155,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
         .route("/mcp", patch(mutate_mcp))
-        .route("/browsers/pair", post(pair_browser))
-        .route("/browsers/{id}", delete(remove_browser))
+        .merge(browser_routes())
         .route(
             "/mcp/sign-in/start",
             post(crate::extensions::mcp_sign_in_start),
@@ -216,6 +215,18 @@ pub(crate) fn router(app: App) -> Router {
         .layer(compression())
         .layer(middleware::from_fn(log_internal))
         .with_state(app)
+}
+
+fn browser_routes() -> Router<App> {
+    Router::new()
+        .route("/browsers", get(browsers_for_peer))
+        .route("/browsers/calls", post(browse_for_peer))
+        .route(
+            "/browsers/calls/{id}",
+            get(browsing_for_peer).delete(stop_browsing_for_peer),
+        )
+        .route("/browsers/pair", post(pair_browser))
+        .route("/browsers/{id}", delete(remove_browser))
 }
 
 fn compression() -> CompressionLayer<impl Predicate> {
@@ -923,6 +934,31 @@ async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Re
         browsers_revision: Some(browsers_revision),
         database_rollback: snapshot.database_rollback,
     }))
+}
+
+async fn browsers_for_peer(AppState(app): AppState<App>) -> Json<Vec<forge_browser::PeerBrowser>> {
+    Json(app.browsers.for_peers())
+}
+
+async fn browse_for_peer(
+    AppState(app): AppState<App>,
+    Json(call): Json<forge_browser::PeerCall>,
+) -> Json<forge_browser::PeerAnswer> {
+    Json(app.browsers.start_for_peer(call).await)
+}
+
+async fn browsing_for_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+) -> Json<forge_browser::PeerAnswer> {
+    Json(app.browsers.wait_for_peer(&id.into()).await)
+}
+
+async fn stop_browsing_for_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+) -> Json<forge_browser::PeerAnswer> {
+    Json(app.browsers.withdraw_for_peer(&id.into()))
 }
 
 async fn pair_browser(AppState(app): AppState<App>) -> Result<Json<artisan_api::BrowserPairCode>> {

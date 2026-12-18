@@ -4,7 +4,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use forge_browser::{Broker, BrowserMcp};
+use forge_browser::{Broker, BrowserMcp, Peers};
 use forge_computer::ComputerMcp;
 use forge_mcp::{ArtisanMcp, ToolSet};
 use forge_runs::Hub;
@@ -36,6 +36,8 @@ pub(crate) async fn start(
     let computer = ComputerMcp::for_host(hub);
     hub.set_gateway(format!("http://{address}/mcp/"), computer.is_some());
     machines.follow_all(hub).await;
+    let peers = Peers::new(machines.clone(), browsers.clone());
+    tasks.spawn(peers.clone().keep_looking(shutdown.clone()));
     let artisan = Served {
         hub: hub.clone(),
         set: ArtisanMcp::new(hub.clone(), machines),
@@ -54,7 +56,7 @@ pub(crate) async fn start(
             )
             .with_state(Served {
                 hub: hub.clone(),
-                set: BrowserMcp::new(hub.clone(), browsers.clone()),
+                set: BrowserMcp::new(hub.clone(), peers),
             }),
     );
     if let Some(set) = computer {

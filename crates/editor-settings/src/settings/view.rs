@@ -360,21 +360,22 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::McpCancelSignIn(server) => controller.cancel_mcp_sign_in(core, &server),
         ViewAction::McpSignOut(server) => controller.sign_out_mcp(core, server),
         ViewAction::PairBrowser(instance) => {
-            if let Some(id) = core.active_host().map(|host| host.id.clone())
+            if let Some(id) = super::browser_view::pairing_forge(core).map(|host| host.id.clone())
                 && let Some(host) = core.host_mut_if_instance(&id, instance)
             {
                 host.pair_browser();
             }
         }
         ViewAction::DismissBrowserPairing(instance) => {
-            if let Some(id) = core.active_host().map(|host| host.id.clone())
+            if let Some(id) = super::browser_view::pairing_forge(core).map(|host| host.id.clone())
                 && let Some(host) = core.host_mut_if_instance(&id, instance)
             {
                 host.dismiss_browser_pairing();
             }
         }
         ViewAction::RemoveBrowser(instance, browser) => {
-            if let Some(id) = core.active_host().map(|host| host.id.clone())
+            if let Some(id) =
+                super::browser_view::forge_of(core, &browser).map(|host| host.id.clone())
                 && let Some(host) = core.host_mut_if_instance(&id, instance)
             {
                 host.remove_browser(&browser);
@@ -802,7 +803,7 @@ impl Scene<'_> {
             SettingsPage::Section(S::Browser) => {
                 vec![super::browser_view::section(
                     controller,
-                    host,
+                    core,
                     theme,
                     core.clock().timestamp(),
                     emit,
@@ -2595,8 +2596,7 @@ pub fn gear_menu(
             "Open Marketplace",
             Icon::FileText,
         ))],
-        Gear::Browser(browser) => core
-            .active_host()
+        Gear::Browser(browser) => super::browser_view::forge_of(core, browser)
             .map(|host| {
                 Entry::Item(
                     MenuItem::new(

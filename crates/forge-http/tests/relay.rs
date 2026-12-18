@@ -1,4 +1,4 @@
-use super::tests::{ACCOUNT, MACHINE, app_in, ctx, test_app};
+use super::tests::{ACCOUNT, MACHINE, app_in, app_with, ctx, test_app};
 use super::*;
 use artisan_account::NoiseChannel;
 use base64::Engine as _;
@@ -571,6 +571,7 @@ struct TwoMachines {
     mini_project: artisan_api::ProjectId,
     caller: artisan_api::ThreadId,
     mcp: forge_mcp::ArtisanMcp,
+    reach: forge_mcp::machines::Machines,
     _core: test_support::http::StubServer,
     relay: tokio::task::JoinHandle<()>,
     serving: tokio::task::JoinHandle<Result<(), ServeChannelError>>,
@@ -586,6 +587,15 @@ impl Drop for TwoMachines {
 }
 
 async fn two_machines(
+    mini: crate::routes::App,
+    engine: artisan_api::EngineId,
+    caller: artisan_api::ThreadId,
+) -> TwoMachines {
+    linked_machines(test_app(), mini, engine, caller).await
+}
+
+async fn linked_machines(
+    desktop: crate::routes::App,
     mini: crate::routes::App,
     engine: artisan_api::EngineId,
     caller: artisan_api::ThreadId,
@@ -620,7 +630,6 @@ async fn two_machines(
     }));
     let relay = tokio::spawn(bridge(listener));
 
-    let desktop = test_app();
     let desktop_project = desktop
         .hub
         .store()
@@ -652,13 +661,14 @@ async fn two_machines(
         .unwrap(),
         format!("ws://{address}"),
     );
-    let mcp = forge_mcp::ArtisanMcp::new(desktop.hub.clone(), machines);
+    let mcp = forge_mcp::ArtisanMcp::new(desktop.hub.clone(), machines.clone());
     TwoMachines {
         desktop,
         mini,
         mini_project: mini_project.id,
         caller,
         mcp,
+        reach: machines,
         _core: core,
         relay,
         serving,
@@ -748,6 +758,160 @@ async fn an_agent_starts_and_reads_a_thread_on_another_machine_of_its_account() 
     assert!(
         read.contains("Build on the Mac") && read.contains("Run the macOS build"),
         "{read}"
+    );
+}
+
+struct Parked(tokio::sync::mpsc::UnboundedSender<()>);
+
+impl forge_engines::Harness for Parked {
+    fn run(
+        &self,
+        turn: forge_engines::Turn,
+        io: forge_engines::RunIo,
+    ) -> std::pin::Pin<Box<dyn Future<Output = forge_engines::Outcome> + Send>> {
+        let started = self.0.clone();
+        Box::pin(async move {
+            io.emit(forge_engines::EngineEvent::InputAccepted {
+                id: turn.input.id.clone(),
+            })
+            .await;
+            started.send(()).unwrap();
+            io.cancel.cancelled().await;
+            forge_engines::Outcome::Cancelled
+        })
+    }
+}
+
+fn parked_desktop() -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    let dir = Box::leak(Box::new(tempfile::tempdir().unwrap())).path();
+    let engine_dir = dir.join("engines").join("claude");
+    let entry = engine_dir
+        .join("versions/1.0.0")
+        .join(forge_engines::host_entry(artisan_api::EngineId::Claude).unwrap());
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(entry, "").unwrap();
+    std::fs::write(engine_dir.join("current"), "1.0.0").unwrap();
+    let (started, running) = tokio::sync::mpsc::unbounded_channel();
+    let harness: Arc<dyn forge_engines::Harness> = Arc::new(Parked(started));
+    let hub = forge_runs::Hub::with_harness(
+        forge_store::Store::open(dir).unwrap(),
+        forge_engines::Engines::new(dir),
+        dir.to_owned(),
+        Arc::new(move |_| Arc::clone(&harness)),
+    );
+    (app_with(hub), running)
+}
+
+async fn listening(app: &crate::routes::App) -> String {
+    app.browsers.load().await.unwrap();
+    let mut events = app.hub.store().subscribe();
+    tokio::spawn(forge_browser::serve(
+        app.browsers.clone(),
+        app.shutdown.clone(),
+        app.tasks.clone(),
+    ));
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if let artisan_api::Browsers::Listening { address, .. } = app.browsers.browsers() {
+                return address;
+            }
+            events.recv().await.unwrap();
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_drives_a_browser_paired_with_another_machine_of_its_account() {
+    use forge_mcp::ToolSet as _;
+
+    let caller = artisan_api::ThreadId::new();
+    let (desktop, mut running) = parked_desktop();
+    let machines = linked_machines(
+        desktop,
+        test_app(),
+        artisan_api::EngineId::Claude,
+        caller.clone(),
+    )
+    .await;
+    machines
+        .desktop
+        .hub
+        .send_message(
+            &caller,
+            artisan_api::SendMessage {
+                draft: None,
+                id: artisan_api::ItemId::new(),
+                text: "Open the dashboard".to_owned(),
+                images: Vec::new(),
+                config: None,
+                steer: artisan_api::Steer::Queue,
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, running.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let address = listening(&machines.mini).await;
+    let code = machines.mini.browsers.pair_code().await.unwrap().code;
+    let mut helium =
+        test_support::browser::ExtensionStandIn::pair(&address, &code, "Helium on the Mac").await;
+    let set = forge_browser::BrowserMcp::new(
+        machines.desktop.hub.clone(),
+        forge_browser::Peers::new(machines.reach.clone(), machines.desktop.browsers.clone()),
+    );
+    let call = |name: &'static str, arguments: serde_json::Value| {
+        let (set, caller) = (set.clone(), caller.clone());
+        tokio::spawn(async move { set.call(&caller, name, arguments).await })
+    };
+    let answered = |contents: Vec<forge_mcp::Content>| -> Vec<serde_json::Value> {
+        contents
+            .iter()
+            .map(|content| match content {
+                forge_mcp::Content::Text(text) => serde_json::from_str(text).unwrap(),
+                forge_mcp::Content::Image { .. } => panic!("a picture where text was expected"),
+            })
+            .collect()
+    };
+
+    let opening = call("navigate", serde_json::json!({"url": "example.com"}));
+    let asked = helium.hear().await;
+    assert_eq!(
+        (
+            &asked["command"]["url"],
+            &asked["thread"]["title"],
+            &asked["thread"]["id"]
+        ),
+        (
+            &"https://example.com".into(),
+            &"Plan the release".into(),
+            &caller.as_str().into()
+        ),
+        "{asked}"
+    );
+    helium
+        .say(serde_json::json!({"type": "result", "id": asked["id"], "ok": {"tab": "t1", "url": "https://example.com/", "title": "Example", "status": 200}}))
+        .await;
+    let opened = answered(opening.await.unwrap().unwrap());
+    assert_eq!(opened[0]["tab"], "t1", "{opened:?}");
+
+    let clicking = call("click", serde_json::json!({"tab": "t1", "ref": "e3"}));
+    let asked = helium.hear().await;
+    assert_eq!(asked["command"]["ref"], "e3", "{asked}");
+    helium
+        .say(serde_json::json!({"type": "result", "id": asked["id"], "error": {"kind": "stale_ref", "message": "e3 is from an older snapshot; take a new snapshot"}}))
+        .await;
+    let refused = clicking.await.unwrap().unwrap_err();
+    assert!(
+        matches!(
+            forge_mcp::ToolError::failure(&refused),
+            forge_mcp::Failure::Refused(message) if message.contains("older snapshot") && message.contains("Mac mini")
+        ),
+        "{refused:?}"
     );
 }
 
