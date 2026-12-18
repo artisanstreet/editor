@@ -131,6 +131,11 @@ impl Preferences {
         self.0.get(key) == Some(&value.to_string())
     }
 
+    #[must_use]
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
     pub fn acknowledge(&mut self, sent: &Self) {
         self.0.retain(|key, value| sent.0.get(key) != Some(value));
     }

@@ -21,6 +21,7 @@ use crate::core::{
     hosts::{self, IdentityError},
 };
 use aqua::mailbox::SendError;
+use artisan_account::network::fleet::PROMPT;
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use std::{
@@ -1513,8 +1514,37 @@ impl Core {
                 }
             }
         }
+        self.share_first_prompt();
         self.dispatch_events(receive);
         drop(acknowledgement);
+    }
+    fn share_first_prompt(&mut self) {
+        let unshared = self.account.setup_complete()
+            && !self.account.publishing_fleet()
+            && self
+                .account
+                .fleet()
+                .is_some_and(|fleet| fleet.revision > 0 && !fleet.preferences.contains(PROMPT));
+        let LocalForge::Enrolled { machine_id } = self.account.local_forge() else {
+            return;
+        };
+        let Some(host) = self
+            .hosts
+            .get_mut(&HostId(machine_id.clone()))
+            .filter(|_| unshared)
+        else {
+            return;
+        };
+        let Some(prompt) = host.global_prompt.clone() else {
+            host.load_prompt(false);
+            return;
+        };
+        if !prompt.text.trim().is_empty() {
+            self.account
+                .publish_host_preferences(&machine_id, |values| {
+                    values.record(PROMPT, &prompt.text.clone().into());
+                });
+        }
     }
     fn deliver_mcp(&mut self, receive: &mut impl FnMut(&mut Self, CoreEvent)) {
         self.mcp_sign_ins.drain();
@@ -1546,6 +1576,7 @@ impl Core {
                 self.account.publish_fleet(preferences, false);
             }
         }
+        self.share_first_prompt();
         self.dispatch_events(receive);
     }
     fn dispatch_events(&mut self, receive: &mut impl FnMut(&mut Self, CoreEvent)) {

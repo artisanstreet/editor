@@ -138,6 +138,48 @@ fn already_configured_accounts_restore_without_answering_questions_or_republishi
 }
 
 #[test]
+fn a_prompt_the_account_never_received_is_shared_from_this_computer() {
+    use axum::routing::get;
+    let routes = axum::Router::new().route(
+        "/prompt",
+        get(|| async {
+            axum::Json(artisan_api::GlobalPrompt {
+                version: 2,
+                text: "Talk me through changes".into(),
+                ..artisan_api::GlobalPrompt::default()
+            })
+        }),
+    );
+    let mut stub = StubbedHost::start_on_this_computer(empty_state(), routes, Clock::system());
+    let core = &mut stub.core;
+    let mut preferences = artisan_account::network::fleet::Preferences::default();
+    preferences.record("theme", &"light".into());
+    preferences.complete_setup();
+    core.account_mut().publish_fleet(preferences, true);
+    wait_until(
+        "this computer joins the configured account",
+        LIVENESS,
+        || {
+            core.drain();
+            !core.account().publishing_fleet()
+        },
+    );
+    let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
+    entry.sync(core);
+    entry.setup.page = Page::Connecting;
+    assert!(entry.drain(core));
+    wait_until("the account receives the prompt", LIVENESS, || {
+        core.drain();
+        core.account().fleet().is_some_and(|fleet| {
+            fleet.preferences.matches(
+                artisan_account::network::fleet::PROMPT,
+                &"Talk me through changes".into(),
+            )
+        })
+    });
+}
+
+#[test]
 fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
     use crate::shell::{host::ShellResources, wheel::keyed_node};
     use crate::ui::theme::ArtisanTheme;
