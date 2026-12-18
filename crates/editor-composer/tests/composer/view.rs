@@ -266,7 +266,13 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
         r#"{"state":"fresh","observed_at":0}"#,
     );
     let mut mounted = Mounted::new(|dispatch| {
-        model_gate_row(&theme, empty.engine, gate(&empty).unwrap(), &dispatch)
+        model_gate_row(
+            &theme,
+            empty.engine,
+            gate(&empty).unwrap(),
+            false,
+            &dispatch,
+        )
     });
     assert!(mounted.said().iter().any(|text| text == "Open settings"));
     assert_eq!(
@@ -289,7 +295,13 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
     assert!(!failure.contains("private provider details"));
     for (status, message) in [(signed_out, prompt), (failed, failure)] {
         let mut mounted = Mounted::new(|dispatch| {
-            model_gate_row(&theme, status.engine, gate(&status).unwrap(), &dispatch)
+            model_gate_row(
+                &theme,
+                status.engine,
+                gate(&status).unwrap(),
+                false,
+                &dispatch,
+            )
         });
         assert!(mounted.said().contains(&message));
         assert_eq!(
@@ -308,7 +320,13 @@ fn failed_discovery_explains_recovery_without_exposing_provider_output() {
     ] {
         let failed = engine(r#"{"state":"signed_in","account":null}"#, discovery);
         let mut mounted = Mounted::new(|dispatch| {
-            model_gate_row(&theme, failed.engine, gate(&failed).unwrap(), &dispatch)
+            model_gate_row(
+                &theme,
+                failed.engine,
+                gate(&failed).unwrap(),
+                false,
+                &dispatch,
+            )
         });
         let said = mounted.said();
         let message = super::model_menu::engine_reason(&failed).unwrap();
@@ -400,6 +418,7 @@ fn a_gated_engine_row_holds_its_reason_and_action_at_the_largest_text_size() {
                     &theme,
                     signed_out.engine,
                     gate(&signed_out).unwrap(),
+                    false,
                     &dispatch,
                 )
                 .with_key("gate"),
@@ -579,6 +598,7 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
                 shortfall: 0.0,
                 spied: Some(EngineId::Codex),
                 axis_thumbs: Vec::new(),
+                reduced_motion: false,
             },
             (host.instance(), 0),
             &dispatch,
@@ -920,6 +940,7 @@ fn mount_model_picker_in(
                 shortfall: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
                 axis_thumbs: Vec::new(),
+                reduced_motion: false,
             },
             (host.instance(), 0),
             &dispatch,
