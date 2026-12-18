@@ -1,10 +1,8 @@
-use artisan_api::SettingDecl;
-use serde_json::Value;
 #[cfg(target_arch = "wasm32")]
 use std::sync::OnceLock;
 
 const PHONE_SHORT_SIDE_BELOW: f64 = 600.0;
-const PHONE_ZOOM_PERCENT: u32 = 75;
+const PHONE_FULL_SIZE: f64 = 0.75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -41,27 +39,12 @@ impl Display {
     }
 
     #[must_use]
-    pub fn zoom_percent(self, stored: Option<&Value>) -> u32 {
-        let decl = artisan_api::setting_decl(artisan_api::ZOOM_KEY)
-            .expect("invariant: the scaling is a declared Editor setting");
-        stored
-            .filter(|value| decl.check(value).is_ok())
-            .map_or_else(|| self.default_zoom_percent(decl), whole_percent)
-    }
-
-    fn default_zoom_percent(self, decl: &SettingDecl) -> u32 {
+    pub const fn full_size(self) -> f64 {
         match self {
-            Self::Standard => whole_percent(&decl.default_value()),
-            Self::PhoneBrowser => PHONE_ZOOM_PERCENT,
+            Self::Standard => 1.0,
+            Self::PhoneBrowser => PHONE_FULL_SIZE,
         }
     }
-}
-
-fn whole_percent(value: &Value) -> u32 {
-    value
-        .as_u64()
-        .and_then(|percent| u32::try_from(percent).ok())
-        .expect("invariant: an accepted scaling is a whole percent")
 }
 
 #[cfg(target_arch = "wasm32")]

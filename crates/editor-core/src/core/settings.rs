@@ -1,6 +1,5 @@
 use crate::core::{
     config_file::{ReadConfigError, UpdateConfigError},
-    display::Display,
     hosts::EditorSettings,
 };
 use artisan_api::Switch;
@@ -203,7 +202,7 @@ pub struct EditorPreferences {
 }
 
 impl EditorPreferences {
-    fn decode<'a>(display: Display, stored: impl Fn(&str) -> Option<&'a Value>) -> Self {
+    fn decode<'a>(stored: impl Fn(&str) -> Option<&'a Value>) -> Self {
         let switch = |key: &str| artisan_api::switch_decl(key).switch(stored(key));
         let declared = |key: &str| {
             let decl = artisan_api::setting_decl(key)
@@ -252,7 +251,17 @@ impl EditorPreferences {
             ),
             reduced_motion: system_switch("reduced_motion"),
             high_contrast: switch("high_contrast"),
-            zoom_percent: display.zoom_percent(stored(artisan_api::ZOOM_KEY)),
+            zoom_percent: match declared(artisan_api::ZOOM_KEY) {
+                Value::Number(percent) => percent
+                    .as_u64()
+                    .and_then(|percent| u32::try_from(percent).ok())
+                    .unwrap_or_else(|| accepted(artisan_api::ZOOM_KEY)),
+                Value::Null
+                | Value::Bool(_)
+                | Value::String(_)
+                | Value::Array(_)
+                | Value::Object(_) => accepted(artisan_api::ZOOM_KEY),
+            },
             fonts: match text("font_set").as_str() {
                 "spline" => Fonts::Spline,
                 "system" => Fonts::System,
@@ -279,7 +288,7 @@ impl EditorPreferences {
     }
 
     fn of(values: &EditorSettings, rejected: &BTreeMap<String, Rejected>) -> Self {
-        Self::decode(Display::current(), |key| {
+        Self::decode(|key| {
             values
                 .get(key)
                 .or_else(|| rejected.get(key).map(|rejected| &rejected.value))
@@ -291,8 +300,7 @@ fn accepted(key: &str) -> ! {
     unreachable!("invariant: {key} holds a value its declaration accepts")
 }
 
-static UNSET: LazyLock<EditorPreferences> =
-    LazyLock::new(|| EditorPreferences::decode(Display::current(), |_| None));
+static UNSET: LazyLock<EditorPreferences> = LazyLock::new(|| EditorPreferences::decode(|_| None));
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoredSettingError {
