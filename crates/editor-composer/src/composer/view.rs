@@ -346,7 +346,7 @@ fn attach_button(theme: &ArtisanTheme, disabled: bool, open: impl Fn() + 'static
     .build()
 }
 
-fn controls(attach: Option<Element>, primary: Element) -> Element {
+fn controls(primary: Element) -> Element {
     Container::new()
         .spaced(Space::S8)
         .style(
@@ -356,7 +356,6 @@ fn controls(attach: Option<Element>, primary: Element) -> Element {
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::END),
         )
-        .children(attach)
         .child(primary)
         .build()
         .with_key("composer-controls")
@@ -412,10 +411,26 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
             .with_key("composer-extras")
     });
     let gutter = if nested { PROMPT_GUTTER } else { 0.0 };
-    let entry = Container::new()
-        .width(Length::Pct(100.0))
+    let leading = if parts.attach.is_some() { 0.0 } else { gutter };
+    let attach = parts.attach.map(|attach| {
+        Container::row()
+            .style(
+                Style::new()
+                    .margin(Length::Px(surface::ACTION_CARD_MARGIN))
+                    .flex_shrink(0.0)
+                    .align(AlignItems::CENTER),
+            )
+            .child(attach)
+            .build()
+            .with_key("composer-leading")
+    });
+    let writing = Container::new()
         .style(
             Style::new()
+                .flex_grow(1.0)
+                .flex_shrink(1.0)
+                .width(Length::Px(0.0))
+                .min_width(Length::Px(0.0))
                 .wrap(true)
                 .column_gap(Space::S8.px())
                 .row_gap(0.0)
@@ -432,7 +447,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
                         .min_width(Length::Pct(0.0))
                         .max_width(Length::Pct(100.0))
                         .padding_insets(aqua_core::Insets {
-                            left: gutter,
+                            left: leading,
                             right: gutter,
                             top: 0.0,
                             bottom: 0.0,
@@ -441,7 +456,14 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
                 .child(parts.prompt.style(Style::new().width(Length::Auto)))
                 .build(),
         )
-        .child(controls(parts.attach, parts.primary))
+        .child(controls(parts.primary))
+        .build()
+        .with_key("composer-writing");
+    let entry = Container::row()
+        .width(Length::Pct(100.0))
+        .style(Style::new().align(AlignItems::END))
+        .children(attach)
+        .child(writing)
         .build()
         .with_key("composer-entry");
     let card = Container::column()
