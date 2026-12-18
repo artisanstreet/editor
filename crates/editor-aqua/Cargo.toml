@@ -92,8 +92,8 @@ url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSRunningApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "objc2-core-foundation"] }
-objc2-foundation = { workspace = true, features = ["NSString", "NSURL"] }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSRunningApplication", "NSOpenPanel", "NSPasteboard", "NSSavePanel", "NSPanel", "NSWindow", "NSWorkspace", "NSResponder", "objc2-core-foundation"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSString", "NSURL"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
