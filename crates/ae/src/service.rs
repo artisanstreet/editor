@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 mod launchd;
+mod leftovers;
 
 pub(crate) const UNIT: &str = "artisan-forge.service";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -178,6 +179,8 @@ pub(crate) enum StartError {
     Locate(#[from] LocateError),
     #[error(transparent)]
     Unit(#[from] UnitError),
+    #[error("clear the processes the stopped Forge left in its service")]
+    Leftovers(#[from] leftovers::LeftoversError),
     #[error("start Forge's service")]
     Systemctl(#[source] RunError),
     #[error("Forge's service isn't active after starting{log}")]
@@ -657,6 +660,9 @@ pub(crate) fn start(readiness: Readiness) -> Result<Option<u32>, StartError> {
 
 fn start_unlocked(readiness: Readiness) -> Result<Option<u32>, StartError> {
     if uses_systemd()? {
+        if !systemd_active().map_err(StartError::Systemctl)? {
+            leftovers::clear(UNIT)?;
+        }
         sys::run("systemctl", &["--user", "start", UNIT]).map_err(StartError::Systemctl)?;
         if !systemd_active().map_err(StartError::Systemctl)? {
             return Err(StartError::Inactive { log: recent_log() });
