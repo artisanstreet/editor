@@ -474,6 +474,14 @@ impl ComposerOwner {
                 edges.scroll,
             ),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let attach = None;
+        #[cfg(target_arch = "wasm32")]
+        let attach = self
+            .browser_files
+            .as_ref()
+            .filter(|_| !controller.questionnaire.writing_answer())
+            .map(|files| super::attach_button(theme, !controller.draft_editable(), files.opener()));
         composer_card(
             theme,
             nested,
@@ -481,6 +489,7 @@ impl ComposerOwner {
                 prompt,
                 edges,
                 prompt_alignment: AlignSelf::CENTER,
+                attach,
                 primary: primary(
                     theme,
                     face,

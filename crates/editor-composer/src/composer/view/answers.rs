@@ -7,6 +7,28 @@ impl ComposerOwner {
         self.answers.wake_mailbox()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn picked_files_wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
+        self.browser_files
+            .as_ref()
+            .and_then(super::super::browser_files::BrowserFiles::wake_mailbox)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn attach_picked_files(&mut self, core: &editor_core::Core) {
+        let Some(files) = &mut self.browser_files else {
+            return;
+        };
+        let picked = files.drain();
+        let mut composer = self.controller.borrow_mut();
+        let host = core
+            .host(composer.target.host())
+            .filter(|host| composer.matches_host(host));
+        for file in picked {
+            composer.attach(host, file);
+        }
+    }
+
     pub(super) fn send_answer(
         &self,
         host: &editor_core::HostData,
@@ -65,12 +87,15 @@ impl ComposerOwner {
         assets: &aqua::images::ImageAssets,
     ) -> ComposerDrain {
         let revision = self.controller.borrow().editor.borrow().paint_revision();
+        #[cfg(target_arch = "wasm32")]
+        self.attach_picked_files(core);
         let (events, landed) = {
             let mut composer = self.controller.borrow_mut();
             composer.drain_turn_actions(core);
             composer.drain_attachments(core, assets);
+            composer.drain_uploads();
             let events = composer.sync(core);
-            (events, composer.images_landed_for_waiting_send())
+            (events, composer.attachments_landed_for_waiting_send())
         };
         let mut effects = self.drain_answers(core);
         #[cfg(not(target_arch = "wasm32"))]

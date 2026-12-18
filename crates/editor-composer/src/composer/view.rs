@@ -108,6 +108,7 @@ pub enum ComposerAction {
     OpenImage(u64),
     RetryImage(u64),
     RemoveFile(u64),
+    RemoveUpload(u64),
     RetryDraft,
     KeepDraft,
     LoadOtherDraft,
@@ -329,7 +330,23 @@ fn model_details(
         .collect()
 }
 
-fn controls(primary: Element) -> Element {
+#[cfg(target_arch = "wasm32")]
+fn attach_button(theme: &ArtisanTheme, disabled: bool, open: impl Fn() + 'static) -> Element {
+    IconButton::new(
+        "composer-attach",
+        *theme,
+        AssetId::TABLER_PAPERCLIP,
+        "Attach files",
+        IconButtonSize::Md,
+        Finish::Plain,
+    )
+    .muted()
+    .disabled(disabled)
+    .on_activate(move |_| open())
+    .build()
+}
+
+fn controls(attach: Option<Element>, primary: Element) -> Element {
     Container::new()
         .spaced(Space::S8)
         .style(
@@ -339,6 +356,7 @@ fn controls(primary: Element) -> Element {
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::END),
         )
+        .children(attach)
         .child(primary)
         .build()
         .with_key("composer-controls")
@@ -350,6 +368,7 @@ pub(crate) struct CardParts {
     prompt: Element,
     edges: editor_ui::scroll_edge::InsetBands,
     prompt_alignment: AlignSelf,
+    attach: Option<Element>,
     primary: Element,
     dictation: Option<Element>,
     questionnaires: Option<Element>,
@@ -422,7 +441,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
                 .child(parts.prompt.style(Style::new().width(Length::Auto)))
                 .build(),
         )
-        .child(controls(parts.primary))
+        .child(controls(parts.attach, parts.primary))
         .build()
         .with_key("composer-entry");
     let card = Container::column()
@@ -674,6 +693,8 @@ pub struct ComposerOwner {
     dispatch: Dispatch,
     #[cfg(not(target_arch = "wasm32"))]
     voice: std::cell::RefCell<voice::Dictation>,
+    #[cfg(target_arch = "wasm32")]
+    browser_files: Option<super::browser_files::BrowserFiles>,
     answers: editor_core::delivery::Delivery<AnswerCompletion>,
     reduced_motion: bool,
     model_popup: Option<editor_ui::popover::AnimatedPickerHost>,
@@ -795,6 +816,7 @@ struct ComposerRest {
     project: Option<artisan_api::ProjectId>,
     attachments: Option<AttachmentsMark>,
     files: Vec<(u64, std::path::PathBuf, bool)>,
+    uploads: Vec<(u64, Option<editor_core::Problem>)>,
     file_shake: Option<(u64, web_time::Instant)>,
     notice: Option<editor_core::Problem>,
     refused: Option<super::controller::SendRefusal>,
@@ -915,6 +937,11 @@ impl ComposerRest {
                 .iter()
                 .map(|file| (file.key, file.path.as_path().to_path_buf(), file.folder))
                 .collect(),
+            uploads: composer
+                .uploads
+                .shown(&composer.target)
+                .map(|upload| (upload.key, upload.problem().cloned()))
+                .collect(),
             file_shake: composer.file_shake,
             notice: composer.notice.clone(),
             refused: composer.refused,
@@ -959,6 +986,10 @@ impl ComposerOwner {
             dispatch,
             #[cfg(not(target_arch = "wasm32"))]
             voice: std::cell::RefCell::new(voice::Dictation::for_core(core)),
+            #[cfg(target_arch = "wasm32")]
+            browser_files: super::browser_files::BrowserFiles::install()
+                .inspect_err(web_sys::console::warn_1)
+                .ok(),
             answers: editor_core::delivery::Delivery::new(
                 std::num::NonZeroUsize::new(16)
                     .expect("invariant: the answer delivery capacity is non-zero"),
@@ -1091,6 +1122,35 @@ fn attachment_problem(image: &super::attachment::Attachment) -> Option<editor_co
         })
 }
 
+fn upload_tile(
+    theme: &ArtisanTheme,
+    upload: &super::file_upload::FileUpload,
+    editable: bool,
+    reduced_motion: bool,
+    dispatch: &Dispatch,
+) -> Element {
+    use editor_ui::attachment_tile::{AttachmentTile, Readiness};
+    let key = upload.key;
+    let remove = Rc::clone(dispatch);
+    let problem = upload.problem();
+    AttachmentTile::new(
+        format!("composer-upload-{key}"),
+        *theme,
+        upload.name.clone(),
+    )
+    .file(AssetId::TABLER_FILE_TEXT)
+    .readiness(if problem.is_none() {
+        Readiness::Waiting
+    } else {
+        Readiness::Ready
+    })
+    .error(problem.cloned())
+    .reduced_motion(reduced_motion)
+    .removable(editable)
+    .on_remove(move || remove(ComposerAction::RemoveUpload(key)))
+    .build()
+}
+
 pub fn attachments(
     theme: &ArtisanTheme,
     controller: &super::controller::Composer,
@@ -1104,7 +1164,7 @@ pub fn attachments(
     }
     let images = controller.attachments.as_ref();
     if images.is_none_or(|images| images.items.iter().all(|image| !image.shown))
-        && controller.files.is_empty()
+        && !controller.has_files()
     {
         return None;
     }
@@ -1159,11 +1219,7 @@ pub fn attachments(
     }
     for file in &controller.files {
         let key = file.key;
-        let path = file.path.as_path();
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let name = file.path.name().to_owned();
         let glyph = if file.folder {
             AssetId::TABLER_FOLDER
         } else {
@@ -1184,6 +1240,15 @@ pub fn attachments(
                 .on_remove(move || remove(ComposerAction::RemoveFile(key)))
                 .build(),
         );
+    }
+    for upload in controller.uploads.shown(&controller.target) {
+        row = row.child(upload_tile(
+            theme,
+            upload,
+            editable,
+            reduced_motion,
+            dispatch,
+        ));
     }
     Some(
         Scroll::new()

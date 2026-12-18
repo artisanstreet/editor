@@ -1064,6 +1064,7 @@ fn card_with(attachments: Option<Element>) -> Element {
                 edges: editor_ui::scroll_edge::ScrollEdges::default(),
             },
             prompt_alignment: aqua_ui::AlignSelf::END,
+            attach: None,
             primary: block("send"),
             dictation: None,
             questionnaires: None,

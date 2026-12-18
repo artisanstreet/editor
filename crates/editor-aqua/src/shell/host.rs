@@ -292,7 +292,14 @@ impl Shell {
                 if let Some(mailbox) = owner.answer_wake_mailbox() {
                     ctx.bind_mailbox(window, mailbox);
                 }
+                #[cfg(target_arch = "wasm32")]
+                if let Some(mailbox) = owner.picked_files_wake_mailbox() {
+                    ctx.bind_mailbox(window, mailbox);
+                }
                 let composer = owner.controller.borrow();
+                if let Some(mailbox) = composer.uploads.wake_mailbox() {
+                    ctx.bind_mailbox(window, mailbox);
+                }
                 if let Some(mailbox) = composer.turn_wake_mailbox() {
                     ctx.bind_mailbox(window, mailbox);
                 }
