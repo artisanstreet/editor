@@ -120,7 +120,7 @@ pub enum ViewAction {
     #[cfg(not(target_arch = "wasm32"))]
     ChooseMicrophone(editor_speech::input::Input),
     SetVoice(bool),
-    SetTelemetry(bool),
+    SetSharing(&'static str, bool),
     Speak(editor_speech::Language),
     SetFont(&'static str),
     SetDarkMode(bool),
@@ -401,10 +401,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, "voice_enabled", enabled.into());
             return true;
         }
-        ViewAction::SetTelemetry(enabled) => {
-            if !core.account().is_local() {
-                controller.set_editor_setting(core, "telemetry", enabled.into());
-            }
+        ViewAction::SetSharing(key, enabled) => {
+            controller.set_editor_setting(core, key, enabled.into());
             return true;
         }
         ViewAction::SpeechMenu(open) => controller.reported_menus.report(Menu::Speech, open),

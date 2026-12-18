@@ -22,6 +22,7 @@ pub mod services;
 pub mod settings;
 mod settings_writer;
 pub mod store;
+pub mod telemetry;
 pub mod wsl;
 
 pub use access::EntryGate;
@@ -30,6 +31,7 @@ pub use account::{
     sign_in_destination,
 };
 pub use ae::{Ae, AeError, RunAe};
+pub use artisan_account::network::telemetry::TelemetryEvent;
 pub use client::{ForgeClient, ForgePath};
 pub use clock::{Clock, TimeSource};
 pub use completion::{CompletionKey, CompletionScope, CompletionSlot};
@@ -60,5 +62,6 @@ pub use settings::{
 };
 pub use settings_writer::{SettingsSave, SettingsShutdown, drain_settings};
 pub use store::{Core, CoreEvent, OpenCoreError, StartupPrefetch};
+pub use telemetry::{Reporting, Telemetry};
 pub use wsl::{ControlWsl, InstalledWsl, Wsl, WslAwake};
 pub mod diagnostics;

@@ -360,7 +360,9 @@ impl Settings {
         let mut values = EditorSettings::new();
         let mut rejected = BTreeMap::new();
         for (key, value) in stored {
-            if key == "surface_shading" || (key == "high_contrast" && value.is_null()) {
+            if matches!(key.as_str(), "surface_shading" | "telemetry")
+                || (key == "high_contrast" && value.is_null())
+            {
                 continue;
             }
             match check(&key, &value) {

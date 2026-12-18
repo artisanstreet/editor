@@ -173,9 +173,30 @@ impl CrashReporter {
                 }
                 Err(error) => eprintln!("{}", crate::chain(&error)),
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Err(error) = self.record(info) {
+                eprintln!("{}", crate::chain(&error));
+            }
             previous(info);
             std::process::abort();
         }));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn record(
+        &self,
+        info: &PanicHookInfo<'_>,
+    ) -> Result<(), crate::crash_record::CrashRecordError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis());
+        crate::CrashRecord::new(
+            self.version,
+            info.location(),
+            &Frames::capture(),
+            u64::try_from(now).unwrap_or(u64::MAX),
+        )
+        .write(&crate::CrashRecord::folder(&self.data, self.app))
     }
 
     fn write(&self, info: &PanicHookInfo<'_>) -> Result<PathBuf, WriteReportError> {

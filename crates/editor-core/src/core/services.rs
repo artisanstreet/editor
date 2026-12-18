@@ -6,6 +6,7 @@ use crate::core::client::{ForgeClient, RelayClientError};
 use crate::core::clock::Clock;
 use crate::core::runtime::BoxFuture;
 use crate::core::runtime::run_http;
+use crate::core::telemetry::Reporting;
 use crate::core::wsl::{InstalledWsl, Wsl};
 use artisan_account::network::MachineEntry as AccountMachine;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub struct Services {
     pub(crate) clock: Clock,
     pub(crate) wsl: Wsl,
     pub(crate) passkeys: PasskeyPrompt,
+    pub(crate) reporting: Reporting,
 }
 
 pub trait DialRelay: Send + Sync {
@@ -93,6 +95,7 @@ impl Services {
             clock: Clock::system(),
             wsl: Wsl::new(InstalledWsl),
             passkeys: PasskeyPrompt::installed(),
+            reporting: Reporting::installed(),
         }
     }
 
@@ -109,7 +112,14 @@ impl Services {
             clock,
             wsl,
             passkeys: PasskeyPrompt::Unsupported,
+            reporting: Reporting::Off,
         }
+    }
+
+    #[must_use]
+    pub const fn with_reporting(mut self, reporting: Reporting) -> Self {
+        self.reporting = reporting;
+        self
     }
 
     #[must_use]

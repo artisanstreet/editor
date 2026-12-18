@@ -56,5 +56,7 @@ mod settings_writer;
 mod snapshot;
 #[path = "core/store.rs"]
 mod store;
+#[path = "core/telemetry.rs"]
+mod telemetry;
 #[path = "core/hosts/wsl.rs"]
 mod wsl;
