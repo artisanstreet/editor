@@ -35,6 +35,9 @@ extern "C" {
     #[wasm_bindgen(extends = Event, js_name = FocusEvent)]
     type FocusChange;
 
+    #[wasm_bindgen(constructor, catch, js_class = "FocusEvent")]
+    fn new(name: &str, init: &JsValue) -> Result<FocusChange, JsValue>;
+
     #[wasm_bindgen(method, getter, js_name = relatedTarget)]
     fn related_target(this: &FocusChange) -> Option<EventTarget>;
 
@@ -204,7 +207,7 @@ impl BrowserInput {
                 }
             }
         })?);
-        listeners.push(Listener::install(canvas.unchecked_ref(), "blur", {
+        listeners.push(Listener::install(canvas.unchecked_ref(), "focusout", {
             let proxy: EventTarget = proxy.0.clone().unchecked_into();
             move |event| {
                 if event
@@ -214,6 +217,18 @@ impl BrowserInput {
                     == Some(&proxy)
                 {
                     event.stop_immediate_propagation();
+                }
+            }
+        })?);
+        listeners.push(Listener::install(target, "focus", {
+            let canvas = canvas.clone();
+            move |event| {
+                let canvas_target: &EventTarget = canvas.unchecked_ref();
+                let previous = event.unchecked_ref::<FocusChange>().related_target();
+                if previous.as_ref() != Some(canvas_target)
+                    && let Err(error) = cross_host(&canvas, "focusin", previous.as_ref())
+                {
+                    web_sys::console::warn_1(&error);
                 }
             }
         })?);
@@ -230,13 +245,9 @@ impl BrowserInput {
                     proxy.set_value("");
                 }
                 let canvas_target: &EventTarget = canvas.unchecked_ref();
-                if event
-                    .unchecked_ref::<FocusChange>()
-                    .related_target()
-                    .as_ref()
-                    != Some(canvas_target)
-                    && let Err(error) =
-                        Event::new("blur").and_then(|event| canvas.dispatch_event(&event))
+                let next = event.unchecked_ref::<FocusChange>().related_target();
+                if next.as_ref() != Some(canvas_target)
+                    && let Err(error) = cross_host(&canvas, "focusout", next.as_ref())
                 {
                     web_sys::console::warn_1(&error);
                 }
@@ -305,6 +316,20 @@ fn send(sender: &Sender<(NodeId, InputEvent)>, node: NodeId, event: InputEvent) 
         Ok(()) | Err(SendError::Closed(_)) => {}
         Err(SendError::Full(_)) => tracing::warn!("browser text input queue is full"),
     }
+}
+
+fn cross_host(
+    canvas: &HtmlCanvasElement,
+    name: &str,
+    other: Option<&EventTarget>,
+) -> Result<bool, JsValue> {
+    let init = js_sys::Object::new();
+    js_sys::Reflect::set(&init, &JsValue::from_str("bubbles"), &JsValue::TRUE)?;
+    if let Some(other) = other {
+        js_sys::Reflect::set(&init, &JsValue::from_str("relatedTarget"), other)?;
+    }
+    let crossing = FocusChange::new(name, init.as_ref())?;
+    canvas.dispatch_event(&crossing)
 }
 
 fn shortcut_key(key: &KeyboardEvent) -> Option<&'static str> {
