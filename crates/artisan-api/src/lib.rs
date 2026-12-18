@@ -77,7 +77,7 @@ pub use request::{
     ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerAgent,
     PeerMessage, PeerRead, PeerWatch, PendingItem, ProjectRepository, SendMessage, SettleThread,
     Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
-    ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, WorkSpan, WriteDraft,
+    ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile, WorkSpan, WriteDraft,
 };
 pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
