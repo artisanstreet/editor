@@ -259,39 +259,45 @@ fn next_for(owner: App, current: &Path) -> Result<Next, LaunchError> {
     next(&App::Ae.dir()?, &schedule()?, SystemTime::now())
 }
 
-fn command(ae: &Path, owner: App) -> Command {
-    let mut command = if owner == App::Forge
-        && cfg!(target_os = "linux")
-        && std::env::var_os("INVOCATION_ID").is_some()
-    {
-        let mut unit = Command::new("systemd-run");
-        unit.args([
-            "--user",
-            "--quiet",
-            "--collect",
-            "--wait",
-            "--property=KillMode=process",
-        ]);
-        for name in [
-            "HOME",
-            "PATH",
-            "XDG_DATA_HOME",
-            "XDG_CONFIG_HOME",
-            "XDG_STATE_HOME",
-            "XDG_CACHE_HOME",
-            "XDG_RUNTIME_DIR",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                let mut entry = std::ffi::OsString::from(format!("--setenv={name}="));
-                entry.push(value);
-                unit.arg(entry);
-            }
+fn transient_unit(systemd_run: &Path, ae: &Path) -> Command {
+    let mut unit = Command::new(systemd_run);
+    unit.args([
+        "--user",
+        "--quiet",
+        "--collect",
+        "--property=KillMode=process",
+    ]);
+    for name in [
+        "HOME",
+        "PATH",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            let mut entry = std::ffi::OsString::from(format!("--setenv={name}="));
+            entry.push(value);
+            unit.arg(entry);
         }
-        unit.arg("--").arg(ae);
-        unit
+    }
+    unit.arg("--").arg(ae);
+    unit
+}
+
+fn command(ae: &Path, owner: App) -> Command {
+    let in_service = owner == App::Forge
+        && cfg!(target_os = "linux")
+        && std::env::var_os("INVOCATION_ID").is_some();
+    maintain(if in_service {
+        transient_unit(Path::new("systemd-run"), ae)
     } else {
         Command::new(ae)
-    };
+    })
+}
+
+fn maintain(mut command: Command) -> Command {
     command
         .arg("maintain")
         .stdin(Stdio::null())
@@ -318,8 +324,8 @@ async fn plan(owner: App, current: PathBuf) -> Result<Next, LaunchError> {
         .map_err(LaunchError::Task)?
 }
 
-async fn run(path: PathBuf, owner: App) -> Result<(), LaunchError> {
-    let status = tokio::process::Command::from(command(&path, owner))
+async fn run(path: PathBuf, command: Command) -> Result<(), LaunchError> {
+    let status = tokio::process::Command::from(command)
         .status()
         .await
         .map_err(|source| LaunchError::Run {
@@ -338,7 +344,10 @@ pub async fn watch(owner: App) {
             follow(
                 owner,
                 || plan(owner, current.clone()),
-                |path| run(path, owner),
+                |path| {
+                    let command = command(&path, owner);
+                    run(path, command)
+                },
             )
             .await;
         }

@@ -99,3 +99,23 @@ async fn forge_started_before_its_release_source_is_installed_still_checks_for_u
         directory.join(App::Ae.binary_name())
     );
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn forge_keeps_no_process_waiting_on_the_update_that_will_stop_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let systemd_run = root.path().join("systemd-run");
+    fs::write(
+        &systemd_run,
+        "#!/bin/sh\nfor argument; do\n  [ \"$argument\" = --wait ] && exec sleep 30\ndone\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&systemd_run, fs::Permissions::from_mode(0o755)).unwrap();
+    let ae = root.path().join("ae");
+    let launch = run(ae.clone(), maintain(transient_unit(&systemd_run, &ae)));
+    tokio::time::timeout(Duration::from_secs(10), launch)
+        .await
+        .unwrap()
+        .unwrap();
+}
