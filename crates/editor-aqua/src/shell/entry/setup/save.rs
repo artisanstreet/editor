@@ -169,10 +169,13 @@ impl Setup {
 
 impl Entry {
     fn start_save(&self, core: &mut Core) -> Result<Progress, Problem> {
-        for feature in [Feature::Voice, Feature::Notifications, Feature::Telemetry] {
-            if let Some(&enabled) = self.setup.features.get(&feature)
-                && !(feature == Feature::Telemetry && core.account().is_local())
-            {
+        for feature in [
+            Feature::Voice,
+            Feature::Notifications,
+            Feature::Usage,
+            Feature::Crashes,
+        ] {
+            if let Some(&enabled) = self.setup.features.get(&feature) {
                 core.set_setting(feature.key(), enabled.into())
                     .map_err(|error| Problem::caused_by("Couldn't save your settings.", &error))?;
             }
@@ -248,6 +251,8 @@ impl Entry {
                 self.setup.save = Progress::Failed(problem);
                 return;
             }
+            core.telemetry()
+                .record(editor_core::TelemetryEvent::SetupFinished);
         }
         self.setup.save = Progress::Idle;
         self.show_setup(core, Page::Workspace);

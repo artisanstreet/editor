@@ -10,6 +10,7 @@ pub use images::{BlobImage, BlobImages, BlobView, ImageSurface};
 pub(in crate::core) mod preferences;
 mod project_icons;
 mod sending;
+mod sent_runs;
 mod settings;
 use settings::StageId;
 pub use settings::{
@@ -413,6 +414,7 @@ pub struct HostData {
     expected: expected::ExpectedThreads,
     sends: sending::Sends,
     preferences: preferences::Preferences,
+    sent_runs: sent_runs::SentRuns,
     images: images::ImageCache,
     project_icons: project_icons::ProjectIcons,
     read_observed: Option<artisan_api::Seq>,
@@ -531,6 +533,7 @@ impl HostData {
             expected: expected::ExpectedThreads::default(),
             sends: sending::Sends::default(),
             preferences: preferences::Preferences::default(),
+            sent_runs: sent_runs::SentRuns::default(),
             images: images::ImageCache::default(),
             project_icons: project_icons::ProjectIcons::default(),
             read_observed: None,
@@ -730,6 +733,7 @@ impl HostData {
             },
             None => run,
         };
+        self.sent_runs.saw(&run);
         self.runs.insert(thread, run);
         true
     }

@@ -16,7 +16,8 @@ impl Feature {
             Self::Suggestions => "Suggestions",
             Self::Resume => "Continue after restart",
             Self::ComputerUse => "Computer use",
-            Self::Telemetry => "Telemetry",
+            Self::Usage => "Usage analytics",
+            Self::Crashes => "Crash reports",
         }
     }
 }
@@ -25,7 +26,6 @@ impl Entry {
     pub(super) fn features(&self, core: &Core, theme: &ArtisanTheme) -> Element {
         let rows = Feature::ALL
             .into_iter()
-            .filter(|feature| *feature != Feature::Telemetry || !core.account().is_local())
             .map(|feature| {
                 let label = feature.label();
                 let target = Rc::clone(&self.setup.action);

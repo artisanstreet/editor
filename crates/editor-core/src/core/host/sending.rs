@@ -281,6 +281,11 @@ impl HostData {
 
     pub fn begin_send(&mut self, send: LocalSend) -> Vec<ThreadId> {
         let mut replaced = Vec::new();
+        self.sent_runs.sent(
+            send.thread.clone(),
+            send.create.is_some(),
+            self.runs.get(&send.thread),
+        );
         let listed = self.threads.contains_key(&send.thread)
             && !self.sends.creations.contains_key(&send.thread);
         if let Some(create) = send.create.clone().filter(|_| !listed) {
@@ -355,6 +360,7 @@ impl HostData {
         cause: &HandBack,
     ) {
         self.sends.confirm_item(thread, message);
+        self.sent_runs.forget(thread);
         let failed = matches!(
             self.sends.creations.get(thread),
             Some(Creation::Sending { attempt: creating, .. }) if *creating == attempt
