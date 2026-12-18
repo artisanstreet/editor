@@ -349,7 +349,7 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
         "Install this engine to see its models.",
         "Open settings",
         "Sign in to see your models.",
-        "Installing…",
+        "Installing OpenCode 2.0.0",
     ] {
         assert!(
             texts.iter().any(|text| text == wanted),
