@@ -21,6 +21,8 @@ tracing-subscriber = { workspace = true, features = ["registry"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 workspace-hack = { version = "0.0.3", path = "../workspace-hack" }
 backtrace.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

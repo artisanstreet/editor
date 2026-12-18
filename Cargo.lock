@@ -2314,6 +2314,8 @@ dependencies = [
  "js-sys",
  "libc",
  "object 0.37.3",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.20",
  "tracing",
