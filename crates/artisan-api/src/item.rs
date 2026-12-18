@@ -557,6 +557,7 @@ pub enum ErrorKind {
     UsageLimit { resets_at: Option<Timestamp> },
     DiskFull,
     Execution,
+    SignedOut,
 }
 
 impl Item {

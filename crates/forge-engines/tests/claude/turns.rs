@@ -378,3 +378,47 @@ fn a_woken_run_reports_only_what_it_cost() {
         "the woken run reported the whole session's usage"
     );
 }
+
+#[test]
+fn a_turn_without_a_sign_in_fails_as_signed_out_and_hides_claudes_terminal_advice() {
+    let advice = json!({
+        "type": "assistant",
+        "error": "authentication_failed",
+        "message": { "id": "m1", "role": "assistant", "model": "<synthetic>", "content": [{ "type": "text", "text": "Not logged in · Please run /login" }] },
+    });
+    let refused = json!({ "type": "result", "subtype": "success", "is_error": true, "result": "Not logged in · Please run /login", "usage": {} });
+    let mut typed = refused.clone();
+    typed["api_error"] = "no_credential".into();
+    for frames in [vec![advice, refused], vec![typed]] {
+        let mut decoder = ClaudeDecoder::default();
+        let events: Vec<EngineEvent> = frames
+            .iter()
+            .flat_map(|frame| feed(&mut decoder, frame).unwrap())
+            .collect();
+        let shown: Vec<&ItemKind> = events
+            .iter()
+            .filter_map(|event| {
+                if let EngineEvent::Item { kind, .. } = event {
+                    Some(kind)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            matches!(
+                shown.as_slice(),
+                [ItemKind::Error {
+                    kind: ErrorKind::SignedOut,
+                    ..
+                }]
+            ),
+            "{shown:?}"
+        );
+        assert_eq!(
+            result(&mut decoder),
+            Outcome::Done,
+            "the next turn starts clean"
+        );
+    }
+}

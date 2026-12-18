@@ -1937,8 +1937,13 @@ async fn apply_item(
     crate::fit::item(&mut kind);
     let store = hub.store();
     let thread_id = run.thread_id.clone();
-    if matches!(kind, ItemKind::Error { .. }) {
+    if let ItemKind::Error { kind, .. } = &kind {
         items.errored = true;
+        if *kind == artisan_api::ErrorKind::SignedOut {
+            let engines = hub.engines().clone();
+            let engine = run.engine;
+            tokio::spawn(async move { engines.refresh(engine).await });
+        }
     }
     if items.hidden.contains(&key) || spawns_agent(&kind) {
         items.hidden.insert(key, ());
