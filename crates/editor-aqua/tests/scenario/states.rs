@@ -17,7 +17,7 @@ fn a_thread_forge_does_not_have_says_so_without_an_empty_state_or_a_retry() {
 }
 
 #[test]
-fn a_thread_on_a_stopped_forge_turns_read_only_while_another_forge_is_live() {
+fn a_thread_on_a_stopped_forge_gives_way_to_the_loading_screen_while_another_forge_is_live() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
         .forge("Studio")
@@ -25,17 +25,22 @@ fn a_thread_on_a_stopped_forge_turns_read_only_while_another_forge_is_live() {
         .open(Opening::Thread("thread-a"));
     editor.shows("Message");
     editor.stop_forge();
-    let settled = editor.settle("the thread to turn read-only", |view| {
-        view.shows("Until then this thread is read-only.")
-            && view.shows("Forge isn't running.")
-            && view.shows("Forge is unavailable")
+    let settled = editor.settle("the loading screen to replace the thread", |view| {
+        loading_screen_explains_outage(*view)
             && view.find(Role::TextInput, "Message").is_none()
+            && view.find(Role::Button, "Switch to Studio").is_some()
     });
     assert!(
-        settled.contains("Studio work"),
-        "the live Forge's threads stay listed:\n{settled}"
+        !settled.contains("Studio work"),
+        "the loading screen replaces the whole workspace:\n{settled}"
     );
     assert_eq!(editor.engine().launches(), 0, "nothing reached the engine");
+    editor.activate(Role::Button, "Switch to Studio");
+    editor.settle("the workspace to open on Studio", |view| {
+        view.find(Role::ComboBox, "Studio").is_some()
+            && view.find_showing(Role::List, "Studio work").is_some()
+            && view.find(Role::TextInput, "Message").is_some()
+    });
 }
 
 fn loading_screen_explains_outage(view: View<'_>) -> bool {
@@ -43,7 +48,6 @@ fn loading_screen_explains_outage(view: View<'_>) -> bool {
         && [
             "We'll reconnect as soon as it's back online.",
             "We're doing everything we can to get it back online.",
-            "We're starting it back up for you.",
         ]
         .into_iter()
         .any(|message| view.find_showing(Role::Label, message).is_some())
@@ -60,7 +64,7 @@ fn a_window_with_no_forge_left_tells_assistive_tech_why() {
         view.find(Role::TextInput, "Message").is_none() && loading_screen_explains_outage(*view)
     });
     assert!(
-        !settled.contains("read-only"),
+        !settled.contains("Greeting"),
         "the loading screen replaces the whole workspace:\n{settled}"
     );
 }
@@ -90,7 +94,7 @@ fn the_loading_screen_closes_a_command_palette_left_open_over_the_workspace() {
 
 #[test]
 fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_retry() {
-    const HEADLINE: &str = "Couldn't load earlier messages. Forge couldn't be reached.";
+    const HEADLINE: &str = "Couldn't load earlier messages. Forge ran into a problem.";
     let mut scenario =
         Scenario::replaying(EngineId::Claude, "reply").thread("thread-a", "Greeting");
     for turn in 1..=150 {
@@ -100,17 +104,9 @@ fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_
             &format!("Answer {turn}"),
         );
     }
-    let mut editor = scenario
-        .forge("Studio")
-        .thread("thread-b", "Studio work")
-        .open(Opening::Thread("thread-a"));
+    let mut editor = scenario.open(Opening::Thread("thread-a"));
     editor.shows("Answer 150");
-    editor.stop_forge();
-    editor.settle("the thread to turn read-only", |view| {
-        view.find_showing(Role::Label, "Until then this thread is read-only.")
-            .is_some()
-            && view.find_showing(Role::List, "Answer").is_some()
-    });
+    editor.damage_items("thread-a");
     for _ in 0..80 {
         if editor.view(|view| view.shows(HEADLINE)) {
             break;
@@ -150,10 +146,10 @@ fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_
         .expect("the transcript is laid out");
     let composer = editor
         .view(|view| {
-            view.find_showing(Role::Label, "Until then this thread is read-only.")
+            view.find(Role::TextInput, "Message")
                 .and_then(|found| found.bounds)
         })
-        .expect("the read-only note stands in for the composer");
+        .expect("the composer is laid out");
     assert!(
         editor.view(|view| view.part_showing(Role::List, HEADLINE).is_none()),
         "the problem is not painted into the transcript's rows"

@@ -6,8 +6,8 @@ use crate::core::{
 };
 use crate::ui::chrome::glide::CubicBezier;
 use crate::ui::kit::hover::{Hover, live};
-use crate::ui::kit::surface::Surface;
 use crate::ui::kit::{Button, ButtonTone, HitArea, IconSize, Space, Spaced, TextRole};
+use crate::ui::shimmer_text::ShimmerText;
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{LiveRegion, Role, Transform2D};
 use aqua_ui::element::{Container, Element};
@@ -47,8 +47,9 @@ const GENTLE: CubicBezier = CubicBezier::new(0.45, 0.0, 0.55, 1.0);
 pub const SCREEN: &str = "lost-screen";
 pub const WORDMARK: &str = "lost-wordmark";
 pub const GEAR: &str = "lost-settings";
-const READ_ONLY_NOTE: &str = "read-only-note";
 pub const FIX: &str = "lost-fix";
+pub const ELSEWHERE: &str = "lost-elsewhere";
+const RESTARTING: &str = "lost-restarting";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -244,6 +245,7 @@ pub struct LostScreen {
     ever_live: bool,
     settings: Rc<Cell<bool>>,
     fix: Rc<RefCell<Option<(HostId, Fix)>>>,
+    elsewhere: Rc<RefCell<Option<HostId>>>,
     editor_update: EditorUpdate,
     pairing: Option<Problem>,
 }
@@ -264,10 +266,51 @@ pub enum EditorUpdate {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Advice {
-    say: String,
-    why: String,
-    fix: Option<(Fix, String)>,
+enum Advice {
+    Restarting {
+        computer: String,
+    },
+    Stuck {
+        say: String,
+        why: &'static str,
+        fix: Option<(Fix, String)>,
+    },
+}
+
+impl Advice {
+    fn spoken(&self) -> String {
+        match self {
+            Self::Restarting { computer } => restarting(computer),
+            Self::Stuck { say, why, .. } => format!("{say} {why}"),
+        }
+    }
+
+    fn lines(&self, cover: &Cover<'_>) -> Vec<Element> {
+        match self {
+            Self::Restarting { computer } => vec![
+                ShimmerText::new(RESTARTING, restarting(computer), *cover.theme)
+                    .reduced_motion(cover.reduced)
+                    .truncate()
+                    .build(TextRole::Label.style(cover.theme))
+                    .aria_hidden(),
+            ],
+            Self::Stuck { say, why, .. } => vec![
+                line(cover.theme, say, cover.theme.colors.text, Line::Say).aria_hidden(),
+                line(cover.theme, why, cover.theme.colors.text_muted, Line::Why).aria_hidden(),
+            ],
+        }
+    }
+
+    fn fix(self) -> Option<(Fix, String)> {
+        match self {
+            Self::Restarting { .. } => None,
+            Self::Stuck { fix, .. } => fix,
+        }
+    }
+}
+
+fn restarting(computer: &str) -> String {
+    format!("{computer} is restarting Artisan Editor")
 }
 
 #[derive(Debug)]
@@ -310,6 +353,13 @@ impl LostScreen {
     pub fn dispatch(&mut self, core: &mut Core) {
         if self.settings.replace(false) {
             core.navigate(Screen::Settings(SettingsPage::General));
+        }
+        let elsewhere = self.elsewhere.borrow_mut().take();
+        if let Some(host) = elsewhere {
+            core.navigate(Screen::NewThread {
+                host,
+                project: None,
+            });
         }
         let fix = self.fix.borrow_mut().take();
         match fix {
@@ -391,11 +441,9 @@ impl LostScreen {
         let explained = phase.explained(cover.now, cover.reduced);
         let gear = phase.gear(cover.now, cover.reduced);
         let stuck = stuck(core);
-        let advice = stuck.as_ref().map_or_else(
-            || plain(None),
-            |(host, outage)| advise(host, outage, &self.editor_update, self.pairing.as_ref()),
-        );
-        let Advice { say, why, fix } = advice;
+        let advice = stuck.as_ref().map_or_else(connecting, |(host, outage)| {
+            advise(host, outage, &self.editor_update, self.pairing.as_ref())
+        });
         let message = Container::column()
             .style(
                 Style::new()
@@ -407,13 +455,12 @@ impl LostScreen {
                         MESSAGE_RISE * (1.0 - explained),
                     )),
             )
-            .child(line(cover.theme, &say, cover.theme.colors.text, Line::Say).aria_hidden())
-            .child(line(cover.theme, &why, cover.theme.colors.text_muted, Line::Why).aria_hidden())
+            .children(advice.lines(cover))
             .build()
             .role(Role::Text)
-            .aria_label(format!("{say} {why}"))
+            .aria_label(advice.spoken())
             .aria_live(LiveRegion::Polite);
-        let fix = fix.zip(stuck).map(|((fix, label), (host, _))| {
+        let fix = advice.fix().zip(stuck).map(|((fix, label), (host, _))| {
             let pressed = Rc::clone(&self.fix);
             let host = host.id.clone();
             Button::text(FIX, *cover.theme, ButtonTone::Primary, label)
@@ -421,11 +468,25 @@ impl LostScreen {
                 .build()
                 .debug_selector(FIX)
         });
+        let elsewhere = live_elsewhere(core).map(|host| {
+            let pressed = Rc::clone(&self.elsewhere);
+            let id = host.id.clone();
+            Button::text(
+                ELSEWHERE,
+                *cover.theme,
+                ButtonTone::Quiet,
+                format!("Switch to {}", host.name),
+            )
+            .on_activate(move |_| *pressed.borrow_mut() = Some(id.clone()))
+            .build()
+            .debug_selector(ELSEWHERE)
+        });
         let message = Container::column()
             .style(Style::new().align(AlignItems::CENTER))
             .spaced(Space::S16)
             .child(message)
             .children(fix)
+            .children(elsewhere)
             .build();
         let mut layer = Container::new()
             .style(
@@ -479,16 +540,33 @@ impl LostScreen {
     }
 }
 
+fn shown_host(core: &Core) -> Option<&HostData> {
+    match core.workspace_screen() {
+        Screen::Thread { host, .. } | Screen::NewThread { host, .. } => core.host(host),
+        Screen::Home
+        | Screen::Settings(_)
+        | Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
+        | Screen::Usage => None,
+    }
+}
+
+fn live_elsewhere(core: &Core) -> Option<&HostData> {
+    core.hosts()
+        .map(|(_, host)| host)
+        .find(|host| host.status == ConnectionStatus::Live)
+}
+
 fn reach(core: &Core) -> Reach {
-    let mut hosts = core.hosts().map(|(_, host)| host).peekable();
-    if hosts.peek().is_none() {
+    if core.hosts().next().is_none() {
         return Reach::NoMachines;
     }
-    if hosts.any(|host| host.status == ConnectionStatus::Live) {
-        Reach::Live
-    } else {
-        Reach::Down
-    }
+    let live = shown_host(core).map_or_else(
+        || live_elsewhere(core).is_some(),
+        |host| host.status == ConnectionStatus::Live,
+    );
+    if live { Reach::Live } else { Reach::Down }
 }
 
 fn has_warm_connecting_host(core: &Core) -> bool {
@@ -497,10 +575,7 @@ fn has_warm_connecting_host(core: &Core) -> bool {
 }
 
 const BACK: &str = "We're doing everything we can to get it back online.";
-const STARTING: &str = "We're starting it back up for you.";
 const RECONNECT: &str = "We'll reconnect as soon as it's back online.";
-const READ_ONLY: &str =
-    "We'll reconnect as soon as it's back online. Until then this thread is read-only.";
 
 fn stuck(core: &Core) -> Option<(&HostData, Outage)> {
     fn outage(host: &HostData) -> Option<(&HostData, Outage)> {
@@ -511,11 +586,10 @@ fn stuck(core: &Core) -> Option<(&HostData, Outage)> {
         .or_else(|| core.hosts().find_map(|(_, host)| outage(host)))
 }
 
-fn plain(outage: Option<&Outage>) -> Advice {
-    let (say, why) = explain(outage.cloned());
-    Advice {
-        say,
-        why: why.to_owned(),
+fn connecting() -> Advice {
+    Advice::Stuck {
+        say: "Connecting to Forge.".to_owned(),
+        why: "This is taking a little longer than usual.",
         fix: None,
     }
 }
@@ -528,9 +602,9 @@ fn advise(
     pairing: Option<&Problem>,
 ) -> Advice {
     let name = &host.name;
-    let advice = |say: String, why: &str, fix: Option<(Fix, String)>| Advice {
+    let advice = |say: String, why: &'static str, fix: Option<(Fix, String)>| Advice::Stuck {
         say,
-        why: why.to_owned(),
+        why,
         fix,
     };
     match outage {
@@ -574,39 +648,19 @@ fn advise(
                 ForgeUpdate::Failed(_) => advice(outdated, "Couldn't ask it to update.", ask()),
             }
         }
-        Outage::WslHung { .. }
-        | Outage::WslStopped { .. }
-        | Outage::ForgeStopped { .. }
-        | Outage::ForgeStalled
-        | Outage::MachineOffline { .. } => plain(Some(outage)),
-    }
-}
-
-#[must_use]
-fn explain(outage: Option<Outage>) -> (String, &'static str) {
-    match outage {
-        Some(Outage::WslHung { distro }) => (format!("{distro} isn't responding."), BACK),
-        Some(Outage::WslStopped { distro }) => (format!("{distro} isn't running."), STARTING),
-        Some(Outage::ForgeStopped { restarting: true }) => {
-            ("Forge isn't running.".to_owned(), STARTING)
+        Outage::WslStopped { .. } | Outage::ForgeStopped { restarting: true } => {
+            Advice::Restarting {
+                computer: name.clone(),
+            }
         }
-        Some(Outage::ForgeStopped { restarting: false }) => {
-            ("Forge isn't running.".to_owned(), RECONNECT)
+        Outage::WslHung { distro } => advice(format!("{distro} isn't responding."), BACK, None),
+        Outage::ForgeStopped { restarting: false } => {
+            advice("Forge isn't running.".to_owned(), RECONNECT, None)
         }
-        Some(Outage::ForgeStalled) => ("Forge isn't answering.".to_owned(), BACK),
-        Some(Outage::MachineOffline { machine }) => (format!("{machine} is offline."), RECONNECT),
-        Some(Outage::Unauthorized) => (
-            "Forge didn't recognise this Editor.".to_owned(),
-            "Pair it again under Settings, Forges.",
-        ),
-        Some(Outage::Incompatible(_)) => (
-            "Forge and the Editor are on different versions.".to_owned(),
-            "Update both to the same version to reconnect.",
-        ),
-        None => (
-            "Connecting to Forge.".to_owned(),
-            "This is taking a little longer than usual.",
-        ),
+        Outage::ForgeStalled => advice("Forge isn't answering.".to_owned(), BACK, None),
+        Outage::MachineOffline { machine } => {
+            advice(format!("{machine} is offline."), RECONNECT, None)
+        }
     }
 }
 
@@ -677,25 +731,4 @@ pub(crate) fn shrink(workspace: Workspace, viewport: crate::shell::layout::Size)
     Transform2D::translate(-x, -y)
         .then(Transform2D::scale(workspace.scale, workspace.scale))
         .then(Transform2D::translate(x, y))
-}
-
-#[must_use]
-pub(crate) fn read_only_note(theme: &ArtisanTheme, host: &HostData) -> Option<Element> {
-    let (say, _) = explain(Some(host.outage()?));
-    Some(
-        Surface::Inset
-            .build(
-                theme,
-                vec![
-                    Container::column()
-                        .width(Length::Pct(100.0))
-                        .padded(Space::S16)
-                        .style(Style::new().align(AlignItems::CENTER))
-                        .child(line(theme, &say, theme.colors.text, Line::Say))
-                        .child(line(theme, READ_ONLY, theme.colors.text_muted, Line::Why))
-                        .build(),
-                ],
-            )
-            .debug_selector(READ_ONLY_NOTE),
-    )
 }

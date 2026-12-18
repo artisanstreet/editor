@@ -537,6 +537,14 @@ impl Editor {
             .push((crate::net::ClosingListener::bind_at(address), reservation));
     }
 
+    pub fn damage_items(&self, thread: &str) {
+        let database = self.directory.path().join("forge-0").join("forge.sqlite3");
+        let damaged = rusqlite::Connection::open(&database)
+            .and_then(|connection| connection.execute(include_str!("damage_items.sql"), [thread]))
+            .expect("damage the scenario Forge's items");
+        assert!(damaged > 0, "{thread} has no items");
+    }
+
     fn pump(&mut self) {
         self.aqua.pump_inbox(&mut self.app);
         let now = self.aqua.clock();
