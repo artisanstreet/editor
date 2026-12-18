@@ -8,6 +8,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod portable;
+pub use portable::{
+    PackSkillError, PackedSkills, PortableFile, PortableSkill, RetireSkillError, UnpackSkillError,
+    pack_skills, retire_skill,
+};
+
 const MAX_CATALOG_RECORDS: usize = 4096;
 const MAX_CATALOG_METADATA_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]

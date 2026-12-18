@@ -1,9 +1,9 @@
 use crate::core::{BuildCoreClientError, CoreCallError, CoreClient};
+use crate::envelope::{Envelope, EnvelopeError};
 use crate::sync::MachineIdentity;
 use artisan_api::Secret;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use forge_engines::credentials::{AccessError, Login, Slot};
-use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
@@ -24,12 +24,10 @@ pub enum RequestError {
     Revision,
     #[error("encode the engine credential context")]
     Context(#[source] serde_json::Error),
-    #[error("decode the protected engine credential")]
-    Decode(#[from] base64::DecodeError),
-    #[error("generate an engine credential nonce")]
-    Nonce(#[source] getrandom::Error),
-    #[error("authenticate the protected engine credential")]
-    Cipher,
+    #[error("protect the engine credential")]
+    Envelope(#[from] EnvelopeError),
+    #[error("the protected engine credential is too large")]
+    TooLarge,
     #[error("read the engine credential")]
     Text(#[source] std::str::Utf8Error),
     #[error(transparent)]
@@ -102,58 +100,42 @@ struct Version {
 const VERSION: Version = Version { version: 1 };
 
 struct Cipher {
-    key: LessSafeKey,
+    envelope: Envelope,
     account: String,
 }
 
 impl Cipher {
     fn new(unlock: &Unlock) -> Result<Self, RequestError> {
-        let bytes = Zeroizing::new(BASE64.decode(unlock.key.expose())?);
-        let key =
-            UnboundKey::new(&aead::AES_256_GCM, &bytes).map_err(|_invalid| RequestError::Cipher)?;
+        let key = Zeroizing::new(
+            BASE64
+                .decode(unlock.key.expose())
+                .map_err(EnvelopeError::Decode)?,
+        );
         Ok(Self {
-            key: LessSafeKey::new(key),
+            envelope: Envelope::new(&key)?,
             account: unlock.account_id.clone(),
         })
     }
 
-    fn context(&self, slot: &Slot, revision: u32) -> Result<Aad<Vec<u8>>, RequestError> {
-        serde_json::to_vec(&(VERSION, &self.account, slot, revision))
-            .map(Aad::from)
-            .map_err(RequestError::Context)
+    fn context(&self, slot: &Slot, revision: u32) -> Result<Vec<u8>, RequestError> {
+        serde_json::to_vec(&(VERSION, &self.account, slot, revision)).map_err(RequestError::Context)
     }
 
     fn seal(&self, slot: &Slot, revision: u32, login: &Login) -> Result<Secret, RequestError> {
-        let mut nonce = [0_u8; aead::NONCE_LEN];
-        getrandom::fill(&mut nonce).map_err(RequestError::Nonce)?;
-        let mut bytes = Zeroizing::new(login.contents().expose().as_bytes().to_vec());
-        self.key
-            .seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(nonce),
-                self.context(slot, revision)?,
-                &mut *bytes,
-            )
-            .map_err(|_failed| RequestError::Cipher)?;
-        let mut envelope = nonce.to_vec();
-        envelope.extend_from_slice(&bytes);
-        Ok(Secret::new(BASE64.encode(envelope)))
+        Ok(self.envelope.seal(
+            &self.context(slot, revision)?,
+            login.contents().expose().as_bytes(),
+        )?)
     }
 
     fn open(&self, slot: &Slot, revision: u32, envelope: &Secret) -> Result<Login, RequestError> {
         if envelope.expose().len() > 349_526 {
-            return Err(RequestError::Cipher);
+            return Err(RequestError::TooLarge);
         }
-        let mut bytes = Zeroizing::new(BASE64.decode(envelope.expose())?);
-        let (nonce, ciphertext) = bytes
-            .split_at_mut_checked(aead::NONCE_LEN)
-            .ok_or(RequestError::Cipher)?;
-        let nonce =
-            Nonce::try_assume_unique_for_key(nonce).map_err(|_invalid| RequestError::Cipher)?;
         let opened = self
-            .key
-            .open_in_place(nonce, self.context(slot, revision)?, ciphertext)
-            .map_err(|_invalid| RequestError::Cipher)?;
-        let text = std::str::from_utf8(opened).map_err(RequestError::Text)?;
+            .envelope
+            .open(&self.context(slot, revision)?, envelope)?;
+        let text = std::str::from_utf8(&opened).map_err(RequestError::Text)?;
         Ok(Login::parse(slot.engine(), Secret::from(text))?)
     }
 }
@@ -166,13 +148,7 @@ pub(super) struct Client {
 
 impl Client {
     pub(super) fn new(machine: MachineIdentity, url: &str) -> Result<Self, RequestError> {
-        if !reqwest::Url::parse(url).is_ok_and(|parsed| {
-            parsed.username().is_empty()
-                && parsed.password().is_none()
-                && (parsed.scheme() == "https"
-                    || (parsed.scheme() == "http"
-                        && matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))))
-        }) {
+        if !crate::core::protects_secrets(url) {
             return Err(RequestError::Transport);
         }
         Ok(Self {
