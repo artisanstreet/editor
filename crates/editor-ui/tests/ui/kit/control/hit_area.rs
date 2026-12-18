@@ -18,8 +18,9 @@ fn a_hit_area_reached_with_tab_shows_a_focus_ring() {
             .build(),
         "area",
     );
-    assert!(
-        focused > resting,
-        "keyboard focus paints an indicator ({resting} items at rest, {focused} focused)"
+    assert_eq!(
+        focused,
+        resting + 2,
+        "keyboard focus paints the control's own border and glow and nothing else"
     );
 }
