@@ -389,7 +389,14 @@ impl SystemNotice {
                 "cleared" => GoalEvent::Cleared,
                 _ => GoalEvent::Updated,
             })),
-            NoticeKind::McpServers { servers } => Some(Self::McpServers(servers.clone())),
+            NoticeKind::McpServers { servers } => {
+                let in_settings: Vec<_> = servers
+                    .iter()
+                    .filter(|server| server.origin == artisan_api::McpServerOrigin::Artisan)
+                    .cloned()
+                    .collect();
+                (!in_settings.is_empty()).then_some(Self::McpServers(in_settings))
+            }
             NoticeKind::Safety | NoticeKind::YouShouldKnow { .. } => None,
         }
     }
@@ -839,6 +846,12 @@ pub(crate) fn composer_only(item: &Item) -> bool {
             kind: NoticeKind::Safety | NoticeKind::YouShouldKnow { .. },
             ..
         } => true,
+        ItemKind::Notice {
+            kind: NoticeKind::McpServers { servers },
+            ..
+        } => servers
+            .iter()
+            .all(|server| server.origin != artisan_api::McpServerOrigin::Artisan),
         ItemKind::Question { .. } => super::answered::answered(item).is_none(),
         ItemKind::UserMessage { .. } => {
             matches!(item.status, Status::Cancelled)

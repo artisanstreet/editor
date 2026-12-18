@@ -31,10 +31,9 @@ enum Connection {
 #[serde(rename_all = "lowercase")]
 enum Source {
     Dynamic,
-    ClaudeAi,
     #[default]
     #[serde(other)]
-    Configured,
+    OutsideArtisan,
 }
 
 pub(super) fn issues(frame: &Value) -> Result<Vec<McpServerIssue>, DecodeError> {
@@ -42,6 +41,7 @@ pub(super) fn issues(frame: &Value) -> Result<Vec<McpServerIssue>, DecodeError> 
     Ok(report
         .mcp_servers
         .into_iter()
+        .filter(|server| matches!(server.source, Source::Dynamic))
         .filter(|server| !crate::customise::is_gateway_mcp(&server.name))
         .filter_map(|server| {
             let problem = match server.status {
@@ -50,21 +50,9 @@ pub(super) fn issues(frame: &Value) -> Result<Vec<McpServerIssue>, DecodeError> 
                 Connection::Pending => McpServerProblem::NoAnswer,
                 Connection::Settled => return None,
             };
-            let (origin, name) = match server.source {
-                Source::Dynamic => (McpServerOrigin::Artisan, server.name),
-                Source::Configured => (McpServerOrigin::Engine, server.name),
-                Source::ClaudeAi => (
-                    McpServerOrigin::Connector,
-                    server
-                        .name
-                        .strip_prefix("claude.ai ")
-                        .map(str::to_owned)
-                        .unwrap_or(server.name),
-                ),
-            };
             Some(McpServerIssue {
-                name,
-                origin,
+                name: server.name,
+                origin: McpServerOrigin::Artisan,
                 problem,
             })
         })

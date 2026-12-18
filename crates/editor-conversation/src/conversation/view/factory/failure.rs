@@ -6,7 +6,7 @@ use aqua_text::{StyledSpan, TextStyle};
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind, McpServerIssue, McpServerOrigin};
+use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind, McpServerIssue};
 use editor_assets::AssetId;
 use editor_ui::engine::engine_icon;
 use editor_ui::kit::surface::rimmed;
@@ -305,24 +305,19 @@ impl RowFactory {
             .spaced(Space::S4)
             .children(names)
             .build();
-        let in_settings = servers
-            .iter()
-            .any(|server| server.origin == McpServerOrigin::Artisan);
-        let settings = in_settings.then(|| {
-            let dispatch = Rc::clone(&self.dispatch);
-            Container::row()
-                .child(
-                    Button::text(
-                        format!("mcp-settings-{id}"),
-                        self.theme,
-                        ButtonTone::Neutral,
-                        "Open MCP settings",
-                    )
-                    .on_activate(move |_| dispatch(Action::OpenMcpSettings))
-                    .build(),
+        let dispatch = Rc::clone(&self.dispatch);
+        let settings = Container::row()
+            .child(
+                Button::text(
+                    format!("mcp-settings-{id}"),
+                    self.theme,
+                    ButtonTone::Neutral,
+                    "Open MCP settings",
                 )
-                .build()
-        });
+                .on_activate(move |_| dispatch(Action::OpenMcpSettings))
+                .build(),
+            )
+            .build();
         rimmed(
             &self.theme,
             Space::S16,
@@ -330,7 +325,7 @@ impl RowFactory {
                 AssetId::TABLER_ALERT_CIRCLE,
                 theme.colors.amber.text,
                 title.to_owned(),
-                std::iter::once(list).chain(settings),
+                [list, settings],
                 None,
             ),
         )

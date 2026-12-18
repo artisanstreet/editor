@@ -456,7 +456,7 @@ fn a_low_disk_card_says_how_much_is_left_and_offers_no_details() {
 }
 
 #[test]
-fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers() {
+fn an_mcp_card_lists_only_the_servers_that_settings_can_open() {
     use artisan_api::{McpServerIssue, McpServerOrigin, McpServerProblem};
     let linear = McpServerIssue {
         name: "linear".into(),
@@ -469,7 +469,6 @@ fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers()
         problem: McpServerProblem::NoAnswer,
     };
     for (servers, in_settings) in [(vec![linear, docs.clone()], true), (vec![docs], false)] {
-        let names: Vec<_> = servers.iter().map(|server| server.name.clone()).collect();
         let mut notice = item(
             "mcp",
             "bounded-thread",
@@ -482,7 +481,9 @@ fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers()
         notice.run_id = Some(RunId("bounded-run".into()));
         let mut shown = show(notice);
         let words = shown.transcript.texts().join(" ");
-        assert!(names.iter().all(|name| words.contains(name)), "{words}");
+        assert!(!words.contains("Claude Docs"), "{words}");
+        assert_eq!(words.contains("need"), in_settings, "{words}");
+        assert_eq!(words.contains("linear"), in_settings, "{words}");
         assert_eq!(words.contains("Open MCP settings"), in_settings);
         if in_settings {
             let action = crate::conversation::adapter::ScopedAction::new(
