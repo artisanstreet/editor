@@ -625,7 +625,11 @@ fn a_forge_being_started_again_names_its_computer_on_one_shimmering_line() {
                 reduced: false,
             },
         );
-        let mut app = test_support::editor::ui::mounted(900.0, 700.0, cover);
+        let fonts = aqua_text::SharedFonts::new();
+        editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
+        let mut app = aqua::UiApp::new(fonts, aqua_text::SharedRuns::new());
+        app.set_viewport(900.0, 700.0, 1.0);
+        test_support::editor::ui::mount(&mut app, cover);
         let texts = test_support::editor::ui::painted_texts(&app);
         assert!(
             texts.contains(&format!("{name} is restarting Artisan Editor")),
