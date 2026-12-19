@@ -214,7 +214,6 @@ fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
 #[derive(Debug)]
 pub enum FleetSync<'a> {
     Read,
-    ShareVersion,
     Write(&'a Update),
 }
 
@@ -226,13 +225,6 @@ impl CoreSessionClient {
     ) -> Result<Fleet, NetworkError> {
         match sync {
             FleetSync::Read => self.get(PATH, Some(session), "read fleet settings").await,
-            FleetSync::ShareVersion => {
-                let action = "read fleet settings";
-                let release = format!("{} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
-                let request = Self::authorize(self.http.get(self.url(PATH)), Some(session))
-                    .header("X-Artisan-Editor", release);
-                Self::read(Self::send(request, action).await?, action).await
-            }
             FleetSync::Write(change) => {
                 self.post(PATH, change, Some(session), "save fleet settings")
                     .await

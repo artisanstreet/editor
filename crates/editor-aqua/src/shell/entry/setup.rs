@@ -41,17 +41,19 @@ enum Feature {
     Suggestions,
     Resume,
     ComputerUse,
-    Telemetry,
+    Usage,
+    Crashes,
 }
 
 impl Feature {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Voice,
         Self::Notifications,
         Self::Suggestions,
         Self::Resume,
         Self::ComputerUse,
-        Self::Telemetry,
+        Self::Usage,
+        Self::Crashes,
     ];
 
     const fn key(self) -> &'static str {
@@ -61,7 +63,8 @@ impl Feature {
             Self::Suggestions => "suggestions",
             Self::Resume => "continue_after_restart",
             Self::ComputerUse => "computer_use",
-            Self::Telemetry => "telemetry",
+            Self::Usage => editor_core::telemetry::USAGE_KEY,
+            Self::Crashes => editor_core::telemetry::CRASHES_KEY,
         }
     }
 

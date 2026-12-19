@@ -60,7 +60,7 @@ impl SettingsPlatformEffect {
             | ViewAction::KeptSpeech(..) => None,
             ViewAction::Navigate(_)
             | ViewAction::SetVoice(_)
-            | ViewAction::SetTelemetry(_)
+            | ViewAction::SetSharing(..)
             | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
             | ViewAction::ShowAllFound(..)

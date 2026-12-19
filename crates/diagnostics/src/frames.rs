@@ -60,6 +60,19 @@ impl Frames {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl Frames {
+    pub(crate) fn offsets(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.0.iter().filter_map(|frame| {
+            let module = frame.module.as_ref()?;
+            Some((
+                module.path.as_str(),
+                frame.ip.wrapping_sub(module.base) as u64,
+            ))
+        })
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 impl Frames {
     pub(crate) fn capture() -> Self {

@@ -17,7 +17,6 @@ pub(super) struct Replica {
     task: Option<AbortOnDropHandle<()>>,
     error: Option<Problem>,
     writing: bool,
-    version_shared: bool,
 }
 
 impl Account {
@@ -168,11 +167,11 @@ impl Account {
 
     pub fn refresh_fleet(&mut self) {
         if !self.replica.writing {
-            self.request_fleet(Duration::ZERO, false);
+            self.request_fleet(Duration::ZERO);
         }
     }
 
-    fn request_fleet(&mut self, delay: Duration, share_version: bool) {
+    fn request_fleet(&mut self, delay: Duration) {
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -191,7 +190,6 @@ impl Account {
             }
             let sync = match update.as_ref() {
                 Some(pending) => FleetSync::Write(pending),
-                None if share_version => FleetSync::ShareVersion,
                 None => FleetSync::Read,
             };
             let result = http.fleet(&session, sync).await;
@@ -240,16 +238,6 @@ impl Account {
                 self.changed();
             }
         }
-        let share = !cfg!(target_arch = "wasm32")
-            && !self.replica.version_shared
-            && self.replica.error.is_none()
-            && self.replica.saved.pending.is_none()
-            && self.fleet().is_some_and(|fleet| {
-                fleet
-                    .preferences
-                    .matches("telemetry", &serde_json::Value::Bool(true))
-            });
-        self.replica.version_shared |= share;
-        self.request_fleet(delay, share);
+        self.request_fleet(delay);
     }
 }
