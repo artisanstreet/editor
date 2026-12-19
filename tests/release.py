@@ -87,13 +87,15 @@ class Release(unittest.TestCase):
         (root / "scripts/install.sh").write_text(installer)
         (root / "bin/ae").write_bytes(FIXTURE_AE)
         (root / "bin/editor-aqua.exe").write_bytes(b"native fixture editor")
+        release.attach(root / "bin/editor-aqua.exe", root / "bin/ae", root / "bin/ae")
         (root / "bin/editor-aqua").write_bytes(b"mac fixture editor")
         for asset in release.MAC_ASSETS:
             (root / asset).parent.mkdir(parents=True, exist_ok=True)
             (root / asset).write_bytes(f"fixture {asset}".encode())
-        app = release.bundle(root, root / "bin", root / "bin", version)
+        app = release.bundle(root, root / "bin", root / "bin/ae", root / "bin", version)
         self.seal(app)
         (root / "bin/editor-aqua").write_bytes(b"linux fixture editor")
+        release.attach(root / "bin/editor-aqua", root / "bin/ae")
         for crate in release.SBOMS:
             write_sbom(root, crate, version)
 
@@ -225,7 +227,7 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing platform"):
                 release.assemble(root, root / "input", root / "missing", "1.2.3", "a" * 40, public)
             program = root / "dist" / entry["file"]
-            self.assertEqual(program.read_bytes(), b"linux fixture editor")
+            self.assertTrue(program.read_bytes().startswith(b"linux fixture editor"))
             program.write_bytes(b"changed program")
             with self.assertRaisesRegex(ValueError, "artifact changed"):
                 release.verify(root / "dist", public, "a" * 40)
@@ -247,6 +249,7 @@ class Release(unittest.TestCase):
                     "Artisan Editor.app/Contents/MacOS/artisan-editor",
                     "Artisan Editor.app/Contents/Resources/Assets.car",
                     "Artisan Editor.app/Contents/Resources/artisan-editor.icns",
+                    "Artisan Editor.app/Contents/Resources/carried-programs",
                     "Artisan Editor.app/Contents/_CodeSignature/CodeResources",
                 ])
                 self.assertEqual({(member.uid, member.gid, member.uname) for member in members.values()}, {(0, 0, "")})
@@ -260,6 +263,26 @@ class Release(unittest.TestCase):
             self.assertEqual(info["CFBundleShortVersionString"], "1.2.4")
             self.assertEqual(info["CFBundleIconFile"], "artisan-editor")
             self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["artisan"])
+
+    def test_the_editor_ships_only_with_the_ae_attached_after_it_was_built(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "editor-aqua.exe").write_bytes(b"editor")
+            (root / "ae").write_bytes(b"ae program")
+            (root / "linux-ae").write_bytes(b"linux ae program")
+            with self.assertRaisesRegex(ValueError, "carries no ae"):
+                release.package(root, root / "dist", "editor", "windows", "x86_64")
+            release.attach(root / "editor-aqua.exe", root / "ae", root / "linux-ae")
+            shipped = (root / "editor-aqua.exe").read_bytes()
+            self.assertEqual(shipped[-16:], b"artisan-carried1")
+            ae, linux_ae = (int.from_bytes(shipped[start:start + 8], "little") for start in (-32, -24))
+            programs = shipped[len(b"editor"):-32]
+            self.assertEqual(len(programs), ae + linux_ae)
+            self.assertEqual(release.gzip.decompress(programs[:ae]), b"ae program")
+            self.assertEqual(release.gzip.decompress(programs[ae:]), b"linux ae program")
+            with self.assertRaisesRegex(ValueError, "already carries ae"):
+                release.attach(root / "editor-aqua.exe", root / "ae")
+            release.package(root, root / "dist", "editor", "windows", "x86_64")
 
     def test_assembly_rejects_missing_and_duplicate_platforms(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -40,8 +40,8 @@ runs:
           ~/.cargo/registry
           ~/.cargo/git
           target
-        key: release-${{ env.RELEASE_TARGET }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}
-        restore-keys: release-${{ env.RELEASE_TARGET }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.cargo/config.toml') }}-
+        key: release-${{ github.job }}-${{ env.RELEASE_TARGET }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: release-${{ github.job }}-${{ env.RELEASE_TARGET }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.cargo/config.toml') }}-
     - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       if: runner.os != 'Windows'
       continue-on-error: true

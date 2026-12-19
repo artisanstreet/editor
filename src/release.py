@@ -1,5 +1,6 @@
 import argparse
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -30,6 +31,8 @@ IDENTIFIER = "com.artisanstreet.editor"
 ICON = "artisan-editor"
 MAC_ASSETS = ("crates/editor-assets/app/macos/artisan-editor.icns", "crates/editor-assets/app/macos/Assets.car")
 SEAL = "Contents/_CodeSignature/CodeResources"
+CARRIED = "Contents/Resources/carried-programs"
+CARRIED_MARK = b"artisan-carried1"
 
 
 def filename(app, system, arch):
@@ -201,7 +204,19 @@ def info_plist(version):
     })
 
 
-def bundle(root, binaries, output, version):
+def carried(ae, linux_ae=None):
+    programs = [gzip.compress(ae.read_bytes(), mtime=0), gzip.compress(linux_ae.read_bytes(), mtime=0) if linux_ae else b""]
+    return b"".join(programs) + b"".join(len(program).to_bytes(8, "little") for program in programs) + CARRIED_MARK
+
+
+def attach(editor, ae, linux_ae=None):
+    if editor.read_bytes().endswith(CARRIED_MARK):
+        raise ValueError(f"{editor} already carries ae")
+    with editor.open("ab") as program:
+        program.write(carried(ae, linux_ae))
+
+
+def bundle(root, binaries, ae, output, version):
     app = output / BUNDLE
     if app.exists():
         shutil.rmtree(app)
@@ -211,6 +226,7 @@ def bundle(root, binaries, output, version):
     (contents / "Info.plist").write_bytes(info_plist(version))
     shutil.copyfile(binaries / "editor-aqua", contents / "MacOS" / EXECUTABLE)
     (contents / "MacOS" / EXECUTABLE).chmod(0o755)
+    (app / CARRIED).write_bytes(carried(ae))
     for asset in MAC_ASSETS:
         shutil.copyfile(root / asset, contents / "Resources" / Path(asset).name)
     return app
@@ -227,6 +243,8 @@ def archive(app, path):
         raise ValueError(f"{app} has no {EXECUTABLE} to run")
     if not (app / SEAL).is_file():
         raise ValueError(f"{app} is not signed; run codesign on it first")
+    if not (app / CARRIED).is_file():
+        raise ValueError(f"{app} carries no ae to install")
     with tarfile.open(path, "w:gz") as tar:
         tar.add(app, arcname=BUNDLE, filter=owned_by_nobody)
 
@@ -241,6 +259,8 @@ def package(binaries, output, app, system, arch):
     else:
         binary = "editor-aqua" if app == "editor" else app
         binary += ".exe" if system == "windows" else ""
+        if app == "editor" and not (binaries / binary).read_bytes().endswith(CARRIED_MARK):
+            raise ValueError(f"{binary} carries no ae to install")
         shutil.copyfile(binaries / binary, output / name)
         (output / name).chmod(0o755)
     entry = {"app": app, "os": system, "arch": arch, "file": name, "sha256": digest(output / name)}
@@ -395,8 +415,12 @@ def main():
     planning = commands.add_parser("plan")
     planning.add_argument("--repository", required=True)
     bundling = commands.add_parser("bundle")
-    for name in ("binaries", "output", "version"):
+    for name in ("binaries", "ae", "output", "version"):
         bundling.add_argument(f"--{name}", required=True)
+    attaching = commands.add_parser("attach")
+    attaching.add_argument("--editor", required=True)
+    attaching.add_argument("--ae", required=True)
+    attaching.add_argument("--linux-ae")
     pack = commands.add_parser("package")
     for name in ("binaries", "output", "app", "os", "arch"):
         pack.add_argument(f"--{name}", required=True)
@@ -430,7 +454,9 @@ def main():
     elif args.command == "plan":
         print(plan(root, args.repository))
     elif args.command == "bundle":
-        bundle(root, Path(args.binaries), Path(args.output), args.version)
+        bundle(root, Path(args.binaries), Path(args.ae), Path(args.output), args.version)
+    elif args.command == "attach":
+        attach(Path(args.editor), Path(args.ae), Path(args.linux_ae) if args.linux_ae else None)
     elif args.command == "package":
         package(Path(args.binaries), Path(args.output), args.app, args.os, args.arch)
     elif args.command == "assemble":

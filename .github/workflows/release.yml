@@ -64,12 +64,12 @@ jobs:
           restore-keys: verify-linux-
       - name: Check formatting, repository rules, Clippy and tests
         run: PYTHONPATH=src python3 -c 'import preflight; preflight.verify()'
-  unix:
+  programs:
     needs: verify
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &systems
         include:
           - os: linux
             runner: blacksmith-8vcpu-ubuntu-2404
@@ -79,20 +79,24 @@ jobs:
             runner: blacksmith-6vcpu-macos-27
             arch: aarch64
             target: aarch64-apple-darwin
+          - os: windows
+            runner: blacksmith-8vcpu-windows-2025
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+            suffix: .exe
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
-    env:
+    env: &build-env
       RELEASE_VERSION: ${{ needs.verify.outputs.version }}
       EDITOR_COMMIT: ${{ needs.verify.outputs.sha }}
       ARTISAN_COMMIT: ${{ needs.verify.outputs.sha }}
       RELEASE_TARGET: ${{ matrix.target }}
-      RELEASE_OS: ${{ matrix.os }}
-      RELEASE_ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
@@ -102,38 +106,115 @@ jobs:
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
-      - uses: ./.github/actions/release-build
-        with:
-          target: ${{ matrix.target }}
-      - name: Package ae
-        run: python3 src/release.py package --binaries "target/$RELEASE_TARGET/release" --output dist --app ae --os "$RELEASE_OS" --arch "$RELEASE_ARCH"
+      - &prepare
+        uses: ./.github/actions/release-prepare
+      - name: Build Forge and the ae that carries it
+        run: |
+          root="$PWD"
+          if [[ "$RUNNER_OS" == Windows ]]; then root="$(cygpath -m "$PWD")"; fi
+          cargo build --locked --release --target "$RELEASE_TARGET" -p forge
+          ARTISAN_FORGE_PAYLOAD="$root/target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}" cargo build --locked --release --target "$RELEASE_TARGET" -p ae
+          actual="$("target/$RELEASE_TARGET/release/ae${{ matrix.suffix }}" --version)"
+          [[ "$actual" == "ae $RELEASE_VERSION ($ARTISAN_COMMIT, $RELEASE_TARGET)" ]]
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: matrix.os == 'linux'
         with:
-          name: wsl-payload
-          path: dist/ae-linux-x86_64
+          name: built-ae-${{ matrix.os }}
+          path: target/${{ matrix.target }}/release/ae${{ matrix.suffix }}
           if-no-files-found: error
           retention-days: 1
+      - &symbols
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: symbols-${{ github.job }}-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            target/${{ matrix.target }}/release/*.dwp
+            target/${{ matrix.target }}/release/*.dSYM
+            target/${{ matrix.target }}/release/*.pdb
+          if-no-files-found: error
+          retention-days: 90
+  editor:
+    needs: verify
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix: *systems
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env: *build-env
+    steps:
+      - *checkout
+      - *release-cache
+      - *prepare
       - name: Install the Linux desktop build dependencies
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev
-      - name: Build the Editor carrying ae
+      - name: Locate Windows shader compilers
+        if: matrix.os == 'windows'
+        shell: pwsh
         run: |
-          export ARTISAN_AE_PAYLOAD="$PWD/target/$RELEASE_TARGET/release/ae"
-          cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
-      - name: Package the Linux Editor
-        if: matrix.os == 'linux'
-        run: python3 src/release.py package --binaries "target/$RELEASE_TARGET/release" --output dist --app editor --os "$RELEASE_OS" --arch "$RELEASE_ARCH"
-      - name: Package the Editor as a signed app
-        if: matrix.os == 'macos'
+          $sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory | Sort-Object Name -Descending | Where-Object { (Test-Path (Join-Path $_.FullName 'x64\dxc.exe')) -and (Test-Path (Join-Path $_.FullName 'x64\fxc.exe')) } | Select-Object -First 1
+          if (-not $sdk) { throw 'Windows SDK shader compilers are unavailable' }
+          "AQUA_DXC=$(Join-Path $sdk.FullName 'x64\dxc.exe')" >> $env:GITHUB_ENV
+          "AQUA_FXC=$(Join-Path $sdk.FullName 'x64\fxc.exe')" >> $env:GITHUB_ENV
+      - name: Build the Editor
+        run: cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: built-editor-${{ matrix.os }}
+          path: target/${{ matrix.target }}/release/editor-aqua${{ matrix.suffix }}
+          if-no-files-found: error
+          retention-days: 1
+      - *symbols
+  package:
+    needs: [verify, programs, editor]
+    if: github.run_attempt == '1'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: built-*
+          path: built
+      - name: Attach ae to the Linux and Windows Editors and package them
         run: |
-          python3 src/release.py bundle --binaries "target/$RELEASE_TARGET/release" --output app --version "$RELEASE_VERSION"
+          python3 src/release.py attach --editor built/built-editor-linux/editor-aqua --ae built/built-ae-linux/ae
+          python3 src/release.py attach --editor built/built-editor-windows/editor-aqua.exe --ae built/built-ae-windows/ae.exe --linux-ae built/built-ae-linux/ae
+          python3 src/release.py package --binaries built/built-ae-linux --output dist --app ae --os linux --arch x86_64
+          python3 src/release.py package --binaries built/built-ae-macos --output dist --app ae --os macos --arch aarch64
+          python3 src/release.py package --binaries built/built-editor-linux --output dist --app editor --os linux --arch x86_64
+          python3 src/release.py package --binaries built/built-editor-windows --output dist --app editor --os windows --arch x86_64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-programs
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+  package-macos:
+    needs: [verify, programs, editor]
+    if: github.run_attempt == '1'
+    runs-on: blacksmith-6vcpu-macos-27
+    timeout-minutes: 15
+    env:
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: built-*-macos
+          path: built
+      - name: Package the Editor carrying ae as a signed app
+        run: |
+          python3 src/release.py bundle --binaries built/built-editor-macos --ae built/built-ae-macos/ae --output app --version "$RELEASE_VERSION"
           codesign --force --sign - --timestamp=none "app/Artisan Editor.app"
           codesign --verify --strict --verbose=2 "app/Artisan Editor.app"
-          python3 src/release.py package --binaries app --output dist --app editor --os "$RELEASE_OS" --arch "$RELEASE_ARCH"
-          image="dist/Artisan-Editor-macos-$RELEASE_ARCH.dmg"
+          python3 src/release.py package --binaries app --output dist --app editor --os macos --arch aarch64
+          image="dist/Artisan-Editor-macos-aarch64.dmg"
           hdiutil create -volname "Artisan Editor" -srcfolder app -format UDZO -fs HFS+ "$image"
           mount="$(mktemp -d)"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
@@ -142,98 +223,12 @@ jobs:
           diff -r "app/Artisan Editor.app" "$mount/Artisan Editor.app"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-${{ matrix.os }}-${{ matrix.arch }}
+          name: release-macos-app
           path: dist/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: symbols-${{ matrix.os }}-${{ matrix.arch }}
-          path: |
-            target/${{ matrix.target }}/release/*.dwp
-            target/${{ matrix.target }}/release/*.dSYM
-          if-no-files-found: error
-          retention-days: 90
-  windows:
-    needs: verify
-    if: github.run_attempt == '1'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows
-            arch: x86_64
-            target: x86_64-pc-windows-msvc
-    runs-on: blacksmith-8vcpu-windows-2025
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-    env:
-      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-      EDITOR_COMMIT: ${{ needs.verify.outputs.sha }}
-      ARTISAN_COMMIT: ${{ needs.verify.outputs.sha }}
-      RELEASE_TARGET: ${{ matrix.target }}
-      RELEASE_OS: ${{ matrix.os }}
-      RELEASE_ARCH: ${{ matrix.arch }}
-      CMAKE_ARGS: -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ needs.verify.outputs.sha }}
-          persist-credentials: false
-      - *release-cache
-      - uses: ./.github/actions/release-build
-        with:
-          target: ${{ matrix.target }}
-      - name: Locate Windows shader compilers
-        shell: pwsh
-        run: |
-          $sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory | Sort-Object Name -Descending | Where-Object { (Test-Path (Join-Path $_.FullName 'x64\dxc.exe')) -and (Test-Path (Join-Path $_.FullName 'x64\fxc.exe')) } | Select-Object -First 1
-          if (-not $sdk) { throw 'Windows SDK shader compilers are unavailable' }
-          "AQUA_DXC=$(Join-Path $sdk.FullName 'x64\dxc.exe')" >> $env:GITHUB_ENV
-          "AQUA_FXC=$(Join-Path $sdk.FullName 'x64\fxc.exe')" >> $env:GITHUB_ENV
-      - name: Wait for the Linux payload from this run
-        timeout-minutes: 30
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          name="wsl-payload"
-          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name"
-          for attempt in {1..100}; do
-            ready="$(gh api "$endpoint" --jq '.artifacts[] | select(.expired == false) | .name' | tr -d '\r')"
-            if [[ "$ready" == "$name" ]]; then exit 0; fi
-            echo "Waiting for $name in run $GITHUB_RUN_ID ($attempt/100)"
-            sleep 15
-          done
-          echo "::error::$name missing from run $GITHUB_RUN_ID"
-          exit 1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: wsl-payload
-          path: linux
-      - name: Build the Editor carrying ae for Windows and for WSL
-        run: |
-          root="$(cygpath -m "$PWD")"
-          export ARTISAN_AE_PAYLOAD="$root/target/$RELEASE_TARGET/release/ae.exe"
-          export ARTISAN_AE_LINUX_PAYLOAD="$root/linux/ae-linux-$RELEASE_ARCH"
-          cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
-      - name: Package the Editor
-        run: python.exe src/release.py package --binaries "target/$RELEASE_TARGET/release" --output dist --app editor --os windows --arch "$RELEASE_ARCH"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: release-${{ matrix.os }}-${{ matrix.arch }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: symbols-${{ matrix.os }}-${{ matrix.arch }}
-          path: target/${{ matrix.target }}/release/*.pdb
-          if-no-files-found: error
-          retention-days: 90
   assemble:
-    needs: [verify, unix, windows]
+    needs: [verify, package, package-macos]
     if: github.run_attempt == '1'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:

@@ -8,7 +8,7 @@ use artisan_paths::{App, RootError};
 pub use install::InstallError;
 use model::{Entry, Existing, Setup};
 pub(crate) use payload::LICENCES;
-pub use payload::StageError;
+pub use payload::{CarriedError, StageError};
 use std::path::PathBuf;
 pub use window::SetupWindowError;
 
@@ -21,6 +21,8 @@ pub(crate) enum Outcome {
 pub enum BeginError {
     #[error("find this program")]
     CurrentExe(#[source] std::io::Error),
+    #[error(transparent)]
+    Carried(#[from] CarriedError),
     #[error("find where Artisan Street is installed")]
     InstallFolder(#[source] RootError),
     #[error("read the installed Editor's version from {}", path.display())]
@@ -76,7 +78,7 @@ pub(crate) fn begin() -> Result<Outcome, BeginError> {
         .binary()
         .is_ok_and(|installed| model::same_program(&running, &installed));
     let version = env!("CARGO_PKG_VERSION");
-    match model::entry(payload::AE.present(), runs_installed, &arguments) {
+    match model::entry(payload::carried()?.is_some(), runs_installed, &arguments) {
         Entry::Editor => Ok(Outcome::OpenEditor),
         Entry::Install { arguments } => {
             install::headless(&arguments).map_err(BeginError::Install)?;
