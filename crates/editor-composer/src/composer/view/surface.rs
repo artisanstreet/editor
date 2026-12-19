@@ -239,6 +239,7 @@ impl ComposerOwner {
                 shortfall: model_menu::shortfall(viewport.h),
                 spied,
                 axis_thumbs,
+                reduced_motion: self.reduced_motion,
             },
             (host.instance(), controller.generation()),
             &self.dispatch,

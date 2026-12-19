@@ -1222,6 +1222,7 @@ pub(crate) struct ModelMenuFrame {
     shortfall: f32,
     spied: Option<artisan_api::EngineId>,
     axis_thumbs: Vec<(super::picker::Axis, f32)>,
+    reduced_motion: bool,
 }
 
 #[cfg(test)]
