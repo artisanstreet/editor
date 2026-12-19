@@ -84,7 +84,7 @@ artisan-folders = { workspace = true, features = ["desktop"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Location", "Window"] }
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Location", "MessageEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "file_chooser"] }

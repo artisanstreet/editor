@@ -1,3 +1,4 @@
+pub mod launcher;
 mod layout;
 mod listen;
 mod migration;
@@ -90,6 +91,17 @@ impl App {
 
     pub fn binary(self) -> Result<PathBuf, RootError> {
         Ok(self.dir()?.join(self.binary_name()))
+    }
+
+    pub fn launcher(self) -> Result<PathBuf, RootError> {
+        let binary = self.binary()?;
+        if cfg!(target_os = "macos") && self == Self::Editor {
+            let bundle = launcher::bundle().map_err(RootError::Default)?;
+            if launcher::starts(&bundle, &binary)? {
+                return Ok(launcher::program(&bundle));
+            }
+        }
+        Ok(binary)
     }
 
     pub fn data(self) -> Result<PathBuf, RootError> {

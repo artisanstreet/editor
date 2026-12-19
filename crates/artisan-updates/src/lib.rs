@@ -230,6 +230,16 @@ fn installed(owner: App, current: &Path) -> Result<bool, LaunchError> {
     if current == expected {
         return Ok(true);
     }
+    let launcher = owner.launcher()?;
+    if launcher != path {
+        let launcher = launcher
+            .canonicalize()
+            .map_err(|source| LaunchError::Identify {
+                path: launcher,
+                source,
+            })?;
+        return Ok(current == launcher);
+    }
     if owner == App::Forge {
         let paths = owner.paths()?;
         return Ok(current.starts_with(paths.upgrade_binaries())

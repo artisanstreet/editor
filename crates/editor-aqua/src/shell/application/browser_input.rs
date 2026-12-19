@@ -45,14 +45,14 @@ extern "C" {
     fn new(name: &str, original: &JsValue) -> Result<ForwardedKey, JsValue>;
 }
 
-pub(super) struct Listener {
+pub(in crate::shell) struct Listener {
     target: EventTarget,
     name: &'static str,
     callback: Closure<dyn FnMut(Event)>,
 }
 
 impl Listener {
-    pub(super) fn install(
+    pub(in crate::shell) fn install(
         target: &EventTarget,
         name: &'static str,
         callback: impl FnMut(Event) + 'static,
