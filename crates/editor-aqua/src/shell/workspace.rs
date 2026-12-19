@@ -1349,6 +1349,15 @@ impl Workspace {
     }
 
     #[must_use]
+    pub(crate) fn drafting_new_thread(&self) -> bool {
+        self.new_thread_posting() != crate::composer::draft_session::Posting::Idle
+            || self
+                .composer
+                .as_ref()
+                .is_some_and(|owner| owner.controller.borrow().drafting())
+    }
+
+    #[must_use]
     pub(crate) fn new_thread_posting(&self) -> crate::composer::draft_session::Posting {
         self.composer
             .as_ref()
@@ -2001,6 +2010,7 @@ impl Workspace {
             let active = core.active_host().map(|host| &host.id);
             let hosts: Vec<_> = core
                 .hosts()
+                .filter(|(_, host)| host.outage().is_none())
                 .map(|(config, host)| HostSnapshot {
                     id: &config.id,
                     name: &config.name,

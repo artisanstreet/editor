@@ -7,6 +7,17 @@ use aqua::{AppCtx, UiApp};
 use std::rc::Rc;
 
 impl RootViews {
+    fn follow_departures(&mut self, shell: &mut Shell) -> bool {
+        let Some(workspace) = shell.entry.workspace_mut() else {
+            return false;
+        };
+        let moved = self
+            .departures
+            .dispatch(&mut shell.core, workspace.drafting_new_thread());
+        workspace.sidebar.leave_out(self.departures.gone());
+        moved
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one dispatch loop with an arm per conversation action"
@@ -22,8 +33,9 @@ impl RootViews {
         use crate::ui::markdown::visual::LinkAction;
         let _tm = crate::shell::application::Tm::new("v.dispatch_conv");
         self.lost.dispatch(&mut shell.core);
+        let moved = self.follow_departures(shell);
         let invalidated = self.transcript.conversation_invalidated.replace(false);
-        let mut changed = self.noted.note(Cause::ConversationInvalidated, invalidated);
+        let mut changed = moved | self.noted.note(Cause::ConversationInvalidated, invalidated);
         let rows_invalidated = self.rows_invalidated.replace(false);
         self.noted.note(Cause::RowsInvalidated, rows_invalidated);
         if self.navigation_views.navigation_invalidated.replace(false) {

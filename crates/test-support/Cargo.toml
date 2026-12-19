@@ -25,7 +25,7 @@ shell = ["editor", "dep:editor-aqua", "dep:aqua-gpu-ref", "dep:aqua-protocol"]
 transcript = ["dep:serde", "dep:serde_json", "dep:thiserror"]
 logs = ["dep:tracing", "dep:tracing-error", "dep:tracing-subscriber"]
 replay = ["transcript", "items", "dep:forge-engines"]
-scenario = ["shell", "replay", "net", "editor-aqua/qualification", "dep:accesskit_consumer", "dep:aqua-a11y-uia", "dep:aqua-protocol", "dep:aqua-runtime", "dep:forge-runs", "dep:windows"]
+scenario = ["shell", "replay", "net", "editor-aqua/qualification", "dep:accesskit_consumer", "dep:aqua-a11y-uia", "dep:aqua-protocol", "dep:aqua-runtime", "dep:forge-runs", "dep:rusqlite", "dep:windows"]
 
 [dependencies]
 accesskit_consumer = { workspace = true, optional = true }
@@ -51,6 +51,7 @@ forge-runs = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 image = { workspace = true, optional = true, features = ["png"] }
 ring = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 socket2 = { workspace = true, optional = true }

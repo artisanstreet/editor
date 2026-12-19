@@ -126,6 +126,7 @@ pub struct Sidebar {
     completions: Delivery<Completion>,
     workspace_background: bool,
     sync_state: SyncState,
+    left_out: std::collections::BTreeSet<HostId>,
 }
 
 #[derive(Clone, Debug)]
@@ -258,6 +259,14 @@ impl Sidebar {
             ),
             workspace_background,
             sync_state: SyncState::new(),
+            left_out: std::collections::BTreeSet::new(),
+        }
+    }
+
+    pub fn leave_out(&mut self, hosts: &std::collections::BTreeSet<HostId>) {
+        if self.left_out != *hosts {
+            self.left_out.clone_from(hosts);
+            self.mark_dirty();
         }
     }
 
@@ -390,7 +399,9 @@ impl Sidebar {
         self.reconcile_target(core, true);
         let query = self.search.borrow().text().to_owned();
         self.lists = Lists::combined(
-            core.hosts().map(|(_, host)| host),
+            core.hosts()
+                .map(|(_, host)| host)
+                .filter(|host| !self.left_out.contains(&host.id)),
             self.host.as_ref().zip(self.open.as_ref()),
             now,
         )

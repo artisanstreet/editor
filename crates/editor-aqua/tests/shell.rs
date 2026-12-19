@@ -12,6 +12,8 @@ mod browser_history;
 mod browser_paste;
 #[path = "shell/cache_banner.rs"]
 mod cache_banner;
+#[path = "shell/departures.rs"]
+mod departures;
 #[path = "shell/dialogs.rs"]
 mod dialogs;
 #[path = "shell/duo.rs"]

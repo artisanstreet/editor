@@ -588,3 +588,61 @@ fn an_outdated_forge_is_asked_to_update_from_the_loading_screen() {
         "no second update while one runs: {texts:?}"
     );
 }
+
+#[test]
+fn a_forge_being_started_again_names_its_computer_on_one_shimmering_line() {
+    use editor_aqua::core::client::ForgeFault;
+    use editor_aqua::core::{Problem, WslMachine, WslRecovery, WslStatus};
+
+    let mut opened = ThreadShell::open("studio", "restarting-thread", Motion::Full);
+    let host = opened.host.id.clone();
+    let name = opened.host.name.clone();
+    let started = Instant::now();
+    for machine in [WslMachine::Running, WslMachine::Stopped] {
+        let data = opened
+            .shell
+            .core
+            .host_mut(&host)
+            .expect("the thread's computer is paired");
+        data.status = ConnectionStatus::Offline {
+            attempt: 1,
+            reason: Problem::new("Lost the connection to Forge."),
+            fault: Some(ForgeFault::Unreachable),
+        };
+        data.wsl = Some(WslStatus {
+            distro: "Ubuntu".into(),
+            machine,
+            recovery: WslRecovery::Starting,
+        });
+        let mut screen = LostScreen::default();
+        screen.advance(&opened.shell.core, started, false);
+        let cover = screen.cover(
+            &opened.shell.core,
+            &Cover {
+                theme: &ArtisanTheme::resolved(),
+                scale: 1.0,
+                now: started + EXPLAIN_AFTER * 2,
+                reduced: false,
+            },
+        );
+        let mut app = test_support::editor::ui::mounted(900.0, 700.0, cover);
+        let texts = test_support::editor::ui::painted_texts(&app);
+        assert!(
+            texts.contains(&format!("{name} is restarting Artisan Editor")),
+            "{texts:?}"
+        );
+        for replaced in ["isn't running", "starting it back up"] {
+            assert!(
+                !texts.iter().any(|text| text.contains(replaced)),
+                "{replaced:?} in {texts:?}"
+            );
+        }
+        assert!(
+            app.tree_mut()
+                .emit_scene()
+                .into_iter()
+                .any(|(_, item)| matches!(item, aqua_core::DisplayItem::PushHslTextShimmer(_))),
+            "the line shimmers"
+        );
+    }
+}

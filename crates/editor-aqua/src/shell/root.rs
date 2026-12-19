@@ -144,6 +144,7 @@ pub struct RootViews {
     cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
     context_reading: Option<crate::shell::context_meter::ContextReading>,
     lost: crate::shell::lost::LostScreen,
+    departures: crate::shell::departures::Departures,
     thread_loading: crate::shell::connection::WordmarkLoader,
     pending_stall: PendingStall,
     read_watch: Option<read_watch::ReadWatch>,

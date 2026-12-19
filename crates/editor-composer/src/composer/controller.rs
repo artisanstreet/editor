@@ -1070,6 +1070,16 @@ impl Composer {
         }
     }
 
+    #[must_use]
+    pub fn drafting(&self) -> bool {
+        !self.editor.borrow().text().is_empty()
+            || !self.files.is_empty()
+            || self
+                .attachments
+                .as_ref()
+                .is_some_and(|attachments| !attachments.items.is_empty())
+    }
+
     fn draft_body(&self) -> DraftBody {
         DraftBody {
             text: self

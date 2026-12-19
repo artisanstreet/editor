@@ -7898,6 +7898,7 @@ dependencies = [
  "futures",
  "image",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "socket2",
