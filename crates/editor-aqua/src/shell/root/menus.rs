@@ -57,25 +57,12 @@ impl RootViews {
                     icon: None,
                 });
             }
-            None => {
-                let (found, receiver) = std::sync::mpsc::channel();
-                let name = preferred.clone();
-                let spawned = std::thread::Builder::new()
-                    .name("browser-lookup".into())
-                    .spawn(move || {
-                        let browser = crate::shell::browser::resolve(name.as_deref());
-                        let icon = browser
-                            .as_ref()
-                            .and_then(|browser| crate::shell::browser::icon(&browser.program));
-                        if found.send((browser, icon)).is_err() {
-                            tracing::debug!("the browser lookup finished after its menu moved on");
-                        }
-                    });
-                match spawned {
-                    Ok(_) => self.browser_lookup.browser_task = Some((preferred, receiver)),
-                    Err(error) => tracing::warn!(%error, "could not start the browser lookup"),
+            None => match crate::shell::browser::look_up(preferred.clone()) {
+                Ok(receiver) => {
+                    self.browser_lookup.browser_task = Some((preferred, receiver));
                 }
-            }
+                Err(error) => tracing::warn!(%error, "could not start the browser lookup"),
+            },
         }
     }
 

@@ -269,7 +269,6 @@ impl RootViews {
                     {
                         tracing::warn!(
                             browser = %browser.name,
-                            program = %browser.program.display(),
                             "the browser search did not start"
                         );
                         shell.failures.search(&error);

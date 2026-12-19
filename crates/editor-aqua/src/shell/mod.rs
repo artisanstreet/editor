@@ -19,7 +19,11 @@ pub mod notifications;
 pub mod palette;
 pub use crate::core::diagnostics::rebuild_stats;
 pub use crate::ui::preferences;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod browser;
+#[cfg(target_arch = "wasm32")]
+#[path = "browser/web.rs"]
+pub(crate) mod browser;
 pub mod cache_banner;
 pub mod refresh;
 pub mod repository;
