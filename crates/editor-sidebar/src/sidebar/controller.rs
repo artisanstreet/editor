@@ -657,6 +657,13 @@ impl Sidebar {
             },
         );
         Self::load_visible_projects(core, visible_projects);
+        for (id, project) in self.lists.merged_projects() {
+            if let Some(host) = core.host_mut(&id)
+                && !host.repository_checked(&project)
+            {
+                host.load_repository(&project, false);
+            }
+        }
         self.page_at_viewport(core, false);
     }
 
