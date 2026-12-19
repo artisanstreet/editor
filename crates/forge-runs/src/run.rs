@@ -1249,7 +1249,7 @@ async fn materialize(
     hub: &Hub,
     thread: &ThreadId,
     engine: EngineId,
-    customisation: forge_engines::Customisation,
+    mut customisation: forge_engines::Customisation,
 ) -> Result<(forge_engines::Launch, Vec<artisan_api::McpServerIssue>), PrepareError> {
     let checks = hub
         .mcp()
@@ -1259,8 +1259,15 @@ async fn materialize(
     let owner = hub.clone();
     let checked_for = thread.clone();
     let configured = customisation.mcp_servers.clone();
+    let runtime = tokio::runtime::Handle::current();
     let (launch, answering) = tokio::task::spawn_blocking(move || {
         let _homes = owner.extensions().homes_lock()?;
+        customisation.disabled_skills = runtime
+            .block_on(owner.extensions().disabled_skills())
+            .map_err(|source| PrepareError::Customisation {
+                engine,
+                source: Box::new(crate::extensions::CustomisationError::Skills(source)),
+            })?;
         let reachability = owner.mcp().reachability();
         let mut answering = Vec::new();
         let launch = owner

@@ -625,7 +625,9 @@ impl Extensions {
             .collect()
     }
 
-    async fn disabled_skills(&self) -> Result<BTreeSet<String>, SkillCustomisationError> {
+    pub(crate) async fn disabled_skills(
+        &self,
+    ) -> Result<BTreeSet<String>, SkillCustomisationError> {
         match self
             .store()
             .setting(DISABLED_SKILLS_KEY)
@@ -969,15 +971,18 @@ impl Extensions {
     }
 
     pub async fn reconcile_skills(&self) -> Result<(), ReconcileSkillsError> {
-        let customisation = self
-            .skill_customisation()
-            .await
-            .map_err(ReconcileSkillsError::Customisation)?;
         let homes = self.engine_homes();
-        self.on_homes(move || forge_engines::reconcile_skills(&homes, &customisation))
-            .await
-            .map_err(ReconcileSkillsError::Homes)?
-            .map_err(ReconcileSkillsError::Reconcile)
+        let extensions = self.clone();
+        let runtime = tokio::runtime::Handle::current();
+        self.on_homes(move || {
+            let customisation = runtime
+                .block_on(extensions.skill_customisation())
+                .map_err(ReconcileSkillsError::Customisation)?;
+            forge_engines::reconcile_skills(&homes, &customisation)
+                .map_err(ReconcileSkillsError::Reconcile)
+        })
+        .await
+        .map_err(ReconcileSkillsError::Homes)?
     }
 
     async fn launch_prompt(&self) -> Result<Option<String>, GlobalPromptError> {
