@@ -1631,7 +1631,7 @@ fn device_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"]
         .into_iter()
         .find_map(device_name_variable)
-        .or_else(device_name_file)
+        .or_else(device_name_system)
         .unwrap_or_else(|| "Artisan Editor".to_owned())
 }
 
@@ -1647,8 +1647,30 @@ fn device_name_variable(key: &'static str) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
-fn device_name_file() -> Option<String> {
+#[cfg(target_os = "macos")]
+fn device_name_system() -> Option<String> {
+    let asked = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match asked {
+        Ok(answer) if answer.status.success() => {
+            let name = String::from_utf8_lossy(&answer.stdout).trim().to_owned();
+            Some(name).filter(|name| !name.is_empty())
+        }
+        Ok(answer) => {
+            tracing::warn!(status = %answer.status, "macOS didn't give the computer's name");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "ask macOS for the computer's name");
+            None
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "macos")))]
+fn device_name_system() -> Option<String> {
     match std::fs::read_to_string("/etc/hostname") {
         Ok(name) => Some(name.trim().to_owned()).filter(|name| !name.is_empty()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1738,3 +1760,7 @@ impl std::fmt::Debug for Core {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../../tests/core/store/device_name.rs"]
+mod device_name_tests;
