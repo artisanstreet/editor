@@ -58,6 +58,22 @@ enum FrameSize {
     Message { aspect: f32 },
 }
 
+impl FrameSize {
+    fn focus_style(self, theme: &ArtisanTheme) -> Style {
+        match self {
+            Self::SentAttachment { .. } => Style::new().clear_focus_ring().hsla_border(
+                Insets::uniform(EDGE),
+                theme.colors.ring.to_reference_paint(),
+                false,
+            ),
+            Self::Aspect { .. }
+            | Self::Attachment
+            | Self::Transcript { .. }
+            | Self::Message { .. } => Style::new(),
+        }
+    }
+}
+
 const MESSAGE_WIDTH: f32 = 240.0;
 const PAIR_TILT: f32 = 3.5;
 
@@ -522,15 +538,7 @@ impl MediaFrame {
         }
         let clipped = !matches!(self.size, FrameSize::Attachment);
         let mut element = if let Some((label, action)) = self.activation {
-            let focus = Style::new().hsla_border(
-                Insets::uniform(if matches!(self.size, FrameSize::SentAttachment { .. }) {
-                    EDGE
-                } else {
-                    0.0
-                }),
-                self.theme.colors.ring.to_reference_paint(),
-                false,
-            );
+            let focus = self.size.focus_style(&self.theme);
             bare_button()
                 .style(style)
                 .clip(clipped)
