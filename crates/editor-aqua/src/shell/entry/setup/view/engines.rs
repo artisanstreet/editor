@@ -1,5 +1,5 @@
 use super::{
-    Action, AlignItems, ArtisanTheme, ButtonTone, Container, Core, Element, Entry, Icon,
+    Action, AlignItems, ArtisanTheme, Body, ButtonTone, Container, Core, Element, Entry, Icon,
     JustifyContent, Space, Spaced, Style, Surface, TextRole, centered, ui,
 };
 use crate::core::Problem;
@@ -281,7 +281,7 @@ impl Entry {
         form.into_iter().chain(key).chain(problem).collect()
     }
 
-    pub(super) fn accounts(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Element {
+    pub(super) fn accounts(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Body {
         let (_, edge) = grid(width);
         let cards = Container::row()
             .spaced(GAP)
@@ -306,13 +306,13 @@ impl Entry {
             .setup
             .signing_in_here()
             .flat_map(|engine| self.engine_details(core, theme, engine));
-        Self::step(
-            ui::stack(GAP)
+        Body::Step {
+            content: ui::stack(GAP)
                 .child(cards)
                 .child(reason)
                 .children(details)
                 .build(),
-            centered(ui::button(
+            proceed: centered(ui::button(
                 theme,
                 "setup-skip-accounts",
                 "Skip for now",
@@ -320,10 +320,10 @@ impl Entry {
                 false,
                 self.choose(Action::Next),
             )),
-        )
+        }
     }
 
-    pub(super) fn engines(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Element {
+    pub(super) fn engines(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Body {
         let (across, edge) = grid(width);
         let rows = EngineId::ALL.chunks(usize::from(across)).map(|engines| {
             Container::row()
@@ -339,9 +339,9 @@ impl Entry {
         let details = EngineId::ALL
             .into_iter()
             .flat_map(|engine| self.engine_details(core, theme, engine));
-        Self::step(
-            ui::stack(GAP).children(rows).children(details).build(),
-            self.primary(
+        Body::Step {
+            content: ui::stack(GAP).children(rows).children(details).build(),
+            proceed: self.primary(
                 theme,
                 if self.setup.selected.is_empty() {
                     "Skip for now"
@@ -350,6 +350,6 @@ impl Entry {
                 },
                 Action::Next,
             ),
-        )
+        }
     }
 }
