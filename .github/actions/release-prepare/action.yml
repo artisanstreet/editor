@@ -1,0 +1,16 @@
+name: Prepare a release build
+description: Stamps the release version and normalizes the release key the programs embed
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        python=python3
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          python=python.exe
+          echo "CMAKE_ARGS=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" >> "$GITHUB_ENV"
+        fi
+        key="$("$python" src/release.py key)"
+        echo "ARTISAN_RELEASE_PUBLIC_KEY_HEX=$key" >> "$GITHUB_ENV"
+        "$python" src/release.py stamp --version "$RELEASE_VERSION"
+        rustup show

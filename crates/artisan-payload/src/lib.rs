@@ -1,9 +1,10 @@
+pub mod attached;
 pub mod licences;
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -88,32 +89,46 @@ impl<'a> Payload<'a> {
                 path: path.to_owned(),
             });
         }
-        let mut file = std::fs::File::create(path).map_err(|source| WritePayloadError::Create {
-            path: path.to_owned(),
-            source,
-        })?;
-        std::io::copy(&mut GzDecoder::new(self.0), &mut file)
-            .and_then(|_| file.flush())
-            .map_err(|source| WritePayloadError::Unpack {
-                path: path.to_owned(),
-                source,
-            })
+        unpack(self.0, path)
     }
 
     pub fn write_program(&self, path: &Path) -> Result<(), WritePayloadError> {
         self.write(path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(
-                |source| WritePayloadError::MakeRunnable {
-                    path: path.to_owned(),
-                    source,
-                },
-            )?;
-        }
-        Ok(())
+        make_runnable(path)
     }
+}
+
+fn unpack(packed: impl Read, path: &Path) -> Result<(), WritePayloadError> {
+    let mut file = std::fs::File::create(path).map_err(|source| WritePayloadError::Create {
+        path: path.to_owned(),
+        source,
+    })?;
+    std::io::copy(&mut GzDecoder::new(packed), &mut file)
+        .and_then(|_| file.flush())
+        .map_err(|source| WritePayloadError::Unpack {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+#[cfg(unix)]
+fn make_runnable(path: &Path) -> Result<(), WritePayloadError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|source| {
+        WritePayloadError::MakeRunnable {
+            path: path.to_owned(),
+            source,
+        }
+    })
+}
+
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "other systems need no permission to run a program"
+)]
+const fn make_runnable(_path: &Path) -> Result<(), WritePayloadError> {
+    Ok(())
 }
 
 #[macro_export]

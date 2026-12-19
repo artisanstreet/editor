@@ -20,8 +20,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         "cargo:rustc-env=EDITOR_TARGET={}",
         env::var("TARGET").unwrap_or_default()
     );
-    artisan_payload::embed("ARTISAN_AE_PAYLOAD", "ae.gz")?;
-    artisan_payload::embed("ARTISAN_AE_LINUX_PAYLOAD", "ae-linux.gz")?;
     embed_notices()?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_resources()?;
