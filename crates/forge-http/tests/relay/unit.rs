@@ -163,7 +163,10 @@ pub(super) fn test_app() -> crate::routes::App {
 pub(super) fn app_in(dir: std::path::PathBuf) -> crate::routes::App {
     let store = forge_store::Store::open(&dir).unwrap();
     let engines = forge_engines::Engines::new(&dir);
-    let hub = forge_runs::Hub::new(store, engines, dir);
+    app_with(forge_runs::Hub::new(store, engines, dir))
+}
+
+pub(super) fn app_with(hub: forge_runs::Hub) -> crate::routes::App {
     let browsers =
         forge_browser::Broker::new(hub.clone(), "127.0.0.1:0".parse().unwrap(), "test".into());
     crate::routes::App {
