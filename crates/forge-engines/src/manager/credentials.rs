@@ -80,13 +80,24 @@ pub enum AccessError {
     },
     #[error("the {engine} login was not accepted")]
     Rejected { engine: EngineId },
+    #[error("access the Keychain item {service}")]
+    Keychain {
+        service: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the Keychain refused the item {service} with {status}")]
+    KeychainRefused {
+        service: String,
+        status: std::process::ExitStatus,
+    },
 }
 
 pub(crate) fn key(engine: EngineId, home: &Path) -> Option<Login> {
     if !matches!(engine, EngineId::Claude | EngineId::Antigravity) {
         return None;
     }
-    match files::load(engine, home) {
+    match files::load_key(engine, home) {
         Ok(key) => key,
         Err(error) => {
             tracing::warn!(%engine, %error, "cannot read the engine API key");
@@ -121,7 +132,7 @@ pub(crate) fn key_status() -> SignInState {
 }
 
 pub(crate) fn remove_key(engine: EngineId, home: &Path) -> Result<(), AccessError> {
-    files::remove(home, engine)
+    files::remove_key(home, engine)
 }
 
 pub(crate) async fn set_key(
@@ -131,7 +142,9 @@ pub(crate) async fn set_key(
     key: Secret,
 ) -> Result<(), AccessError> {
     match engine {
-        EngineId::Claude | EngineId::Antigravity => files::save(home, &Login::parse(engine, key)?),
+        EngineId::Claude | EngineId::Antigravity => {
+            files::save(home, &Login::api_key(engine, key)?)
+        }
         EngineId::OpenCode => opencode::set_key(binary, home, &key).await,
         EngineId::Codex => unreachable!("ChatGPT reads the API key from standard input"),
     }
