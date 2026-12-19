@@ -500,6 +500,41 @@ fn an_mcp_card_lists_only_the_servers_that_settings_can_open() {
 }
 
 #[test]
+fn a_signed_out_turn_offers_that_engines_sign_in() {
+    let mut failed = item(
+        "signed-out",
+        "bounded-thread",
+        2,
+        ItemKind::Error {
+            kind: ErrorKind::SignedOut,
+            message: "Not logged in · Please run /login".into(),
+            retryable: false,
+        },
+    );
+    failed.run_id = Some(RunId("bounded-run".into()));
+    let mut shown = show(failed);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("isn’t signed in"), "{words}");
+    assert!(!words.contains("/login"), "{words}");
+    let action = crate::conversation::adapter::ScopedAction::new(
+        &shown.conversation,
+        shown
+            .transcript
+            .click("engine-sign-in-signed-out")
+            .remove(0),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            action.screen_to_open(),
+            Some(Screen::Settings(editor_core::SettingsPage::Engine(_)))
+        ),
+        "{:?}",
+        action.screen_to_open()
+    );
+}
+
+#[test]
 fn provider_warnings_keep_private_diagnostics_out_of_the_summary() {
     for (message, visible) in [
         ("The model uses its default reasoning level.", true),

@@ -156,6 +156,19 @@ fn summary<'a>(
                 Diagnostic::Empty,
             );
         }
+        ErrorKind::SignedOut => {
+            return (
+                Summary {
+                    title: format!("{name} isn’t signed in"),
+                    body: plain(
+                        "Sign in on the computer this thread runs on, then send your message again.",
+                    ),
+                    color: colors.amber.text,
+                    icon: AssetId::TABLER_ALERT_CIRCLE,
+                },
+                Diagnostic::Empty,
+            );
+        }
         ErrorKind::MaxTurns => (
             format!("{name} reached the turn limit"),
             "You can continue where you left off with a follow-up message.",
@@ -247,6 +260,9 @@ impl RowFactory {
         };
         let theme = &self.theme;
         let (summary, diagnostic) = summary(theme, engine, *kind, *retryable, diagnostic(message));
+        if let (Recovery::Failed, ErrorKind::SignedOut, Some(engine)) = (state, *kind, engine) {
+            return self.sign_in_card(id, engine, summary);
+        }
         let presentation = match state {
             Recovery::Failed => Presentation::Card(summary),
             Recovery::Retrying => {
@@ -260,6 +276,29 @@ impl RowFactory {
             }
         };
         self.status_card(id, presentation, diagnostic, expanded)
+    }
+
+    fn sign_in_card(&self, id: &ItemId, engine: EngineId, summary: Summary) -> Element {
+        let dispatch = Rc::clone(&self.dispatch);
+        let sign_in = Container::row()
+            .child(
+                Button::text(
+                    format!("engine-sign-in-{id}"),
+                    self.theme,
+                    ButtonTone::Neutral,
+                    format!("Sign in to {}", engine.display_name()),
+                )
+                .on_activate(move |_| dispatch(Action::OpenEngineSettings(engine)))
+                .build(),
+            )
+            .build();
+        rimmed(
+            &self.theme,
+            Space::S16,
+            self.failure_summary(summary, None, Some(sign_in)),
+        )
+        .style(Style::new().width(Length::Pct(100.0)))
+        .aria_live(LiveRegion::Polite)
     }
 
     pub(super) fn compaction_warning(&self) -> Element {
