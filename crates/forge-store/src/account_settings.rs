@@ -1,0 +1,175 @@
+use crate::Store;
+use crate::error::AtStep as _;
+use crate::error::{StorageError, operation_error};
+use crate::read;
+use crate::writer::{Tx, WriteFailure};
+use rusqlite::{Connection, OptionalExtension as _, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedSetting {
+    pub name: String,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Standing {
+    Applied(AppliedSetting),
+    Removed,
+    Waiting {
+        entry: Option<String>,
+        applied: Option<AppliedSetting>,
+    },
+}
+
+impl std::fmt::Debug for Standing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Applied(_) => "Applied",
+            Self::Removed => "Removed",
+            Self::Waiting { .. } => "Waiting",
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldSetting {
+    pub revision: u32,
+    pub standing: Standing,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountSettings {
+    pub cursor: Option<u32>,
+    pub held: BTreeMap<String, HeldSetting>,
+}
+
+operation_error!(
+    ReadAccountSettingsError(StorageError),
+    "read what this computer holds of account {account}'s settings",
+    account: String
+);
+operation_error!(
+    HoldAccountSettingsError(StorageError),
+    "record what this computer holds of account {account}'s settings",
+    account: String
+);
+operation_error!(
+    SetMapEntryError(WriteFailure),
+    "change entry {entry} of setting {key}",
+    key: String,
+    entry: String
+);
+
+fn cursor(conn: &Connection) -> Result<Option<(String, Option<u32>)>, StorageError> {
+    conn.query_row(include_str!("sql/account_settings/cursor.sql"), [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
+    .optional()
+    .at("account_settings/cursor.sql")
+}
+
+fn held(conn: &Connection) -> Result<BTreeMap<String, HeldSetting>, StorageError> {
+    conn.prepare_cached(include_str!("sql/account_settings/held.sql"))
+        .at("account_settings/held.sql")?
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+        })
+        .at("account_settings/held.sql")?
+        .map(|row| {
+            let (key, revision, standing) = row.at("account_settings/held.sql")?;
+            let standing = read::from_body(&standing)?;
+            Ok((key, HeldSetting { revision, standing }))
+        })
+        .collect()
+}
+
+fn hold(
+    tx: &Tx<'_>,
+    account: &str,
+    changes: &BTreeMap<String, HeldSetting>,
+    reached: Option<u32>,
+) -> Result<(), StorageError> {
+    let known = match cursor(tx)? {
+        Some((holder, known)) if holder == account => known,
+        Some(_) | None => {
+            tx.execute(include_str!("sql/account_settings/clear.sql"), [])
+                .at("account_settings/clear.sql")?;
+            None
+        }
+    };
+    for (key, HeldSetting { revision, standing }) in changes {
+        tx.prepare_cached(include_str!("sql/account_settings/hold.sql"))
+            .at("account_settings/hold.sql")?
+            .execute(params![key, revision, read::to_body(standing)?])
+            .at("account_settings/hold.sql")?;
+    }
+    tx.execute(
+        include_str!("sql/account_settings/advance.sql"),
+        params![account, reached.max(known)],
+    )
+    .at("account_settings/advance.sql")?;
+    Ok(())
+}
+
+impl Store {
+    pub async fn account_settings(
+        &self,
+        account: &str,
+    ) -> Result<AccountSettings, ReadAccountSettingsError> {
+        let wanted = account.to_owned();
+        self.read(move |conn| match cursor(conn)? {
+            Some((holder, cursor)) if holder == wanted => Ok(AccountSettings {
+                cursor,
+                held: held(conn)?,
+            }),
+            Some(_) | None => Ok(AccountSettings::default()),
+        })
+        .await
+        .map_err(|cause| ReadAccountSettingsError {
+            account: account.to_owned(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn hold_account_settings(
+        &self,
+        account: &str,
+        changes: BTreeMap<String, HeldSetting>,
+        reached: Option<u32>,
+    ) -> Result<(), HoldAccountSettingsError> {
+        let holder = account.to_owned();
+        self.write(move |tx| hold(tx, &holder, &changes, reached))
+            .await
+            .map_err(|cause| HoldAccountSettingsError {
+                account: account.to_owned(),
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn set_map_entry(
+        &self,
+        key: &'static str,
+        entry: String,
+        value: Option<serde_json::Value>,
+    ) -> Result<(), SetMapEntryError> {
+        let changed = entry.clone();
+        self.write(move |tx| {
+            let mut map = tx.object_setting(key)?;
+            match value {
+                Some(value) => map.insert(entry, value),
+                None => map.remove(&entry),
+            };
+            tx.save_setting(key.to_owned(), serde_json::Value::Object(map))
+                .map(drop)
+        })
+        .await
+        .map_err(|cause| SetMapEntryError {
+            key: key.to_owned(),
+            entry: changed,
+            cause: Box::new(cause),
+        })
+    }
+}

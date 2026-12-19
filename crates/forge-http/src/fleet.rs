@@ -1,14 +1,14 @@
 use artisan_account::{
-    CoreMachineClient, MachineCredential,
+    CoreMachineClient,
     network::fleet::{ENDPOINTS, Fleet, PROMPT, SKILLS, portable},
 };
-use artisan_api::{EngineId, InstallState, SettingOwner};
+use artisan_api::SettingOwner;
 use artisan_api::{McpMutation, McpServer, SkillOrigin};
 use forge_runs::Hub;
 use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
-enum ApplyError {
+pub(super) enum ApplyError {
     #[error("read the skill catalog for fleet setup")]
     Catalog(#[source] Box<forge_runs::SkillCatalogError>),
     #[error("apply fleet settings for skill {id}")]
@@ -157,73 +157,34 @@ async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
     Ok(())
 }
 
-async fn reconcile(hub: &Hub, client: &CoreMachineClient, revision: &mut Option<u64>) {
-    let machine = client.machine_id();
-    let fleet = match client.fleet().await {
-        Ok(fleet) => fleet,
-        Err(error) => {
-            tracing::warn!(
-                machine,
-                error = diagnostics::chain(&error),
-                "could not load fleet settings"
-            );
-            return;
-        }
-    };
-    if *revision != Some(fleet.revision) {
-        if let Err(error) = apply(hub, &fleet).await {
-            tracing::warn!(
-                machine,
-                revision = fleet.revision,
-                error = diagnostics::chain(&error),
-                "could not apply fleet settings"
-            );
-            return;
-        }
-        *revision = Some(fleet.revision);
-    }
-    for engine in EngineId::ALL {
-        if fleet.preferences.selected(engine)
-            && matches!(
-                hub.engines().install_state(engine),
-                InstallState::Absent | InstallState::Failed { .. }
-            )
-            && let Err(error) = hub.engines().install(engine).await
-        {
-            tracing::warn!(machine,%engine,error=diagnostics::chain(&error),"could not provision fleet engine");
-        }
-    }
+#[derive(Debug, thiserror::Error)]
+pub(super) enum FleetError {
+    #[error("load the account's first settings")]
+    Load(#[source] artisan_account::network::NetworkError),
+    #[error("apply the account's first settings at revision {revision}")]
+    Apply {
+        revision: u64,
+        #[source]
+        source: ApplyError,
+    },
 }
 
-pub(super) async fn run(
-    identity: crate::sync::MachineIdentity,
-    hub: Hub,
-    shutdown: tokio_util::sync::CancellationToken,
-) {
-    let client = match CoreMachineClient::new(
-        &crate::core::core_base_url(None),
-        MachineCredential::new(
-            identity.account_id,
-            identity.machine_id.clone(),
-            identity.secret,
-        ),
-    ) {
-        Ok(client) => client,
-        Err(error) => {
-            tracing::warn!(machine=%identity.machine_id,error=diagnostics::chain(&error),"could not start fleet sync");
-            return;
-        }
-    };
-    let mut revision = None;
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tokio::select! {
-        () = shutdown.cancelled() => {},
-        () = async {loop {
-            interval.tick().await;
-            reconcile(&hub,&client,&mut revision).await;
-        }} => {}
+pub(super) async fn reconcile(
+    hub: &Hub,
+    client: &CoreMachineClient,
+    revision: &mut Option<u64>,
+) -> Result<(), FleetError> {
+    let fleet = client.fleet().await.map_err(FleetError::Load)?;
+    if *revision != Some(fleet.revision) {
+        apply(hub, &fleet)
+            .await
+            .map_err(|source| FleetError::Apply {
+                revision: fleet.revision,
+                source,
+            })?;
+        *revision = Some(fleet.revision);
     }
+    Ok(())
 }
 
 #[cfg(test)]

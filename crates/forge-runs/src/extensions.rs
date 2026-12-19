@@ -227,6 +227,38 @@ pub enum DiscardSkillError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum PackSkillsError {
+    #[error("read the skills Artisan manages")]
+    Homes(#[source] HomesError),
+    #[error(transparent)]
+    Pack(forge_engines::PackSkillError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RetireSkillError {
+    #[error("retire skill {skill} from the engine homes")]
+    Homes {
+        skill: String,
+        #[source]
+        source: HomesError,
+    },
+    #[error(transparent)]
+    Retire(forge_engines::RetireSkillError),
+    #[error("take skill {skill} out of the engines")]
+    Reconcile {
+        skill: String,
+        #[source]
+        source: ReconcileSkillsError,
+    },
+    #[error("announce retired skill {skill}")]
+    Bump {
+        skill: String,
+        #[source]
+        source: BumpRevisionError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum InstallSkillError {
     #[error("read which skills are turned off to install the skill in {}", from.display())]
     Customisation {
@@ -813,6 +845,39 @@ impl Extensions {
             .await
             .map_err(|source| DiscardSkillError::Catalog {
                 skill: skill(),
+                source,
+            })
+    }
+
+    pub async fn pack_skills(&self) -> Result<forge_engines::PackedSkills, PackSkillsError> {
+        let skills_dir = self.skills_dir();
+        self.on_homes(move || forge_engines::pack_skills(&skills_dir))
+            .await
+            .map_err(PackSkillsError::Homes)?
+            .map_err(PackSkillsError::Pack)
+    }
+
+    pub async fn retire_skill(&self, name: &str) -> Result<(), RetireSkillError> {
+        let (skills_dir, retired) = (self.skills_dir(), name.to_owned());
+        self.on_homes(move || forge_engines::retire_skill(&skills_dir, &retired))
+            .await
+            .map_err(|source| RetireSkillError::Homes {
+                skill: name.to_owned(),
+                source,
+            })?
+            .map_err(RetireSkillError::Retire)?;
+        self.reconcile_skills()
+            .await
+            .map_err(|source| RetireSkillError::Reconcile {
+                skill: name.to_owned(),
+                source,
+            })?;
+        self.store()
+            .bump_revision("skills_revision".into())
+            .await
+            .map(drop)
+            .map_err(|source| RetireSkillError::Bump {
+                skill: name.to_owned(),
                 source,
             })
     }

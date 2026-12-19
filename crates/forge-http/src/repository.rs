@@ -291,6 +291,26 @@ async fn run_git(path: &Path, args: &[&str]) -> Result<Option<String>, GitError>
     })?;
     Ok(Some(text.trim().to_owned()))
 }
+async fn remote(path: &Path) -> Option<String> {
+    let remotes = git(path, &["remote"]).await.unwrap_or_default();
+    let name = remotes
+        .lines()
+        .find(|name| *name == "origin")
+        .or_else(|| remotes.lines().next());
+    match name {
+        Some(name) => git(path, &["remote", "get-url", "--", name]).await,
+        None => None,
+    }
+}
+
+pub(crate) async fn identity(path: &Path) -> Option<String> {
+    remote(path)
+        .await
+        .as_deref()
+        .and_then(web_url)
+        .map(|url| url.to_lowercase())
+}
+
 async fn read(path: &Path) -> Option<ProjectRepository> {
     let observation = git(
         path,
@@ -315,15 +335,7 @@ async fn read(path: &Path) -> Option<ProjectRepository> {
             None
         }
     };
-    let remotes = git(path, &["remote"]).await.unwrap_or_default();
-    let name = remotes
-        .lines()
-        .find(|name| *name == "origin")
-        .or_else(|| remotes.lines().next());
-    let remote = match name {
-        Some(name) => git(path, &["remote", "get-url", "--", name]).await,
-        None => None,
-    };
+    let remote = remote(path).await;
     let web_url = remote.as_deref().and_then(web_url);
     let host = web_url.as_deref().map(|url| host_kind(url).to_owned());
     let worktree = (Path::new(git_dir) != Path::new(common))
