@@ -120,3 +120,90 @@ fn an_open_port_counts_as_ready_only_when_restoring_a_forge_that_records_nothing
         Startup::Exited
     );
 }
+
+#[cfg(target_os = "linux")]
+struct UserService {
+    name: String,
+    unit: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl UserService {
+    fn install(&self, text: &str) {
+        std::fs::write(&self.unit, text).unwrap();
+        sys::run("systemctl", &["--user", "daemon-reload"]).unwrap();
+    }
+
+    fn run(&self, action: &str) -> Result<(), RunError> {
+        sys::run("systemctl", &["--user", action, &self.name])
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for UserService {
+    fn drop(&mut self) {
+        for arguments in [
+            &["--user", "stop", &self.name][..],
+            &["--user", "kill", "--signal=SIGKILL", &self.name],
+            &["--user", "reset-failed", &self.name],
+        ] {
+            let _cleaned = sys::output("systemctl", arguments);
+        }
+        let _removed = std::fs::remove_file(&self.unit);
+        let _reloaded = sys::output("systemctl", &["--user", "daemon-reload"]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn forge_starts_over_a_daemon_an_engine_left_and_the_next_stop_ends_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| systemd_available()) else {
+        test_support::skipped(format_args!("no systemd user manager runs here"));
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let daemon = root.path().join("daemon");
+    let forge = root.path().join("forge");
+    std::fs::write(
+        &forge,
+        format!(
+            "#!/bin/sh\n[ -e '{0}' ] || {{ setsid sleep 600 & echo $! > '{0}'; }}\nsystemd-notify --ready\nexec sleep 600\n",
+            daemon.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&forge, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let name = format!("artisan-forge-test-{}.service", std::process::id());
+    let units = PathBuf::from(runtime).join("systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    let unit = units.join(&name);
+    let service = UserService { name, unit };
+    let path = std::env::var("PATH").unwrap();
+    let current = unit_text(&forge, StopMode::Gateway, Some(&path));
+    let released = current.replace("KillMode=mixed\n", "KillMode=mixed\nSendSIGKILL=no\n");
+    assert_ne!(released, current);
+
+    service.install(&released);
+    service.run("start").unwrap();
+    let daemon: u32 = std::fs::read_to_string(&daemon)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    service.run("stop").unwrap();
+    assert!(
+        process_exists(daemon),
+        "the daemon should outlive a 0.0.4 stop"
+    );
+
+    service.install(&without_kill_refusal(&released).expect("a released unit needs the repair"));
+    service
+        .run("start")
+        .expect("Forge starts over what an engine left");
+    service.run("stop").unwrap();
+
+    assert!(!process_exists(daemon), "the stop left the daemon behind");
+    assert_eq!(without_kill_refusal(&current), None);
+}

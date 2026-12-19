@@ -2170,6 +2170,7 @@ fn finish(
             ),
         },
         App::Forge if matches!(mode, Mode::Automatic) => {
+            service::repair_unit().map_err(InstallAppError::Autostart)?;
             if matches!(activation, Activation::Restart(_)) {
                 service::start(service::Readiness::Recorded)?;
             }
