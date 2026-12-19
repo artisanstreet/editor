@@ -8,6 +8,7 @@ pub mod completion;
 pub mod config_file;
 pub mod connection;
 pub mod delivery;
+pub mod display;
 pub mod host;
 pub mod hosts;
 pub mod mcp_sign_in;
@@ -36,6 +37,7 @@ pub use client::{ForgeClient, ForgePath};
 pub use clock::{Clock, TimeSource};
 pub use completion::{CompletionKey, CompletionScope, CompletionSlot};
 pub use connection::ConnectionStatus;
+pub use display::Display;
 pub use host::{
     Adoption, Attention, Badge, BlobImage, BrowserPairing, BrowserRemoval, CatalogMark,
     CatalogRead, DEFAULT_ENGINE_CONFIG_KEY, EditReport, EditThreadError, ForgeLocation, HandBack,

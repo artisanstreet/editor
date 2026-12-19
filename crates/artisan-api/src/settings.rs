@@ -392,6 +392,15 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "cache_warnings",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Bool,
+        default: "true",
+        label: "Token cache warnings",
+        description: "Warn above a thread when its token cache has expired and the next message may cost more.",
+        needs_approval: false,
+    },
+    SettingDecl {
         key: "lower_refresh_rate",
         owner: SettingOwner::Editor,
         kind: SettingKind::Bool,

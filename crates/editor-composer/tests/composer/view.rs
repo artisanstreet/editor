@@ -992,20 +992,22 @@ fn assert_tuning_controls_and_engine_lamp(
 }
 
 fn card_with(attachments: Option<Element>) -> Element {
-    let block = |key: &str| {
-        Container::new()
-            .width(40.0)
-            .height(20.0)
-            .build()
-            .with_key(key)
-    };
+    card_typing(200.0, 24.0, None, attachments)
+}
+
+fn card_typing(
+    width: f32,
+    height: f32,
+    attach: Option<Element>,
+    attachments: Option<Element>,
+) -> Element {
     super::composer_card(
         &ArtisanTheme::resolved(),
         false,
         super::CardParts {
             prompt: Container::new()
-                .width(200.0)
-                .height(24.0)
+                .width(width)
+                .height(height)
                 .build()
                 .with_key("typed-text")
                 .focusable(true),
@@ -1017,7 +1019,17 @@ fn card_with(attachments: Option<Element>) -> Element {
                 edges: editor_ui::scroll_edge::ScrollEdges::default(),
             },
             prompt_alignment: aqua_ui::AlignSelf::END,
-            primary: block("send"),
+            attach,
+            primary: super::surface::action_card(
+                &ArtisanTheme::resolved(),
+                Container::new()
+                    .width(32.0)
+                    .height(32.0)
+                    .build()
+                    .with_key("send"),
+                0.0,
+                None,
+            ),
             dictation: None,
             questionnaires: None,
             attachments,
@@ -1026,6 +1038,37 @@ fn card_with(attachments: Option<Element>) -> Element {
             draft_error: None,
         },
     )
+}
+
+#[test]
+fn attaching_sits_at_the_left_edge_level_with_send_however_tall_the_message_is() {
+    use editor_ui::scroll_edge::keyed;
+    for (width, height) in [(120.0, 24.0), (900.0, 160.0)] {
+        let attach = Container::new()
+            .width(32.0)
+            .height(32.0)
+            .build()
+            .with_key("attach");
+        let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+        app.set_viewport(390.0, 600.0, 1.0);
+        app.mount(|_| card_typing(width, height, Some(attach), None))
+            .unwrap();
+        app.build_frame().unwrap();
+        let rect = |key: &str| app.tree().visual_rect(keyed(&app, key).unwrap()).unwrap();
+        let (card, attach, text, send) = (
+            rect("composer"),
+            rect("attach"),
+            rect("typed-text"),
+            rect("send"),
+        );
+        assert!(attach.x - card.x < 12.0, "{attach:?} in {card:?}");
+        assert!(text.x >= attach.right(), "{text:?} beside {attach:?}");
+        assert!(card.right() - send.right() < 12.0, "{send:?}");
+        assert!(
+            (attach.center().y - send.center().y).abs() < 1.0,
+            "{attach:?} level with {send:?}"
+        );
+    }
 }
 
 #[test]

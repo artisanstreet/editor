@@ -1433,9 +1433,9 @@ fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentati
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one scenario from warm thread through expiry"
+    reason = "one scenario from warm thread through expiry and dismissal"
 )]
-fn cache_warning_appears_on_expiry_without_a_new_thread_action() {
+fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off() {
     use artisan_api::{
         EngineConfig, EngineId, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
     };
@@ -1547,6 +1547,7 @@ fn cache_warning_appears_on_expiry_without_a_new_thread_action() {
         },
     );
     let window = opened.window("cache");
+    let thread_id = opened.thread.clone();
     let ThreadShell {
         mut shell,
         mut resources,
@@ -1596,6 +1597,44 @@ fn cache_warning_appears_on_expiry_without_a_new_thread_action() {
     let overview = keyed(&resources.ui, "artisan-thread-overview").unwrap();
     assert!(warning.bottom() <= overview.y);
     assert!(warning.x >= overview.x && warning.right() <= overview.right());
+
+    test_support::editor::ui::click(&mut resources.ui, "uncached-thread-banner-dismiss");
+    let mut driver = Driver {
+        root: &mut root,
+        shell: &mut shell,
+        ui: &mut resources.ui,
+        mode: Drive::Wake,
+        changed: false,
+    };
+    runtime.dispatch_wake(&mut driver, window_id());
+    assert!(driver.changed, "dismissing the warning must rebuild");
+    let warned = |root: &mut RootViews,
+                  shell: &mut editor_aqua::shell::host::Shell,
+                  ui: &mut aqua::UiApp| {
+        rebuild(root, shell, ui, &window);
+        keyed(ui, "uncached-thread-banner").is_some()
+    };
+    resources.ui.set_viewport(1100.0, 700.0, 1.0);
+    assert!(
+        !warned(&mut root, &mut shell, &mut resources.ui),
+        "a dismissed warning must stay away"
+    );
+    let runs = &mut shell.core.host_mut(&host_id).unwrap().runs;
+    let mut later = runs.get(&thread_id).unwrap().clone();
+    later.id = RunId("later-run".into());
+    runs.insert(thread_id, later);
+    assert!(
+        warned(&mut root, &mut shell, &mut resources.ui),
+        "dismissing one expiry must not hide the next"
+    );
+    shell
+        .core
+        .set_setting("cache_warnings", serde_json::json!(false))
+        .unwrap();
+    assert!(
+        !warned(&mut root, &mut shell, &mut resources.ui),
+        "the setting must turn the warning off"
+    );
 }
 
 #[cfg(not(target_os = "macos"))]

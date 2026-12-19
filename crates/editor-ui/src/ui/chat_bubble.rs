@@ -111,20 +111,18 @@ impl ChatBubbleSegment {
         let first = self.position.first();
         let last = self.position.last();
         let tail_height = if last { MESSAGE_TAIL_HEIGHT } else { 0.0 };
-        let mut column = Container::column()
-            .style(
-                Style::new()
-                    .max_width(Length::Px(Self::MAX_WIDTH))
-                    .align(aqua_ui::AlignItems::STRETCH),
-            )
+        let fills_column = self.answer || self.position != SegmentPosition::Single;
+        let width = if fills_column {
+            Style::new()
+                .width(Length::Pct(100.0))
+                .min_width(Length::Px(0.0))
+                .max_width(Length::Px(Self::MAX_WIDTH))
+        } else {
+            Style::new().max_width(Length::Pct(100.0))
+        };
+        let column = Container::column()
+            .style(width.align(aqua_ui::AlignItems::STRETCH))
             .child(message_face(&self.theme, self.position, self.arrival));
-        if self.answer || self.position != SegmentPosition::Single {
-            column = column.style(
-                Style::new()
-                    .width(Length::Pct(100.0))
-                    .min_width(Length::Px(0.0)),
-            );
-        }
         let pad = SURFACE.padding_px();
         let corners = CornerRadii {
             top_left: if first { MESSAGE_RADIUS } else { 0.0 },

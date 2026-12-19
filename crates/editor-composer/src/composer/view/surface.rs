@@ -22,7 +22,7 @@ use std::{cell::RefCell, rc::Rc};
 
 const ACTION_CARD_RADIUS: f32 = Radius::Field.px();
 pub(super) const FACE_PADDING: Space = Space::S2;
-const ACTION_CARD_MARGIN: f32 = 3.0;
+pub(super) const ACTION_CARD_MARGIN: f32 = 3.0;
 pub(super) const FACE_RADIUS: f32 = ACTION_CARD_RADIUS + ACTION_CARD_MARGIN + FACE_PADDING.px();
 const SHELL_RADIUS: f32 = FACE_RADIUS + TAB_CARD_PADDING_PX;
 
@@ -474,6 +474,14 @@ impl ComposerOwner {
                 edges.scroll,
             ),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let attach = None;
+        #[cfg(target_arch = "wasm32")]
+        let attach = self
+            .browser_files
+            .as_ref()
+            .filter(|_| !controller.questionnaire.writing_answer())
+            .map(|files| super::attach_button(theme, !controller.draft_editable(), files.opener()));
         composer_card(
             theme,
             nested,
@@ -481,6 +489,7 @@ impl ComposerOwner {
                 prompt,
                 edges,
                 prompt_alignment: AlignSelf::CENTER,
+                attach,
                 primary: primary(
                     theme,
                     face,

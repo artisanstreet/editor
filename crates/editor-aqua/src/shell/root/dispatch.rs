@@ -36,6 +36,11 @@ impl RootViews {
         let moved = self.follow_departures(shell);
         let invalidated = self.transcript.conversation_invalidated.replace(false);
         let mut changed = moved | self.noted.note(Cause::ConversationInvalidated, invalidated);
+        let dismissed = std::mem::take(&mut *self.cache_dismiss_requests.borrow_mut());
+        changed |= self.noted.note(Cause::CacheExpiry, !dismissed.is_empty());
+        for warned in dismissed {
+            self.cache_dismissals.insert(warned);
+        }
         let rows_invalidated = self.rows_invalidated.replace(false);
         self.noted.note(Cause::RowsInvalidated, rows_invalidated);
         if self.navigation_views.navigation_invalidated.replace(false) {

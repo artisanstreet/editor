@@ -176,6 +176,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/drafts/{scope}", get(draft).put(set_draft))
         .route("/blobs", put(put_blob))
         .route("/blobs/{hash}", get(get_blob))
+        .route("/uploads", put(put_upload))
         .route("/engines", get(engines))
         .route("/usage/tokens", get(token_history))
         .route(
@@ -679,6 +680,7 @@ route_errors! {
     MarkUnread(forge_store::MarkUnreadError) => |error| wire::write(&error.cause),
     PairDevice(forge_store::PairDeviceError) => internal,
     PutBlob(forge_store::PutBlobError) => |error| wire::blob(&error.cause),
+    StoreUpload(forge_store::StoreUploadError) => wire::upload,
     ReadDraft(forge_store::ReadDraftError) => internal,
     ReadItem(forge_store::ReadItemError) => internal,
     ReadProject(forge_store::ReadProjectError) => internal,
@@ -1394,6 +1396,11 @@ struct ResourceQuery {
 }
 
 #[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
+}
+
+#[derive(Deserialize)]
 struct BlobQuery {
     edge: Option<u32>,
 }
@@ -1672,6 +1679,22 @@ async fn put_blob(AppState(app): AppState<App>, body: axum::body::Body) -> Resul
         .await
         .map_err(ReceiveBlobError)?;
     Ok(Json(upload.put(bytes.to_vec()).await?))
+}
+
+async fn put_upload(
+    AppState(app): AppState<App>,
+    Query(query): Query<UploadQuery>,
+    body: axum::body::Body,
+) -> Result<Json<artisan_api::UploadedFile>> {
+    let bytes = axum::body::to_bytes(body, forge_store::MAX_BLOB_BYTES + 1024)
+        .await
+        .map_err(ReceiveBlobError)?;
+    Ok(Json(
+        app.hub
+            .store()
+            .put_upload(query.name, bytes.to_vec())
+            .await?,
+    ))
 }
 
 async fn get_blob(

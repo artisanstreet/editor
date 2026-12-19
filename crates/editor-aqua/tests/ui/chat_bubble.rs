@@ -305,3 +305,42 @@ fn segment_outlines(app: &mut UiApp, segments: &[Rect; 3]) -> Vec<Vec<(String, S
 fn opaque(opacity: f32) -> bool {
     (opacity - 1.0).abs() <= f32::EPSILON
 }
+
+#[test]
+fn a_long_message_wraps_inside_a_phone_column() {
+    let theme = ArtisanTheme::resolved();
+    let fonts = SharedFonts::new();
+    register_bundled_fonts(&fonts);
+    let mut app = UiApp::new(fonts, SharedRuns::new());
+    app.mount(|_| {
+        let text = TextRole::Prose
+            .text(
+                &theme,
+                "Do the 0.0.3 release. Merge everything in Aqua and Editor, make sure they both build",
+            )
+            .wrap(true)
+            .build();
+        Container::column()
+            .width(Length::Pct(100.0))
+            .style(Style::new().align(AlignItems::END))
+            .child(
+                ChatBubbleSegment::new(theme, SegmentPosition::Single, text)
+                    .build()
+                    .with_key("message"),
+            )
+            .build()
+    })
+    .unwrap();
+    for width in [342.0, 720.0] {
+        app.set_viewport(width, 400.0, 1.0);
+        app.build_frame().unwrap();
+        let message = bounds(&app, "message");
+        assert!(
+            message.x >= 0.0,
+            "a {width} pt column cuts {} pt off the message",
+            -message.x
+        );
+        test_support::assert_near!(message.right(), width);
+        assert!(message.w <= ChatBubbleSegment::MAX_WIDTH);
+    }
+}

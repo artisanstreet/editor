@@ -27,6 +27,7 @@ mod source_index;
 mod sources;
 mod text_search;
 mod threads;
+mod uploads;
 mod variants;
 mod work_spans;
 mod writer;
@@ -122,6 +123,7 @@ pub use threads::{
     UpdateThreadError, UpsertRunError, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot,
     WorkingAgentsError,
 };
+pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{
     BlobVariantError, CollectVariantsError, ImageVariant, ImageVariantError, VariantFailure,
 };

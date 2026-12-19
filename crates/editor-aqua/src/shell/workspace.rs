@@ -143,6 +143,7 @@ impl SettingsPlatformEffect {
             | ViewAction::ReloadSettings
             | ViewAction::SetHostSetting(..)
             | ViewAction::RetryHostSetting(_)
+            | ViewAction::SetCacheWarnings(_)
             | ViewAction::DismissHostSetting(_) => None,
         }
     }

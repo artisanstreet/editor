@@ -142,6 +142,8 @@ pub struct RootViews {
     imprint_dirty: bool,
     work_clock: Option<web_time::Instant>,
     cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
+    cache_dismissals: crate::shell::cache_banner::Dismissals,
+    cache_dismiss_requests: crate::shell::cache_banner::DismissRequests,
     context_reading: Option<crate::shell::context_meter::ContextReading>,
     lost: crate::shell::lost::LostScreen,
     departures: crate::shell::departures::Departures,

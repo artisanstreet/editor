@@ -319,3 +319,43 @@ fn escaping_after_idle_keeps_the_menu_visible_until_the_exit_finishes() {
     assert!(!host.is_open(&app));
     assert_eq!(closed.get(), 1);
 }
+
+#[test]
+fn tapping_outside_a_menu_closes_it_while_one_of_its_tooltips_is_showing() {
+    use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+    use editor_aqua::ui::hover_tooltip::{TooltipHost, TooltipPlacement};
+    let (mut app, owner) = app();
+    let closed = Rc::new(Cell::new(0));
+    let mut menu = open(&mut app, owner, closed);
+    menu.advance(&mut app, 0.2).unwrap();
+    app.build_frame().unwrap();
+    let option = menu.root(&app).unwrap();
+    let tooltip = TooltipHost::open(
+        &mut app,
+        option,
+        TooltipPlacement::Above { max_width: 60.0 },
+        |_, _| Container::new().width(60.0).height(20.0).build(),
+    )
+    .unwrap();
+    app.build_frame().unwrap();
+    assert!(tooltip.is_open(&app));
+    let tap = |position| {
+        InputEvent::PointerDown(
+            PointerEvent {
+                contact: 1,
+                kind: PointerKind::Touch,
+                position,
+                buttons: 1,
+            },
+            PointerButton::Primary,
+        )
+    };
+    let inside = app.tree().visual_rect(option).unwrap().center();
+    assert!(!menu.request_dismissal(&mut app, &tap(inside), 0.3).unwrap());
+    let outside = Point::new(390.0, 290.0);
+    assert!(
+        menu.request_dismissal(&mut app, &tap(outside), 0.3)
+            .unwrap()
+    );
+    assert!(menu.is_closing());
+}

@@ -6,7 +6,9 @@ use aqua_core::{ImeEvent, InputEvent, NodeId};
 use aqua_ui::tree::NodeKind;
 use std::{cell::Cell, num::NonZeroUsize, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
-use web_sys::{Event, EventTarget, HtmlCanvasElement, HtmlElement, KeyboardEvent, js_sys};
+use web_sys::{
+    Event, EventTarget, HtmlCanvasElement, HtmlElement, KeyboardEvent, MouseEvent, js_sys,
+};
 
 #[wasm_bindgen]
 extern "C" {
@@ -35,6 +37,9 @@ extern "C" {
     #[wasm_bindgen(extends = Event, js_name = FocusEvent)]
     type FocusChange;
 
+    #[wasm_bindgen(constructor, catch, js_class = "FocusEvent")]
+    fn new(name: &str, init: &JsValue) -> Result<FocusChange, JsValue>;
+
     #[wasm_bindgen(method, getter, js_name = relatedTarget)]
     fn related_target(this: &FocusChange) -> Option<EventTarget>;
 
@@ -45,9 +50,16 @@ extern "C" {
     fn new(name: &str, original: &JsValue) -> Result<ForwardedKey, JsValue>;
 }
 
+#[derive(Clone, Copy)]
+enum Phase {
+    Capture,
+    Bubble,
+}
+
 pub(in crate::shell) struct Listener {
     target: EventTarget,
     name: &'static str,
+    phase: Phase,
     callback: Closure<dyn FnMut(Event)>,
 }
 
@@ -57,11 +69,25 @@ impl Listener {
         name: &'static str,
         callback: impl FnMut(Event) + 'static,
     ) -> Result<Self, JsValue> {
+        Self::install_in(Phase::Bubble, target, name, callback)
+    }
+
+    fn install_in(
+        phase: Phase,
+        target: &EventTarget,
+        name: &'static str,
+        callback: impl FnMut(Event) + 'static,
+    ) -> Result<Self, JsValue> {
         let callback = Closure::new(callback);
-        target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
+        target.add_event_listener_with_callback_and_bool(
+            name,
+            callback.as_ref().unchecked_ref(),
+            matches!(phase, Phase::Capture),
+        )?;
         Ok(Self {
             target: target.clone(),
             name,
+            phase,
             callback,
         })
     }
@@ -69,10 +95,11 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        if let Err(error) = self
-            .target
-            .remove_event_listener_with_callback(self.name, self.callback.as_ref().unchecked_ref())
-        {
+        if let Err(error) = self.target.remove_event_listener_with_callback_and_bool(
+            self.name,
+            self.callback.as_ref().unchecked_ref(),
+            matches!(self.phase, Phase::Capture),
+        ) {
             web_sys::console::warn_1(&error);
         }
     }
@@ -204,7 +231,7 @@ impl BrowserInput {
                 }
             }
         })?);
-        listeners.push(Listener::install(canvas.unchecked_ref(), "blur", {
+        listeners.push(Listener::install(canvas.unchecked_ref(), "focusout", {
             let proxy: EventTarget = proxy.0.clone().unchecked_into();
             move |event| {
                 if event
@@ -214,6 +241,18 @@ impl BrowserInput {
                     == Some(&proxy)
                 {
                     event.stop_immediate_propagation();
+                }
+            }
+        })?);
+        listeners.push(Listener::install(target, "focus", {
+            let canvas = canvas.clone();
+            move |event| {
+                let canvas_target: &EventTarget = canvas.unchecked_ref();
+                let previous = event.unchecked_ref::<FocusChange>().related_target();
+                if previous.as_ref() != Some(canvas_target)
+                    && let Err(error) = cross_host(&canvas, "focusin", previous.as_ref())
+                {
+                    web_sys::console::warn_1(&error);
                 }
             }
         })?);
@@ -230,18 +269,15 @@ impl BrowserInput {
                     proxy.set_value("");
                 }
                 let canvas_target: &EventTarget = canvas.unchecked_ref();
-                if event
-                    .unchecked_ref::<FocusChange>()
-                    .related_target()
-                    .as_ref()
-                    != Some(canvas_target)
-                    && let Err(error) =
-                        Event::new("blur").and_then(|event| canvas.dispatch_event(&event))
+                let next = event.unchecked_ref::<FocusChange>().related_target();
+                if next.as_ref() != Some(canvas_target)
+                    && let Err(error) = cross_host(&canvas, "focusout", next.as_ref())
                 {
                     web_sys::console::warn_1(&error);
                 }
             }
         })?);
+        listeners.extend(drop_clicks_already_taken_as_taps(document.unchecked_ref())?);
         Ok(Self {
             canvas,
             proxy,
@@ -300,11 +336,49 @@ impl BrowserInput {
     }
 }
 
+fn drop_clicks_already_taken_as_taps(document: &EventTarget) -> Result<[Listener; 3], JsValue> {
+    let place = |event: &Event| {
+        let mouse = event.unchecked_ref::<MouseEvent>();
+        (mouse.client_x(), mouse.client_y())
+    };
+    let taken = Rc::new(Cell::new(None));
+    Ok([
+        Listener::install_in(Phase::Capture, document, "pointerdown", {
+            let taken = Rc::clone(&taken);
+            move |_| taken.set(None)
+        })?,
+        Listener::install(document, "pointerup", {
+            let taken = Rc::clone(&taken);
+            move |event| taken.set(event.default_prevented().then(|| place(&event)))
+        })?,
+        Listener::install_in(Phase::Capture, document, "click", move |event| {
+            if taken.take() == Some(place(&event)) {
+                event.prevent_default();
+                event.stop_propagation();
+            }
+        })?,
+    ])
+}
+
 fn send(sender: &Sender<(NodeId, InputEvent)>, node: NodeId, event: InputEvent) {
     match sender.send((node, event)) {
         Ok(()) | Err(SendError::Closed(_)) => {}
         Err(SendError::Full(_)) => tracing::warn!("browser text input queue is full"),
     }
+}
+
+fn cross_host(
+    canvas: &HtmlCanvasElement,
+    name: &str,
+    other: Option<&EventTarget>,
+) -> Result<bool, JsValue> {
+    let init = js_sys::Object::new();
+    js_sys::Reflect::set(&init, &JsValue::from_str("bubbles"), &JsValue::TRUE)?;
+    if let Some(other) = other {
+        js_sys::Reflect::set(&init, &JsValue::from_str("relatedTarget"), other)?;
+    }
+    let crossing = FocusChange::new(name, init.as_ref())?;
+    canvas.dispatch_event(&crossing)
 }
 
 fn shortcut_key(key: &KeyboardEvent) -> Option<&'static str> {

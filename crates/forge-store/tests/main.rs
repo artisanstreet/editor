@@ -44,6 +44,8 @@ mod text_search;
 mod threads;
 #[path = "transcript.rs"]
 mod transcript;
+#[path = "uploads.rs"]
+mod uploads;
 #[path = "variants.rs"]
 mod variants;
 #[path = "work_spans.rs"]

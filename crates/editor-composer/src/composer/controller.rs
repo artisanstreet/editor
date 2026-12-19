@@ -2,6 +2,7 @@ use super::{
     attachment::{Attachments, PendingUpload, Source},
     draft_body::{DraftBody, DraftPath, SavedFile},
     draft_session::{DraftSession, LostKey, Submission, Unrecovered},
+    file_upload::FileUploads,
     mentions::Mentions,
     model_switch::{Compaction, SwitchChoice, SwitchPrompt},
     persistence::{DraftLease, DraftSessions, SessionEvent},
@@ -20,6 +21,7 @@ use editor_ui::text::editor::{Editor, ListKey, Mode};
 use std::{cell::RefCell, collections::VecDeque, num::NonZeroUsize, path::PathBuf, rc::Rc};
 
 const MAX_MESSAGE_TEXT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_LINKED_FILES: usize = 32;
 
 #[derive(Debug, Default)]
 enum ReclaimCancelled {
@@ -142,7 +144,7 @@ fn open_draft(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SendState {
     Idle,
-    AwaitingImages,
+    AwaitingAttachments,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +165,7 @@ pub struct Composer {
     pub attachments: Option<Attachments>,
     held_images: Vec<(Source, String)>,
     pub files: Vec<DraftFile>,
+    pub uploads: FileUploads,
     next_file_key: u64,
     pub file_shake: Option<(u64, web_time::Instant)>,
     parked: Vec<DraftBody>,
@@ -231,6 +234,7 @@ impl Composer {
             attachments,
             held_images: Vec::new(),
             files: Vec::new(),
+            uploads: FileUploads::default(),
             next_file_key: 0,
             file_shake: None,
             parked: Vec::new(),
@@ -785,22 +789,28 @@ impl Composer {
                         continue;
                     }
                 };
-                if let Some(existing) = self.files.iter().find(|file| file.path == path) {
-                    self.file_shake = Some((existing.key, web_time::Instant::now()));
-                    continue;
+                if self.link_path(path, folder) {
+                    self.edited();
                 }
-                if self.files.len() >= 32 {
-                    self.notice = Some(editor_core::Problem::new(
-                        "A message can link at most 32 files.",
-                    ));
-                    return;
-                }
-                let key = self.next_file_key;
-                self.next_file_key = self.next_file_key.wrapping_add(1);
-                self.files.push(DraftFile { key, path, folder });
-                self.edited();
             }
         }
+    }
+
+    pub(crate) fn link_path(&mut self, path: DraftPath, folder: bool) -> bool {
+        if let Some(existing) = self.files.iter().find(|file| file.path == path) {
+            self.file_shake = Some((existing.key, web_time::Instant::now()));
+            return false;
+        }
+        if self.files.len() >= MAX_LINKED_FILES {
+            self.notice = Some(editor_core::Problem::new(format!(
+                "A message can link at most {MAX_LINKED_FILES} files."
+            )));
+            return false;
+        }
+        let key = self.next_file_key;
+        self.next_file_key = self.next_file_key.wrapping_add(1);
+        self.files.push(DraftFile { key, path, folder });
+        true
     }
 
     pub(crate) fn remove_image(&mut self, key: u64) {
@@ -868,6 +878,10 @@ impl Composer {
 
     pub fn edited(&mut self) {
         self.send_state = SendState::Idle;
+        self.save_edit();
+    }
+
+    pub(crate) fn save_edit(&mut self) {
         self.edit_revision = self.edit_revision.wrapping_add(1);
         self.save();
     }
@@ -1388,6 +1402,10 @@ impl Composer {
         }
     }
 
+    pub(crate) fn has_files(&self) -> bool {
+        !self.files.is_empty() || self.uploads.shown(&self.target).next().is_some()
+    }
+
     fn blocked(&self, host: &HostData) -> Option<&'static str> {
         if matches!(&self.target, ComposerTarget::Thread { thread, .. } if !host.threads.contains_key(thread))
         {
@@ -1406,17 +1424,15 @@ impl Composer {
             .attachments
             .as_ref()
             .map_or_default(|attachments| attachments.items.as_slice());
-        if self.editor.borrow().text().trim().is_empty()
-            && items.is_empty()
-            && self.files.is_empty()
-        {
+        if self.editor.borrow().text().trim().is_empty() && items.is_empty() && !self.has_files() {
             return Some("");
         }
         if items
             .iter()
             .any(|attachment| attachment.state.failure().is_some())
+            || self.uploads.blocking(&self.target) == Some(SendRefusal::FileFailed)
         {
-            return Some("Remove the images that failed");
+            return Some("Remove the attachments that failed");
         }
         if matches!(self.target, ComposerTarget::NewThread { .. }) && self.project(host).is_none() {
             return Some("Choose a project");
@@ -1445,7 +1461,7 @@ impl Composer {
         } else {
             self.blocked(host).is_none()
         };
-        let can_continue = matches!(&self.target, ComposerTarget::Thread { thread, .. } if !self.questionnaire.writing_answer() && self.editor.borrow().text().trim().is_empty() && self.files.is_empty() && self.attachments.as_ref().is_none_or(|items| items.items.is_empty()) && host.can_continue(thread));
+        let can_continue = matches!(&self.target, ComposerTarget::Thread { thread, .. } if !self.questionnaire.writing_answer() && self.editor.borrow().text().trim().is_empty() && !self.has_files() && self.attachments.as_ref().is_none_or(|items| items.items.is_empty()) && host.can_continue(thread));
         if working && !ready {
             (super::view::Primary::Stop, self.cancelling)
         } else if !working && !ready && can_continue {
@@ -1482,7 +1498,9 @@ impl Composer {
 
     pub(crate) fn refuse(&mut self, refusal: SendRefusal) {
         self.send_state = match refusal {
-            SendRefusal::ImageUploading => SendState::AwaitingImages,
+            SendRefusal::ImageUploading | SendRefusal::FileUploading => {
+                SendState::AwaitingAttachments
+            }
             SendRefusal::Empty
             | SendRefusal::NoDraft
             | SendRefusal::ForgeReconnected
@@ -1493,11 +1511,12 @@ impl Composer {
             | SendRefusal::ChoosingDraft
             | SendRefusal::DraftLoading
             | SendRefusal::ImageFailed
+            | SendRefusal::FileFailed
             | SendRefusal::NoModel
             | SendRefusal::NoProject => SendState::Idle,
         };
         self.refused = match refusal {
-            SendRefusal::Empty | SendRefusal::ImageUploading => None,
+            SendRefusal::Empty | SendRefusal::ImageUploading | SendRefusal::FileUploading => None,
             refusal @ (SendRefusal::NoDraft
             | SendRefusal::ForgeReconnected
             | SendRefusal::DraftChanged
@@ -1507,6 +1526,7 @@ impl Composer {
             | SendRefusal::ChoosingDraft
             | SendRefusal::DraftLoading
             | SendRefusal::ImageFailed
+            | SendRefusal::FileFailed
             | SendRefusal::NoModel
             | SendRefusal::NoProject) => Some(refusal),
         };
@@ -1540,9 +1560,12 @@ impl Composer {
         }
         if self.editor.borrow().text().trim().is_empty()
             && self.attachments.as_ref().is_none_or(|a| a.items.is_empty())
-            && self.files.is_empty()
+            && !self.has_files()
         {
             return Err(SendRefusal::Empty);
+        }
+        if let Some(refusal) = self.uploads.blocking(&self.target) {
+            return Err(refusal);
         }
         let images = match &self.attachments {
             None => Vec::new(),
@@ -1559,8 +1582,9 @@ impl Composer {
         Ok((images, config))
     }
 
-    pub(crate) fn images_landed_for_waiting_send(&mut self) -> bool {
-        if self.send_state != SendState::AwaitingImages
+    pub(crate) fn attachments_landed_for_waiting_send(&mut self) -> bool {
+        if self.send_state != SendState::AwaitingAttachments
+            || self.uploads.blocking(&self.target) == Some(SendRefusal::FileUploading)
             || self
                 .attachments
                 .as_ref()
@@ -1569,6 +1593,9 @@ impl Composer {
             return false;
         }
         self.send_state = SendState::Idle;
+        if self.uploads.blocking(&self.target).is_some() {
+            return false;
+        }
         self.attachments
             .as_ref()
             .is_none_or(|attachments| attachments.ready_hashes().is_some())
@@ -1677,6 +1704,10 @@ pub enum SendRefusal {
     ImageUploading,
     #[error("An image couldn't be uploaded. Remove it or try it again.")]
     ImageFailed,
+    #[error("This message is sent once its files are uploaded.")]
+    FileUploading,
+    #[error("A file couldn't be attached. Remove it, then send the message again.")]
+    FileFailed,
     #[error("Choose a model, then send it again.")]
     NoModel,
     #[error("Choose a project, then send it again.")]
@@ -1691,11 +1722,7 @@ fn file_links(text: &str, files: &[DraftFile]) -> String {
         .iter()
         .map(|file| {
             let slash = if file.folder { "/" } else { "" };
-            let path = file.path.as_path();
-            let name = path.file_name().map_or_else(
-                || file.path.as_str().to_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            );
+            let name = file.path.name();
             markdown_link(&format!("{name}{slash}"), file.path.as_str())
         })
         .collect::<Vec<_>>()

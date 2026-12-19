@@ -138,6 +138,7 @@ pub enum ViewAction {
     SetFrameRate(bool),
     SetVsync(bool),
     SetNotifications(bool),
+    SetCacheWarnings(bool),
     SetRelayEnabled(bool),
     ReloadSettings,
     SetHostSetting(
@@ -459,6 +460,9 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::SetNotifications(enabled) => {
             controller.set_editor_setting(core, "notifications", enabled.into());
+        }
+        ViewAction::SetCacheWarnings(enabled) => {
+            controller.set_editor_setting(core, "cache_warnings", enabled.into());
         }
         ViewAction::SetRelayEnabled(enabled) => core.account_mut().set_relay_enabled(enabled),
         ViewAction::ReloadSettings => controller.reload_editor_settings(core),
@@ -2137,7 +2141,7 @@ fn interface_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [Row<Element>; 4] {
+) -> [Row<Element>; 5] {
     let preferences = core.settings().preferences();
     let notify = Rc::clone(&emit);
     let notifications = Switch::new(
@@ -2147,6 +2151,17 @@ fn interface_rows(
         "System notifications",
     )
     .on_change(move |value| notify(ViewAction::SetNotifications(value)))
+    .build();
+    let cache_warnings = Switch::new(
+        "settings-switch-cache-warnings",
+        *theme,
+        preferences.cache_warnings.on(),
+        "Token cache warnings",
+    )
+    .on_change({
+        let emit = Rc::clone(&emit);
+        move |value| emit(ViewAction::SetCacheWarnings(value))
+    })
     .build();
     let curated = Switch::new(
         "settings-switch-models",
@@ -2163,6 +2178,11 @@ fn interface_rows(
         streaming_row(controller, theme, core, Rc::clone(&emit)),
         artwork_row(controller, theme, core, emit),
         Row::setting("System notifications", "notify alerts", notifications),
+        Row::setting(
+            "Token cache warnings",
+            "expired uncached banner cost",
+            cache_warnings,
+        ),
         Row::setting("Curated models", "picker show all", curated),
     ]
 }
@@ -2365,7 +2385,7 @@ type BrowserSnapshot = (
 );
 
 type ShownPreferences = (
-    [bool; 6],
+    [bool; 7],
     Option<bool>,
     editor_core::ThemePreference,
     u32,
@@ -2378,6 +2398,7 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
     (
         [
             preferences.notifications.on(),
+            preferences.cache_warnings.on(),
             preferences.lower_refresh_rate.on(),
             preferences.graphics_vsync.on(),
             preferences.hide_bad_model_options.on(),

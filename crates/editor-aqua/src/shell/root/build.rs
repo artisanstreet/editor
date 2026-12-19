@@ -296,14 +296,28 @@ impl RootViews {
             })
             .flatten();
         let warning = titlebar_scope.as_ref().and_then(|scope| {
+            if !shell.core.settings().preferences().cache_warnings.on() {
+                return None;
+            }
             let host = shell.core.host_if_instance(&scope.host, scope.instance)?;
             if scope.agent.is_some() || host.thread_unavailable(&scope.thread).is_some() {
                 return None;
             }
+            let run = host.runs.get(&scope.thread)?;
+            let warned = crate::shell::cache_banner::Warned {
+                host: scope.host.clone(),
+                thread: scope.thread.clone(),
+                run: run.id.clone(),
+            };
+            if self.cache_dismissals.hides(&warned) {
+                return None;
+            }
             crate::shell::cache_banner::warning(
                 &theme,
-                host.runs.get(&scope.thread)?,
+                run,
                 shell.core.clock().timestamp(),
+                warned,
+                &self.cache_dismiss_requests,
             )
         });
         self.context_reading = titlebar_scope.and_then(|scope| {
