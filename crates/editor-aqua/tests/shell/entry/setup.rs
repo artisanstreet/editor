@@ -245,6 +245,69 @@ fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
 }
 
 #[test]
+fn every_step_shows_its_proceed_button_without_scrolling() {
+    use crate::shell::{host::ShellResources, wheel::keyed_node};
+    use crate::ui::{form::Form, theme::ArtisanTheme};
+    use aqua_ui::{element::Container, style::Style};
+
+    let directory = tempfile::tempdir().unwrap();
+    let core = test_support::editor::core::test_core(directory.path());
+    let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
+    for (width, height) in [
+        (1100.0, 1000.0),
+        (1100.0, 700.0),
+        (800.0, 480.0),
+        (844.0, 390.0),
+        (390.0, 660.0),
+    ] {
+        let mut theme = ArtisanTheme::resolved();
+        theme.form = Form::of(width, height);
+        for page in [
+            Page::Engines,
+            Page::Accounts,
+            Page::Features,
+            Page::Speech,
+            Page::Defaults,
+        ] {
+            entry.setup.page = page;
+            let mut resources = ShellResources::new(1.0).unwrap();
+            let app = &mut resources.ui;
+            app.set_viewport(width, height, 1.0);
+            let titlebar = Container::new()
+                .height(crate::ui::chrome::TITLEBAR_HEIGHT)
+                .style(Style::new().flex_shrink(0.0))
+                .build();
+            app.mount(|_| entry.setup_screen(&core, &theme, titlebar, width, height))
+                .unwrap();
+            app.build_frame().unwrap();
+            let button = [
+                "setup-Continue",
+                "setup-Skip for now",
+                "setup-skip-accounts",
+                "setup-Download and continue",
+            ]
+            .into_iter()
+            .find_map(|key| keyed_node(app, key))
+            .and_then(|button| app.tree().visual_rect(button))
+            .unwrap();
+            let end = keyed_node(app, "setup-Back")
+                .map_or(height, |back| app.tree().visual_rect(back).unwrap().y);
+            assert!(
+                button.y > 0.0 && button.y + button.h <= end,
+                "{page:?} at {width} x {height}: {button:?} ends above {end}"
+            );
+            let content = keyed_node(app, "settings-main-scroll").unwrap();
+            let shown = app.tree().rect(content).unwrap().h;
+            let whole = app.tree().content_size(content).unwrap().h;
+            assert!(
+                shown >= whole.min(96.0),
+                "{page:?} at {width} x {height}: {shown} of {whole} shown"
+            );
+        }
+    }
+}
+
+#[test]
 fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_questions() {
     use crate::core::HostId;
     use axum::routing::get;

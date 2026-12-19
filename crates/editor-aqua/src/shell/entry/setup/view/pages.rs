@@ -1,4 +1,4 @@
-use super::{Action, ArtisanTheme, Core, Element, Entry, Progress, Rc, Space, ui};
+use super::{Action, ArtisanTheme, Body, Core, Element, Entry, Progress, Rc, Space, ui};
 use crate::settings::view::{self, ViewAction};
 use crate::shell::entry::setup::{Feature, Mode, Permissions};
 use crate::ui::{
@@ -23,7 +23,7 @@ impl Feature {
 }
 
 impl Entry {
-    pub(super) fn features(&self, core: &Core, theme: &ArtisanTheme) -> Element {
+    pub(super) fn features(&self, core: &Core, theme: &ArtisanTheme) -> Body {
         let rows = Feature::ALL
             .into_iter()
             .map(|feature| {
@@ -42,10 +42,10 @@ impl Entry {
                 ui::row(theme, label, "", Some(toggle))
             })
             .collect();
-        Self::step(
-            ui::card(theme, rows),
-            self.primary(theme, "Continue", Action::Next),
-        )
+        Body::Step {
+            content: ui::card(theme, rows),
+            proceed: self.primary(theme, "Continue", Action::Next),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -59,18 +59,18 @@ impl Entry {
         self.primary(theme, label, Action::ConfirmVoice(choice))
     }
 
-    pub(super) fn speech(&self, core: &Core, theme: &ArtisanTheme) -> Element {
+    pub(super) fn speech(&self, core: &Core, theme: &ArtisanTheme) -> Body {
         #[cfg(not(target_arch = "wasm32"))]
         let proceed = self.speech_proceed(core, theme);
         #[cfg(target_arch = "wasm32")]
         let proceed = self.primary(theme, "Continue", Action::Next);
-        Self::step(
-            view::setup_speech(&self.controller, core, theme, &self.emit()),
+        Body::Step {
+            content: view::setup_speech(&self.controller, core, theme, &self.emit()),
             proceed,
-        )
+        }
     }
 
-    pub(super) fn personalize(&self, core: &Core, theme: &ArtisanTheme) -> Element {
+    pub(super) fn personalize(&self, core: &Core, theme: &ArtisanTheme) -> Body {
         let target = Rc::clone(&self.setup.action);
         let permissions = SegmentedControl::new(
             "setup-access",
@@ -118,12 +118,12 @@ impl Entry {
             Progress::Idle | Progress::Applying { .. } => None,
         };
         let saving = matches!(self.setup.save, Progress::Applying { .. });
-        Self::step(
-            ui::stack(Space::S24)
+        Body::Step {
+            content: ui::stack(Space::S24)
                 .child(ui::card(theme, rows))
                 .children(problem)
                 .build(),
-            self.proceed(theme, "Continue", Action::Next, saving),
-        )
+            proceed: self.proceed(theme, "Continue", Action::Next, saving),
+        }
     }
 }
