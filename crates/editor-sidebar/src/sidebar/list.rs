@@ -27,6 +27,7 @@ pub enum RowState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowData {
     pub host: HostId,
+    pub group: super::grouping::GroupKey,
     pub repository: Option<String>,
     pub engine: artisan_api::EngineId,
     pub face: super::faces::Face,
@@ -99,20 +100,6 @@ pub struct FaceLists {
     pub(crate) hits: Vec<HitRow>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Group<'a> {
-    Repository(&'a str),
-    Project(&'a ProjectId),
-}
-
-impl RowData {
-    pub(super) fn group(&self) -> Group<'_> {
-        self.repository
-            .as_deref()
-            .map_or(Group::Project(&self.project), Group::Repository)
-    }
-}
-
 impl Lists {
     pub fn combined<'a, H: HostSnapshot + 'a>(
         hosts: impl Iterator<Item = &'a H>,
@@ -121,11 +108,13 @@ impl Lists {
     ) -> Self {
         let mut combined = Self::default();
         let mut history: [Vec<RowData>; 4] = Default::default();
+        let hosts: Vec<_> = hosts.collect();
+        let groups = super::grouping::groups(hosts.iter().copied().flat_map(members).collect());
         for host in hosts {
             let open = selected
                 .filter(|(id, _)| **id == host.host_id())
                 .map(|(_, thread)| thread);
-            let source = lists(host, open, now);
+            let source = host_lists(host, open, now, &groups);
             combined.inbox.extend(source.inbox);
             for group in source.history {
                 history[group.age as usize].extend(group.rows);
@@ -147,12 +136,12 @@ impl Lists {
 
         let mut recent_projects = HashMap::new();
         for row in self.inbox.iter().chain(self.history_rows()) {
-            let recent = recent_projects.entry(row.group()).or_insert(row.activity);
+            let recent = recent_projects.entry(&row.group).or_insert(row.activity);
             *recent = (*recent).max(row.activity);
         }
         let order = |row: &RowData| {
             (
-                Reverse(recent_projects[&row.group()]),
+                Reverse(recent_projects[&row.group]),
                 Reverse(row.activity),
                 Reverse(row.id.clone()),
                 row.host.clone(),
@@ -190,6 +179,23 @@ impl Lists {
 
     fn history_rows(&self) -> impl Iterator<Item = &RowData> {
         self.history.iter().flat_map(|group| &group.rows)
+    }
+
+    pub(crate) fn merged_projects(&self) -> Vec<(HostId, ProjectId)> {
+        let mut groups: std::collections::HashMap<_, std::collections::BTreeSet<_>> =
+            std::collections::HashMap::new();
+        for row in self.inbox.iter().chain(self.history_rows()) {
+            groups
+                .entry(&row.group)
+                .or_default()
+                .insert((&row.host, &row.project));
+        }
+        groups
+            .into_values()
+            .filter(|projects| projects.len() > 1)
+            .flatten()
+            .map(|(host, project)| (host.clone(), project.clone()))
+            .collect()
     }
 
     pub(crate) fn has_working_history(&self, host: &editor_core::HostData) -> bool {
@@ -363,7 +369,37 @@ pub fn row_state(host: &impl HostSnapshot, thread: &Thread) -> RowState {
     }
 }
 
-pub fn lists(host: &impl HostSnapshot, open: Option<&ThreadId>, now: Timestamp) -> Lists {
+pub fn lists<H: HostSnapshot>(host: &H, open: Option<&ThreadId>, now: Timestamp) -> Lists {
+    let id = host.host_id();
+    Lists::combined(std::iter::once(host), open.map(|thread| (&id, thread)), now)
+}
+
+fn members<H: HostSnapshot>(host: &H) -> Vec<super::grouping::Member> {
+    let projects: std::collections::BTreeSet<_> = host
+        .threads()
+        .into_iter()
+        .filter(|thread| listed(thread))
+        .map(|thread| &thread.project_id)
+        .collect();
+    projects
+        .into_iter()
+        .filter_map(|id| host.project(id))
+        .map(|project| super::grouping::Member {
+            host: host.host_id(),
+            project: project.id.clone(),
+            name: project.name.clone(),
+            path: project.path.clone(),
+            repository: host.repository_url(&project.id).map(str::to_owned),
+        })
+        .collect()
+}
+
+fn host_lists(
+    host: &impl HostSnapshot,
+    open: Option<&ThreadId>,
+    now: Timestamp,
+    groups: &std::collections::BTreeMap<(HostId, ProjectId), super::grouping::Group>,
+) -> Lists {
     let mut result = Lists::default();
     let mut history: [Vec<RowData>; 4] = Default::default();
     let mut threads = host.threads();
@@ -376,17 +412,17 @@ pub fn lists(host: &impl HostSnapshot, open: Option<&ThreadId>, now: Timestamp) 
         let Some(project) = host.project(&thread.project_id) else {
             continue;
         };
+        let group = groups
+            .get(&(host.host_id(), project.id.clone()))
+            .expect("invariant: every listed thread's project is grouped");
         let state = row_state(host, thread);
         let elapsed = now.saturating_sub(thread.activity_at);
         let live = live(state);
         let inbox = live || (!settled(thread) && (state != RowState::Idle || elapsed < DAY));
         let row = RowData {
             host: host.host_id(),
-            repository: host.repository_url(&project.id).map(|url| {
-                url.trim_end_matches('/')
-                    .trim_end_matches(".git")
-                    .to_owned()
-            }),
+            group: group.key.clone(),
+            repository: host.repository_url(&project.id).map(str::to_owned),
             engine: thread.config.engine,
             face: if settled(thread) && !live {
                 super::faces::Face::Settled
@@ -400,17 +436,15 @@ pub fn lists(host: &impl HostSnapshot, open: Option<&ThreadId>, now: Timestamp) 
                 .clone()
                 .filter(|title| !title.trim().is_empty())
                 .unwrap_or_else(|| "New thread".to_owned()),
-            subtitle: host
-                .repository_url(&project.id)
-                .map_or_else(|| project.name.clone(), qualified_label),
+            subtitle: group.label.clone(),
             project: project.id.clone(),
             state,
             selected: open == Some(&thread.id),
             settleable: inbox && !live,
             matched: Vec::new(),
         };
-        let group = AgeGroup::of(elapsed);
-        if let Some(bound) = group.upper_bound() {
+        let age = AgeGroup::of(elapsed);
+        if let Some(bound) = age.upper_bound() {
             let at = thread.activity_at.saturating_add(bound);
             if at > now {
                 result.next_tick = Some(result.next_tick.map_or(at, |next| next.min(at)));
@@ -419,7 +453,7 @@ pub fn lists(host: &impl HostSnapshot, open: Option<&ThreadId>, now: Timestamp) 
         if inbox {
             result.inbox.push(row);
         } else {
-            history[group as usize].push(row);
+            history[age as usize].push(row);
         }
     }
     result.history = AgeGroup::ALL

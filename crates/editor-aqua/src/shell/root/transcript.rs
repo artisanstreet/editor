@@ -19,6 +19,7 @@ impl RootViews {
         let now = shell.core.clock().now();
         if let Some(deadline) = [
             self.lost.deadline(now, reduced),
+            self.departures.deadline(now),
             self.thread_loading.deadline(now, pause_thread_motion),
         ]
         .into_iter()

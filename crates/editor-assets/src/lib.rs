@@ -501,6 +501,7 @@ catalog! {
     (TABLER_MICROPHONE, "tabler.microphone", Some("0 0 24 24"), true, "svg/tabler/microphone.svg"),
     (TABLER_MINUS, "tabler.minus", Some("0 0 24 24"), true, "svg/tabler/minus.svg"),
     (TABLER_MOON, "tabler.moon", Some("0 0 24 24"), true, "svg/tabler/moon.svg"),
+    (TABLER_PAPERCLIP, "tabler.paperclip", Some("0 0 24 24"), true, "svg/tabler/paperclip.svg"),
     (TABLER_PENCIL, "tabler.pencil", Some("0 0 24 24"), true, "svg/tabler/pencil.svg"),
     (TABLER_PENCIL_PLUS, "tabler.pencil-plus", Some("0 0 24 24"), true, "svg/tabler/pencil-plus.svg"),
     (TABLER_PLAYER_PAUSE_FILLED, "tabler.player-pause-filled", Some("0 0 24 24"), true, "svg/tabler/player-pause-filled.svg"),

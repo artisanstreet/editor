@@ -1,6 +1,6 @@
 use crate::paths::{self, LocateError};
 use crate::sys::{self, RemoveError, RunError, WriteError};
-use artisan_paths::{App, EnvPathError};
+use artisan_paths::{App, EnvPathError, RootError, launcher};
 use std::path::{Path, PathBuf};
 
 const IDENTIFIER: &str = "com.artisanstreet.editor";
@@ -15,12 +15,6 @@ pub(crate) enum InstallBundleError {
     Locate(#[from] LocateError),
     #[error("find the home folder")]
     Home(#[source] EnvPathError),
-    #[error("clear the previous {}", path.display())]
-    Clear {
-        path: PathBuf,
-        #[source]
-        source: RemoveError,
-    },
     #[error("create {}", path.display())]
     CreateDir {
         path: PathBuf,
@@ -29,16 +23,36 @@ pub(crate) enum InstallBundleError {
     },
     #[error("write the Editor's app bundle")]
     Write(#[from] WriteError),
-    #[error("link {} to the Editor at {}", link.display(), editor.display())]
-    Link {
-        link: PathBuf,
+    #[error("copy the Editor at {} to {}", editor.display(), program.display())]
+    Copy {
         editor: PathBuf,
+        program: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("write the Editor's icon {}", path.display())]
-    Icon {
+    #[error("write {}", path.display())]
+    Resource {
         path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("seal the Editor's app bundle {}", bundle.display())]
+    Seal {
+        bundle: PathBuf,
+        #[source]
+        source: RunError,
+    },
+    #[error("move {} to {}", from.display(), to.display())]
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("put the previous {} back after the new one could not be moved in place: {failed}", bundle.display())]
+    PutBack {
+        bundle: PathBuf,
+        failed: Box<Self>,
         #[source]
         source: std::io::Error,
     },
@@ -56,12 +70,8 @@ pub(crate) enum RemoveBundleError {
     Locate(#[from] LocateError),
     #[error("find the home folder")]
     Home(#[source] EnvPathError),
-    #[error("look at {}", path.display())]
-    Inspect {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+    #[error("find out which Editor the app opens")]
+    Inspect(#[source] RootError),
     #[error("unregister {} from Launch Services", bundle.display())]
     Unregister {
         bundle: PathBuf,
@@ -70,18 +80,6 @@ pub(crate) enum RemoveBundleError {
     },
     #[error(transparent)]
     Remove(#[from] RemoveError),
-}
-
-pub(crate) fn bundle() -> Result<PathBuf, EnvPathError> {
-    Ok(artisan_paths::home()?
-        .join("Applications")
-        .join(crate::release::MAC_APP))
-}
-
-pub(super) fn program(bundle: &Path) -> PathBuf {
-    bundle
-        .join("Contents/MacOS")
-        .join(App::Editor.binary_name_on("macos"))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -126,35 +124,99 @@ pub(crate) fn sign_editor(path: &Path) -> Result<(), SignEditorError> {
     })
 }
 
-pub(crate) fn install_bundle() -> Result<(), InstallBundleError> {
-    let editor = paths::binary(App::Editor)?;
-    let bundle = bundle().map_err(InstallBundleError::Home)?;
-    sys::remove(&bundle).map_err(|source| InstallBundleError::Clear {
-        path: bundle.clone(),
-        source,
-    })?;
+fn assemble(bundle: &Path, editor: &Path, version: &str) -> Result<(), InstallBundleError> {
     let contents = bundle.join("Contents");
-    sys::write(
-        &contents.join("Info.plist"),
-        &info_plist(env!("CARGO_PKG_VERSION")),
-    )?;
-    let link = program(&bundle);
     let resources = contents.join("Resources");
+    let program = launcher::program(bundle);
+    sys::write(&contents.join("Info.plist"), &info_plist(version))?;
     for dir in [contents.join("MacOS"), resources.clone()] {
         std::fs::create_dir_all(&dir)
             .map_err(|source| InstallBundleError::CreateDir { path: dir, source })?;
     }
-    std::os::unix::fs::symlink(&editor, &link).map_err(|source| InstallBundleError::Link {
-        link: link.clone(),
-        editor: editor.clone(),
+    std::fs::copy(editor, &program).map_err(|source| InstallBundleError::Copy {
+        editor: editor.to_owned(),
+        program: program.clone(),
         source,
     })?;
     for (path, bytes) in [
         (resources.join(format!("{ICON_NAME}.icns")), ICON),
         (resources.join("Assets.car"), ASSET_CATALOG),
+        (
+            launcher::record(bundle),
+            editor.as_os_str().as_encoded_bytes(),
+        ),
     ] {
-        std::fs::write(&path, bytes).map_err(|source| InstallBundleError::Icon { path, source })?;
+        std::fs::write(&path, bytes)
+            .map_err(|source| InstallBundleError::Resource { path, source })?;
     }
+    let seal = |args: &[&str]| {
+        sys::run("/usr/bin/codesign", args).map_err(|source| InstallBundleError::Seal {
+            bundle: bundle.to_owned(),
+            source,
+        })
+    };
+    let target = bundle.to_string_lossy();
+    seal(&["--force", "--sign", "-", "--timestamp=none", &target])?;
+    seal(&["--verify", "--strict", &target])
+}
+
+fn move_to(from: &Path, to: &Path) -> Result<(), InstallBundleError> {
+    std::fs::rename(from, to).map_err(|source| InstallBundleError::Move {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        source,
+    })
+}
+
+fn swap_in(fresh: &Path, bundle: &Path, aside: &Path) -> Result<(), InstallBundleError> {
+    let replaces = match bundle.symlink_metadata() {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(source) => {
+            return Err(InstallBundleError::Move {
+                from: bundle.to_owned(),
+                to: aside.to_owned(),
+                source,
+            });
+        }
+    };
+    if replaces {
+        move_to(bundle, aside)?;
+    }
+    move_to(fresh, bundle).map_err(|failed| {
+        if !replaces {
+            return failed;
+        }
+        match std::fs::rename(aside, bundle) {
+            Ok(()) => failed,
+            Err(source) => InstallBundleError::PutBack {
+                bundle: bundle.to_owned(),
+                failed: Box::new(failed),
+                source,
+            },
+        }
+    })
+}
+
+pub(crate) fn install_bundle() -> Result<(), InstallBundleError> {
+    let editor = paths::binary(App::Editor)?;
+    let bundle = launcher::bundle().map_err(InstallBundleError::Home)?;
+    let applications = bundle
+        .parent()
+        .expect("invariant: the Editor's app bundle lives in the Applications folder");
+    let staging = std::fs::create_dir_all(applications)
+        .and_then(|()| {
+            tempfile::Builder::new()
+                .prefix(".artisan-editor-")
+                .tempdir_in(applications)
+        })
+        .map_err(|source| InstallBundleError::CreateDir {
+            path: applications.to_owned(),
+            source,
+        })?;
+    let fresh = staging.path().join(launcher::BUNDLE);
+    assemble(&fresh, &editor, env!("CARGO_PKG_VERSION"))?;
+    swap_in(&fresh, &bundle, &staging.path().join("previous.app"))?;
     sys::run(LSREGISTER, &["-f", &bundle.to_string_lossy()]).map_err(|source| {
         InstallBundleError::Register {
             bundle: bundle.clone(),
@@ -164,16 +226,9 @@ pub(crate) fn install_bundle() -> Result<(), InstallBundleError> {
 }
 
 pub(crate) fn remove_bundle() -> Result<(), RemoveBundleError> {
-    let bundle = bundle().map_err(RemoveBundleError::Home)?;
-    let link = program(&bundle);
-    let target = match std::fs::read_link(&link) {
-        Ok(target) => target,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(RemoveBundleError::Inspect { path: link, source });
-        }
-    };
-    if target != paths::binary(App::Editor)? {
+    let editor = paths::binary(App::Editor)?;
+    let bundle = launcher::bundle().map_err(RemoveBundleError::Home)?;
+    if !launcher::starts(&bundle, &editor).map_err(RemoveBundleError::Inspect)? {
         return Ok(());
     }
     sys::run(LSREGISTER, &["-u", &bundle.to_string_lossy()]).map_err(|source| {
@@ -220,3 +275,7 @@ pub(super) fn info_plist(version: &str) -> String {
         version = escaped(version),
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/platform/macos.rs"]
+mod tests;

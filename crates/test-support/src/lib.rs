@@ -5,6 +5,8 @@ pub mod poll;
 pub mod sandbox;
 pub mod wait;
 
+#[cfg(feature = "browser")]
+pub mod browser;
 #[cfg(any(feature = "tokio", feature = "clock"))]
 pub mod clock;
 #[cfg(feature = "editor-core")]

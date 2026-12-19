@@ -14,23 +14,19 @@ concurrency:
   group: release-${{ github.event.number }}
   cancel-in-progress: false
 jobs:
-  verify:
+  select:
     if: >-
       github.event.action == 'ready_for_review' && github.run_attempt == '1' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.head_ref == 'development' && startsWith(github.event.pull_request.title, 'Release ') &&
       vars.RELEASE_PREFLIGHT == format('{0}:{1}:{2}:{3}', github.event.number,
       github.event.pull_request.head.sha, github.event.pull_request.base.sha, github.event.pull_request.title)
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 90
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
     outputs:
       sha: ${{ steps.select.outputs.sha }}
       version: ${{ steps.select.outputs.version }}
-    env:
-      INSTA_UPDATE: 'no'
-      ARTISAN_COMMIT: ci
-      EDITOR_COMMIT: ci
-      NEXTEST_PROFILE: ci
+      key: ${{ steps.select.outputs.key }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -42,11 +38,27 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
           key="$(python3 src/release.py key)"
-          echo "ARTISAN_RELEASE_PUBLIC_KEY_HEX=$key" >> "$GITHUB_ENV"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
           python3 src/release.py plan --repository "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
           grep -Fxq 'skip=false' "$GITHUB_OUTPUT"
           grep -Fxq "version=${TITLE#Release }" "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: select
+    if: github.run_attempt == '1'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 90
+    env:
+      INSTA_UPDATE: 'no'
+      ARTISAN_COMMIT: ci
+      EDITOR_COMMIT: ci
+      NEXTEST_PROFILE: ci
+      ARTISAN_RELEASE_PUBLIC_KEY_HEX: ${{ needs.select.outputs.key }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          persist-credentials: false
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
         with:
           extra_nix_config: |
@@ -65,7 +77,7 @@ jobs:
       - name: Check formatting, repository rules, Clippy and tests
         run: PYTHONPATH=src python3 -c 'import preflight; preflight.verify()'
   programs:
-    needs: verify
+    needs: select
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
@@ -90,15 +102,15 @@ jobs:
       run:
         shell: bash
     env: &build-env
-      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-      EDITOR_COMMIT: ${{ needs.verify.outputs.sha }}
-      ARTISAN_COMMIT: ${{ needs.verify.outputs.sha }}
+      RELEASE_VERSION: ${{ needs.select.outputs.version }}
+      EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
+      ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
       RELEASE_TARGET: ${{ matrix.target }}
     steps:
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ needs.verify.outputs.sha }}
+          ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
       - &release-cache
         uses: ./.github/actions/release-cache
@@ -133,7 +145,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
   editor:
-    needs: verify
+    needs: select
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
@@ -171,7 +183,7 @@ jobs:
           retention-days: 1
       - *symbols
   package:
-    needs: [verify, programs, editor]
+    needs: [select, programs, editor]
     if: github.run_attempt == '1'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -196,12 +208,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   package-macos:
-    needs: [verify, programs, editor]
+    needs: [select, programs, editor]
     if: github.run_attempt == '1'
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 15
     env:
-      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+      RELEASE_VERSION: ${{ needs.select.outputs.version }}
     steps:
       - *checkout
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -228,13 +240,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   assemble:
-    needs: [verify, package, package-macos]
+    needs: [select, verify, package, package-macos]
     if: github.run_attempt == '1'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ needs.verify.outputs.sha }}
+          ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -245,14 +257,14 @@ jobs:
           tool: cargo-cyclonedx@0.5.9
       - name: Describe each shipped binary's dependencies
         env:
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_VERSION: ${{ needs.select.outputs.version }}
         run: |
           python3 src/release.py stamp --version "$RELEASE_VERSION"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo cyclonedx --format json --spec-version 1.5 --target all
       - name: Validate and assemble the complete release
         env:
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-          RELEASE_SHA: ${{ needs.verify.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.select.outputs.version }}
+          RELEASE_SHA: ${{ needs.select.outputs.sha }}
         run: python3 src/release.py assemble --source downloads --output dist --version "$RELEASE_VERSION" --sha "$RELEASE_SHA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -261,7 +273,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   web:
-    needs: verify
+    needs: select
     if: github.run_attempt == '1'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 90
@@ -270,13 +282,13 @@ jobs:
         shell: bash
     env:
       RELEASE_TARGET: wasm32-unknown-unknown
-      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-      EDITOR_COMMIT: ${{ needs.verify.outputs.sha }}
-      ARTISAN_COMMIT: ${{ needs.verify.outputs.sha }}
+      RELEASE_VERSION: ${{ needs.select.outputs.version }}
+      EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
+      ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ needs.verify.outputs.sha }}
+          ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
       - *release-cache
       - name: Prepare the browser build

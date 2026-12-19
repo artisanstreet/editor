@@ -1,5 +1,5 @@
 use super::{
-    Action, AlignItems, ArtisanTheme, ButtonTone, Container, Core, Element, Entry, Icon,
+    Action, AlignItems, ArtisanTheme, Body, ButtonTone, Container, Core, Element, Entry, Icon,
     JustifyContent, Space, Spaced, Style, Surface, TextRole, centered, ui,
 };
 use crate::core::Problem;
@@ -68,6 +68,13 @@ struct Download {
     tone: Tone,
     content: Content,
     ready: bool,
+}
+
+fn grid(width: f32) -> (u8, f32) {
+    let across: u8 = if width >= FOUR_ACROSS { 4 } else { 2 };
+    let count = f32::from(across);
+    let edge = (GAP.px().mul_add(1.0 - count, width) / count).floor();
+    (across, edge)
 }
 
 impl Entry {
@@ -274,10 +281,50 @@ impl Entry {
         form.into_iter().chain(key).chain(problem).collect()
     }
 
-    pub(super) fn engines(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Element {
-        let across: u8 = if width >= FOUR_ACROSS { 4 } else { 2 };
-        let count = f32::from(across);
-        let edge = (GAP.px().mul_add(1.0 - count, width) / count).floor();
+    pub(super) fn accounts(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Body {
+        let (_, edge) = grid(width);
+        let cards = Container::row()
+            .spaced(GAP)
+            .style(
+                Style::new()
+                    .align(AlignItems::STRETCH)
+                    .justify(JustifyContent::CENTER),
+            )
+            .children(
+                self.setup
+                    .signing_in_here()
+                    .map(|engine| self.engine_card(core, theme, engine, edge)),
+            )
+            .build();
+        let reason = centered(
+            TextRole::Label
+                .text(theme, "You only do this once on each computer.")
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                .build(),
+        );
+        let details = self
+            .setup
+            .signing_in_here()
+            .flat_map(|engine| self.engine_details(core, theme, engine));
+        Body::Step {
+            content: ui::stack(GAP)
+                .child(cards)
+                .child(reason)
+                .children(details)
+                .build(),
+            proceed: centered(ui::button(
+                theme,
+                "setup-skip-accounts",
+                "Skip for now",
+                ButtonTone::Quiet,
+                false,
+                self.choose(Action::Next),
+            )),
+        }
+    }
+
+    pub(super) fn engines(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Body {
+        let (across, edge) = grid(width);
         let rows = EngineId::ALL.chunks(usize::from(across)).map(|engines| {
             Container::row()
                 .spaced(GAP)
@@ -292,9 +339,9 @@ impl Entry {
         let details = EngineId::ALL
             .into_iter()
             .flat_map(|engine| self.engine_details(core, theme, engine));
-        Self::step(
-            ui::stack(GAP).children(rows).children(details).build(),
-            self.primary(
+        Body::Step {
+            content: ui::stack(GAP).children(rows).children(details).build(),
+            proceed: self.primary(
                 theme,
                 if self.setup.selected.is_empty() {
                     "Skip for now"
@@ -303,6 +350,6 @@ impl Entry {
                 },
                 Action::Next,
             ),
-        )
+        }
     }
 }

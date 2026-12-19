@@ -4,6 +4,7 @@ use crate::keys::{
     RandomError, Session, SessionError, Share, Signature,
 };
 use crate::pairings::{self, HeldCode, Matched, Pairing};
+use crate::peers::{ServedCalls, Standing};
 use crate::wire::{
     CallId, Failure, HelloRequest, Outcome, PairRequest, Refusal, ThreadRef, ToBrowser,
 };
@@ -16,7 +17,7 @@ use forge_store::SecretUpdate;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -136,6 +137,8 @@ pub enum CallError {
         "{name}, the browser that holds this thread's tabs, isn't connected. Ask the user to open it; the extension connects by itself. If they no longer use it, they can remove it in Settings → Browser and this thread moves to another browser."
     )]
     Away { browser: BrowserId, name: String },
+    #[error("browser {browser} isn't paired with this Forge anymore")]
+    Gone { browser: BrowserId },
     #[error(
         "Forge is updating and this run belongs to the Forge that is shutting down; the browser now talks to the new Forge. Use the browser again in your next turn."
     )]
@@ -214,6 +217,8 @@ struct Inner {
     state: Mutex<State>,
     next: AtomicU64,
     revision: AtomicU64,
+    elsewhere: AtomicBool,
+    peer_calls: ServedCalls,
 }
 
 #[derive(Clone, Debug)]
@@ -282,6 +287,8 @@ impl Broker {
             }),
             next: AtomicU64::new(1),
             revision: AtomicU64::new(1),
+            elsewhere: AtomicBool::new(false),
+            peer_calls: ServedCalls::default(),
         }))
     }
 
@@ -295,7 +302,41 @@ impl Broker {
         self.0.address
     }
 
-    fn now(&self) -> Timestamp {
+    pub(crate) fn peer_calls(&self) -> &ServedCalls {
+        &self.0.peer_calls
+    }
+
+    pub(crate) fn offer_elsewhere(&self, paired: bool) {
+        self.0.elsewhere.store(paired, Ordering::Release);
+        self.offer();
+    }
+
+    fn offer(&self) {
+        let here = !self.state().pairings.is_empty();
+        self.0
+            .hub
+            .offer_browser(here || self.0.elsewhere.load(Ordering::Acquire));
+    }
+
+    pub(crate) fn standing(&self, thread: &ThreadId) -> Standing {
+        let browsers = self.for_peers();
+        let now = self.now();
+        let state = self.state();
+        if matches!(state.listener, Listener::Retired) {
+            return Standing::Retired;
+        }
+        let working_in = state
+            .working_in
+            .get(thread)
+            .filter(|pin| now.saturating_sub(pin.used_at) < PIN_IDLE_MS)
+            .map(|pin| pin.browser.clone());
+        Standing::Serving {
+            browsers,
+            working_in,
+        }
+    }
+
+    pub(crate) fn now(&self) -> Timestamp {
         self.0.hub.store().now()
     }
 
@@ -464,8 +505,7 @@ impl Broker {
     }
 
     fn changed(&self) {
-        let offered = !self.state().pairings.is_empty();
-        self.0.hub.offer_browser(offered);
+        self.offer();
         let revision = self.0.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.0.hub.store().publish_live(Event::Browsers {
             browsers: self.browsers(),
@@ -950,6 +990,7 @@ impl Broker {
         &self,
         thread: &ThreadId,
         title: &str,
+        chosen: Option<&BrowserId>,
         command: &Command,
     ) -> Result<Value, CallError> {
         {
@@ -971,7 +1012,7 @@ impl Broker {
             state
                 .working_in
                 .retain(|_, pin| now.saturating_sub(pin.used_at) < PIN_IDLE_MS);
-            let browser = browser_for(&state, thread)?;
+            let browser = browser_for(&state, thread, chosen)?;
             let live = state
                 .live
                 .get(&browser)
@@ -1128,13 +1169,21 @@ fn go_live(state: &mut State, entry: Entry) -> Admitted {
     }
 }
 
-fn browser_for(state: &State, thread: &ThreadId) -> Result<BrowserId, CallError> {
-    let pinned = state.working_in.get(thread).and_then(|pin| {
-        state
-            .pairings
-            .iter()
-            .find(|pairing| pairing.id == pin.browser)
-    });
+fn browser_for(
+    state: &State,
+    thread: &ThreadId,
+    chosen: Option<&BrowserId>,
+) -> Result<BrowserId, CallError> {
+    let paired = |id: &BrowserId| state.pairings.iter().find(|pairing| pairing.id == *id);
+    let pinned = match chosen {
+        Some(id) => Some(paired(id).ok_or_else(|| CallError::Gone {
+            browser: id.clone(),
+        })?),
+        None => state
+            .working_in
+            .get(thread)
+            .and_then(|pin| paired(&pin.browser)),
+    };
     match pinned {
         Some(pairing) if state.live.contains_key(&pairing.id) => Ok(pairing.id.clone()),
         Some(pairing) => Err(CallError::Away {

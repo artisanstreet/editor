@@ -103,10 +103,7 @@ struct AppMedia {
     scale: f32,
 }
 
-type BrowserLookup = std::sync::mpsc::Receiver<(
-    Option<crate::shell::browser::Browser>,
-    Option<aqua::prelude::FileIcon>,
-)>;
+type BrowserLookup = std::sync::mpsc::Receiver<crate::shell::browser::Found>;
 
 struct ResolvedBrowser {
     preferred: Option<String>,
@@ -145,8 +142,11 @@ pub struct RootViews {
     imprint_dirty: bool,
     work_clock: Option<web_time::Instant>,
     cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
+    cache_dismissals: crate::shell::cache_banner::Dismissals,
+    cache_dismiss_requests: crate::shell::cache_banner::DismissRequests,
     context_reading: Option<crate::shell::context_meter::ContextReading>,
     lost: crate::shell::lost::LostScreen,
+    departures: crate::shell::departures::Departures,
     thread_loading: crate::shell::connection::WordmarkLoader,
     pending_stall: PendingStall,
     read_watch: Option<read_watch::ReadWatch>,

@@ -1,6 +1,7 @@
 use crate::bundle;
 use crate::ui::Progress;
 use artisan_paths::App;
+use artisan_paths::launcher::BUNDLE as MAC_APP;
 use base64::Engine as _;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -10,7 +11,6 @@ use std::time::Duration;
 pub(crate) const DEFAULT_FEED: &str =
     "https://github.com/artisanstreet/editor/releases/latest/download/release.json";
 const MANIFEST: &str = "release.json";
-pub(crate) const MAC_APP: &str = "Artisan Editor.app";
 pub(crate) const RELEASES: &str = "https://github.com/artisanstreet/editor/releases/";
 
 const PUBLIC_KEY_HEX: &str = match option_env!("ARTISAN_RELEASE_PUBLIC_KEY_HEX") {

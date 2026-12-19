@@ -1,5 +1,6 @@
-use crate::{Broker, BrowserMcp};
+use crate::{Broker, BrowserMcp, Peers};
 use artisan_api::{BrowserConnection, Browsers};
+use forge_mcp::machines::Machines;
 use forge_mcp::{Content, ToolSet};
 use futures::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
@@ -142,7 +143,7 @@ async fn forge() -> Forge {
         _listener: stop.drop_guard(),
         hub: hub.clone(),
         broker: broker.clone(),
-        set: BrowserMcp::new(hub, broker),
+        set: BrowserMcp::new(hub, Peers::new(Machines::Unenrolled, broker)),
         thread: thread.id,
         later_by,
         dir,
@@ -543,7 +544,10 @@ async fn a_code_made_before_forge_restarts_still_pairs() {
     }
     let restarted = Forge {
         broker: successor.clone(),
-        set: BrowserMcp::new(forge.hub.clone(), successor),
+        set: BrowserMcp::new(
+            forge.hub.clone(),
+            Peers::new(Machines::Unenrolled, successor),
+        ),
         ..forge
     };
     let pairing = pair(&restarted, &code, None).await;

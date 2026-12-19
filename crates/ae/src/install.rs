@@ -1859,7 +1859,9 @@ fn install_app(
     let progress = ui::Progress::spinner(format!("Installing {} {version}", app.display_name()));
     if matches!(mode, Mode::Manual(_))
         && app == App::Editor
-        && platform::close_processes(&[paths::binary(app)?]).map_err(InstallAppError::Close)? > 0
+        && platform::close_processes(&[paths::binary(app)?, paths::launcher(app)?])
+            .map_err(InstallAppError::Close)?
+            > 0
     {
         *editor = RunningEditor::Closed;
         progress.message("Closed the running Editor");
@@ -2696,7 +2698,8 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
             service::unload_launch_agent()?;
         }
         App::Editor => {
-            platform::close_processes(&[paths::binary(app)?]).map_err(RemoveAppError::Close)?;
+            platform::close_processes(&[paths::binary(app)?, paths::launcher(app)?])
+                .map_err(RemoveAppError::Close)?;
             platform::remove_editor_integration()?;
             #[cfg(target_os = "macos")]
             if purge {

@@ -43,7 +43,7 @@ pub(crate) enum Button {
     Middle,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum ScrollTarget {
     Into {
@@ -55,7 +55,7 @@ pub(crate) enum ScrollTarget {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum WaitCondition {
     Text {
@@ -70,7 +70,7 @@ pub(crate) enum WaitCondition {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Guardrails {
     #[serde(skip_serializing_if = "Option::is_none")]
     allowed_origins: Option<Vec<String>>,
@@ -78,7 +78,7 @@ pub(crate) struct Guardrails {
     keep_open: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(crate) enum Command {
     Tabs,
@@ -396,8 +396,19 @@ fn bounded(value: Option<u64>, default: u64, max: u64, field: &str) -> Result<u6
 
 #[derive(Debug)]
 pub(crate) enum Request {
-    Run(Command),
-    Eval { tab: Tab, expression: String },
+    Run {
+        command: Command,
+        browser: Option<String>,
+    },
+    Eval {
+        tab: Tab,
+        expression: String,
+    },
+}
+
+#[derive(Deserialize)]
+struct BrowserArgs {
+    browser: Option<String>,
 }
 
 impl Request {
@@ -410,7 +421,17 @@ impl Request {
                     expression: a.expression,
                 })
             }
-            other => Command::parse(other, arguments).map(Self::Run),
+            "tabs" | "navigate" => {
+                let BrowserArgs { browser } = args(tool, arguments.clone())?;
+                Ok(Self::Run {
+                    command: Command::parse(tool, arguments)?,
+                    browser: browser.filter(|name| !name.trim().is_empty()),
+                })
+            }
+            other => Ok(Self::Run {
+                command: Command::parse(other, arguments)?,
+                browser: None,
+            }),
         }
     }
 }

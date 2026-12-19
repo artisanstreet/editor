@@ -307,3 +307,217 @@ async fn removing_and_restoring_an_account_reaches_other_engine_managers() {
     engines.reconcile_login(&pooled).unwrap();
     assert_eq!(engines.status(engine).accounts.len(), 1);
 }
+
+#[test]
+fn claude_session_exports_only_oauth_and_account_and_preserves_local_state() {
+    let engine = EngineId::Claude;
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path();
+    let claude_dir = home.join(".claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    std::fs::write(
+        claude_dir.join(".credentials.json"),
+        r#"{"mcpOAuth":{"srv":{"accessToken":"local-mcp"}}}"#,
+    )
+    .unwrap();
+    assert!(files::load(engine, home).unwrap().is_none());
+
+    std::fs::write(
+        claude_dir.join(".credentials.json"),
+        r#"{"mcpOAuth":{"srv":{"accessToken":"local-mcp"}},"claudeAiOauth":{"accessToken":"oat-1","refreshToken":"ort-1","expiresAt":4102444800000,"scopes":["user:inference"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x","ignored":"private"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        claude_dir.join(".claude.json"),
+        r#"{"projects":{"/repo":{"trust":true}},"oauthAccount":{"emailAddress":"user@example.test","accountUuid":"acc-1","organizationUuid":"org-1","profileFetchedAt":12345}}"#,
+    )
+    .unwrap();
+
+    let loaded = files::load(engine, home).unwrap().unwrap();
+    assert!(!loaded.contents().expose().contains("local-mcp"));
+    assert!(!loaded.contents().expose().contains("private"));
+    assert!(!loaded.contents().expose().contains("profileFetchedAt"));
+    assert!(loaded.contents().expose().contains("user@example.test"));
+    assert_eq!(
+        Login::parse(engine, loaded.contents().clone()).unwrap(),
+        loaded
+    );
+    assert!(key(engine, home).is_none());
+
+    let target = tempfile::tempdir().unwrap();
+    let target_claude = target.path().join(".claude");
+    std::fs::create_dir_all(&target_claude).unwrap();
+    std::fs::write(
+        target_claude.join(".credentials.json"),
+        r#"{"mcpOAuth":{"other":{"accessToken":"keep-me"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(target_claude.join(".claude.json"), r#"{"numStartups":7}"#).unwrap();
+
+    files::save(target.path(), &loaded).unwrap();
+    let creds: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(target_claude.join(".credentials.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(creds["mcpOAuth"]["other"]["accessToken"], "keep-me");
+    assert_eq!(creds["claudeAiOauth"]["accessToken"], "oat-1");
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(target_claude.join(".claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(state["numStartups"], 7);
+    assert_eq!(state["oauthAccount"]["emailAddress"], "user@example.test");
+    assert_eq!(
+        files::load(engine, target.path()).unwrap(),
+        Some(loaded.clone())
+    );
+
+    let api = Login::parse(engine, Secret::from("sk-ant-api-synthetic")).unwrap();
+    files::save(target.path(), &api).unwrap();
+    assert_eq!(key(engine, target.path()), Some(api.clone()));
+    assert_eq!(files::load(engine, target.path()).unwrap(), Some(api));
+    let creds_after_key: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(target_claude.join(".credentials.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(creds_after_key.get("claudeAiOauth").is_none());
+    assert_eq!(
+        creds_after_key["mcpOAuth"]["other"]["accessToken"],
+        "keep-me"
+    );
+
+    files::save(target.path(), &loaded).unwrap();
+    assert!(key(engine, target.path()).is_none());
+    files::remove(target.path(), engine).unwrap();
+    assert!(files::load(engine, target.path()).unwrap().is_none());
+    let state_after_remove: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(target_claude.join(".claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(state_after_remove["numStartups"], 7);
+    assert!(state_after_remove.get("oauthAccount").is_none());
+
+    for invalid in [
+        r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"ort-1"}}"#,
+        r#"{"claudeAiOauth":{"accessToken":"oat-1","refreshToken":"   "}}"#,
+        r#"{"other":true}"#,
+    ] {
+        Login::parse(engine, Secret::from(invalid)).unwrap_err();
+    }
+}
+
+#[test]
+fn antigravity_session_exports_oauth_and_toggles_gemini_provider() {
+    let engine = EngineId::Antigravity;
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path();
+    let cli_dir = home.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&cli_dir).unwrap();
+    std::fs::write(
+        cli_dir.join("settings.json"),
+        r#"{"existing":true,"modelProvider":"gemini"}"#,
+    )
+    .unwrap();
+
+    let raw = r#"{"token":{"access_token":"ya29-synthetic","token_type":"Bearer","refresh_token":"1//synthetic","expiry":"2026-12-18T19:00:00Z","expires_in":3599},"auth_method":"oauth","id_token_email":"user@example.test","ignored":"private"}"#;
+    let session = Login::parse(engine, Secret::from(raw)).unwrap();
+    assert!(!session.contents().expose().contains("private"));
+    assert_eq!(
+        Login::parse(engine, session.contents().clone()).unwrap(),
+        session
+    );
+
+    files::save(home, &session).unwrap();
+    assert!(key(engine, home).is_none());
+    assert_eq!(files::load(engine, home).unwrap(), Some(session.clone()));
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(cli_dir.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(settings, serde_json::json!({"existing":true}));
+
+    let api = Login::parse(engine, Secret::from("gemini-key-synthetic")).unwrap();
+    files::save(home, &api).unwrap();
+    assert_eq!(key(engine, home), Some(api));
+    assert!(!cli_dir.join("antigravity-oauth-token").exists());
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(cli_dir.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings,
+        serde_json::json!({"existing":true,"modelProvider":"gemini"})
+    );
+
+    files::save(home, &session).unwrap();
+    assert!(key(engine, home).is_none());
+    files::remove(home, engine).unwrap();
+    assert!(files::load(engine, home).unwrap().is_none());
+    assert!(!cli_dir.join("antigravity-oauth-token").exists());
+
+    for invalid in [
+        r#"{"token":{"access_token":"","refresh_token":"1//synthetic"}}"#,
+        r#"{"token":{"access_token":"ya29-synthetic","refresh_token":""}}"#,
+        r#"{"other":true}"#,
+    ] {
+        Login::parse(engine, Secret::from(invalid)).unwrap_err();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restored_claude_oauth_session_is_probed_for_primary_and_pooled_slots() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = tempfile::tempdir().unwrap();
+    let layout = crate::install::Layout::new(folder.path());
+    let engine = EngineId::Claude;
+    let binary = layout
+        .version_dir(engine, "1.0.0")
+        .join(crate::engines::host_spec(engine).artifact.unwrap().entry);
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(
+        &binary,
+        r#"#!/bin/sh
+if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && grep -q claudeAiOauth "$CLAUDE_CONFIG_DIR/.credentials.json"; then
+  echo '{"loggedIn":true,"email":"user@example.test","subscriptionType":"max"}'
+else
+  echo '{"loggedIn":false}'
+fi
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::install::switch(&layout, engine, "1.0.0").unwrap();
+    let engines = Engines::new(folder.path());
+    let slot = Slot::primary(engine);
+    let pooled = Slot::pooled(engine, AccountId::new("aabbccddeeff".to_owned())).unwrap();
+    let session = Login::parse(
+        engine,
+        Secret::from(
+            r#"{"claudeAiOauth":{"accessToken":"oat-1","refreshToken":"ort-1"},"oauthAccount":{"emailAddress":"user@example.test"}}"#,
+        ),
+    )
+    .unwrap();
+    engines
+        .replace_credential(&slot, None, Some(&session))
+        .await
+        .unwrap();
+    assert!(matches!(
+        engines.status(engine).sign_in,
+        SignInState::SignedIn {
+            account: Some(ref email),
+            ..
+        } if email == "user@example.test"
+    ));
+    engines
+        .replace_credential(&pooled, None, Some(&session))
+        .await
+        .unwrap();
+    assert_eq!(engines.status(engine).accounts.len(), 1);
+    engines
+        .replace_credential(&pooled, Some(&session), None)
+        .await
+        .unwrap();
+    assert!(engines.status(engine).accounts.is_empty());
+    engines
+        .replace_credential(&slot, Some(&session), None)
+        .await
+        .unwrap();
+    assert_eq!(engines.status(engine).sign_in, SignInState::SignedOut);
+}

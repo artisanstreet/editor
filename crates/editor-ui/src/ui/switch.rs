@@ -73,19 +73,22 @@ impl Switch {
             .flex_shrink(0.0)
             .padding(Length::Px(reach))
             .margin_insets(Insets::uniform(-reach));
-        let focus_style = Style::new().hsla_shadows(vec![aqua_ui::style::HslaShadowLayer {
-            dx: 0.0,
-            dy: 0.0,
-            blur: 0.0,
-            spread: self.theme.interaction.focus_ring_width,
-            inset: false,
-            color: self
-                .theme
-                .colors
-                .ring
-                .at(Opacity::FocusRing)
-                .to_reference_paint(),
-        }]);
+        let focus_style =
+            Style::new()
+                .clear_focus_ring()
+                .hsla_shadows(vec![aqua_ui::style::HslaShadowLayer {
+                    dx: 0.0,
+                    dy: 0.0,
+                    blur: 0.0,
+                    spread: self.theme.interaction.focus_ring_width,
+                    inset: false,
+                    color: self
+                        .theme
+                        .colors
+                        .ring
+                        .at(Opacity::FocusRing)
+                        .to_reference_paint(),
+                }]);
         if self.focus_visible && !self.disabled {
             style.merge(&focus_style);
         }

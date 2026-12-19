@@ -37,12 +37,16 @@ hex.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.3", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
 webp.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 base64.workspace = true
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "Event", "File", "FileList", "HtmlElement", "HtmlInputElement", "Node", "Window", "console"] }
 
 [dev-dependencies]
 artisan-account.workspace = true

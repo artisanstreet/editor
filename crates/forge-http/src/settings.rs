@@ -1,0 +1,424 @@
+mod item;
+mod local;
+mod plan;
+mod protocol;
+mod work;
+
+use artisan_account::{CoreMachineClient, MachineCredential};
+use artisan_api::{EngineId, Event, InstallState};
+use forge_runs::Hub;
+use forge_store::{AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription};
+use item::{Entry, Item, fingerprint};
+use local::{Local, Remotes};
+use protocol::{Client, Outcome, RequestError};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
+use work::{Outgoing, Subject, Wanted, Work};
+
+const INTERVAL: Duration = Duration::from_secs(30);
+const SETTLE: Duration = Duration::from_secs(1);
+const MAX_ROUNDS: usize = 4;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SyncError {
+    #[error(transparent)]
+    Remote(#[from] RequestError),
+    #[error(transparent)]
+    Local(#[from] local::ReadLocalError),
+    #[error(transparent)]
+    Held(#[from] forge_store::ReadAccountSettingsError),
+    #[error(transparent)]
+    Hold(#[from] forge_store::HoldAccountSettingsError),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Round {
+    Agreed,
+    Conflicted,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum TurnError {
+    #[error(transparent)]
+    Sync(#[from] SyncError),
+    #[error(transparent)]
+    Fleet(#[from] crate::fleet::FleetError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum StartError {
+    #[error(transparent)]
+    Fleet(#[from] artisan_account::network::NetworkError),
+    #[error(transparent)]
+    Settings(#[from] RequestError),
+}
+
+struct Applied {
+    key: String,
+    revision: u32,
+    item: Item,
+    result: ApplyResult,
+}
+
+enum ApplyResult {
+    Removed,
+    Written { entry: Option<String> },
+    Waiting(Standing),
+}
+
+pub(crate) struct Sync {
+    hub: Hub,
+    client: Client,
+    remotes: Remotes,
+    oversized: BTreeSet<(Item, String)>,
+    failing: BTreeMap<String, u32>,
+}
+
+impl Sync {
+    pub(crate) fn new(
+        identity: crate::sync::MachineIdentity,
+        hub: Hub,
+        url: &str,
+    ) -> Result<Self, RequestError> {
+        Ok(Self {
+            hub,
+            client: Client::new(identity, url)?,
+            remotes: Remotes::default(),
+            oversized: BTreeSet::new(),
+            failing: BTreeMap::new(),
+        })
+    }
+
+    async fn joined(&self) -> Result<bool, SyncError> {
+        let held = self
+            .hub
+            .store()
+            .account_settings(self.client.account())
+            .await?;
+        Ok(held.cursor.is_some())
+    }
+
+    async fn hold(
+        &self,
+        held: BTreeMap<String, HeldSetting>,
+        reached: Option<u32>,
+    ) -> Result<(), SyncError> {
+        self.hub
+            .store()
+            .hold_account_settings(self.client.account(), held, reached)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn reconcile(&mut self) -> Result<(), SyncError> {
+        for _ in 0..MAX_ROUNDS {
+            if self.round().await? == Round::Agreed {
+                return Ok(());
+            }
+        }
+        tracing::debug!("other computers kept changing the same settings; trying again later");
+        Ok(())
+    }
+
+    async fn round(&mut self) -> Result<Round, SyncError> {
+        let AccountSettings { cursor, held } = self
+            .hub
+            .store()
+            .account_settings(self.client.account())
+            .await?;
+        let mut pulled = self.client.pull(cursor.unwrap_or(0)).await?;
+        let mut local = Local::read(&self.hub, &mut self.remotes).await?;
+        let cipher = self.client.cipher().await?;
+        let here: BTreeMap<String, (&Item, &Value)> = local
+            .values
+            .iter()
+            .map(|(item, value)| (cipher.key(&item.name()), (item, value)))
+            .collect();
+        let keys: BTreeSet<String> = held
+            .keys()
+            .chain(pulled.entries.keys())
+            .chain(here.keys())
+            .cloned()
+            .collect();
+        let mut work = Work::default();
+        for key in keys {
+            let incoming = pulled.entries.remove(&key);
+            let subject = Subject {
+                held: held.get(&key),
+                local: here.get(&key).copied(),
+                incoming,
+                key,
+            };
+            work.consider(&local, subject);
+        }
+        let Work {
+            held: mut settled,
+            wanted,
+            pushes,
+        } = work;
+        if !wanted.is_empty() {
+            let applied = self.apply(&local, wanted).await;
+            local = Local::read(&self.hub, &mut self.remotes).await?;
+            for Applied {
+                key,
+                revision,
+                item,
+                result,
+            } in applied
+            {
+                let standing = match (result, local.values.get(&item)) {
+                    (ApplyResult::Removed, _) => Standing::Removed,
+                    (ApplyResult::Waiting(standing), _) => standing,
+                    (ApplyResult::Written { .. }, Some(value)) => {
+                        Standing::Applied(AppliedSetting {
+                            name: item.name(),
+                            fingerprint: fingerprint(value),
+                        })
+                    }
+                    (ApplyResult::Written { entry }, None) => Standing::Waiting {
+                        entry,
+                        applied: None,
+                    },
+                };
+                settled.insert(key, HeldSetting { revision, standing });
+            }
+        }
+        self.hold(settled, Some(pulled.reached)).await?;
+        self.push(&local, pushes).await
+    }
+
+    async fn apply(&mut self, local: &Local, mut wanted: Vec<Wanted>) -> Vec<Applied> {
+        wanted.sort_by(|a, b| (a.value.is_some(), &a.item).cmp(&(b.value.is_some(), &b.item)));
+        let (mut skills, mut servers) = (false, false);
+        let mut outcomes = Vec::with_capacity(wanted.len());
+        for Wanted {
+            key,
+            revision,
+            item,
+            entry,
+            value,
+            applied,
+        } in wanted
+        {
+            let removing = value.is_none();
+            let result = match local.apply(&self.hub, &item, value).await {
+                Ok(()) => {
+                    skills |= matches!(item, Item::DisabledSkill { .. });
+                    servers |= matches!(item, Item::Server { .. });
+                    self.failing.remove(&key);
+                    if removing {
+                        ApplyResult::Removed
+                    } else {
+                        ApplyResult::Written { entry }
+                    }
+                }
+                Err(error) => {
+                    if self.failing.insert(key.clone(), revision) != Some(revision) {
+                        tracing::warn!(
+                            %key,
+                            revision,
+                            error = diagnostics::chain(&error),
+                            "an account setting doesn't work on this computer yet"
+                        );
+                    }
+                    ApplyResult::Waiting(Standing::Waiting { entry, applied })
+                }
+            };
+            outcomes.push(Applied {
+                key,
+                revision,
+                item,
+                result,
+            });
+        }
+        if skills && let Err(error) = self.hub.extensions().reconcile_skills().await {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "turned skills on or off but couldn't change the engines yet; the next launch does"
+            );
+        }
+        if servers {
+            self.hub.mcp().check_auth().await;
+        }
+        outcomes
+    }
+
+    async fn push(&mut self, local: &Local, outgoing: Vec<Outgoing>) -> Result<Round, SyncError> {
+        let cipher = self.client.cipher().await?;
+        let mut edits = Vec::with_capacity(outgoing.len());
+        let mut standings = BTreeMap::new();
+        for Outgoing {
+            previous,
+            item,
+            key,
+        } in outgoing
+        {
+            let name = item.name();
+            let (entry, standing) = match local.values.get(&item) {
+                Some(value) => (
+                    Some(Entry {
+                        item: item.clone(),
+                        value: value.clone(),
+                    }),
+                    Standing::Applied(AppliedSetting {
+                        name,
+                        fingerprint: fingerprint(value),
+                    }),
+                ),
+                None => (None, Standing::Removed),
+            };
+            let print = match &standing {
+                Standing::Applied(applied) => applied.fingerprint.clone(),
+                Standing::Removed | Standing::Waiting { .. } => String::new(),
+            };
+            let large = (item, print);
+            if self.oversized.contains(&large) {
+                continue;
+            }
+            if let Ok(edit) = cipher.edit(key.clone(), previous, entry.as_ref())? {
+                edits.push(edit);
+                standings.insert(key, standing);
+            } else {
+                tracing::warn!(item = ?large.0, "too large to share with other computers; it stays on this one");
+                self.oversized.insert(large);
+            }
+        }
+        let mut round = Round::Agreed;
+        let mut held = BTreeMap::new();
+        for Outcome { key, revision } in self.client.push(&edits).await? {
+            let Some(standing) = standings.remove(&key) else {
+                return Err(RequestError::UnknownResult { key }.into());
+            };
+            match revision {
+                Some(revision) => {
+                    held.insert(key, HeldSetting { revision, standing });
+                }
+                None => round = Round::Conflicted,
+            }
+        }
+        self.hold(held, None).await?;
+        Ok(round)
+    }
+}
+
+async fn synchronize(
+    sync: &mut Sync,
+    fleet: &CoreMachineClient,
+    applied_fleet: &mut Option<u64>,
+) -> Result<(), TurnError> {
+    if !sync.joined().await? {
+        crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
+    }
+    match sync.reconcile().await {
+        Ok(()) => Ok(()),
+        Err(SyncError::Remote(RequestError::Unsupported)) => {
+            Ok(crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn provision(hub: &Hub, mut synced: watch::Receiver<u64>) {
+    while synced.changed().await.is_ok() {
+        install_engines(hub).await;
+    }
+}
+
+async fn install_engines(hub: &Hub) {
+    for engine in EngineId::ALL {
+        let wanted = match hub.store().setting(engine.enabled_setting()).await {
+            Ok(value) => value == Some(Value::Bool(true)),
+            Err(error) => {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "couldn't read whether an engine is on");
+                false
+            }
+        };
+        if wanted
+            && matches!(
+                hub.engines().install_state(engine),
+                InstallState::Absent | InstallState::Failed { .. }
+            )
+            && let Err(error) = hub.engines().install(engine).await
+        {
+            tracing::warn!(%engine, error = diagnostics::chain(&error), "could not install an engine the account uses");
+        }
+    }
+}
+
+async fn changed(changes: &mut Subscription) {
+    loop {
+        match changes.recv().await {
+            Ok(envelope) => {
+                if matches!(&envelope.event, Event::Setting { key, .. } if local::shares(key)) {
+                    return;
+                }
+            }
+            Err(RecvError::Lagged(_)) => return,
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
+async fn keep_synced(mut sync: Sync, fleet: CoreMachineClient, synced: watch::Sender<u64>) {
+    let mut changes = sync.hub.store().subscribe();
+    let mut applied_fleet = None;
+    let mut failure = None;
+    loop {
+        match synchronize(&mut sync, &fleet, &mut applied_fleet).await {
+            Ok(()) => {
+                failure = None;
+                synced.send_modify(|turns| *turns += 1);
+            }
+            Err(error) => {
+                let error = diagnostics::chain(&error);
+                if failure.as_ref() != Some(&error) {
+                    tracing::warn!(machine = fleet.machine_id(), %error, "could not share settings between computers");
+                }
+                failure = Some(error);
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(INTERVAL) => {}
+            () = changed(&mut changes) => tokio::time::sleep(SETTLE).await,
+        }
+    }
+}
+
+pub(crate) async fn run(
+    identity: crate::sync::MachineIdentity,
+    hub: Hub,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    let machine = identity.machine_id.clone();
+    let base_url = crate::core::core_base_url(None);
+    let clients = CoreMachineClient::new(
+        &base_url,
+        MachineCredential::new(
+            identity.account_id.clone(),
+            identity.machine_id.clone(),
+            identity.secret,
+        ),
+    )
+    .map_err(StartError::from)
+    .and_then(|fleet| Ok((Sync::new(identity, hub.clone(), &base_url)?, fleet)));
+    let (sync, fleet) = match clients {
+        Ok(clients) => clients,
+        Err(error) => {
+            tracing::warn!(%machine, error = diagnostics::chain(&error), "settings stay on this computer");
+            return;
+        }
+    };
+    let (synced, turns) = watch::channel(0);
+    tokio::select! {
+        () = shutdown.cancelled() => {}
+        () = keep_synced(sync, fleet, synced) => {}
+        () = provision(&hub, turns) => {}
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/settings/sync.rs"]
+mod tests;

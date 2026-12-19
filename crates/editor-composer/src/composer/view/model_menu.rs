@@ -452,7 +452,7 @@ fn model_engine_bar(
 }
 
 pub(super) fn engine_reason(status: &artisan_api::EngineStatus) -> Option<String> {
-    super::super::picker::gate(status).map(|state| state.message().to_owned())
+    super::super::picker::gate(status).map(|state| state.message(status.engine).into_owned())
 }
 
 pub(super) fn engine_tab(
@@ -508,20 +508,42 @@ pub(super) fn engine_tab(
 pub(super) fn model_gate_row(
     theme: &ArtisanTheme,
     engine: artisan_api::EngineId,
-    gate: super::super::picker::Gate,
+    gate: super::super::picker::Gate<'_>,
+    reduced_motion: bool,
     dispatch: &Dispatch,
 ) -> Element {
     let palette = PickerPalette::of(theme);
+    let message = picker_text(
+        theme,
+        gate.message(engine),
+        12.5,
+        17.0,
+        false,
+        palette.ink_dim,
+    )
+    .wrap(true)
+    .build();
+    let status = if gate.spins() {
+        let size = IconSize::Sm;
+        Container::row()
+            .spaced(super::super::model_list::GATE_GAP)
+            .style(Style::new().align(AlignItems::CENTER))
+            .child(editor_ui::motion::spinning(
+                size.glyph(AssetId::TABLER_LOADER_2, to_hsla(palette.ink_dim)),
+                size.px(),
+                reduced_motion,
+            ))
+            .child(message)
+            .build()
+    } else {
+        message
+    };
     let mut body = Container::column()
         .height(super::super::model_list::gate_row_height(theme))
         .padded(super::super::model_list::GATE_PADDING)
         .spaced(super::super::model_list::GATE_GAP)
         .style(Style::new().flex_shrink(0.0))
-        .child(
-            picker_text(theme, gate.message(), 12.5, 17.0, false, palette.ink_dim)
-                .wrap(true)
-                .build(),
-        );
+        .child(status);
     if gate.offers_settings() {
         let action = Rc::clone(dispatch);
         body = body.child(
@@ -627,7 +649,13 @@ fn model_list_pane(
                     .get(&engine)
                     .and_then(super::super::picker::gate)
                 {
-                    rows = rows.child(model_gate_row(theme, engine, gate, dispatch));
+                    rows = rows.child(model_gate_row(
+                        theme,
+                        engine,
+                        gate,
+                        frame.reduced_motion,
+                        dispatch,
+                    ));
                 }
             }
             ModelRow::Group { name, open, .. } => {

@@ -22,6 +22,11 @@ pub(crate) fn binary(app: App) -> Result<PathBuf, LocateError> {
     app.binary().map_err(|source| LocateError::new(app, source))
 }
 
+pub(crate) fn launcher(app: App) -> Result<PathBuf, LocateError> {
+    app.launcher()
+        .map_err(|source| LocateError::new(app, source))
+}
+
 pub(crate) fn dir(app: App) -> Result<PathBuf, LocateError> {
     app.dir().map_err(|source| LocateError::new(app, source))
 }

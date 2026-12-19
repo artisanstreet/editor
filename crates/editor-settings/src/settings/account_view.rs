@@ -429,11 +429,14 @@ pub(crate) fn page(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Section<Element>> {
     if core.account().is_local() {
-        return vec![if core.account().upgrading() {
-            upgrade(controller, core, theme, emit)
+        return if core.account().upgrading() {
+            vec![upgrade(controller, core, theme, emit)]
         } else {
-            local(core, theme, emit)
-        }];
+            vec![
+                local(core, theme, emit),
+                Section::rows("Privacy", sharing_rows(core, theme, emit)),
+            ]
+        };
     }
     let Some(profile) = core.account().profile() else {
         return vec![Section::whole(
@@ -503,31 +506,67 @@ pub(crate) fn page(
         super::management::profile_rows(controller, core, theme, emit, hero),
     )];
     sections.extend(super::management::sections(controller, core, theme, emit));
-    sections.push(Section::rows(
-        "Privacy and policies",
-        vec![
-            telemetry_row(core, theme, emit),
-            Row::setting("Legal", "terms service privacy policy", policies),
-        ],
+    let mut privacy = sharing_rows(core, theme, emit);
+    privacy.push(Row::setting(
+        "Legal",
+        "terms service privacy policy",
+        policies,
     ));
+    sections.push(Section::rows("Privacy and policies", privacy));
     sections
 }
 
-fn telemetry_row(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Row<Element> {
-    let telemetry = artisan_api::switch_decl("telemetry");
+fn sharing_rows(
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Vec<Row<Element>> {
+    use editor_core::telemetry::{CRASHES_KEY, USAGE_KEY};
+    let mut rows = vec![
+        sharing_row(core, theme, emit, USAGE_KEY, "telemetry analytics tracking"),
+        sharing_row(core, theme, emit, CRASHES_KEY, "telemetry error tracking"),
+    ];
+    if let Some(id) = core.telemetry().install_id() {
+        rows.push(Row::described(
+            "Analytics ID",
+            "telemetry identifier delete data",
+            id.as_str(),
+            Detail::Shown,
+            Some(button(
+                theme,
+                "account-analytics-id",
+                "Copy",
+                ButtonTone::Quiet,
+                false,
+                ViewAction::CopyText(id.as_str().to_owned()),
+                Rc::clone(emit),
+            )),
+        ));
+    }
+    rows
+}
+
+fn sharing_row(
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+    key: &'static str,
+    keywords: &'static str,
+) -> Row<Element> {
+    let sharing = artisan_api::switch_decl(key);
     let change = Rc::clone(emit);
     let share = editor_ui::switch::Switch::new(
-        "account-telemetry",
+        format!("account-{key}"),
         *theme,
-        telemetry.switch(core.settings().get(telemetry.key)).on(),
-        telemetry.label,
+        sharing.switch(core.settings().get(key)).on(),
+        sharing.label,
     )
-    .on_change(move |allow| change(ViewAction::SetTelemetry(allow)))
+    .on_change(move |allow| change(ViewAction::SetSharing(key, allow)))
     .build();
     Row::described(
-        telemetry.label,
-        "telemetry analytics",
-        telemetry.description,
+        sharing.label,
+        keywords,
+        sharing.description,
         Detail::Shown,
         Some(share),
     )

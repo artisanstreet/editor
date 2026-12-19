@@ -456,7 +456,7 @@ fn a_low_disk_card_says_how_much_is_left_and_offers_no_details() {
 }
 
 #[test]
-fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers() {
+fn an_mcp_card_lists_only_the_servers_that_settings_can_open() {
     use artisan_api::{McpServerIssue, McpServerOrigin, McpServerProblem};
     let linear = McpServerIssue {
         name: "linear".into(),
@@ -469,7 +469,6 @@ fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers()
         problem: McpServerProblem::NoAnswer,
     };
     for (servers, in_settings) in [(vec![linear, docs.clone()], true), (vec![docs], false)] {
-        let names: Vec<_> = servers.iter().map(|server| server.name.clone()).collect();
         let mut notice = item(
             "mcp",
             "bounded-thread",
@@ -482,7 +481,9 @@ fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers()
         notice.run_id = Some(RunId("bounded-run".into()));
         let mut shown = show(notice);
         let words = shown.transcript.texts().join(" ");
-        assert!(names.iter().all(|name| words.contains(name)), "{words}");
+        assert!(!words.contains("Claude Docs"), "{words}");
+        assert_eq!(words.contains("need"), in_settings, "{words}");
+        assert_eq!(words.contains("linear"), in_settings, "{words}");
         assert_eq!(words.contains("Open MCP settings"), in_settings);
         if in_settings {
             let action = crate::conversation::adapter::ScopedAction::new(
@@ -496,6 +497,41 @@ fn an_mcp_card_names_each_problem_and_opens_settings_only_for_artisans_servers()
             );
         }
     }
+}
+
+#[test]
+fn a_signed_out_turn_offers_that_engines_sign_in() {
+    let mut failed = item(
+        "signed-out",
+        "bounded-thread",
+        2,
+        ItemKind::Error {
+            kind: ErrorKind::SignedOut,
+            message: "Not logged in · Please run /login".into(),
+            retryable: false,
+        },
+    );
+    failed.run_id = Some(RunId("bounded-run".into()));
+    let mut shown = show(failed);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("isn’t signed in"), "{words}");
+    assert!(!words.contains("/login"), "{words}");
+    let action = crate::conversation::adapter::ScopedAction::new(
+        &shown.conversation,
+        shown
+            .transcript
+            .click("engine-sign-in-signed-out")
+            .remove(0),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            action.screen_to_open(),
+            Some(Screen::Settings(editor_core::SettingsPage::Engine(_)))
+        ),
+        "{:?}",
+        action.screen_to_open()
+    );
 }
 
 #[test]

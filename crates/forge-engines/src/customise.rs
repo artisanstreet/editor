@@ -16,9 +16,10 @@ pub use prompt::{
     prompt_digest, read_prompt_file,
 };
 pub use skills::{
-    AdoptSkillError, DiscardSkillError, FindSkillError, InstallSkillError, PlacedSkill,
-    ReadSkillsError, RecoverSkillError, UndoSkillError, adopt_skill, discard_skill, enabled_skills,
-    install_skill, place_skill, skill_catalog, undo_skill,
+    AdoptSkillError, DiscardSkillError, FindSkillError, InstallSkillError, PackSkillError,
+    PackedSkills, PlacedSkill, PortableFile, PortableSkill, ReadSkillsError, RecoverSkillError,
+    RetireSkillError, UndoSkillError, UnpackSkillError, adopt_skill, discard_skill, enabled_skills,
+    install_skill, pack_skills, place_skill, retire_skill, skill_catalog, undo_skill,
 };
 
 const COPY_MARKER: &str = ".artisan-skill";

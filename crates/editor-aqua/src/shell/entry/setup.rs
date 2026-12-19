@@ -2,7 +2,7 @@ use super::{Core, Entry, EntryGate};
 use crate::core::Problem;
 use crate::ui::text::{Editor, Mode};
 use aqua::Instant;
-use artisan_api::{EngineCommand, EngineId, InstallState, Permissions, SettingOwner};
+use artisan_api::{EngineCommand, EngineId, InstallState, Permissions, SettingOwner, SignInState};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -27,6 +27,7 @@ pub enum Page {
     SignIn,
     Connecting,
     Engines,
+    Accounts,
     Features,
     Speech,
     Defaults,
@@ -40,17 +41,19 @@ enum Feature {
     Suggestions,
     Resume,
     ComputerUse,
-    Telemetry,
+    Usage,
+    Crashes,
 }
 
 impl Feature {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Voice,
         Self::Notifications,
         Self::Suggestions,
         Self::Resume,
         Self::ComputerUse,
-        Self::Telemetry,
+        Self::Usage,
+        Self::Crashes,
     ];
 
     const fn key(self) -> &'static str {
@@ -60,7 +63,8 @@ impl Feature {
             Self::Suggestions => "suggestions",
             Self::Resume => "continue_after_restart",
             Self::ComputerUse => "computer_use",
-            Self::Telemetry => "telemetry",
+            Self::Usage => editor_core::telemetry::USAGE_KEY,
+            Self::Crashes => editor_core::telemetry::CRASHES_KEY,
         }
     }
 
@@ -201,6 +205,7 @@ impl Setup {
             Page::Start
             | Page::SignIn
             | Page::Engines
+            | Page::Accounts
             | Page::Features
             | Page::Speech
             | Page::Defaults
@@ -241,6 +246,26 @@ impl Setup {
             .unwrap_or_else(|| feature.read(core))
     }
 
+    fn signing_in_here(&self) -> impl Iterator<Item = EngineId> + '_ {
+        self.selected
+            .iter()
+            .copied()
+            .filter(|engine| engine.signs_in_per_computer())
+    }
+
+    fn awaits_sign_in(&self, core: &Core) -> bool {
+        self.signing_in_here().any(|engine| {
+            !core
+                .active_host()
+                .and_then(|host| host.engines.get(&engine))
+                .is_some_and(|status| {
+                    std::iter::once(&status.sign_in)
+                        .chain(status.accounts.iter().map(|seat| &seat.sign_in))
+                        .any(|state| matches!(state, SignInState::SignedIn { .. }))
+                })
+        })
+    }
+
     fn previous(&self, core: &Core) -> Page {
         match self.page {
             Page::SignIn => Page::Choice,
@@ -248,6 +273,7 @@ impl Setup {
             Page::Defaults if self.feature(core, Feature::Voice) => Page::Speech,
             Page::Speech | Page::Defaults => Page::Features,
             Page::Engines
+            | Page::Accounts
             | Page::Connecting
             | Page::Welcome
             | Page::Choice
@@ -262,7 +288,7 @@ impl Setup {
             Page::Engines => Page::Features,
             Page::Features if self.feature(core, Feature::Voice) => Page::Speech,
             Page::Features | Page::Speech => Page::Defaults,
-            Page::Defaults => Page::Workspace,
+            Page::Accounts | Page::Defaults => Page::Workspace,
             Page::Start | Page::Welcome | Page::SignIn | Page::Connecting | Page::Workspace => {
                 self.page
             }
@@ -293,7 +319,7 @@ impl Entry {
             #[cfg(not(target_arch = "wasm32"))]
             self.controller.enter_speech();
         }
-        if page == Page::Engines {
+        if matches!(page, Page::Engines | Page::Accounts) {
             self.controller.sync(core);
             for engine in EngineId::ALL {
                 self.controller.engines.prepare(engine);
@@ -314,7 +340,7 @@ impl Entry {
 
     fn refresh_accounts(&mut self, core: &mut Core) {
         use crate::settings::view::{ViewAction, dispatch};
-        use artisan_api::{DiscoveryState, SignInState};
+        use artisan_api::DiscoveryState;
         for engine in EngineId::ALL {
             let stale = core
                 .active_host()
@@ -367,6 +393,7 @@ impl Entry {
                 }
                 Page::Choice
                 | Page::Welcome
+                | Page::Accounts
                 | Page::Features
                 | Page::Speech
                 | Page::Defaults
@@ -399,6 +426,7 @@ impl Entry {
                     self.save_setup(core);
                 }
             }
+            Action::Next if self.setup.page == Page::Accounts => self.finish_setup(core),
             Action::Next => {
                 let page = self.setup.next(core);
                 self.show_setup(core, page);

@@ -127,6 +127,7 @@ pub(crate) struct ClaudeDecoder {
     session_cost_usd: f64,
     limit_reached: Option<LimitReached>,
     result: TurnResult,
+    signed_out: bool,
     turn: MainTurn,
     background: usize,
     waiting_agents: HashSet<String>,
@@ -252,6 +253,34 @@ impl Ask {
 enum AsksOn {
     Operation,
     Gate,
+}
+
+fn goal_notice(message: &Value, parent: Option<String>) -> Option<EngineEvent> {
+    let text = message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|block| str_at(block, "text"))
+        .or_else(|| str_at(message, "content"))
+        .unwrap_or_default()
+        .trim();
+    let (state, objective) = [("Goal set:", "active"), ("Goal cleared:", "cleared")]
+        .into_iter()
+        .find_map(|(prefix, state)| Some((state, text.strip_prefix(prefix)?.trim())))?;
+    let key = parent
+        .as_ref()
+        .map_or_else(|| "goal".to_owned(), |parent| format!("goal:{parent}"));
+    Some(EngineEvent::Item {
+        key,
+        parent,
+        status: Status::Done,
+        kind: ItemKind::Notice {
+            kind: NoticeKind::Goal {
+                state: state.to_owned(),
+            },
+            text: objective.into(),
+        },
+    })
 }
 
 impl ClaudeDecoder {
@@ -1045,33 +1074,7 @@ impl ClaudeDecoder {
     fn assistant(&mut self, frame: &Value, parent: Option<String>, out: &mut Vec<EngineEvent>) {
         let message = &frame["message"];
         if frame["local_command_run"]["command"] == "goal" {
-            let text = message["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find_map(|block| str_at(block, "text"))
-                .or_else(|| str_at(message, "content"))
-                .unwrap_or_default()
-                .trim();
-            let goal = [("Goal set:", "active"), ("Goal cleared:", "cleared")]
-                .into_iter()
-                .find_map(|(prefix, state)| Some((state, text.strip_prefix(prefix)?.trim())));
-            if let Some((state, objective)) = goal {
-                let key = parent
-                    .as_ref()
-                    .map_or_else(|| "goal".to_owned(), |parent| format!("goal:{parent}"));
-                out.push(EngineEvent::Item {
-                    key,
-                    parent,
-                    status: Status::Done,
-                    kind: ItemKind::Notice {
-                        kind: NoticeKind::Goal {
-                            state: state.to_owned(),
-                        },
-                        text: objective.into(),
-                    },
-                });
-            }
+            out.extend(goal_notice(message, parent));
             return;
         }
         let Some(id) = str_at(message, "id")
@@ -1080,6 +1083,10 @@ impl ClaudeDecoder {
         else {
             return;
         };
+        if parent.is_none() && str_at(frame, "error") == Some("authentication_failed") {
+            self.signed_out = true;
+            return;
+        }
         let streamed = self.streamed.contains(&id);
         if let Some(parent) = &parent {
             self.agent_context(parent, message, out);
@@ -1415,6 +1422,7 @@ impl ClaudeDecoder {
             Outcome::done()
         };
         self.limit_reached = None;
+        self.signed_out = false;
         self.result = TurnResult::Arrived(outcome);
     }
 
@@ -1432,7 +1440,10 @@ impl ClaudeDecoder {
             .filter(|message| !message.is_empty())
             .or_else(|| str_at(frame, "result").map(str::to_owned))
             .unwrap_or_else(|| subtype.to_owned());
+        let signed_out = std::mem::take(&mut self.signed_out)
+            || str_at(frame, "api_error") == Some("no_credential");
         let kind = match subtype {
+            _ if signed_out => ErrorKind::SignedOut,
             "error_max_turns" => ErrorKind::MaxTurns,
             "error_during_execution" => ErrorKind::Execution,
             _ => ErrorKind::Api,

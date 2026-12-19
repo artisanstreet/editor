@@ -1,0 +1,453 @@
+use super::item::Item;
+use artisan_api::{EngineConfig, McpMutation, McpServer, ProjectId, SettingDecl, SettingOwner};
+use forge_engines::PortableSkill;
+use forge_runs::Hub;
+use forge_store::memories::{MemoryKind, MemoryName, MemoryScope, NewMemory};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::time::Duration;
+use tokio::time::Instant;
+
+const DEFAULT_ENGINE: &str = "default_engine_config";
+const PROMPT: &str = "global_prompt";
+const SERVERS: &str = "mcp_servers";
+const DISABLED_SKILLS: &str = "disabled_skills";
+const SKILLS_REVISION: &str = "skills_revision";
+const REMOTE_LIFETIME: Duration = Duration::from_mins(10);
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadLocalError {
+    #[error(transparent)]
+    Setting(#[from] forge_store::ReadSettingError),
+    #[error("decode this computer's {key}")]
+    Decode {
+        key: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("read this computer's skills")]
+    Skills(#[source] forge_runs::PackSkillsError),
+    #[error(transparent)]
+    Memories(#[from] forge_store::memories::AllMemoriesError),
+    #[error(transparent)]
+    Projects(#[from] forge_store::ReadProjectsError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ApplyError {
+    #[error("this version of Artisan doesn't know the setting {key}")]
+    UnknownSetting { key: String },
+    #[error(transparent)]
+    Refused(#[from] artisan_api::SettingValueError),
+    #[error("decode the shared value")]
+    Decode(#[from] serde_json::Error),
+    #[error("no project on this computer uses {repository}")]
+    ProjectAbsent { repository: String },
+    #[error(transparent)]
+    ReadSetting(#[from] forge_store::ReadSettingError),
+    #[error(transparent)]
+    Setting(#[from] forge_store::SetSettingError),
+    #[error(transparent)]
+    MapEntry(#[from] forge_store::SetMapEntryError),
+    #[error(transparent)]
+    PromptVersion(#[from] forge_store::PromptVersionError),
+    #[error(transparent)]
+    Prompt(Box<forge_runs::SaveGlobalPromptError>),
+    #[error(transparent)]
+    Server(#[from] forge_store::MutateMcpError),
+    #[error("make a staging folder for the shared skill")]
+    Stage(#[source] std::io::Error),
+    #[error("run the skill staging task")]
+    StageTask(#[source] tokio::task::JoinError),
+    #[error(transparent)]
+    Unpack(#[from] forge_engines::UnpackSkillError),
+    #[error(transparent)]
+    PlaceSkill(Box<forge_runs::PlaceSkillsError>),
+    #[error(transparent)]
+    KeepSkill(Box<forge_runs::KeepSkillsError>),
+    #[error(transparent)]
+    RetireSkill(#[from] forge_runs::RetireSkillError),
+    #[error(transparent)]
+    TurnSkill(#[from] forge_store::SetSkillEnabledError),
+    #[error(transparent)]
+    InvalidMemory(#[from] forge_store::memories::InvalidMemory),
+    #[error(transparent)]
+    Remember(#[from] forge_store::memories::RememberError),
+    #[error(transparent)]
+    Forget(#[from] forge_store::memories::ForgetError),
+}
+
+#[derive(Serialize, Deserialize)]
+struct MemoryValue {
+    kind: MemoryKind,
+    description: String,
+    body: String,
+}
+
+#[derive(Default)]
+pub(super) struct Remotes(HashMap<ProjectId, (Instant, Option<String>)>);
+
+impl Remotes {
+    async fn of(&mut self, id: &ProjectId, path: &str) -> Option<String> {
+        if let Some((read, remote)) = self.0.get(id)
+            && read.elapsed() < REMOTE_LIFETIME
+        {
+            return remote.clone();
+        }
+        let remote = crate::repository::identity(Path::new(path)).await;
+        self.0.insert(id.clone(), (Instant::now(), remote.clone()));
+        remote
+    }
+}
+
+pub(super) struct Local {
+    pub values: BTreeMap<Item, Value>,
+    projects: BTreeMap<String, Vec<ProjectId>>,
+    unreadable: BTreeSet<Item>,
+}
+
+fn shared_settings() -> impl Iterator<Item = &'static SettingDecl> {
+    artisan_api::SETTINGS
+        .iter()
+        .filter(|decl| decl.owner == SettingOwner::Forge)
+}
+
+pub(super) fn shares(key: &str) -> bool {
+    [
+        DEFAULT_ENGINE,
+        PROMPT,
+        SERVERS,
+        DISABLED_SKILLS,
+        SKILLS_REVISION,
+        artisan_api::MODEL_CONFIGS_KEY,
+        artisan_api::HARNESS_CONFIGS_KEY,
+        artisan_api::MODEL_GROUPS_KEY,
+    ]
+    .contains(&key)
+        || shared_settings().any(|decl| decl.key == key)
+}
+
+async fn stored<T: DeserializeOwned + Default>(
+    hub: &Hub,
+    key: &'static str,
+) -> Result<T, ReadLocalError> {
+    match hub.store().setting(key).await? {
+        None | Some(Value::Null) => Ok(T::default()),
+        Some(value) => {
+            serde_json::from_value(value).map_err(|source| ReadLocalError::Decode { key, source })
+        }
+    }
+}
+
+impl Local {
+    pub(super) async fn read(hub: &Hub, remotes: &mut Remotes) -> Result<Self, ReadLocalError> {
+        let mut local = Self {
+            values: BTreeMap::new(),
+            projects: BTreeMap::new(),
+            unreadable: BTreeSet::new(),
+        };
+        local.read_settings(hub).await?;
+        local.read_extensions(hub).await?;
+        local.read_memories(hub, remotes).await?;
+        Ok(local)
+    }
+
+    async fn read_settings(&mut self, hub: &Hub) -> Result<(), ReadLocalError> {
+        for decl in shared_settings() {
+            let Some(value) = hub.store().setting(decl.key).await? else {
+                continue;
+            };
+            let item = Item::Setting {
+                key: decl.key.to_owned(),
+            };
+            match decl.check(&value) {
+                Ok(()) => {
+                    self.values.insert(item, value);
+                }
+                Err(error) => {
+                    tracing::debug!(key = decl.key, %error, "kept a damaged setting on this computer");
+                    self.unreadable.insert(item);
+                }
+            }
+        }
+        if let Some(value) = hub.store().setting(DEFAULT_ENGINE).await? {
+            self.values.insert(Item::DefaultEngine, value);
+        }
+        for (model, value) in
+            stored::<Map<String, Value>>(hub, artisan_api::MODEL_CONFIGS_KEY).await?
+        {
+            self.values.insert(Item::ModelConfig { model }, value);
+        }
+        for (engine, value) in
+            stored::<Map<String, Value>>(hub, artisan_api::HARNESS_CONFIGS_KEY).await?
+        {
+            self.values.insert(Item::HarnessConfig { engine }, value);
+        }
+        for (engine, value) in
+            stored::<Map<String, Value>>(hub, artisan_api::MODEL_GROUPS_KEY).await?
+        {
+            self.values.insert(Item::ModelGroups { engine }, value);
+        }
+        let prompt = stored::<String>(hub, PROMPT).await?;
+        if !prompt.is_empty() {
+            self.values.insert(Item::Prompt, Value::String(prompt));
+        }
+        Ok(())
+    }
+
+    async fn read_extensions(&mut self, hub: &Hub) -> Result<(), ReadLocalError> {
+        for server in stored::<Vec<McpServer>>(hub, SERVERS).await? {
+            let value = serde_json::to_value(&server).expect("invariant: MCP servers serialize");
+            self.values
+                .insert(Item::Server { name: server.name }, value);
+        }
+        let skills = hub
+            .extensions()
+            .pack_skills()
+            .await
+            .map_err(ReadLocalError::Skills)?;
+        for (name, packed) in skills.0 {
+            let item = Item::Skill { name };
+            match packed {
+                Ok(skill) => {
+                    let value =
+                        serde_json::to_value(skill).expect("invariant: packed skills serialize");
+                    self.values.insert(item, value);
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        ?item,
+                        error = diagnostics::chain(&error),
+                        "kept a skill on this computer"
+                    );
+                    self.unreadable.insert(item);
+                }
+            }
+        }
+        for id in stored::<BTreeSet<String>>(hub, DISABLED_SKILLS).await? {
+            self.values
+                .insert(Item::DisabledSkill { id }, Value::Bool(true));
+        }
+        Ok(())
+    }
+
+    async fn read_memories(
+        &mut self,
+        hub: &Hub,
+        remotes: &mut Remotes,
+    ) -> Result<(), ReadLocalError> {
+        let mut repositories = HashMap::new();
+        for project in hub.store().projects().await? {
+            if let Some(remote) = remotes.of(&project.id, &project.path).await {
+                self.projects
+                    .entry(remote.clone())
+                    .or_default()
+                    .push(project.id.clone());
+                repositories.insert(project.id, remote);
+            }
+        }
+        for memory in hub.store().all_memories().await? {
+            let project = match &memory.entry.scope {
+                MemoryScope::Global => None,
+                MemoryScope::Project(id) => match repositories.get(id) {
+                    Some(repository) => Some(repository.clone()),
+                    None => continue,
+                },
+            };
+            let item = Item::Memory {
+                project,
+                name: memory.entry.name.as_str().to_owned(),
+            };
+            let value = MemoryValue {
+                kind: memory.entry.kind,
+                description: memory.entry.description,
+                body: memory.body,
+            };
+            self.values.insert(
+                item,
+                serde_json::to_value(value).expect("invariant: memories serialize"),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn withholds(&self, item: &Item) -> bool {
+        match item {
+            Item::Memory {
+                project: Some(repository),
+                ..
+            } => !self.projects.contains_key(repository),
+            Item::Memory { project: None, .. }
+            | Item::Setting { .. }
+            | Item::DefaultEngine
+            | Item::ModelConfig { .. }
+            | Item::HarnessConfig { .. }
+            | Item::ModelGroups { .. }
+            | Item::Prompt
+            | Item::Server { .. }
+            | Item::Skill { .. }
+            | Item::DisabledSkill { .. } => self.unreadable.contains(item),
+        }
+    }
+
+    pub(super) async fn apply(
+        &self,
+        hub: &Hub,
+        item: &Item,
+        value: Option<Value>,
+    ) -> Result<(), ApplyError> {
+        let store = hub.store();
+        match item {
+            Item::Setting { key } => {
+                let decl = shared_settings()
+                    .find(|decl| decl.key == key)
+                    .ok_or_else(|| ApplyError::UnknownSetting { key: key.clone() })?;
+                let value = value.unwrap_or_else(|| decl.default_value());
+                decl.check(&value)?;
+                store.set_setting(key.clone(), value).await?;
+            }
+            Item::DefaultEngine => {
+                if let Some(value) = value {
+                    EngineConfig::deserialize(&value)?;
+                    store.set_setting(DEFAULT_ENGINE.to_owned(), value).await?;
+                }
+            }
+            Item::ModelConfig { model } => {
+                value.as_ref().map(EngineConfig::deserialize).transpose()?;
+                store
+                    .set_map_entry(artisan_api::MODEL_CONFIGS_KEY, model.clone(), value)
+                    .await?;
+            }
+            Item::HarnessConfig { engine } => {
+                value.as_ref().map(EngineConfig::deserialize).transpose()?;
+                store
+                    .set_map_entry(artisan_api::HARNESS_CONFIGS_KEY, engine.clone(), value)
+                    .await?;
+            }
+            Item::ModelGroups { engine } => {
+                value
+                    .as_ref()
+                    .map(BTreeMap::<String, bool>::deserialize)
+                    .transpose()?;
+                store
+                    .set_map_entry(artisan_api::MODEL_GROUPS_KEY, engine.clone(), value)
+                    .await?;
+            }
+            Item::Prompt => {
+                let text = value.map_or_else(|| Ok(String::new()), serde_json::from_value)?;
+                let base_version = store.prompt_version().await?;
+                hub.extensions()
+                    .save_global_prompt(artisan_api::SavePrompt { base_version, text })
+                    .await
+                    .map_err(|source| ApplyError::Prompt(Box::new(source)))?;
+            }
+            Item::Server { name } => self.apply_server(hub, name, value).await?,
+            Item::Skill { name } => apply_skill(hub, name, value).await?,
+            Item::DisabledSkill { id } => {
+                store.set_skill_enabled(id.clone(), value.is_none()).await?;
+            }
+            Item::Memory { project, name } => {
+                self.apply_memory(hub, project.as_deref(), name, value)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_server(
+        &self,
+        hub: &Hub,
+        name: &str,
+        value: Option<Value>,
+    ) -> Result<(), ApplyError> {
+        let previous = self
+            .values
+            .get(&Item::Server {
+                name: name.to_owned(),
+            })
+            .cloned()
+            .map(serde_json::from_value::<McpServer>)
+            .transpose()?;
+        let mutation = match (value, previous) {
+            (Some(value), previous) => McpMutation::Upsert {
+                previous,
+                server: McpServer {
+                    name: name.to_owned(),
+                    ..serde_json::from_value(value)?
+                },
+            },
+            (None, Some(previous)) => McpMutation::Remove { previous },
+            (None, None) => return Ok(()),
+        };
+        hub.mcp().mutate(mutation).await?;
+        Ok(())
+    }
+
+    async fn apply_memory(
+        &self,
+        hub: &Hub,
+        repository: Option<&str>,
+        name: &str,
+        value: Option<Value>,
+    ) -> Result<(), ApplyError> {
+        let scopes = match repository {
+            None => vec![MemoryScope::Global],
+            Some(repository) => self
+                .projects
+                .get(repository)
+                .ok_or_else(|| ApplyError::ProjectAbsent {
+                    repository: repository.to_owned(),
+                })?
+                .iter()
+                .cloned()
+                .map(MemoryScope::Project)
+                .collect(),
+        };
+        let shared = value
+            .map(serde_json::from_value::<MemoryValue>)
+            .transpose()?;
+        let parsed = MemoryName::parse(name)?;
+        for scope in scopes {
+            match &shared {
+                Some(MemoryValue {
+                    kind,
+                    description,
+                    body,
+                }) => {
+                    hub.store()
+                        .remember(NewMemory::new(scope, name, *kind, description, body)?)
+                        .await?;
+                }
+                None => {
+                    hub.store().forget(&scope, &parsed).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn apply_skill(hub: &Hub, name: &str, value: Option<Value>) -> Result<(), ApplyError> {
+    let Some(value) = value else {
+        return Ok(hub.extensions().retire_skill(name).await?);
+    };
+    let skill: PortableSkill = serde_json::from_value(value)?;
+    let unpacked = name.to_owned();
+    let staging = tokio::task::spawn_blocking(move || {
+        let staging = tempfile::tempdir().map_err(ApplyError::Stage)?;
+        skill.unpack(&unpacked, staging.path())?;
+        Ok::<_, ApplyError>(staging)
+    })
+    .await
+    .map_err(ApplyError::StageTask)??;
+    hub.extensions()
+        .place_skills(vec![staging.path().to_owned()])
+        .await
+        .map_err(|source| ApplyError::PlaceSkill(Box::new(source)))?
+        .keep()
+        .await
+        .map_err(|source| ApplyError::KeepSkill(Box::new(source)))
+}

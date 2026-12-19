@@ -7,6 +7,10 @@ use editor_aqua::sidebar::{
 fn row(project: &ProjectId, title: &str) -> RowData {
     RowData {
         host: editor_core::HostId("test".into()),
+        group: editor_sidebar::grouping::GroupKey::folder(
+            &editor_core::HostId("test".into()),
+            project,
+        ),
         repository: None,
         engine: artisan_api::EngineId::Claude,
         activity: (0, 0),

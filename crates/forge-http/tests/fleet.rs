@@ -1,6 +1,5 @@
-use super::{
-    CoreMachineClient, Fleet, Hub, MachineCredential, McpMutation, McpServer, PROMPT, reconcile,
-};
+use super::{CoreMachineClient, Fleet, Hub, McpMutation, McpServer, PROMPT, reconcile};
+use artisan_account::MachineCredential;
 use artisan_account::network::fleet::{DEFAULT_ENGINE, Preferences};
 use artisan_api::{EngineConfig, EngineId};
 use serde_json::json;
@@ -59,7 +58,7 @@ async fn restoring_a_fleet_keeps_this_forges_private_servers_and_existing_prompt
     )
     .unwrap();
     let mut revision = None;
-    reconcile(&hub, &client, &mut revision).await;
+    reconcile(&hub, &client, &mut revision).await.unwrap();
     let store = hub.store();
     assert_eq!(
         store.setting(DEFAULT_ENGINE).await.unwrap(),
@@ -78,7 +77,7 @@ async fn restoring_a_fleet_keeps_this_forges_private_servers_and_existing_prompt
             .preferences
             .change_server(&McpMutation::Remove { previous: public });
     });
-    reconcile(&hub, &client, &mut revision).await;
+    reconcile(&hub, &client, &mut revision).await.unwrap();
     assert_eq!(
         store.setting("mcp_servers").await.unwrap(),
         Some(json!([local]))

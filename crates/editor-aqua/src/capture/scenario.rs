@@ -109,6 +109,7 @@ impl Route {
             ("setup", Some("sign-in")) => Ok(Self::Setup(Page::SignIn)),
             ("setup", Some("connecting")) => Ok(Self::Setup(Page::Connecting)),
             ("setup", Some("engines")) => Ok(Self::Setup(Page::Engines)),
+            ("setup", Some("accounts")) => Ok(Self::Setup(Page::Accounts)),
             ("setup", Some("features")) => Ok(Self::Setup(Page::Features)),
             ("setup", Some("speech")) => Ok(Self::Setup(Page::Speech)),
             ("setup", Some("defaults")) => Ok(Self::Setup(Page::Defaults)),

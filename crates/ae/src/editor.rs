@@ -41,7 +41,7 @@ pub(crate) fn open(path: Option<&Path>) -> Result<(), OpenError> {
         }
         return Ok(install::install_editor()?);
     }
-    let mut command = std::process::Command::new(paths::binary(App::Editor)?);
+    let mut command = std::process::Command::new(paths::launcher(App::Editor)?);
     if let Some(path) = path {
         let is_link = path
             .to_str()

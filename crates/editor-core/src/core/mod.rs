@@ -8,6 +8,7 @@ pub mod completion;
 pub mod config_file;
 pub mod connection;
 pub mod delivery;
+pub mod display;
 pub mod host;
 pub mod hosts;
 pub mod mcp_sign_in;
@@ -22,6 +23,7 @@ pub mod services;
 pub mod settings;
 mod settings_writer;
 pub mod store;
+pub mod telemetry;
 pub mod wsl;
 
 pub use access::EntryGate;
@@ -30,10 +32,12 @@ pub use account::{
     sign_in_destination,
 };
 pub use ae::{Ae, AeError, RunAe};
+pub use artisan_account::network::telemetry::TelemetryEvent;
 pub use client::{ForgeClient, ForgePath};
 pub use clock::{Clock, TimeSource};
 pub use completion::{CompletionKey, CompletionScope, CompletionSlot};
 pub use connection::ConnectionStatus;
+pub use display::Display;
 pub use host::{
     Adoption, Attention, Badge, BlobImage, BrowserPairing, BrowserRemoval, CatalogMark,
     CatalogRead, DEFAULT_ENGINE_CONFIG_KEY, EditReport, EditThreadError, ForgeLocation, HandBack,
@@ -60,5 +64,6 @@ pub use settings::{
 };
 pub use settings_writer::{SettingsSave, SettingsShutdown, drain_settings};
 pub use store::{Core, CoreEvent, OpenCoreError, StartupPrefetch};
+pub use telemetry::{Reporting, Telemetry};
 pub use wsl::{ControlWsl, InstalledWsl, Wsl, WslAwake};
 pub mod diagnostics;

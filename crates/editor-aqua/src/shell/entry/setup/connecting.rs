@@ -177,6 +177,10 @@ impl Entry {
         match (&self.setup.save, self.setup.page) {
             (Progress::Applying { .. }, _) => self.poll_save(core),
             (Progress::Idle, Page::Connecting) => self.prepare_computer(core),
+            (Progress::Idle, Page::Accounts) if !self.setup.awaits_sign_in(core) => {
+                self.finish_setup(core);
+                true
+            }
             (Progress::Idle | Progress::Failed(_), _) => false,
         }
     }
@@ -309,7 +313,12 @@ impl Entry {
             }
             #[cfg(not(target_arch = "wasm32"))]
             self.controller.restore_speech(core);
-            self.finish_setup(core);
+            if self.setup.awaits_sign_in(core) {
+                self.show_setup(core, Page::Accounts);
+                self.refresh_accounts(core);
+            } else {
+                self.finish_setup(core);
+            }
         } else if core.account().upgrading() {
             self.save_setup(core);
         } else {

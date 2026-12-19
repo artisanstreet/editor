@@ -17,6 +17,7 @@ pub struct Enrolled {
     core: CoreMachineClient,
     relay_base: String,
     routes: tokio::sync::Mutex<HashMap<String, RelayClient>>,
+    lanes: std::sync::Mutex<HashMap<String, Vec<RelayClient>>>,
     watching: std::sync::Mutex<HashSet<ItemId>>,
 }
 
@@ -51,6 +52,7 @@ pub enum MachinesError {
 }
 
 const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
+const LANES_KEPT: usize = 4;
 const WATCH_SECONDS: u64 = 20;
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_mins(1);
@@ -62,6 +64,7 @@ impl Machines {
             core,
             relay_base,
             routes: tokio::sync::Mutex::new(HashMap::new()),
+            lanes: std::sync::Mutex::new(HashMap::new()),
             watching: std::sync::Mutex::new(HashSet::new()),
         }))
     }
@@ -85,6 +88,16 @@ impl Machines {
                     .collect())
             }
         }
+    }
+
+    pub async fn others(&self) -> Result<Vec<ReachableMachine>, MachinesError> {
+        Ok(self
+            .list()
+            .await?
+            .into_iter()
+            .filter(|(_, is_here)| !is_here)
+            .map(|(machine, _)| machine)
+            .collect())
     }
 
     pub(crate) async fn reach(&self, id: &str) -> Result<Option<ReachableMachine>, MachinesError> {
@@ -189,24 +202,59 @@ impl Machines {
                 machine.id
             );
         };
-        let bytes = enrolled
-            .route(machine)
-            .await?
-            .raw_bytes(method, path, body, ANSWER_LIMIT)
-            .await
-            .map_err(|source| MachinesError::Call {
-                machine: machine.id.clone(),
-                method,
-                path: path.to_owned(),
-                source,
-            })?;
-        serde_json::from_slice(&bytes).map_err(|source| MachinesError::Decode {
+        let route = enrolled.route(machine).await?;
+        exchange(&route, machine, method, path, body, ANSWER_LIMIT).await
+    }
+
+    pub async fn call_alone<T: serde::de::DeserializeOwned>(
+        &self,
+        machine: &ReachableMachine,
+        method: &'static str,
+        path: &str,
+        body: Option<serde_json::Value>,
+        limit: usize,
+    ) -> Result<T, MachinesError> {
+        let Self::Enrolled(enrolled) = self else {
+            unreachable!(
+                "a remote machine {} resolved on an unenrolled Forge",
+                machine.id
+            );
+        };
+        let lane = match enrolled.idle_lane(&machine.id) {
+            Some(lane) => lane,
+            None => enrolled.dial(machine).await?,
+        };
+        let answer = exchange(&lane, machine, method, path, body, limit).await;
+        if matches!(answer, Ok(_) | Err(MachinesError::Decode { .. })) {
+            enrolled.keep_lane(&machine.id, lane);
+        }
+        answer
+    }
+}
+
+async fn exchange<T: serde::de::DeserializeOwned>(
+    route: &RelayClient,
+    machine: &ReachableMachine,
+    method: &'static str,
+    path: &str,
+    body: Option<serde_json::Value>,
+    limit: usize,
+) -> Result<T, MachinesError> {
+    let bytes = route
+        .raw_bytes(method, path, body, limit)
+        .await
+        .map_err(|source| MachinesError::Call {
             machine: machine.id.clone(),
             method,
             path: path.to_owned(),
             source,
-        })
-    }
+        })?;
+    serde_json::from_slice(&bytes).map_err(|source| MachinesError::Decode {
+        machine: machine.id.clone(),
+        method,
+        path: path.to_owned(),
+        source,
+    })
 }
 
 async fn follow(hub: &Hub, machines: &Machines, agent: WatchedAgent) {
@@ -277,15 +325,39 @@ impl Enrolled {
         if let Some(route) = routes.get(&machine.id) {
             return Ok(route.clone());
         }
-        let route = RelayClient::dial(
+        let route = self.dial(machine).await?;
+        routes.insert(machine.id.clone(), route.clone());
+        Ok(route)
+    }
+
+    async fn dial(&self, machine: &ReachableMachine) -> Result<RelayClient, MachinesError> {
+        Ok(RelayClient::dial(
             &self.relay_base,
             self.core.account_id(),
             &machine.id,
             &machine.key_x,
             TicketIssuer::Machine(self.core.clone()),
         )
-        .await?;
-        routes.insert(machine.id.clone(), route.clone());
-        Ok(route)
+        .await?)
+    }
+
+    fn lanes(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<RelayClient>>> {
+        self.lanes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn idle_lane(&self, machine: &str) -> Option<RelayClient> {
+        self.lanes().get_mut(machine).and_then(Vec::pop)
+    }
+
+    fn keep_lane(&self, machine: &str, lane: RelayClient) {
+        let mut lanes = self.lanes();
+        let idle = lanes.entry(machine.to_owned()).or_default();
+        if idle.len() < LANES_KEPT {
+            idle.push(lane);
+        } else {
+            lane.close_all();
+        }
     }
 }

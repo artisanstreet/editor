@@ -11,18 +11,7 @@ expression: "(events, outcome)"
             id: "claude-haiku-5-5",
         },
         McpServers(
-            [
-                McpServerIssue {
-                    name: "cloudflare-api",
-                    origin: Engine,
-                    problem: NeedsSignIn,
-                },
-                McpServerIssue {
-                    name: "notion",
-                    origin: Engine,
-                    problem: NeedsSignIn,
-                },
-            ],
+            [],
         ),
         Item {
             key: "toolu_01HT1MeY1yu44rbiC6SCH5zc",
@@ -392,18 +381,7 @@ expression: "(events, outcome)"
             },
         },
         McpServers(
-            [
-                McpServerIssue {
-                    name: "cloudflare-api",
-                    origin: Engine,
-                    problem: NeedsSignIn,
-                },
-                McpServerIssue {
-                    name: "notion",
-                    origin: Engine,
-                    problem: NeedsSignIn,
-                },
-            ],
+            [],
         ),
         Item {
             key: "msg_011CfxiuGbvLcAuCw1QCC5V7:1",
@@ -585,18 +563,7 @@ expression: "(events, outcome)"
             },
         },
         McpServers(
-            [
-                McpServerIssue {
-                    name: "cloudflare-api",
-                    origin: Engine,
-                    problem: NeedsSignIn,
-                },
-                McpServerIssue {
-                    name: "notion",
-                    origin: Engine,
-                    problem: NeedsSignIn,
-                },
-            ],
+            [],
         ),
         Item {
             key: "msg_011Cfxiyf2uXsZDzs6apBZ8y:0",

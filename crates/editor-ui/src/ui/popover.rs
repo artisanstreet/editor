@@ -153,6 +153,16 @@ impl Popover {
     }
 }
 
+fn topmost_beneath_tooltips(app: &aqua::UiApp) -> Option<aqua_ui::overlay::OverlayId> {
+    app.host()
+        .service()
+        .render_plan()
+        .into_iter()
+        .rev()
+        .find(|entry| entry.kind != aqua_ui::overlay::OverlayKind::Tooltip)
+        .map(|entry| entry.id)
+}
+
 fn without_ring(root: Element) -> Element {
     root.style(Style::new().focus_ring(0.0, aqua_core::Oklch::TRANSPARENT))
 }
@@ -531,7 +541,7 @@ impl AnimatedPickerHost {
         event: &aqua_core::InputEvent,
         now: f64,
     ) -> Result<bool, PopoverError> {
-        if app.host().service().topmost() != Some(self.popup.overlay) {
+        if topmost_beneath_tooltips(app) != Some(self.popup.overlay) {
             return Ok(false);
         }
         let dismiss = match event {

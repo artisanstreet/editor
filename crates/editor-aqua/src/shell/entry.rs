@@ -433,7 +433,10 @@ impl Entry {
         window_active: bool,
         ui: &mut aqua::UiApp,
     ) -> Option<NotificationEffects> {
-        if self.setup.page == setup::Page::Engines {
+        if matches!(
+            self.setup.page,
+            setup::Page::Engines | setup::Page::Accounts
+        ) {
             self.controller.setup_event(core, event);
         } else if self.setup.visible() {
             self.controller.core_event(core, event);

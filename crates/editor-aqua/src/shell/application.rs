@@ -15,7 +15,7 @@ use aqua_ui::{
 #[cfg(target_arch = "wasm32")]
 mod browser_history;
 #[cfg(target_arch = "wasm32")]
-mod browser_input;
+pub(in crate::shell) mod browser_input;
 #[cfg(target_arch = "wasm32")]
 mod browser_paste;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -1485,7 +1485,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let _tm = Tm::new("fc");
         let _span = crate::core::diagnostics::rebuild_stats::span("on_fc");
         let signed_in = self.shell.entry.workspace().is_some();
-        if (signed_in || !cfg!(target_os = "ios")) && self.start_notifications(ctx, id) {
+        if (signed_in || !cfg!(any(target_vendor = "apple", target_arch = "wasm32")))
+            && self.start_notifications(ctx, id)
+        {
             self.drain(ctx, id, false);
         }
         crate::core::diagnostics::open_timing::presented();

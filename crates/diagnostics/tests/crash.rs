@@ -88,6 +88,57 @@ fn a_panic_writes_a_report_with_message_location_frames_spans_and_log() {
     );
     assert!(log.contains("turn started"), "{log}");
     assert!(log.contains("host=\"h-3\""), "{log}");
+    assert_only_the_place_is_recorded(directory.path());
+}
+
+fn assert_only_the_place_is_recorded(data: &Path) {
+    let records =
+        diagnostics::CrashRecord::take_all(data, artisan_paths::App::Forge).expect("read records");
+    let [record] = records.as_slice() else {
+        panic!("one crash, one record: {records:?}");
+    };
+    assert!(
+        record
+            .location
+            .ends_with(&format!("tests/crash.rs:{PANIC_LINE}:5")),
+        "{record:?}"
+    );
+    assert!(!record.frames.is_empty(), "{record:?}");
+    let text = format!("{record:?}");
+    for private in ["invariant", "t-42", "h-3", "/home", "/Users"] {
+        assert!(!text.contains(private), "{private} leaked into {text}");
+    }
+    assert!(
+        diagnostics::CrashRecord::take_all(data, artisan_paths::App::Forge)
+            .expect("read records again")
+            .is_empty(),
+        "a taken record is gone"
+    );
+}
+
+#[test]
+fn a_recorded_path_never_names_the_building_computers_folders() {
+    use diagnostics::crash_record::source_path;
+    for (file, shown) in [
+        ("crates/forge/src/main.rs", "crates/forge/src/main.rs"),
+        ("crates\\forge\\src\\main.rs", "crates/forge/src/main.rs"),
+        (
+            "/home/ada/.cargo/registry/src/index.crates.io-1949/tokio-1.2.3/src/lib.rs",
+            "tokio-1.2.3/src/lib.rs",
+        ),
+        (
+            "C:\\Users\\ada\\.cargo\\git\\checkouts\\aqua-12ab\\8c52374\\crates\\aqua\\src\\lib.rs",
+            "8c52374/crates/aqua/src/lib.rs",
+        ),
+        (
+            "/rustc/abcdef/library/core/src/option.rs",
+            "library/core/src/option.rs",
+        ),
+        ("/home/ada/secret project/src/main.rs", "main.rs"),
+        ("D:\\ada\\main.rs", "main.rs"),
+    ] {
+        assert_eq!(source_path(file), shown, "{file}");
+    }
 }
 
 const PRUNE_TEST: &str = "crash::a_crash_keeps_only_the_newest_reports_of_its_app";

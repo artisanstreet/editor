@@ -1,4 +1,4 @@
-use super::{Action, Core, Entry, Page, Rc, intro::Presence, save::Progress};
+use super::{Action, Core, Entry, Page, Rc, Setup, intro::Presence, save::Progress};
 use crate::frame::sign_in::card;
 use crate::settings::ui;
 use crate::ui::{
@@ -16,9 +16,10 @@ use crate::ui::{
 };
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Container, Element},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
+use artisan_api::EngineId;
 
 mod connecting;
 mod engines;
@@ -80,6 +81,53 @@ fn account_frame(
         .style(Style::new().clip(true))
 }
 
+enum Body {
+    Whole(Element),
+    Step { content: Element, proceed: Element },
+}
+
+fn step_page(key: String, width: f32, content: Element, proceed: Element) -> Element {
+    let page = Container::column()
+        .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
+        .child(Container::new().height(Space::S24.px()).build())
+        .child(Container::column().width(width).child(content).build())
+        .child(Container::new().height(Space::S16.px()).build())
+        .build();
+    let scroll = Scroll::new()
+        .preserve_offset(true)
+        .width(Length::Pct(100.0))
+        .style(
+            Style::new()
+                .column()
+                .flex_shrink(1.0)
+                .min_height(Length::Px(0.0)),
+        )
+        .child(page)
+        .build()
+        .with_key("settings-main-scroll");
+    Container::column()
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .style(
+            Style::new()
+                .min_height(Length::Px(0.0))
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER),
+        )
+        .child(scroll)
+        .child(
+            Container::column()
+                .width(width)
+                .style(Style::new().flex_shrink(0.0))
+                .child(Container::new().height(Space::S16.px()).build())
+                .child(centered(proceed))
+                .child(Container::new().height(Space::S24.px()).build())
+                .build(),
+        )
+        .build()
+        .with_key(key)
+}
+
 fn centered(content: Element) -> Element {
     Container::column()
         .style(Style::new().align(AlignItems::CENTER))
@@ -128,15 +176,23 @@ fn feature_list(theme: &ArtisanTheme, rows: [(Icon, &str, bool); 5]) -> Element 
         .build()
 }
 
-impl Page {
-    const fn title(self) -> Option<&'static str> {
-        match self {
-            Self::Choice => Some("How do you want to use Artisan Editor?"),
-            Self::Engines => Some("Choose your engines"),
-            Self::Features => Some("Make Artisan Editor yours"),
-            Self::Speech => Some("Let’s hear your voice"),
-            Self::Defaults => Some("How should Artisan Editor feel?"),
-            Self::Start | Self::Welcome | Self::SignIn | Self::Connecting | Self::Workspace => None,
+impl Setup {
+    fn title(&self) -> Option<&'static str> {
+        match self.page {
+            Page::Choice => Some("How do you want to use Artisan Editor?"),
+            Page::Engines => Some("Choose your engines"),
+            Page::Accounts => {
+                let mut engines = self.signing_in_here();
+                Some(match (engines.next(), engines.next()) {
+                    (Some(EngineId::Claude), None) => "Sign in to Claude",
+                    (Some(EngineId::Antigravity), None) => "Sign in to Antigravity",
+                    (Some(_) | None, _) => "Sign in on this computer",
+                })
+            }
+            Page::Features => Some("Make Artisan Editor yours"),
+            Page::Speech => Some("Let’s hear your voice"),
+            Page::Defaults => Some("How should Artisan Editor feel?"),
+            Page::Start | Page::Welcome | Page::SignIn | Page::Connecting | Page::Workspace => None,
         }
     }
 }
@@ -229,13 +285,6 @@ impl Entry {
             .build()
     }
 
-    fn step(content: Element, proceed: Element) -> Element {
-        ui::stack(Space::S32)
-            .child(content)
-            .child(centered(proceed))
-            .build()
-    }
-
     fn exit(&self, theme: &ArtisanTheme, label: &str, content: Content) -> Element {
         Container::column()
             .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
@@ -288,7 +337,12 @@ impl Entry {
             Page::Connecting | Page::Engines | Page::Features | Page::Speech | Page::Defaults => {
                 Some(self.exit_back(theme, "Back"))
             }
-            Page::Start | Page::Welcome | Page::Choice | Page::SignIn | Page::Workspace => None,
+            Page::Start
+            | Page::Welcome
+            | Page::Accounts
+            | Page::Choice
+            | Page::SignIn
+            | Page::Workspace => None,
         }
     }
 
@@ -434,10 +488,14 @@ impl Entry {
             theme.form == Form::Desktop && (width - Space::S16.px()) / 2.0 >= FULL_CARD_WIDTH;
         let header_offset = account_heading_offset(roomy, height);
         let body = match self.setup.page {
-            Page::Welcome => self.welcome(theme, window_width),
-            Page::Choice => present(self.comparison(theme, width), self.setup.scene.choice),
-            Page::Connecting => self.connecting(core, theme),
+            Page::Welcome => Body::Whole(self.welcome(theme, window_width)),
+            Page::Choice => Body::Whole(present(
+                self.comparison(theme, width),
+                self.setup.scene.choice,
+            )),
+            Page::Connecting => Body::Whole(self.connecting(core, theme)),
             Page::Engines => self.engines(core, theme, width),
+            Page::Accounts => self.accounts(core, theme, width),
             Page::Features => self.features(core, theme),
             Page::Speech => self.speech(core, theme),
             Page::Defaults => self.personalize(core, theme),
@@ -445,26 +503,31 @@ impl Entry {
                 unreachable!("invariant: setup screens are shown only within the wizard")
             }
         };
-        let page = Container::column()
-            .style(
-                Style::new()
-                    .align(AlignItems::CENTER)
-                    .justify(JustifyContent::CENTER)
-                    .min_height(Length::Pct(100.0))
-                    .flex_shrink(0.0),
-            )
-            .padded(if choice { Space::S6 } else { Space::S24 })
-            .child(Container::column().width(width).child(body).build())
-            .children((choice && width >= 400.0).then(|| {
-                let (_, top) = crate::frame::view::wordmark_origin();
-                let (_, height) = crate::frame::view::wordmark_size();
-                Container::new()
-                    .height(top + height + header_offset)
-                    .build()
-            }))
-            .build();
-        let viewport =
-            crate::settings::view::scroll_page(format!("setup-{:?}", self.setup.page), page);
+        let key = format!("setup-{:?}", self.setup.page);
+        let viewport = match body {
+            Body::Step { content, proceed } => step_page(key, width, content, proceed),
+            Body::Whole(content) => {
+                let page = Container::column()
+                    .style(
+                        Style::new()
+                            .align(AlignItems::CENTER)
+                            .justify(JustifyContent::CENTER)
+                            .min_height(Length::Pct(100.0))
+                            .flex_shrink(0.0),
+                    )
+                    .padded(if choice { Space::S6 } else { Space::S24 })
+                    .child(Container::column().width(width).child(content).build())
+                    .children((choice && width >= 400.0).then(|| {
+                        let (_, top) = crate::frame::view::wordmark_origin();
+                        let (_, height) = crate::frame::view::wordmark_size();
+                        Container::new()
+                            .height(top + height + header_offset)
+                            .build()
+                    }))
+                    .build();
+                crate::settings::view::scroll_page(key, page)
+            }
+        };
         Container::column()
             .style(
                 surface::frame(theme)
@@ -472,7 +535,7 @@ impl Entry {
                     .height(Length::Pct(100.0)),
             )
             .child(titlebar)
-            .children(self.setup.page.title().map(|title| {
+            .children(self.setup.title().map(|title| {
                 let header = title_band(theme, title, width, roomy, header_offset);
                 if choice {
                     present(header, self.setup.scene.choice).style(Style::new().flex_shrink(0.0))

@@ -31,7 +31,10 @@ fn ciphertext_is_random_and_authenticates_the_account_engine_slot_and_revision()
         alice.open(&Slot::primary(EngineId::Claude), 7, &saved),
         alice.open(&primary, 8, &saved),
     ] {
-        assert!(matches!(result, Err(RequestError::Cipher)));
+        assert!(matches!(
+            result,
+            Err(RequestError::Envelope(EnvelopeError::Cipher))
+        ));
     }
     let mut altered = BASE64.decode(saved.expose()).unwrap();
     altered[12] ^= 1;
@@ -39,7 +42,7 @@ fn ciphertext_is_random_and_authenticates_the_account_engine_slot_and_revision()
         let envelope = Secret::new(BASE64.encode(corrupt));
         assert!(matches!(
             alice.open(&primary, 7, &envelope),
-            Err(RequestError::Cipher)
+            Err(RequestError::Envelope(EnvelopeError::Cipher))
         ));
     }
 }

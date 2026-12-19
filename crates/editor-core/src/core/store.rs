@@ -14,6 +14,7 @@ use crate::core::{
     services::{self, Services},
     settings::{SetSettingError, Settings},
     settings_writer::{SettingsSave, SettingsSaves},
+    telemetry::Telemetry,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::{
@@ -21,6 +22,7 @@ use crate::core::{
     hosts::{self, IdentityError},
 };
 use aqua::mailbox::SendError;
+use artisan_account::network::telemetry::TelemetryEvent;
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use std::{
@@ -227,6 +229,7 @@ pub struct Core {
     draining: std::rc::Rc<std::cell::Cell<bool>>,
     snapshots: tokio::sync::mpsc::UnboundedSender<SnapshotWrite>,
     prefetched: StartupPrefetch,
+    telemetry: Telemetry,
 }
 
 #[derive(Debug)]
@@ -486,6 +489,12 @@ impl Core {
             admission.clone(),
         );
         let saves = SettingsSaves::new(files.clone(), wake.sender(), admission.clone(), &settings);
+        let telemetry = Telemetry::open(
+            &files,
+            &settings,
+            account.http().clone(),
+            account.services().reporting,
+        );
         let mut core = Self {
             files,
             #[cfg(not(target_arch = "wasm32"))]
@@ -514,6 +523,7 @@ impl Core {
             draining,
             snapshots: snapshot_writer(),
             prefetched,
+            telemetry,
         };
         core.reconcile();
         core
@@ -553,6 +563,9 @@ impl Core {
     }
     pub const fn settings(&self) -> &Settings {
         &self.settings
+    }
+    pub const fn telemetry(&self) -> &Telemetry {
+        &self.telemetry
     }
     pub fn device_name(&self) -> &str {
         &self.device_name
@@ -656,12 +669,10 @@ impl Core {
             .or_else(|| self.hosts().next().map(|(_, host)| host))
     }
     fn show(&mut self, screen: Screen) -> Screen {
-        if matches!(self.screen, Screen::Settings(_))
-            && self.screen != screen
-            && let Some(id) = self.active_host().map(|host| host.id.clone())
-            && let Some(host) = self.hosts.get_mut(&id)
-        {
-            host.dismiss_browser_pairing();
+        if matches!(self.screen, Screen::Settings(_)) && self.screen != screen {
+            self.hosts
+                .values_mut()
+                .for_each(HostData::dismiss_browser_pairing);
         }
         if let Screen::Thread { host, .. } | Screen::NewThread { host, .. } = &screen {
             self.workspace_host = Some(host.clone());
@@ -812,7 +823,19 @@ impl Core {
         key: &str,
         value: serde_json::Value,
     ) -> Result<(), SetSettingError> {
-        self.put_setting(key, value).map(drop)
+        let switched = value.as_bool().filter(|_| {
+            artisan_api::setting_decl(key)
+                .is_some_and(|decl| matches!(decl.kind, artisan_api::SettingKind::Bool))
+        });
+        let changed = self.settings.get(key) != Some(&value);
+        self.put_setting(key, value)?;
+        if let Some(on) = switched.filter(|_| changed) {
+            self.telemetry.record(TelemetryEvent::SettingSwitched {
+                setting: key.to_owned(),
+                on,
+            });
+        }
+        Ok(())
     }
     pub(crate) fn put_setting(
         &mut self,
@@ -1507,7 +1530,7 @@ impl Core {
                 if key == "dark_mode" && self.settings.get("theme").is_some() {
                     continue;
                 }
-                if let Err(error) = self.set_setting(key, value) {
+                if let Err(error) = self.put_setting(key, value) {
                     self.account
                         .report("Couldn't apply an Editor preference.", &error);
                 }
@@ -1523,6 +1546,9 @@ impl Core {
     fn deliver_host(&mut self, id: &HostId, receive: &mut impl FnMut(&mut Self, CoreEvent)) {
         if let Some(host) = self.hosts.get_mut(id) {
             host.drain();
+            for event in host.take_telemetry() {
+                self.telemetry.record(event);
+            }
             let choices = host.take_choices();
             if !choices.is_empty()
                 && self
@@ -1551,7 +1577,12 @@ impl Core {
     fn dispatch_events(&mut self, receive: &mut impl FnMut(&mut Self, CoreEvent)) {
         while let Some(effect) = self.events.pop() {
             match effect {
-                Effect::Core(event) => receive(self, event),
+                Effect::Core(event) => {
+                    if matches!(event, CoreEvent::SettingsChanged) {
+                        self.telemetry.follow(&self.settings);
+                    }
+                    receive(self, event);
+                }
                 Effect::Account(event) => {
                     if event == AccountEvent::Synced {
                         self.dials
@@ -1631,7 +1662,7 @@ fn device_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"]
         .into_iter()
         .find_map(device_name_variable)
-        .or_else(device_name_file)
+        .or_else(device_name_system)
         .unwrap_or_else(|| "Artisan Editor".to_owned())
 }
 
@@ -1647,8 +1678,30 @@ fn device_name_variable(key: &'static str) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
-fn device_name_file() -> Option<String> {
+#[cfg(target_os = "macos")]
+fn device_name_system() -> Option<String> {
+    let asked = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match asked {
+        Ok(answer) if answer.status.success() => {
+            let name = String::from_utf8_lossy(&answer.stdout).trim().to_owned();
+            Some(name).filter(|name| !name.is_empty())
+        }
+        Ok(answer) => {
+            tracing::warn!(status = %answer.status, "macOS didn't give the computer's name");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "ask macOS for the computer's name");
+            None
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "macos")))]
+fn device_name_system() -> Option<String> {
     match std::fs::read_to_string("/etc/hostname") {
         Ok(name) => Some(name.trim().to_owned()).filter(|name| !name.is_empty()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1738,3 +1791,7 @@ impl std::fmt::Debug for Core {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../../tests/core/store/device_name.rs"]
+mod device_name_tests;

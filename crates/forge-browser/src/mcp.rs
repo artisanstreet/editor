@@ -1,10 +1,12 @@
-use crate::broker::{Broker, CallError};
+use crate::broker::CallError;
 use crate::command::{Command, Request, Tab};
+use crate::peers::{PeerCallError, Peers, Place};
 use crate::reply::{Reply, ReplyShapeError};
 use crate::tools;
 use artisan_api::{Decision, ThreadId};
 use forge_mcp::{Content, Failure, Tool, ToolError, ToolSet};
 use forge_runs::{ApprovalError, Hub, Refused};
+use futures::FutureExt as _;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -42,6 +44,13 @@ pub enum BrowserError {
         #[source]
         source: CallError,
     },
+    #[error("run browser {tool} for thread {thread} on another computer")]
+    Elsewhere {
+        tool: String,
+        thread: ThreadId,
+        #[source]
+        source: Box<PeerCallError>,
+    },
     #[error("read the browser's {tool} result for thread {thread}")]
     Reply {
         tool: String,
@@ -72,12 +81,14 @@ impl ToolError for BrowserError {
                 | CallError::Updating
                 | CallError::Offline
                 | CallError::Away { .. }
+                | CallError::Gone { .. }
                 | CallError::Load(_) => Failure::Refused(source.to_string()),
                 CallError::Failed { failure, .. } => Failure::Refused(failure.to_string()),
                 CallError::Disconnected { .. } | CallError::TimedOut { .. } => {
                     Failure::Refused(diagnostics::chain(self))
                 }
             },
+            Self::Elsewhere { source, .. } => Failure::Refused(diagnostics::chain(&**source)),
             Self::Handoff { source, .. } | Self::Approval { source, .. } => {
                 Failure::classified(source.class(), &**source)
             }
@@ -89,13 +100,13 @@ impl ToolError for BrowserError {
 #[derive(Clone, Debug)]
 pub struct BrowserMcp {
     hub: Hub,
-    broker: Broker,
+    peers: Peers,
 }
 
 impl BrowserMcp {
     #[must_use]
-    pub const fn new(hub: Hub, broker: Broker) -> Self {
-        Self { hub, broker }
+    pub const fn new(hub: Hub, peers: Peers) -> Self {
+        Self { hub, peers }
     }
 
     async fn thread_title(&self, thread: &ThreadId) -> Result<String, BrowserError> {
@@ -121,15 +132,39 @@ impl BrowserMcp {
         title: &str,
         command: &Command,
     ) -> Result<Reply, BrowserError> {
-        let value = self
-            .broker
-            .call(caller, title, command)
-            .await
-            .map_err(|source| BrowserError::Call {
-                tool: tool.to_owned(),
-                thread: caller.clone(),
-                source,
-            })?;
+        self.answer_in(caller, tool, title, None, command).await
+    }
+
+    async fn answer_in(
+        &self,
+        caller: &ThreadId,
+        tool: &str,
+        title: &str,
+        wanted: Option<&str>,
+        command: &Command,
+    ) -> Result<Reply, BrowserError> {
+        let value = match self.peers.place(caller, wanted).await? {
+            Place::Here(chosen) => self
+                .peers
+                .broker()
+                .call(caller, title, chosen.as_ref(), command)
+                .await
+                .map_err(|source| BrowserError::Call {
+                    tool: tool.to_owned(),
+                    thread: caller.clone(),
+                    source,
+                })?,
+            Place::There(peer) => self
+                .peers
+                .call(caller, title, &peer, command)
+                .boxed()
+                .await
+                .map_err(|source| BrowserError::Elsewhere {
+                    tool: tool.to_owned(),
+                    thread: caller.clone(),
+                    source: Box::new(source),
+                })?,
+        };
         Reply::decode(command.shape(), value).map_err(|source| BrowserError::Reply {
             tool: tool.to_owned(),
             thread: caller.clone(),
@@ -208,17 +243,33 @@ impl BrowserMcp {
     ) -> Result<Vec<Content>, BrowserError> {
         let title = self.thread_title(caller).await?;
         match request {
-            Request::Run(command) => match command.handoff_message() {
-                None => Ok(self
-                    .answer(caller, tool, &title, &command)
-                    .await?
-                    .into_contents()),
+            Request::Run { command, browser } => match command.handoff_message() {
+                None => {
+                    let mut contents = self
+                        .answer_in(caller, tool, &title, browser.as_deref(), &command)
+                        .await?
+                        .into_contents();
+                    if command == Command::Tabs {
+                        contents.extend(self.browsers(caller));
+                    }
+                    Ok(contents)
+                }
                 Some(message) => self.hand_off(caller, tool, &title, &command, message).await,
             },
             Request::Eval { tab, expression } => {
                 self.evaluate(caller, tool, &title, tab, expression).await
             }
         }
+    }
+
+    fn browsers(&self, caller: &ThreadId) -> Option<Content> {
+        let browsers = self.peers.everywhere(caller);
+        (browsers.len() > 1).then(|| {
+            Content::Text(
+                serde_json::to_string(&serde_json::json!({ "browsers": browsers }))
+                    .expect("invariant: listed browsers always serialize to JSON"),
+            )
+        })
     }
 
     async fn evaluate(
@@ -301,7 +352,7 @@ impl ToolSet for BrowserMcp {
             .ok_or_else(|| Refused("The run that made this call has ended.".to_owned()))?;
         let request = Request::parse(name, arguments)?;
         tokio::select! {
-            result = self.run(caller, name, request) => result,
+            result = self.run(caller, name, request).boxed() => result,
             () = stop.cancelled() => Err(Refused("The run was stopped.".to_owned()).into()),
         }
     }
