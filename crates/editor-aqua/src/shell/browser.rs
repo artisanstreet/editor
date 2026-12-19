@@ -1,16 +1,50 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+#[cfg(any(target_os = "linux", feature = "test-support"))]
+pub mod desktop_entry;
+#[cfg(target_os = "linux")]
+#[path = "browser/linux.rs"]
+mod native;
+#[cfg(target_os = "macos")]
+#[path = "browser/macos.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "browser/windows.rs"]
+mod native;
+mod page;
+
+#[cfg(not(target_os = "ios"))]
+use native::resolve;
+use page::{search_page, search_query};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    Chromium,
+    Gecko,
+    Safari,
+    Other,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Browser {
     pub name: String,
+    pub engine: Engine,
     pub program: PathBuf,
+    pub arguments: Vec<String>,
     pub https_handler: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Family {
-    Chromium,
-    Gecko,
+#[derive(Debug, thiserror::Error)]
+pub enum SearchError {
+    #[error("start {}", program.display())]
+    Start {
+        program: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[cfg(target_os = "macos")]
+    #[error("macOS has no web search service to open Safari with")]
+    NoSearchService,
 }
 
 const GECKO: [&str; 6] = [
@@ -21,7 +55,27 @@ const GECKO: [&str; 6] = [
     "floorp",
     "mullvadbrowser",
 ];
-const QUERY_LIMIT: usize = 2000;
+const CHROMIUM: [&str; 10] = [
+    "brave", "chrome", "chromium", "edge", "helium", "msedge", "opera", "thorium", "vivaldi",
+    "yandex",
+];
+
+impl Engine {
+    #[must_use]
+    pub fn named(program: &str) -> Option<Self> {
+        let program = program.to_ascii_lowercase();
+        let mut words = program.split(|letter: char| !letter.is_ascii_alphanumeric());
+        words.find_map(|word| {
+            if GECKO.contains(&word) {
+                Some(Self::Gecko)
+            } else if CHROMIUM.contains(&word) {
+                Some(Self::Chromium)
+            } else {
+                None
+            }
+        })
+    }
+}
 
 #[must_use]
 pub fn program_of(command: &str) -> Option<PathBuf> {
@@ -64,150 +118,75 @@ pub fn pick(
 }
 
 impl Browser {
-    fn family(&self) -> Family {
-        let path = self.program.to_string_lossy().to_ascii_lowercase();
-        let file = path
-            .rsplit_once(['\\', '/'])
-            .map_or(path.as_str(), |(_, file)| file);
-        let stem = file.strip_suffix(".exe").unwrap_or(file);
-        if GECKO.contains(&stem) {
-            Family::Gecko
-        } else {
-            Family::Chromium
-        }
-    }
-
     #[must_use]
     pub fn search_arguments(&self, text: &str) -> Vec<String> {
-        let query: String = text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(QUERY_LIMIT)
-            .collect();
-        match self.family() {
-            Family::Chromium => vec![format!("? {query}")],
-            Family::Gecko => vec!["-search".to_owned(), query],
-        }
+        let search = match self.engine {
+            Engine::Chromium => vec![format!("? {}", search_query(text))],
+            Engine::Gecko => vec!["-search".to_owned(), search_query(text)],
+            Engine::Safari | Engine::Other => vec![search_page(text)],
+        };
+        self.arguments.iter().cloned().chain(search).collect()
     }
 
-    pub(crate) fn search(&self, text: &str) -> std::io::Result<()> {
-        std::process::Command::new(&self.program)
-            .args(self.search_arguments(text))
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn search(&self, text: &str) -> Result<(), SearchError> {
+        self.start(std::process::Command::new(&self.program).args(self.search_arguments(text)))
+    }
+
+    fn start(&self, command: &mut std::process::Command) -> Result<(), SearchError> {
+        let failed = |source| SearchError::Start {
+            program: self.program.clone(),
+            source,
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
+        let mut started = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
+            .map_err(failed)?;
+        let program = self.program.clone();
+        std::thread::Builder::new()
+            .name("browser-search".into())
+            .spawn(move || match started.wait() {
+                Ok(status) if status.success() => {}
+                Ok(status) => {
+                    tracing::warn!(program = %program.display(), %status, "the browser search ended with a failure");
+                }
+                Err(error) => {
+                    tracing::warn!(program = %program.display(), %error, "could not follow the browser search");
+                }
+            })
             .map(drop)
+            .map_err(failed)
     }
 }
 
-#[cfg(not(windows))]
-#[must_use]
-pub(crate) fn resolve(_preferred: Option<&str>) -> Option<Browser> {
+#[cfg(target_os = "ios")]
+fn resolve(_preferred: Option<&str>) -> Option<Browser> {
     None
 }
 
-#[cfg(windows)]
-#[must_use]
-pub(crate) fn resolve(preferred: Option<&str>) -> Option<Browser> {
-    native::resolve(preferred)
-}
+pub(crate) type Found = (Option<Browser>, Option<aqua::prelude::FileIcon>);
 
-#[must_use]
-pub(crate) fn icon(program: &Path) -> Option<aqua::prelude::FileIcon> {
-    aqua::prelude::file_icon(program, 32)
-}
-
-#[cfg(windows)]
-mod native {
-    use super::{Browser, pick, program_of};
-    use windows_registry::{CLASSES_ROOT, CURRENT_USER, Key, LOCAL_MACHINE};
-
-    const CLIENTS: &str = r"Software\Clients\StartMenuInternet";
-    const CHOICE: &str =
-        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice";
-    const NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
-
-    fn present<T>(result: windows_registry::Result<T>, entry: &str) -> Option<T> {
-        match result {
-            Ok(value) => Some(value),
-            Err(error) if error.code().0 == NOT_FOUND => None,
-            Err(error) => {
-                tracing::warn!(%error, entry, "skipped a browser registry entry it could not read");
-                None
+pub(crate) fn look_up(
+    preferred: Option<String>,
+) -> std::io::Result<std::sync::mpsc::Receiver<Found>> {
+    let (found, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("browser-lookup".into())
+        .spawn(move || {
+            let browser = resolve(preferred.as_deref());
+            let icon = browser
+                .as_ref()
+                .and_then(|browser| aqua::prelude::file_icon(&browser.program, 32));
+            if found.send((browser, icon)).is_err() {
+                tracing::debug!("the browser lookup finished after its menu moved on");
             }
-        }
-    }
-
-    fn command(key: &Key, id: &str) -> Option<std::path::PathBuf> {
-        let open = present(key.open(r"shell\open\command"), id)?;
-        program_of(&present(open.get_string(""), id)?)
-    }
-
-    fn registered(clients: &Key, id: &str) -> Option<Browser> {
-        let key = present(clients.open(id), id)?;
-        let capabilities = present(key.open("Capabilities"), id);
-        let name = capabilities
-            .as_ref()
-            .and_then(|capabilities| present(capabilities.get_string("ApplicationName"), id))
-            .or_else(|| present(key.get_string(""), id))
-            .filter(|name| !name.trim().is_empty())?;
-        let program = command(&key, id)?;
-        let https_handler = capabilities
-            .and_then(|capabilities| present(capabilities.open("URLAssociations"), id))
-            .and_then(|associations| present(associations.get_string("https"), id));
-        Some(Browser {
-            name,
-            program,
-            https_handler,
-        })
-    }
-
-    fn installed() -> Vec<Browser> {
-        [CURRENT_USER, LOCAL_MACHINE]
-            .into_iter()
-            .filter_map(|root| present(root.open(CLIENTS), CLIENTS))
-            .flat_map(|clients| {
-                present(clients.keys(), CLIENTS)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| registered(&clients, &id))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
-    fn handler(id: &str) -> Option<Browser> {
-        let key = present(CLASSES_ROOT.open(id), id)?;
-        let program = command(&key, id)?;
-        let name = present(key.open("Application"), id)
-            .and_then(|application| present(application.get_string("ApplicationName"), id))
-            .or_else(|| {
-                program
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().into_owned())
-            })?;
-        Some(Browser {
-            name,
-            program,
-            https_handler: Some(id.to_owned()),
-        })
-    }
-
-    pub(super) fn resolve(preferred: Option<&str>) -> Option<Browser> {
-        let default = present(CURRENT_USER.open(CHOICE), CHOICE)
-            .and_then(|choice| present(choice.get_string("ProgId"), CHOICE));
-        let mut browsers = installed();
-        let known = default.as_deref().is_some_and(|id| {
-            browsers.iter().any(|browser| {
-                browser
-                    .https_handler
-                    .as_deref()
-                    .is_some_and(|own| own.eq_ignore_ascii_case(id))
-            })
-        });
-        if !known && let Some(browser) = default.as_deref().and_then(handler) {
-            browsers.push(browser);
-        }
-        pick(browsers, preferred, default.as_deref())
-    }
+        })?;
+    Ok(receiver)
 }

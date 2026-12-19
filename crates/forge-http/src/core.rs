@@ -70,6 +70,17 @@ pub enum CoreCallError {
     },
 }
 
+#[must_use]
+pub(crate) fn protects_secrets(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|parsed| {
+        parsed.username().is_empty()
+            && parsed.password().is_none()
+            && (parsed.scheme() == "https"
+                || (parsed.scheme() == "http"
+                    && matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))))
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct CoreClient {
     http: reqwest::Client,

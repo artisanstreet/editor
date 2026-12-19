@@ -4,6 +4,7 @@ mod keys;
 mod listener;
 mod mcp;
 mod pairings;
+mod peers;
 mod presentation;
 mod reply;
 mod tools;
@@ -15,6 +16,7 @@ pub use broker::{
 };
 pub use listener::serve;
 pub use mcp::{BrowserError, BrowserMcp};
+pub use peers::{PeerAnswer, PeerBrowser, PeerCall, PeerCallError, PeerCallId, PeerFailure, Peers};
 pub use reply::ReplyShapeError;
 pub use wire::{CallId, Failure};
 

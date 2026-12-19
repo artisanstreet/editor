@@ -1,18 +1,24 @@
 use crate::ui::hint_card::{Phrase, phrase_text};
-use crate::ui::kit::{IconSize, Space, Spaced, Surface, TextRole};
+use crate::ui::kit::{
+    Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, Surface, TextRole,
+};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::LiveRegion;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element};
-use aqua_ui::style::Style;
+use aqua_ui::style::{Length, Style};
 use artisan_api::{Run, RunId, RunState, ThreadId, Timestamp};
 use editor_assets::AssetId;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 pub const MIN_CONTEXT_TOKENS: u64 = 100_000;
 pub const DEFAULT_TTL_SECONDS: u64 = 3_600;
 
 const BANNER_KEY: &str = "uncached-thread-banner";
+const DISMISS_KEY: &str = "uncached-thread-banner-dismiss";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheState {
@@ -34,6 +40,29 @@ pub enum ExpiryCheck {
     Idle,
     Schedule(Duration),
     Expired,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warned {
+    pub host: crate::core::HostId,
+    pub thread: ThreadId,
+    pub run: RunId,
+}
+
+pub type DismissRequests = Rc<RefCell<Vec<Warned>>>;
+
+#[derive(Debug, Default)]
+pub struct Dismissals(HashMap<(crate::core::HostId, ThreadId), RunId>);
+
+impl Dismissals {
+    pub fn insert(&mut self, warned: Warned) {
+        self.0.insert((warned.host, warned.thread), warned.run);
+    }
+
+    #[must_use]
+    pub fn hides(&self, warned: &Warned) -> bool {
+        self.0.get(&(warned.host.clone(), warned.thread.clone())) == Some(&warned.run)
+    }
 }
 
 #[must_use]
@@ -129,10 +158,32 @@ pub fn token_count(tokens: u64) -> String {
     }
 }
 
-pub(super) fn warning(theme: &ArtisanTheme, run: &Run, now: Timestamp) -> Option<Element> {
+pub(super) fn warning(
+    theme: &ArtisanTheme,
+    run: &Run,
+    now: Timestamp,
+    warned: Warned,
+    dismissed: &DismissRequests,
+) -> Option<Element> {
     let CacheState::Cold { context_tokens } = state(run, now) else {
         return None;
     };
+    let dismissed = Rc::clone(dismissed);
+    let dismiss = IconButton::new(
+        DISMISS_KEY,
+        *theme,
+        AssetId::TABLER_X,
+        "Dismiss",
+        if theme.form.phone() {
+            IconButtonSize::Md
+        } else {
+            IconButtonSize::Sm
+        },
+        Finish::Plain,
+    )
+    .muted()
+    .on_activate(move |_| dismissed.borrow_mut().push(warned.clone()))
+    .build();
     let heading = Container::row()
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
@@ -144,8 +195,15 @@ pub(super) fn warning(theme: &ArtisanTheme, run: &Run, now: Timestamp) -> Option
             TextRole::Title
                 .text(theme, "Token cache has expired")
                 .wrap(true)
-                .build(),
+                .build()
+                .style(
+                    Style::new()
+                        .flex_grow(1.0)
+                        .flex_shrink(1.0)
+                        .min_width(Length::Px(0.0)),
+                ),
         )
+        .child(dismiss)
         .build();
     let message = phrase_text(theme, TextRole::Label, &[
         Phrase::Muted("Artisan Editor determined that this chat is no longer cached. Your next message may cost ".into()),

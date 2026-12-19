@@ -3,7 +3,7 @@ use crate::shell::host::Shell;
 use crate::shell::notifications::parse_tag;
 use crate::shell::workspace::NotificationEffects;
 use aqua::AppCtx;
-#[cfg(any(windows, target_os = "ios"))]
+#[cfg(not(target_arch = "wasm32"))]
 use aqua::prelude::NotificationCenter;
 use aqua::prelude::{
     AppIdentity, AquaWindowId, NotificationError, NotificationResponse, TaskbarBadge, WindowRequest,
@@ -14,39 +14,17 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[cfg(not(any(windows, target_os = "ios")))]
-struct NotificationCenter;
+#[cfg(target_arch = "wasm32")]
+#[path = "native_notifications/web.rs"]
+mod web;
+#[cfg(target_arch = "wasm32")]
+use web::NotificationCenter;
 
-#[cfg(not(any(windows, target_os = "ios")))]
-impl NotificationCenter {
-    fn new(
-        _identity: AppIdentity,
-        _respond: Arc<dyn Fn(NotificationResponse) + Send + Sync>,
-    ) -> Result<Self, NotificationError> {
-        Err(NotificationError::Unsupported)
-    }
-
-    #[expect(
-        clippy::unused_self,
-        clippy::needless_pass_by_ref_mut,
-        reason = "the non-Windows stub keeps the Windows notification center's method signatures"
-    )]
-    fn withdraw(&mut self, _tag: &str) -> Result<(), NotificationError> {
-        Err(NotificationError::Unsupported)
-    }
-
-    #[expect(
-        clippy::unused_self,
-        clippy::needless_pass_by_ref_mut,
-        reason = "the non-Windows stub keeps the Windows notification center's method signatures"
-    )]
-    fn show(
-        &mut self,
-        _notification: aqua::prelude::Notification,
-    ) -> Result<(), NotificationError> {
-        Err(NotificationError::Unsupported)
-    }
-}
+const IDENTIFIER: &str = if cfg!(target_os = "linux") {
+    "artisan-editor"
+} else {
+    "com.artisanstreet.editor"
+};
 
 static COLD_LAUNCH: std::sync::OnceLock<NotificationResponse> = std::sync::OnceLock::new();
 
@@ -90,7 +68,7 @@ impl NativeNotifications {
         let responses = Arc::new(Mutex::new(VecDeque::from_iter(COLD_LAUNCH.get().cloned())));
         let pending = Arc::clone(&responses);
         let center = NotificationCenter::new(
-            AppIdentity::new("com.artisanstreet.editor", "Artisan Editor")?,
+            AppIdentity::new(IDENTIFIER, "Artisan Editor")?,
             Arc::new(move |response| {
                 pending
                     .lock()
@@ -168,6 +146,9 @@ impl NativeNotifications {
         window: AquaWindowId,
     ) -> Result<bool, ActivateError> {
         self.wake.drain();
+        #[cfg(target_arch = "wasm32")]
+        self.center
+            .want(shell.core.settings().preferences().notifications.on());
         let responses = std::mem::take(
             &mut *self
                 .responses

@@ -7,11 +7,16 @@ Give a tab a name to reopen it later without reloading. Never touch tabs you did
 Read pages with snapshot: it returns an outline whose refs (e12) click, fill, select, hover, scroll and wait_for take; take a new snapshot after the page changes, refs go stale. \
 Use screenshot when layout or visuals matter. \
 When a human must act (sign-in, 2FA, captcha, payment, anything you shouldn't do), call handoff with a short instruction and wait; never try to solve captchas. \
+The user can have browsers on several computers. tabs lists them when there is more than one; pass browser to tabs or navigate to switch this thread to another, and tab ids belong to the browser they came from. \
 allowed_origins and read_only on navigate limit a tab for the rest of its life. \
 Idle tabs close after ten minutes unless opened with keep_open.";
 
 fn tab() -> Value {
     json!({"type":"string","description":"Tab id from navigate or tabs (t123), or a name you gave a tab."})
+}
+
+fn browser() -> Value {
+    json!({"type":"string","description":"Name or id of a browser that tabs lists. Switches this thread to it; leave it out to stay in the same browser."})
 }
 
 fn element() -> Value {
@@ -27,7 +32,7 @@ pub(crate) fn list() -> Vec<Tool> {
         tool(
             "tabs",
             "List this thread's tabs and the tabs the user lent you, with url, title, name and whether a call or handoff is running in them.",
-            || json!({}),
+            || json!({"browser":browser()}),
             &[],
             true,
         ),
@@ -39,6 +44,7 @@ pub(crate) fn list() -> Vec<Tool> {
                     "url":{"type":"string","description":"http(s) address."},
                     "tab":tab(),
                     "name":{"type":"string","description":"A word naming a new tab, like mail or docs."},
+                    "browser":browser(),
                     "allowed_origins":{"type":"array","items":{"type":"string"},"description":"Only these origins (https://example.com) may load in the tab, including after clicks and redirects."},
                     "read_only":{"type":"boolean","default":false,"description":"Refuse clicks, typing and eval in the tab."},
                     "keep_open":{"type":"boolean","default":false,"description":"Never close the tab as idle."}

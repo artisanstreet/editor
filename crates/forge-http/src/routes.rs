@@ -155,8 +155,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
         .route("/mcp", patch(mutate_mcp))
-        .route("/browsers/pair", post(pair_browser))
-        .route("/browsers/{id}", delete(remove_browser))
+        .merge(browser_routes())
         .route(
             "/mcp/sign-in/start",
             post(crate::extensions::mcp_sign_in_start),
@@ -177,6 +176,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/drafts/{scope}", get(draft).put(set_draft))
         .route("/blobs", put(put_blob))
         .route("/blobs/{hash}", get(get_blob))
+        .route("/uploads", put(put_upload))
         .route("/engines", get(engines))
         .route("/usage/tokens", get(token_history))
         .route(
@@ -216,6 +216,18 @@ pub(crate) fn router(app: App) -> Router {
         .layer(compression())
         .layer(middleware::from_fn(log_internal))
         .with_state(app)
+}
+
+fn browser_routes() -> Router<App> {
+    Router::new()
+        .route("/browsers", get(browsers_for_peer))
+        .route("/browsers/calls", post(browse_for_peer))
+        .route(
+            "/browsers/calls/{id}",
+            get(browsing_for_peer).delete(stop_browsing_for_peer),
+        )
+        .route("/browsers/pair", post(pair_browser))
+        .route("/browsers/{id}", delete(remove_browser))
 }
 
 fn compression() -> CompressionLayer<impl Predicate> {
@@ -668,6 +680,7 @@ route_errors! {
     MarkUnread(forge_store::MarkUnreadError) => |error| wire::write(&error.cause),
     PairDevice(forge_store::PairDeviceError) => internal,
     PutBlob(forge_store::PutBlobError) => |error| wire::blob(&error.cause),
+    StoreUpload(forge_store::StoreUploadError) => wire::upload,
     ReadDraft(forge_store::ReadDraftError) => internal,
     ReadItem(forge_store::ReadItemError) => internal,
     ReadProject(forge_store::ReadProjectError) => internal,
@@ -923,6 +936,31 @@ async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Re
         browsers_revision: Some(browsers_revision),
         database_rollback: snapshot.database_rollback,
     }))
+}
+
+async fn browsers_for_peer(AppState(app): AppState<App>) -> Json<Vec<forge_browser::PeerBrowser>> {
+    Json(app.browsers.for_peers())
+}
+
+async fn browse_for_peer(
+    AppState(app): AppState<App>,
+    Json(call): Json<forge_browser::PeerCall>,
+) -> Json<forge_browser::PeerAnswer> {
+    Json(app.browsers.start_for_peer(call).await)
+}
+
+async fn browsing_for_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+) -> Json<forge_browser::PeerAnswer> {
+    Json(app.browsers.wait_for_peer(&id.into()).await)
+}
+
+async fn stop_browsing_for_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+) -> Json<forge_browser::PeerAnswer> {
+    Json(app.browsers.withdraw_for_peer(&id.into()))
 }
 
 async fn pair_browser(AppState(app): AppState<App>) -> Result<Json<artisan_api::BrowserPairCode>> {
@@ -1358,6 +1396,11 @@ struct ResourceQuery {
 }
 
 #[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
+}
+
+#[derive(Deserialize)]
 struct BlobQuery {
     edge: Option<u32>,
 }
@@ -1636,6 +1679,22 @@ async fn put_blob(AppState(app): AppState<App>, body: axum::body::Body) -> Resul
         .await
         .map_err(ReceiveBlobError)?;
     Ok(Json(upload.put(bytes.to_vec()).await?))
+}
+
+async fn put_upload(
+    AppState(app): AppState<App>,
+    Query(query): Query<UploadQuery>,
+    body: axum::body::Body,
+) -> Result<Json<artisan_api::UploadedFile>> {
+    let bytes = axum::body::to_bytes(body, forge_store::MAX_BLOB_BYTES + 1024)
+        .await
+        .map_err(ReceiveBlobError)?;
+    Ok(Json(
+        app.hub
+            .store()
+            .put_upload(query.name, bytes.to_vec())
+            .await?,
+    ))
 }
 
 async fn get_blob(

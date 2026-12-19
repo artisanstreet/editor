@@ -901,12 +901,12 @@ fn thread_list_item(lead: f32, row: Element) -> Element {
 
 fn project_header(
     theme: &ArtisanTheme,
-    id: &ProjectId,
+    group: &super::grouping::GroupKey,
     label: String,
     mark: Option<Element>,
 ) -> Element {
     let row = RowItem::new(
-        format!("sidebar-project-{id}"),
+        format!("sidebar-project-{group}"),
         *theme,
         super::geometry::HEADING,
         super::geometry::LIST,
@@ -1099,9 +1099,9 @@ pub fn thread_entries_view(
                     });
                 })
             }
-            Entry::Project { id, label, .. } => project_header(
+            Entry::Project { group, label, .. } => project_header(
                 theme,
-                id,
+                group,
                 label.clone(),
                 project_marks
                     .get(&index)

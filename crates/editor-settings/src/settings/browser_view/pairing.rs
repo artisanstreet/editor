@@ -1,4 +1,4 @@
-use super::{ADD, SettingsController, ViewAction, browser_host, can_pair, ui};
+use super::{ADD, SettingsController, ViewAction, can_pair, pairing_forge, shown, ui};
 use aqua_ui::element::{Element, Key};
 use artisan_api::BrowserPairCode;
 use editor_core::{BrowserPairing, Core, HostData, HostInstance};
@@ -51,7 +51,7 @@ impl PairingDialog {
         theme: &ArtisanTheme,
         emit: &Rc<dyn Fn(ViewAction)>,
     ) {
-        let Some(host) = browser_host(controller, core) else {
+        let Some(host) = pairing_forge(core).filter(|_| shown(controller, core)) else {
             self.dispose(app);
             return;
         };

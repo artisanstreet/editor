@@ -205,3 +205,103 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         .unwrap();
     assert!(replacement.credential(&slot).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn claude_oauth_session_replicates_to_a_newly_enrolled_computer() {
+    let cloud = Cloud::default();
+    let server = StubServer::serve(
+        Router::new()
+            .route(
+                "/v1/editor/credentials/list",
+                post({
+                    let cloud = Arc::clone(&cloud);
+                    move || {
+                        let cloud = Arc::clone(&cloud);
+                        async move {
+                            let entries = match &*cloud.lock().expect("read test store") {
+                                Some(_) => json!([{"engine":"claude","seat":"primary","revision":1,"available":true}]),
+                                None => json!([]),
+                            };
+                            Json(json!({"account_id":"alice","entries":entries}))
+                        }
+                    }
+                }),
+            )
+            .route("/v1/editor/credentials/key", post(key))
+            .route("/v1/editor/credentials/write", post(write))
+            .route("/v1/editor/credentials/read", post(read))
+            .with_state(cloud),
+    )
+    .await;
+
+    let install_claude = |data: &Path, id: u8| {
+        let engine = EngineId::Claude;
+        let claude = data.join("engines/claude");
+        let binary = claude
+            .join("versions/1.0.0")
+            .join(forge_engines::host_entry(engine).expect("Claude binary for this host"));
+        fs::create_dir_all(binary.parent().expect("binary folder"))
+            .expect("create the test installation");
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && grep -q claudeAiOauth "$CLAUDE_CONFIG_DIR/.credentials.json"; then
+  echo '{"loggedIn":true,"email":"alice@example.test","subscriptionType":"max"}'
+else
+  echo '{"loggedIn":false}'
+fi
+"#,
+        )
+        .expect("install the test sign-in probe");
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
+            .expect("make the probe executable");
+        fs::write(claude.join("current"), "1.0.0").expect("select the test installation");
+        let identity = MachineAccount::Enrolled {
+            key: MachineKeypair::from_secret([id; 32]).expect("test computer key"),
+            machine_id: format!("machine-{id}"),
+            account_id: "alice".to_owned(),
+            email: None,
+        };
+        fs::write(data.join("ast_account.json"), identity.encode()).expect("enroll the computer");
+        Engines::new(data)
+    };
+
+    let first = tempfile::tempdir().unwrap();
+    let source = install_claude(first.path(), 1);
+    let claude_dir = source.home(EngineId::Claude).join(".claude");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::write(
+        claude_dir.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"synthetic-login","refreshToken":"synthetic-refresh"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        claude_dir.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"alice@example.test"}}"#,
+    )
+    .unwrap();
+
+    let slot = Slot::primary(EngineId::Claude);
+    let original = source.credential(&slot).await.unwrap().unwrap();
+    synchronize(first.path(), &source, None, server.url())
+        .await
+        .unwrap();
+
+    let second = tempfile::tempdir().unwrap();
+    let joined = install_claude(second.path(), 2);
+    assert!(joined.credential(&slot).await.unwrap().is_none());
+    synchronize(second.path(), &joined, None, server.url())
+        .await
+        .unwrap();
+    assert_eq!(
+        joined.credential(&slot).await.unwrap().as_ref(),
+        Some(&original)
+    );
+    assert!(matches!(
+        joined.sign_in_state(EngineId::Claude),
+        SignInState::SignedIn {
+            account: Some(ref email),
+            ..
+        } if email == "alice@example.test"
+    ));
+}

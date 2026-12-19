@@ -1,6 +1,7 @@
 pub mod composer_glide;
 pub mod connection;
 pub mod context_meter;
+pub mod departures;
 pub mod duo;
 pub mod layout;
 pub mod lost;
@@ -19,7 +20,11 @@ pub mod notifications;
 pub mod palette;
 pub use crate::core::diagnostics::rebuild_stats;
 pub use crate::ui::preferences;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod browser;
+#[cfg(target_arch = "wasm32")]
+#[path = "browser/web.rs"]
+pub(crate) mod browser;
 pub mod cache_banner;
 pub mod refresh;
 pub mod repository;
@@ -39,7 +44,7 @@ pub mod zoom;
 pub enum OpenUrlError {
     #[error("the URL is not one the Editor opens")]
     Target(#[source] aqua::prelude::OpenError),
-    #[cfg(any(windows, target_os = "ios"))]
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("the system could not open the URL")]
     Execute(#[source] aqua::prelude::OpenError),
     #[cfg(target_arch = "wasm32")]
@@ -48,23 +53,14 @@ pub enum OpenUrlError {
     #[cfg(target_arch = "wasm32")]
     #[error("the browser refused to open the URL: {reason}")]
     BrowserRefused { reason: String },
-    #[cfg(not(any(windows, target_arch = "wasm32", target_os = "ios")))]
-    #[error("the Aqua native URL service runs on Windows only")]
-    Unsupported,
 }
 
-#[cfg(any(windows, target_os = "ios"))]
+#[cfg(not(target_arch = "wasm32"))]
 fn open_url(url: &str) -> Result<(), OpenUrlError> {
     aqua::prelude::OpenTarget::url(url)
         .map_err(OpenUrlError::Target)?
         .execute()
         .map_err(OpenUrlError::Execute)
-}
-
-#[cfg(not(any(windows, target_arch = "wasm32", target_os = "ios")))]
-fn open_url(url: &str) -> Result<(), OpenUrlError> {
-    aqua::prelude::OpenTarget::url(url).map_err(OpenUrlError::Target)?;
-    Err(OpenUrlError::Unsupported)
 }
 
 #[cfg(target_arch = "wasm32")]

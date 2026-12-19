@@ -446,6 +446,21 @@ pub fn source_index(error: &SourceIndexError) -> Failure {
 }
 
 #[must_use]
+pub fn upload(failure: &forge_store::StoreUploadError) -> Failure {
+    use forge_store::StoreUploadError as Upload;
+    match failure {
+        Upload::TooLarge { bytes } => too_large(
+            Limited::Upload,
+            wide(*bytes),
+            wide(forge_store::MAX_BLOB_BYTES),
+        ),
+        Upload::Io { .. } | Upload::NonUnicodeFolder { .. } | Upload::Task { .. } => {
+            Failure::Internal
+        }
+    }
+}
+
+#[must_use]
 pub fn blob(failure: &BlobFailure) -> Failure {
     match failure {
         BlobFailure::Rejected(BlobRejected::NotWebp) | BlobFailure::Undecodable { .. } => {

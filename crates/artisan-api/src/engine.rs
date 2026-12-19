@@ -49,6 +49,14 @@ impl EngineId {
     pub const fn pools_accounts(self) -> bool {
         matches!(self, Self::Claude | Self::Codex)
     }
+
+    #[must_use]
+    pub const fn signs_in_per_computer(self) -> bool {
+        match self {
+            Self::Claude | Self::Antigravity => true,
+            Self::Codex | Self::OpenCode => false,
+        }
+    }
 }
 
 impl fmt::Display for EngineId {

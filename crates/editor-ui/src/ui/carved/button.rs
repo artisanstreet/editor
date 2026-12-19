@@ -266,7 +266,7 @@ impl CarvedButton {
 #[must_use]
 pub fn focus(theme: &ArtisanTheme) -> Style {
     let ring = tokens::RING[usize::from(theme.colors.mode.is_dark())];
-    Style::new().shadows(vec![
+    Style::new().clear_focus_ring().shadows(vec![
         super::drop_shadow(0.0, 0.0, 2.0, super::white(0.0)),
         super::drop_shadow(0.0, 0.0, 4.0, ring),
     ])

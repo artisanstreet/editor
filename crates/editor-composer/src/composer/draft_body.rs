@@ -44,6 +44,28 @@ impl DraftPath {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub(crate) fn name(&self) -> &str {
+        let path = self.0.as_str();
+        let windows = path.starts_with(r"\\")
+            || matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
+        let trimmed = path.trim_end_matches(|separator| is_separator(separator, windows));
+        trimmed
+            .rsplit(|separator| is_separator(separator, windows))
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(path)
+    }
+}
+
+const fn is_separator(character: char, windows: bool) -> bool {
+    character == '/' || (windows && character == '\\')
+}
+
+impl From<artisan_api::UploadedFile> for DraftPath {
+    fn from(file: artisan_api::UploadedFile) -> Self {
+        Self(file.path)
+    }
 }
 
 impl TryFrom<PathBuf> for DraftPath {

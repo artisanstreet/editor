@@ -138,6 +138,66 @@ fn already_configured_accounts_restore_without_answering_questions_or_republishi
 }
 
 #[test]
+fn a_restored_computer_asks_for_claudes_sign_in_then_opens_the_workspace_by_itself() {
+    use artisan_api::{EngineId, EngineStatus, Event, InstallState, SignInState};
+    let mut state = empty_state();
+    state.engines.push(EngineStatus {
+        discovery: artisan_api::DiscoveryState::Unknown,
+        engine: EngineId::Claude,
+        install: InstallState::Installed {
+            version: "1.0.0".into(),
+            update: None,
+        },
+        sign_in: SignInState::SignedOut,
+        models: std::sync::Arc::from([]),
+        default_model: None,
+        commands: std::sync::Arc::from([]),
+        usage: None,
+        integrity: None,
+        versions: std::sync::Arc::from([]),
+        partial_models: false,
+        partial_commands: false,
+        accounts: Vec::new(),
+        primary_pooling: artisan_api::Pooling::Included,
+    });
+    let mut stub = StubbedHost::start_on_this_computer(state, axum::Router::new(), Clock::system());
+    let core = &mut stub.core;
+    let mut preferences = artisan_account::network::fleet::Preferences::default();
+    preferences.record("claude_enabled", &true.into());
+    preferences.complete_setup();
+    core.account_mut().publish_fleet(preferences, true);
+    wait_until("another computer has completed setup", LIVENESS, || {
+        core.drain();
+        !core.account().publishing_fleet()
+    });
+    let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
+    entry.sync(core);
+    entry.setup.page = Page::Connecting;
+    assert!(entry.drain(core));
+    assert_eq!(entry.setup.page, Page::Accounts);
+    entry.drain(core);
+    assert_eq!(entry.setup.page, Page::Accounts);
+    stub.forge.publish(Event::EngineSignIn {
+        engine: EngineId::Claude,
+        sign_in: SignInState::SignedIn {
+            account: None,
+            plan: None,
+        },
+        revision: None,
+    });
+    wait_until(
+        "the workspace opens once Claude is signed in",
+        LIVENESS,
+        || {
+            core.drain();
+            entry.drain(core);
+            entry.setup.page == Page::Workspace
+        },
+    );
+    assert!(core.account().setup_complete());
+}
+
+#[test]
 fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
     use crate::shell::{host::ShellResources, wheel::keyed_node};
     use crate::ui::theme::ArtisanTheme;

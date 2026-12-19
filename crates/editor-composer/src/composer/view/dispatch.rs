@@ -359,6 +359,7 @@ impl ComposerOwner {
                 }
             }
             ComposerAction::RemoveFile(key) => composer.remove_file(key),
+            ComposerAction::RemoveUpload(key) => composer.remove_upload(key),
             ComposerAction::OpenImage(key) => effects.push(ComposerEffect::OpenImage(key)),
             ComposerAction::RetryDraft => {
                 let resend = composer.session.as_ref().is_some_and(|session| {

@@ -14,6 +14,8 @@ mod connection;
 mod database_rollback;
 #[path = "core/delivery.rs"]
 mod delivery;
+#[path = "core/display.rs"]
+mod display;
 #[path = "core/settings.rs"]
 mod editor_settings;
 #[path = "core/host.rs"]
@@ -56,5 +58,7 @@ mod settings_writer;
 mod snapshot;
 #[path = "core/store.rs"]
 mod store;
+#[path = "core/telemetry.rs"]
+mod telemetry;
 #[path = "core/hosts/wsl.rs"]
 mod wsl;

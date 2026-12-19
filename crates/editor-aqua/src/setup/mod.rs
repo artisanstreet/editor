@@ -8,7 +8,7 @@ use artisan_paths::{App, RootError};
 pub use install::InstallError;
 use model::{Entry, Existing, Setup};
 pub(crate) use payload::LICENCES;
-pub use payload::StageError;
+pub use payload::{CarriedError, StageError};
 use std::path::PathBuf;
 pub use window::SetupWindowError;
 
@@ -21,6 +21,8 @@ pub(crate) enum Outcome {
 pub enum BeginError {
     #[error("find this program")]
     CurrentExe(#[source] std::io::Error),
+    #[error(transparent)]
+    Carried(#[from] CarriedError),
     #[error("find where Artisan Street is installed")]
     InstallFolder(#[source] RootError),
     #[error("read the installed Editor's version from {}", path.display())]
@@ -58,7 +60,7 @@ fn installed_version() -> Result<Option<String>, BeginError> {
 }
 
 fn open_installed(arguments: &[String]) -> Result<(), BeginError> {
-    let path = App::Editor.binary().map_err(BeginError::InstallFolder)?;
+    let path = App::Editor.launcher().map_err(BeginError::InstallFolder)?;
     std::process::Command::new(&path)
         .args(arguments)
         .spawn()
@@ -72,11 +74,13 @@ fn open_installed(arguments: &[String]) -> Result<(), BeginError> {
 pub(crate) fn begin() -> Result<Outcome, BeginError> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let running = std::env::current_exe().map_err(BeginError::CurrentExe)?;
-    let runs_installed = App::Editor
-        .binary()
-        .is_ok_and(|installed| model::same_program(&running, &installed));
+    let runs_installed = [App::Editor.binary(), App::Editor.launcher()]
+        .into_iter()
+        .any(|installed| {
+            installed.is_ok_and(|installed| model::same_program(&running, &installed))
+        });
     let version = env!("CARGO_PKG_VERSION");
-    match model::entry(payload::AE.present(), runs_installed, &arguments) {
+    match model::entry(payload::carried()?.is_some(), runs_installed, &arguments) {
         Entry::Editor => Ok(Outcome::OpenEditor),
         Entry::Install { arguments } => {
             install::headless(&arguments).map_err(BeginError::Install)?;

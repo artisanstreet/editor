@@ -35,6 +35,10 @@ fn check_thread_visuals(selected: bool) {
     let sidebar = Sidebar::new(true);
     let row = RowData {
         host: editor_core::HostId("test".into()),
+        group: editor_sidebar::grouping::GroupKey::folder(
+            &editor_core::HostId("test".into()),
+            &ProjectId::scratch(),
+        ),
         repository: None,
         engine: EngineId::Claude,
         activity: (0, 0),
@@ -396,6 +400,7 @@ fn projection_prioritizes_live_state_and_preserves_history_age() {
     assert_eq!(result.next_tick, Some(1_000_000_000 + day));
 }
 
+mod grouping;
 mod picker;
 
 #[test]

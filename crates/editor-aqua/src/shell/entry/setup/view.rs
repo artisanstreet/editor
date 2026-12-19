@@ -1,4 +1,4 @@
-use super::{Action, Core, Entry, Page, Rc, intro::Presence, save::Progress};
+use super::{Action, Core, Entry, Page, Rc, Setup, intro::Presence, save::Progress};
 use crate::frame::sign_in::card;
 use crate::settings::ui;
 use crate::ui::{
@@ -19,6 +19,7 @@ use aqua_ui::{
     element::{Container, Element},
     style::{Length, Style},
 };
+use artisan_api::EngineId;
 
 mod connecting;
 mod engines;
@@ -128,15 +129,23 @@ fn feature_list(theme: &ArtisanTheme, rows: [(Icon, &str, bool); 5]) -> Element 
         .build()
 }
 
-impl Page {
-    const fn title(self) -> Option<&'static str> {
-        match self {
-            Self::Choice => Some("How do you want to use Artisan Editor?"),
-            Self::Engines => Some("Choose your engines"),
-            Self::Features => Some("Make Artisan Editor yours"),
-            Self::Speech => Some("Let’s hear your voice"),
-            Self::Defaults => Some("How should Artisan Editor feel?"),
-            Self::Start | Self::Welcome | Self::SignIn | Self::Connecting | Self::Workspace => None,
+impl Setup {
+    fn title(&self) -> Option<&'static str> {
+        match self.page {
+            Page::Choice => Some("How do you want to use Artisan Editor?"),
+            Page::Engines => Some("Choose your engines"),
+            Page::Accounts => {
+                let mut engines = self.signing_in_here();
+                Some(match (engines.next(), engines.next()) {
+                    (Some(EngineId::Claude), None) => "Sign in to Claude",
+                    (Some(EngineId::Antigravity), None) => "Sign in to Antigravity",
+                    (Some(_) | None, _) => "Sign in on this computer",
+                })
+            }
+            Page::Features => Some("Make Artisan Editor yours"),
+            Page::Speech => Some("Let’s hear your voice"),
+            Page::Defaults => Some("How should Artisan Editor feel?"),
+            Page::Start | Page::Welcome | Page::SignIn | Page::Connecting | Page::Workspace => None,
         }
     }
 }
@@ -288,7 +297,12 @@ impl Entry {
             Page::Connecting | Page::Engines | Page::Features | Page::Speech | Page::Defaults => {
                 Some(self.exit_back(theme, "Back"))
             }
-            Page::Start | Page::Welcome | Page::Choice | Page::SignIn | Page::Workspace => None,
+            Page::Start
+            | Page::Welcome
+            | Page::Accounts
+            | Page::Choice
+            | Page::SignIn
+            | Page::Workspace => None,
         }
     }
 
@@ -438,6 +452,7 @@ impl Entry {
             Page::Choice => present(self.comparison(theme, width), self.setup.scene.choice),
             Page::Connecting => self.connecting(core, theme),
             Page::Engines => self.engines(core, theme, width),
+            Page::Accounts => self.accounts(core, theme, width),
             Page::Features => self.features(core, theme),
             Page::Speech => self.speech(core, theme),
             Page::Defaults => self.personalize(core, theme),
@@ -472,7 +487,7 @@ impl Entry {
                     .height(Length::Pct(100.0)),
             )
             .child(titlebar)
-            .children(self.setup.page.title().map(|title| {
+            .children(self.setup.title().map(|title| {
                 let header = title_band(theme, title, width, roomy, header_offset);
                 if choice {
                     present(header, self.setup.scene.choice).style(Style::new().flex_shrink(0.0))

@@ -1,13 +1,21 @@
 pub mod crash;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod crash_record;
 pub mod frames;
 pub mod log_file;
 pub mod recent;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod run_marker;
 pub mod spans;
 pub mod subscriber;
 
 pub use crash::CrashReporter;
+#[cfg(not(target_arch = "wasm32"))]
+pub use crash_record::CrashRecord;
 pub use log_file::{Destination, Limit, OpenLogError};
 pub use recent::RecentLines;
+#[cfg(not(target_arch = "wasm32"))]
+pub use run_marker::{EndedRun, RunMarker};
 pub use spans::Spans;
 pub use subscriber::{ExtraLayer, SubscribeError, subscribe, subscribe_with};
 

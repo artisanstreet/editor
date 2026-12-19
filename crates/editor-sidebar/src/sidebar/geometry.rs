@@ -38,6 +38,7 @@ pub enum Entry {
     Thread(RowData, ThreadLayout),
     Hit(HitRow),
     Project {
+        group: super::grouping::GroupKey,
         host: editor_core::HostId,
         id: artisan_api::ProjectId,
         label: String,
@@ -62,24 +63,29 @@ impl Entry {
 }
 
 fn append_project_groups(entries: &mut Vec<Entry>, rows: &[RowData]) {
-    let mut groups: Vec<(super::list::Group<'_>, Vec<&RowData>)> = Vec::new();
+    let mut groups: Vec<(&super::grouping::GroupKey, Vec<&RowData>)> = Vec::new();
     for row in rows {
         match groups
             .iter_mut()
-            .find(|(project, _)| *project == row.group())
+            .find(|(project, _)| *project == &row.group)
         {
             Some((_, rows)) => rows.push(row),
-            None => groups.push((row.group(), vec![row])),
+            None => groups.push((&row.group, vec![row])),
         }
     }
     for (index, (_, rows)) in groups.into_iter().enumerate() {
         if index > 0 {
             entries.push(Entry::Gap(GROUP_GAP.px()));
         }
+        let marked = rows
+            .iter()
+            .find(|row| row.repository.is_some())
+            .unwrap_or(&rows[0]);
         entries.push(Entry::Project {
-            host: rows[0].host.clone(),
-            id: rows[0].project.clone(),
-            label: rows[0].subtitle.clone(),
+            group: marked.group.clone(),
+            host: marked.host.clone(),
+            id: marked.project.clone(),
+            label: marked.subtitle.clone(),
         });
         for (index, row) in rows.into_iter().enumerate() {
             if index > 0 {
@@ -332,7 +338,7 @@ pub fn entry_keys(entries: &[Entry]) -> Vec<String> {
         keys[index] = match entry {
             Entry::Thread(row, _) => format!("thread:{}:{}", row.host, row.id),
             Entry::Hit(hit) => format!("hit:{}", hit.item),
-            Entry::Project { host, id, .. } => format!("project:{host}:{id}"),
+            Entry::Project { group, .. } => format!("project:{group}"),
             Entry::History => "history".into(),
             Entry::Spacer => "spacer".into(),
             Entry::Heading(label) => format!("heading:{label}"),

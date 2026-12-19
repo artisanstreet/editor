@@ -188,3 +188,75 @@ fn a_failed_stop_is_explained_on_the_card_until_dismissed() {
             .any(|text| text.starts_with("Couldn't stop the run"))
     );
 }
+
+#[test]
+fn sending_a_typed_message_draws_no_focus_ring_around_the_card() {
+    use aqua_core::{DisplayItem, InputEvent, Key, KeyEvent, Modifiers};
+    use editor_aqua::composer::view::ComposerAction;
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
+    let identity = Identity::generate("composer-ring").unwrap();
+    let print = fingerprint(identity.certificate_der().unwrap().as_ref());
+    let forge = test_support::net::SilentListener::bind();
+    let address = forge.address().to_string();
+    let client = ForgeClient::new(&address, &print, &identity).unwrap();
+    let host = HostId("composer-ring".into());
+    test_support::editor::core::connect_client(
+        &mut core,
+        &HostConfig {
+            id: host.clone(),
+            name: "Forge".into(),
+            address,
+            fingerprint: print,
+            kind: HostKind::Local,
+        },
+        client,
+    );
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
+    let owner = ComposerOwner::new(
+        &core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: host.clone(),
+            project: Some(artisan_api::ProjectId::from("project")),
+        },
+        std::rc::Rc::new(|_| {}),
+    );
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.set_viewport(700.0, 500.0, 1.0);
+    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    {
+        let mut composer = owner.controller.borrow_mut();
+        composer.config = Some(artisan_api::EngineConfig::new(
+            artisan_api::EngineId::Claude,
+        ));
+        composer.sync(&core);
+    }
+    let typing = card(&owner, &core, &host);
+    app.mount(move |_| typing).unwrap();
+    app.build_frame().unwrap();
+    assert!(app.focus_key("composer-prompt"));
+    app.handle_input(&InputEvent::KeyDown(KeyEvent {
+        key: Key::Char('a'),
+        modifiers: Modifiers::NONE,
+        repeat: false,
+    }));
+    {
+        let mut composer = owner.controller.borrow_mut();
+        composer.editor.borrow_mut().set_text(SENT);
+        composer.edited();
+    }
+    owner.dispatch_with_change(&mut core, ComposerAction::Send, None);
+    app.refresh(vec![card(&owner, &core, &host)]).unwrap();
+    app.build_frame().unwrap();
+    let pending = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-pending-prompt"));
+    assert!(app.tree().sole_node_with_key(pending).is_some());
+    let ring = app.tree().control_theme().focus_ring().color;
+    assert!(
+        !app.tree_mut().emit_scene().iter().any(|(_, item)| matches!(
+            item,
+            DisplayItem::Rect { border_color, .. } | DisplayItem::Quad { border_color, .. }
+                if *border_color == ring
+        ))
+    );
+}

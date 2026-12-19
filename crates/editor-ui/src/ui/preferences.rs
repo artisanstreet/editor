@@ -2,7 +2,7 @@ use crate::ui::form::Form;
 use crate::ui::theme::{ArtisanTheme, Contrast, FontSet, Motion, ThemeMode, TypographyTokens};
 use aqua::AppCtx;
 use aqua::prelude::{AquaWindowId, WindowRequest};
-use editor_core::Core;
+use editor_core::{Core, Display};
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +50,8 @@ impl Zoom {
     }
 
     #[must_use]
-    fn factor(self) -> f64 {
-        f64::from(self.percent) / 100.0
+    pub fn factor_on(self, display: Display) -> f64 {
+        display.full_size() * f64::from(self.percent) / 100.0
     }
 
     pub fn offered() -> impl Iterator<Item = Self> {
@@ -207,7 +207,10 @@ impl Preferences {
         .map_err(failed(WindowSetting::FrameRate))?;
         ctx.request_window(WindowRequest::SetVsync(window, self.vsync))
             .map_err(failed(WindowSetting::Vsync))?;
-        ctx.request_window(WindowRequest::SetZoom(window, self.zoom.factor()))
-            .map_err(failed(WindowSetting::Zoom))
+        ctx.request_window(WindowRequest::SetZoom(
+            window,
+            self.zoom.factor_on(Display::current()),
+        ))
+        .map_err(failed(WindowSetting::Zoom))
     }
 }

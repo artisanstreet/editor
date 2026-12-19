@@ -407,7 +407,7 @@ fn a_draft_kept_on_this_device_shows_once_read_and_the_composer_waits_for_it() {
 struct ThreadComposer {
     forge: test_support::editor::core::StubbedHost,
     composer: super::Composer,
-    _sessions: crate::composer::persistence::DraftSessions,
+    sessions: crate::composer::persistence::DraftSessions,
     _directory: tempfile::TempDir,
 }
 
@@ -490,7 +490,7 @@ fn thread_composer() -> ThreadComposer {
     ThreadComposer {
         forge,
         composer,
-        _sessions: sessions,
+        sessions,
         _directory: directory,
     }
 }
@@ -703,7 +703,7 @@ fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
             "sending while the image uploads shows no error"
         );
         assert!(
-            composer.send_state == super::SendState::AwaitingImages,
+            composer.send_state == super::SendState::AwaitingAttachments,
             "the message waits for its image"
         );
         assert_eq!(composer.editor.borrow().text(), "look at this");
@@ -740,6 +740,134 @@ fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
     );
     assert_eq!(sent.text, "look at this");
     assert_eq!(sent.images, vec![BlobHash("c".repeat(64))]);
+}
+
+fn picked_notes() -> crate::composer::file_upload::PickedFile {
+    crate::composer::file_upload::PickedFile::File {
+        name: "notes.md".into(),
+        contents: b"# Notes".to_vec(),
+    }
+}
+
+#[test]
+fn a_message_waits_for_a_picked_file_and_links_it_where_forge_stored_it() {
+    use crate::composer::view::{ComposerAction, ComposerOwner};
+    use artisan_api::{SendMessage, UploadedFile};
+    let (mut forge, mut sessions, _directory) = chat_host();
+    let mut owner = ComposerOwner::new(
+        &forge.core,
+        &mut sessions,
+        chat_target(&forge),
+        std::rc::Rc::new(|_| {}),
+    );
+    load_chat_draft(&mut forge, &mut owner.controller.borrow_mut());
+    {
+        let mut composer = owner.controller.borrow_mut();
+        composer.config = Some(chat_thread().config);
+        composer.attach(Some(forge.host()), picked_notes());
+        composer.editor.borrow_mut().set_text("read this");
+    }
+    owner.dispatch_with_change(
+        &mut forge.core,
+        ComposerAction::Editor(editor_ui::text::mount::EditorEvent::Changed),
+        None,
+    );
+    owner.dispatch_with_change(&mut forge.core, ComposerAction::Send, None);
+    let assets = aqua::images::ImageAssets::default();
+    let upload = forge.take("PUT", "/uploads");
+    drain_draft_writes(&mut forge);
+    owner.drain_async(&mut forge.core, &assets);
+    assert!(
+        !forge.forge.asked("POST", "/threads/chat/messages"),
+        "nothing is sent before the file lands"
+    );
+    upload.respond(UploadedFile {
+        path: r"C:\forge\uploads\ab\notes.md".into(),
+    });
+    let sent = test_support::wait::wait_for(
+        "the message goes out by itself once the file lands",
+        std::time::Duration::from_secs(10),
+        || {
+            drain_draft_writes(&mut forge);
+            owner.drain_async(&mut forge.core, &assets);
+            forge
+                .forge
+                .try_take("POST", "/threads/chat/messages")
+                .map(|post| post.json::<SendMessage>())
+        },
+    );
+    assert_eq!(
+        sent.text,
+        r"read this
+
+[notes.md](<C:\forge\uploads\ab\notes.md>)"
+    );
+}
+
+#[test]
+fn a_file_that_finishes_uploading_in_another_thread_stays_with_its_own() {
+    use artisan_api::UploadedFile;
+    let mut setup = thread_composer();
+    let chat = setup.composer.target.clone();
+    setup
+        .composer
+        .attach(Some(setup.forge.host()), picked_notes());
+    let upload = setup.forge.take("PUT", "/uploads");
+    let elsewhere = super::ComposerTarget::NewThread {
+        host: setup.forge.host.clone(),
+        project: None,
+    };
+    setup
+        .composer
+        .set_target(&setup.forge.core, &mut setup.sessions, elsewhere);
+    assert!(!setup.composer.has_files(), "the other draft has no file");
+    upload.respond(UploadedFile {
+        path: "/forge/uploads/ab/notes.md".into(),
+    });
+    setup
+        .composer
+        .set_target(&setup.forge.core, &mut setup.sessions, chat);
+    test_support::wait::wait_until(
+        "the file is linked once its thread is open again",
+        std::time::Duration::from_secs(10),
+        || {
+            drain_draft_writes(&mut setup.forge);
+            setup.composer.sync(&setup.forge.core);
+            setup.composer.drain_uploads();
+            setup
+                .composer
+                .files
+                .iter()
+                .any(|file| file.path.as_str() == "/forge/uploads/ab/notes.md")
+        },
+    );
+}
+
+#[test]
+fn a_forge_too_old_to_receive_files_says_so_and_sends_nothing() {
+    let mut setup = thread_composer();
+    setup.composer.config = Some(chat_thread().config);
+    setup
+        .composer
+        .attach(Some(setup.forge.host()), picked_notes());
+    setup
+        .forge
+        .take("PUT", "/uploads")
+        .respond_with(axum::http::StatusCode::NOT_FOUND, serde_json::Value::Null);
+    test_support::wait::wait_until(
+        "the refusal is shown",
+        std::time::Duration::from_secs(10),
+        || {
+            setup.composer.drain_uploads();
+            setup.composer.notice.is_some()
+        },
+    );
+    let notice = setup.composer.notice.as_ref().unwrap().to_string();
+    assert!(notice.contains("too old"), "{notice}");
+    assert_eq!(
+        setup.composer.send(setup.forge.host()).unwrap_err(),
+        super::SendRefusal::FileFailed
+    );
 }
 
 #[test]

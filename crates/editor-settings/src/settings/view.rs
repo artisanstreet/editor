@@ -120,7 +120,7 @@ pub enum ViewAction {
     #[cfg(not(target_arch = "wasm32"))]
     ChooseMicrophone(editor_speech::input::Input),
     SetVoice(bool),
-    SetTelemetry(bool),
+    SetSharing(&'static str, bool),
     Speak(editor_speech::Language),
     SetFont(&'static str),
     SetDarkMode(bool),
@@ -138,6 +138,7 @@ pub enum ViewAction {
     SetFrameRate(bool),
     SetVsync(bool),
     SetNotifications(bool),
+    SetCacheWarnings(bool),
     SetRelayEnabled(bool),
     ReloadSettings,
     SetHostSetting(
@@ -360,21 +361,22 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::McpCancelSignIn(server) => controller.cancel_mcp_sign_in(core, &server),
         ViewAction::McpSignOut(server) => controller.sign_out_mcp(core, server),
         ViewAction::PairBrowser(instance) => {
-            if let Some(id) = core.active_host().map(|host| host.id.clone())
+            if let Some(id) = super::browser_view::pairing_forge(core).map(|host| host.id.clone())
                 && let Some(host) = core.host_mut_if_instance(&id, instance)
             {
                 host.pair_browser();
             }
         }
         ViewAction::DismissBrowserPairing(instance) => {
-            if let Some(id) = core.active_host().map(|host| host.id.clone())
+            if let Some(id) = super::browser_view::pairing_forge(core).map(|host| host.id.clone())
                 && let Some(host) = core.host_mut_if_instance(&id, instance)
             {
                 host.dismiss_browser_pairing();
             }
         }
         ViewAction::RemoveBrowser(instance, browser) => {
-            if let Some(id) = core.active_host().map(|host| host.id.clone())
+            if let Some(id) =
+                super::browser_view::forge_of(core, &browser).map(|host| host.id.clone())
                 && let Some(host) = core.host_mut_if_instance(&id, instance)
             {
                 host.remove_browser(&browser);
@@ -401,10 +403,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, "voice_enabled", enabled.into());
             return true;
         }
-        ViewAction::SetTelemetry(enabled) => {
-            if !core.account().is_local() {
-                controller.set_editor_setting(core, "telemetry", enabled.into());
-            }
+        ViewAction::SetSharing(key, enabled) => {
+            controller.set_editor_setting(core, key, enabled.into());
             return true;
         }
         ViewAction::SpeechMenu(open) => controller.reported_menus.report(Menu::Speech, open),
@@ -460,6 +460,9 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::SetNotifications(enabled) => {
             controller.set_editor_setting(core, "notifications", enabled.into());
+        }
+        ViewAction::SetCacheWarnings(enabled) => {
+            controller.set_editor_setting(core, "cache_warnings", enabled.into());
         }
         ViewAction::SetRelayEnabled(enabled) => core.account_mut().set_relay_enabled(enabled),
         ViewAction::ReloadSettings => controller.reload_editor_settings(core),
@@ -802,7 +805,7 @@ impl Scene<'_> {
             SettingsPage::Section(S::Browser) => {
                 vec![super::browser_view::section(
                     controller,
-                    host,
+                    core,
                     theme,
                     core.clock().timestamp(),
                     emit,
@@ -2138,7 +2141,7 @@ fn interface_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [Row<Element>; 4] {
+) -> [Row<Element>; 5] {
     let preferences = core.settings().preferences();
     let notify = Rc::clone(&emit);
     let notifications = Switch::new(
@@ -2148,6 +2151,17 @@ fn interface_rows(
         "System notifications",
     )
     .on_change(move |value| notify(ViewAction::SetNotifications(value)))
+    .build();
+    let cache_warnings = Switch::new(
+        "settings-switch-cache-warnings",
+        *theme,
+        preferences.cache_warnings.on(),
+        "Token cache warnings",
+    )
+    .on_change({
+        let emit = Rc::clone(&emit);
+        move |value| emit(ViewAction::SetCacheWarnings(value))
+    })
     .build();
     let curated = Switch::new(
         "settings-switch-models",
@@ -2164,6 +2178,11 @@ fn interface_rows(
         streaming_row(controller, theme, core, Rc::clone(&emit)),
         artwork_row(controller, theme, core, emit),
         Row::setting("System notifications", "notify alerts", notifications),
+        Row::setting(
+            "Token cache warnings",
+            "expired uncached banner cost",
+            cache_warnings,
+        ),
         Row::setting("Curated models", "picker show all", curated),
     ]
 }
@@ -2366,7 +2385,7 @@ type BrowserSnapshot = (
 );
 
 type ShownPreferences = (
-    [bool; 6],
+    [bool; 7],
     Option<bool>,
     editor_core::ThemePreference,
     u32,
@@ -2379,6 +2398,7 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
     (
         [
             preferences.notifications.on(),
+            preferences.cache_warnings.on(),
             preferences.lower_refresh_rate.on(),
             preferences.graphics_vsync.on(),
             preferences.hide_bad_model_options.on(),
@@ -2595,8 +2615,7 @@ pub fn gear_menu(
             "Open Marketplace",
             Icon::FileText,
         ))],
-        Gear::Browser(browser) => core
-            .active_host()
+        Gear::Browser(browser) => super::browser_view::forge_of(core, browser)
             .map(|host| {
                 Entry::Item(
                     MenuItem::new(

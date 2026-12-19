@@ -1,6 +1,7 @@
 pub mod fleet;
 pub mod passkeys;
 pub mod settings;
+pub mod telemetry;
 
 use serde::{Deserialize, Serialize};
 

@@ -34,6 +34,7 @@ pub enum Action {
     Jump(Seq),
     JumpLatest,
     OpenMcpSettings,
+    OpenEngineSettings(artisan_api::EngineId),
     RetryStoredPage {
         body: super::presentation::BodyKey,
         offset: u64,
@@ -85,6 +86,9 @@ impl ScopedAction {
             Action::OpenMcpSettings => Some(editor_core::Screen::Settings(
                 editor_core::SettingsPage::Extensions,
             )),
+            Action::OpenEngineSettings(engine) => Some(editor_core::Screen::Settings(
+                editor_core::SettingsPage::Engine(*engine),
+            )),
             Action::OpenAgent(_)
             | Action::ToggleWork { .. }
             | Action::ToggleChain { .. }
@@ -111,7 +115,9 @@ impl ScopedAction {
             return false;
         }
         match self.action {
-            Action::OpenThread { .. } | Action::OpenMcpSettings => false,
+            Action::OpenThread { .. } | Action::OpenMcpSettings | Action::OpenEngineSettings(_) => {
+                false
+            }
             Action::OpenAgent(id) => {
                 let before = conversation.agent.clone();
                 conversation.open_agent(core, Some(id));

@@ -97,6 +97,7 @@ impl Button {
             .disabled(false)
             .focusable(true);
         let focus = Style::new()
+            .clear_focus_ring()
             .border_of(1.0, t.colors.ring.to_paint())
             .shadows(vec![aqua::ShadowLayer {
                 dx: 0.0,

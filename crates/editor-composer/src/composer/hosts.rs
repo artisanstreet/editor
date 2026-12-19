@@ -35,7 +35,9 @@ pub struct HostChoice {
 }
 
 pub fn host_choices(core: &Core) -> Vec<HostChoice> {
+    let shown = core.active_host().map(|host| &host.id);
     core.hosts()
+        .filter(|(_, host)| host.outage().is_none() || shown == Some(&host.id))
         .map(|(_, host)| HostChoice {
             id: host.id.clone(),
             name: host.name.clone(),

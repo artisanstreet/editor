@@ -266,7 +266,13 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
         r#"{"state":"fresh","observed_at":0}"#,
     );
     let mut mounted = Mounted::new(|dispatch| {
-        model_gate_row(&theme, empty.engine, gate(&empty).unwrap(), &dispatch)
+        model_gate_row(
+            &theme,
+            empty.engine,
+            gate(&empty).unwrap(),
+            false,
+            &dispatch,
+        )
     });
     assert!(mounted.said().iter().any(|text| text == "Open settings"));
     assert_eq!(
@@ -289,7 +295,13 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
     assert!(!failure.contains("private provider details"));
     for (status, message) in [(signed_out, prompt), (failed, failure)] {
         let mut mounted = Mounted::new(|dispatch| {
-            model_gate_row(&theme, status.engine, gate(&status).unwrap(), &dispatch)
+            model_gate_row(
+                &theme,
+                status.engine,
+                gate(&status).unwrap(),
+                false,
+                &dispatch,
+            )
         });
         assert!(mounted.said().contains(&message));
         assert_eq!(
@@ -308,7 +320,13 @@ fn failed_discovery_explains_recovery_without_exposing_provider_output() {
     ] {
         let failed = engine(r#"{"state":"signed_in","account":null}"#, discovery);
         let mut mounted = Mounted::new(|dispatch| {
-            model_gate_row(&theme, failed.engine, gate(&failed).unwrap(), &dispatch)
+            model_gate_row(
+                &theme,
+                failed.engine,
+                gate(&failed).unwrap(),
+                false,
+                &dispatch,
+            )
         });
         let said = mounted.said();
         let message = super::model_menu::engine_reason(&failed).unwrap();
@@ -400,6 +418,7 @@ fn a_gated_engine_row_holds_its_reason_and_action_at_the_largest_text_size() {
                     &theme,
                     signed_out.engine,
                     gate(&signed_out).unwrap(),
+                    false,
                     &dispatch,
                 )
                 .with_key("gate"),
@@ -579,6 +598,7 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
                 shortfall: 0.0,
                 spied: Some(EngineId::Codex),
                 axis_thumbs: Vec::new(),
+                reduced_motion: false,
             },
             (host.instance(), 0),
             &dispatch,
@@ -920,6 +940,7 @@ fn mount_model_picker_in(
                 shortfall: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
                 axis_thumbs: Vec::new(),
+                reduced_motion: false,
             },
             (host.instance(), 0),
             &dispatch,
@@ -971,20 +992,22 @@ fn assert_tuning_controls_and_engine_lamp(
 }
 
 fn card_with(attachments: Option<Element>) -> Element {
-    let block = |key: &str| {
-        Container::new()
-            .width(40.0)
-            .height(20.0)
-            .build()
-            .with_key(key)
-    };
+    card_typing(200.0, 24.0, None, attachments)
+}
+
+fn card_typing(
+    width: f32,
+    height: f32,
+    attach: Option<Element>,
+    attachments: Option<Element>,
+) -> Element {
     super::composer_card(
         &ArtisanTheme::resolved(),
         false,
         super::CardParts {
             prompt: Container::new()
-                .width(200.0)
-                .height(24.0)
+                .width(width)
+                .height(height)
                 .build()
                 .with_key("typed-text")
                 .focusable(true),
@@ -996,7 +1019,17 @@ fn card_with(attachments: Option<Element>) -> Element {
                 edges: editor_ui::scroll_edge::ScrollEdges::default(),
             },
             prompt_alignment: aqua_ui::AlignSelf::END,
-            primary: block("send"),
+            attach,
+            primary: super::surface::action_card(
+                &ArtisanTheme::resolved(),
+                Container::new()
+                    .width(32.0)
+                    .height(32.0)
+                    .build()
+                    .with_key("send"),
+                0.0,
+                None,
+            ),
             dictation: None,
             questionnaires: None,
             attachments,
@@ -1005,6 +1038,37 @@ fn card_with(attachments: Option<Element>) -> Element {
             draft_error: None,
         },
     )
+}
+
+#[test]
+fn attaching_sits_at_the_left_edge_level_with_send_however_tall_the_message_is() {
+    use editor_ui::scroll_edge::keyed;
+    for (width, height) in [(120.0, 24.0), (900.0, 160.0)] {
+        let attach = Container::new()
+            .width(32.0)
+            .height(32.0)
+            .build()
+            .with_key("attach");
+        let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+        app.set_viewport(390.0, 600.0, 1.0);
+        app.mount(|_| card_typing(width, height, Some(attach), None))
+            .unwrap();
+        app.build_frame().unwrap();
+        let rect = |key: &str| app.tree().visual_rect(keyed(&app, key).unwrap()).unwrap();
+        let (card, attach, text, send) = (
+            rect("composer"),
+            rect("attach"),
+            rect("typed-text"),
+            rect("send"),
+        );
+        assert!(attach.x - card.x < 12.0, "{attach:?} in {card:?}");
+        assert!(text.x >= attach.right(), "{text:?} beside {attach:?}");
+        assert!(card.right() - send.right() < 12.0, "{send:?}");
+        assert!(
+            (attach.center().y - send.center().y).abs() < 1.0,
+            "{attach:?} level with {send:?}"
+        );
+    }
 }
 
 #[test]

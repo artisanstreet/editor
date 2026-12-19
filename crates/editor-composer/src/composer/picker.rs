@@ -1,5 +1,6 @@
 pub use artisan_api::ModelAxis as Axis;
 use artisan_api::{EngineConfig, EngineId, Model};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TooltipPlacement {
@@ -134,9 +135,9 @@ impl ModelRow {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gate {
+pub enum Gate<'a> {
     NotInstalled,
-    Installing,
+    Installing { version: &'a str },
     InstallFailed,
     SignIn,
     SignInFailed,
@@ -147,12 +148,14 @@ pub enum Gate {
     NoModels,
 }
 
-impl Gate {
+impl Gate<'_> {
     #[must_use]
-    pub(crate) const fn message(self) -> &'static str {
-        match self {
+    pub(crate) fn message(self, engine: EngineId) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::NotInstalled => "Install this engine to see its models.",
-            Self::Installing => "Installing…",
+            Self::Installing { version } => {
+                return Cow::Owned(format!("Installing {} {version}", engine.display_name()));
+            }
             Self::InstallFailed => "Installation didn’t finish. You can try again.",
             Self::SignIn => "Sign in to see your models.",
             Self::SignInFailed => "We couldn’t sign you in. Please try again.",
@@ -161,7 +164,12 @@ impl Gate {
             Self::DiscoveringModels => "Loading models…",
             Self::DiscoveryRetrying => "We couldn’t load the models. We’ll try again shortly.",
             Self::NoModels => "No models are available yet.",
-        }
+        })
+    }
+
+    #[must_use]
+    pub(crate) const fn spins(self) -> bool {
+        matches!(self, Self::Installing { .. })
     }
 
     #[must_use]
@@ -173,19 +181,22 @@ impl Gate {
             | Self::SignInFailed
             | Self::DiscoveryRetrying
             | Self::NoModels => true,
-            Self::Installing | Self::SigningIn | Self::Checking | Self::DiscoveringModels => false,
+            Self::Installing { .. }
+            | Self::SigningIn
+            | Self::Checking
+            | Self::DiscoveringModels => false,
         }
     }
 }
 
 #[must_use]
-pub(crate) fn gate(status: &artisan_api::EngineStatus) -> Option<Gate> {
+pub(crate) fn gate(status: &artisan_api::EngineStatus) -> Option<Gate<'_>> {
     use artisan_api::{DiscoveryState, InstallState, SignInState};
     match &status.install {
         InstallState::Installed { .. } => {}
         InstallState::Absent => return Some(Gate::NotInstalled),
-        InstallState::Downloading { .. } | InstallState::Verifying { .. } => {
-            return Some(Gate::Installing);
+        InstallState::Downloading { version, .. } | InstallState::Verifying { version } => {
+            return Some(Gate::Installing { version });
         }
         InstallState::Failed { .. } => return Some(Gate::InstallFailed),
     }

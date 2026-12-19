@@ -1,0 +1,356 @@
+use super::*;
+use crate::sync::MachineIdentity;
+use artisan_account::network::fleet::{Fleet, Preferences};
+use artisan_api::{CreateProject, McpMutation, McpServer, ProjectId, SavePrompt};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    routing::{get, post},
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use forge_store::memories::{MemoryKind, MemoryName, MemoryScope, NewMemory};
+use serde_json::json;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use test_support::http::StubServer;
+
+#[derive(Default)]
+struct Account {
+    head: u32,
+    entries: BTreeMap<String, (u32, Option<String>)>,
+}
+
+type Core = Arc<Mutex<Account>>;
+
+async fn key() -> Json<Value> {
+    Json(json!({"account_id":"alice","key":URL_SAFE_NO_PAD.encode([7_u8; 32])}))
+}
+
+async fn pull(State(core): State<Core>, Json(body): Json<Value>) -> Json<Value> {
+    let after = body["after"].as_u64().unwrap();
+    let account = core.lock().unwrap();
+    let mut changed: Vec<_> = account
+        .entries
+        .iter()
+        .filter(|(_, (revision, _))| u64::from(*revision) > after)
+        .map(|(key, (revision, value))| json!({"key":key,"revision":revision,"value":value}))
+        .collect();
+    changed.sort_by_key(|entry| entry["revision"].as_u64());
+    changed.truncate(3);
+    Json(json!({"account_id":"alice","head":account.head,"entries":changed}))
+}
+
+async fn push(State(core): State<Core>, Json(body): Json<Value>) -> Json<Value> {
+    let mut account = core.lock().unwrap();
+    let mut results = Vec::new();
+    for edit in body["entries"].as_array().unwrap() {
+        account.head += 1;
+        let revision = account.head;
+        let key = edit["key"].as_str().unwrap().to_owned();
+        let current = account.entries.get(&key).map_or(0, |(current, _)| *current);
+        let accepted = current == 0 || edit["previous"] == current;
+        if accepted {
+            let value = edit["value"].as_str().map(str::to_owned);
+            account.entries.insert(key.clone(), (revision, value));
+        }
+        results.push(json!({"key":key,"revision":accepted.then_some(revision)}));
+    }
+    Json(json!({"results":results}))
+}
+
+async fn serve(core: Core) -> StubServer {
+    StubServer::serve(
+        Router::new()
+            .route("/v1/editor/settings/key", post(key))
+            .route("/v1/editor/settings/pull", post(pull))
+            .route("/v1/editor/settings/push", post(push))
+            .with_state(core),
+    )
+    .await
+}
+
+struct Computer {
+    sync: Sync,
+    data: tempfile::TempDir,
+}
+
+impl Computer {
+    fn new(url: &str, id: u8) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let hub = Hub::new(
+            forge_store::Store::open(data.path()).unwrap(),
+            forge_engines::Engines::new(data.path()),
+            data.path().to_owned(),
+        );
+        let identity = MachineIdentity {
+            machine_id: format!("machine-{id}"),
+            account_id: "alice".into(),
+            secret: [id; 32],
+        };
+        Self {
+            sync: Sync::new(identity, hub, url).unwrap(),
+            data,
+        }
+    }
+
+    fn hub(&self) -> &Hub {
+        &self.sync.hub
+    }
+
+    async fn sync(&mut self) {
+        self.sync.reconcile().await.unwrap();
+    }
+
+    async fn set(&self, key: &str, value: Value) {
+        self.hub()
+            .store()
+            .set_setting(key.into(), value)
+            .await
+            .unwrap();
+    }
+
+    async fn setting(&self, key: &str) -> Option<Value> {
+        self.hub().store().setting(key).await.unwrap()
+    }
+
+    async fn write_prompt(&self, text: &str) {
+        let base_version = self.hub().store().prompt_version().await.unwrap();
+        self.hub()
+            .extensions()
+            .save_global_prompt(SavePrompt {
+                base_version,
+                text: text.into(),
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn remember(&self, scope: MemoryScope, name: &str, body: &str) {
+        let memory = NewMemory::new(scope, name, MemoryKind::Feedback, "about it", body).unwrap();
+        self.hub().store().remember(memory).await.unwrap();
+    }
+
+    async fn forget(&self, scope: &MemoryScope, name: &str) {
+        let name = MemoryName::parse(name).unwrap();
+        assert!(self.hub().store().forget(scope, &name).await.unwrap());
+    }
+
+    async fn memories(&self) -> Vec<(MemoryScope, String)> {
+        let memories = self.hub().store().all_memories().await.unwrap();
+        memories
+            .into_iter()
+            .map(|memory| (memory.entry.scope, memory.body))
+            .collect()
+    }
+
+    async fn project(&self, id: &str, remote: &str) -> MemoryScope {
+        let path = self.data.path().join("projects").join(id);
+        std::fs::create_dir_all(&path).unwrap();
+        git(&path, &["init"]).await;
+        git(&path, &["remote", "add", "origin", remote]).await;
+        let request = CreateProject {
+            id: ProjectId::from(id),
+            path: path.to_str().unwrap().into(),
+            name: None,
+        };
+        self.hub().store().create_project(request).await.unwrap();
+        MemoryScope::Project(ProjectId::from(id))
+    }
+}
+
+async fn git(path: &Path, args: &[&str]) {
+    let mut command = tokio::process::Command::new("git");
+    command.arg("-C").arg(path).args(args);
+    let output = forge_engines::process::probe(command, test_support::wait::LIVENESS, 64 * 1024)
+        .await
+        .unwrap();
+    assert!(output.status.success());
+}
+
+fn blender() -> McpServer {
+    McpServer {
+        name: "blender".into(),
+        command: "uvx".into(),
+        args: vec!["blender-mcp".into()],
+        env: BTreeMap::from([("TOKEN".into(), "synthetic-token".into())]),
+        ..McpServer::default()
+    }
+}
+
+async fn add_extensions(desktop: &Computer) {
+    desktop
+        .hub()
+        .mcp()
+        .mutate(McpMutation::Upsert {
+            previous: None,
+            server: blender(),
+        })
+        .await
+        .unwrap();
+    let skill = desktop.data.path().join("deploy");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: deploy\ndescription: Ship it\n---\n",
+    )
+    .unwrap();
+    desktop
+        .hub()
+        .extensions()
+        .install_skill(skill, false)
+        .await
+        .unwrap();
+    desktop
+        .hub()
+        .extensions()
+        .set_skill_enabled("local.deploy", false)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back() {
+    let core = Core::default();
+    let server = serve(Arc::clone(&core)).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    desktop.set("computer_use", json!(true)).await;
+    desktop.set("thread_retention_days", json!(7)).await;
+    desktop.write_prompt("Keep it short.").await;
+    add_extensions(&desktop).await;
+    desktop
+        .remember(MemoryScope::Global, "tone", "plain words")
+        .await;
+    let here = desktop
+        .project("desktop-app", "git@github.com:artisanstreet/editor.git")
+        .await;
+    desktop.remember(here.clone(), "deploys", "ask first").await;
+    let there = mini
+        .project("mini-app", "https://github.com/ArtisanStreet/editor")
+        .await;
+    mini.write_prompt("").await;
+
+    mini.sync().await;
+    desktop.sync().await;
+    mini.sync().await;
+
+    assert_eq!(mini.setting("computer_use").await, Some(json!(true)));
+    assert_eq!(mini.setting("thread_retention_days").await, Some(json!(7)));
+    assert_eq!(
+        mini.setting("global_prompt").await,
+        Some(json!("Keep it short."))
+    );
+    assert_eq!(mini.setting("mcp_servers").await, Some(json!([blender()])));
+    let catalog = mini.hub().extensions().skill_catalog().await.unwrap();
+    let deploy = catalog.iter().find(|skill| skill.id == "local.deploy");
+    assert!(deploy.is_some_and(|skill| !skill.enabled));
+    let memories = mini.memories().await;
+    assert!(memories.contains(&(MemoryScope::Global, "plain words".into())));
+    assert!(memories.contains(&(there.clone(), "ask first".into())));
+    for (_, value) in core.lock().unwrap().entries.values() {
+        let sealed = URL_SAFE_NO_PAD.decode(value.as_ref().unwrap()).unwrap();
+        assert!(!String::from_utf8_lossy(&sealed).contains("synthetic-token"));
+    }
+
+    mini.remember(there.clone(), "deploys", "never on Friday")
+        .await;
+    mini.forget(&MemoryScope::Global, "tone").await;
+    mini.write_prompt("").await;
+    mini.hub()
+        .mcp()
+        .mutate(McpMutation::Remove {
+            previous: blender(),
+        })
+        .await
+        .unwrap();
+    mini.hub()
+        .extensions()
+        .retire_skill("deploy")
+        .await
+        .unwrap();
+    mini.sync().await;
+    desktop.sync().await;
+    mini.sync().await;
+    for computer in [&desktop, &mini] {
+        assert_eq!(computer.setting("global_prompt").await, Some(json!("")));
+        assert_eq!(computer.setting("mcp_servers").await, Some(json!([])));
+        let packed = computer.hub().extensions().pack_skills().await.unwrap();
+        assert!(packed.0.is_empty());
+    }
+    assert_eq!(
+        desktop.memories().await,
+        [(here, "never on Friday".to_owned())]
+    );
+    assert_eq!(
+        mini.memories().await,
+        [(there, "never on Friday".to_owned())]
+    );
+    let settled = core.lock().unwrap().head;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(core.lock().unwrap().head, settled);
+}
+
+#[tokio::test]
+async fn computers_that_changed_the_same_setting_apart_end_up_agreeing() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    desktop.set("suggestions", json!(true)).await;
+    desktop.set("subagent_limit", json!(2)).await;
+    desktop.sync().await;
+    mini.sync().await;
+    desktop.set("subagent_limit", json!(4)).await;
+    desktop.set("suggestions", json!(false)).await;
+    mini.set("subagent_limit", json!(8)).await;
+    desktop.sync().await;
+    mini.sync().await;
+    desktop.sync().await;
+    for computer in [&desktop, &mini] {
+        assert_eq!(computer.setting("subagent_limit").await, Some(json!(8)));
+        assert_eq!(computer.setting("suggestions").await, Some(json!(false)));
+    }
+}
+
+#[tokio::test]
+async fn a_projects_memories_wait_until_the_computer_has_the_project() {
+    let core = Core::default();
+    let server = serve(Arc::clone(&core)).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let remote = "https://github.com/artisanstreet/editor";
+    let here = desktop.project("desktop-app", remote).await;
+    desktop.remember(here, "deploys", "ask first").await;
+    desktop.sync().await;
+    mini.sync().await;
+    mini.sync().await;
+    assert!(mini.memories().await.is_empty());
+    assert_eq!(core.lock().unwrap().head, 1);
+    let there = mini.project("mini-app", remote).await;
+    mini.sync().await;
+    assert_eq!(mini.memories().await, [(there, "ask first".to_owned())]);
+}
+
+#[tokio::test]
+async fn an_older_core_still_shares_the_fleet_settings() {
+    let mut preferences = Preferences::default();
+    preferences.record("suggestions", &json!(false));
+    let fleet = Fleet {
+        revision: 1,
+        preferences,
+    };
+    let server = StubServer::serve(
+        Router::new()
+            .route("/v1/config/fleet", get(move || async move { Json(fleet) }))
+            .fallback(|| async { StatusCode::NOT_FOUND }),
+    )
+    .await;
+    let mut mini = Computer::new(server.url(), 2);
+    let credential = MachineCredential::new("alice".into(), "machine-2".into(), [2; 32]);
+    let client = CoreMachineClient::new(server.url(), credential).unwrap();
+    synchronize(&mut mini.sync, &client, &mut None)
+        .await
+        .unwrap();
+    assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
+}
