@@ -258,11 +258,13 @@ strip = "none"
 
 [profile.bench]
 lto = false
+codegen-units = 16
 debug = false
 
 [profile.release]
 opt-level = 3
 lto = "thin"
+codegen-units = 1
 debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "none"
@@ -270,6 +272,7 @@ strip = "none"
 [profile.web]
 inherits = "release"
 lto = "off"
+codegen-units = 16
 debug = false
 split-debuginfo = "off"
 strip = "debuginfo"
