@@ -56,7 +56,7 @@ impl Artwork {
 
     pub const fn title(self) -> &'static str {
         match self {
-            Self::CherryBlossom => "Cherry blossom",
+            Self::CherryBlossom => "Cherry Blossom",
         }
     }
 }
