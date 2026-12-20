@@ -139,14 +139,6 @@ pub const MODELS: [Model; 3] = [
     },
 ];
 
-#[cfg(target_arch = "wasm32")]
-impl Model {
-    #[must_use]
-    pub fn browser_url(self) -> String {
-        format!("https://cdn.artisan.st/download/{}", self.slug)
-    }
-}
-
 #[must_use]
 pub fn ranked(tongue: Option<Language>, eligible: impl Fn(&Model) -> bool) -> Vec<Model> {
     let mut models: Vec<_> = MODELS.into_iter().filter(eligible).collect();

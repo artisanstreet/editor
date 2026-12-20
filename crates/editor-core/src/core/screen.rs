@@ -175,7 +175,7 @@ impl SettingsPage {
         }
     }
 
-    pub(crate) const ALL: [(Self, &'static str); 9] = [
+    pub(crate) const ALL: &[(Self, &'static str)] = &[
         (Self::General, "general"),
         (Self::Account, "account"),
         (Self::Hosts, "hosts"),
@@ -183,6 +183,7 @@ impl SettingsPage {
         (Self::Threads, "threads"),
         (Self::GlobalPrompt, "global-prompt"),
         (Self::Extensions, "extensions"),
+        #[cfg(not(target_arch = "wasm32"))]
         (Self::Speech, "speech"),
         (Self::Engine(EngineId::ALL[0]), "engines"),
     ];
@@ -215,8 +216,8 @@ impl SettingsPage {
                 .split_once('/')
                 .map_or((name, None), |(parent, section)| (parent, Some(section)));
             let page = Self::ALL
-                .into_iter()
-                .find_map(|(page, page_name)| (page_name == parent).then_some(page))?;
+                .iter()
+                .find_map(|(page, page_name)| (*page_name == parent).then_some(*page))?;
             (page, section)
         };
         if parent == Self::Engine(EngineId::Claude) && section == Some("claude-ai") {
