@@ -3,7 +3,9 @@ use crate::inspector::{AgentCard, Inspector, InspectorAction, agent_card, render
 use crate::shell::context_meter::ContextReading;
 use crate::ui::hint_card::{Phrase, hint_card};
 use crate::ui::kit::surface::band::Band;
-use crate::ui::kit::{Divider, IconSize, Inset, Row, RowItem, Space, Spaced, Surface, TextRole};
+use crate::ui::kit::{
+    Divider, HitArea, IconSize, Inset, Row, RowItem, Space, Spaced, Surface, TextRole,
+};
 use crate::ui::scroll_edge::{Edge, ScrollEdges};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::Role;
@@ -27,11 +29,51 @@ pub const AGENTS_KEY: &str = "artisan-overview-agents";
 pub const AGENTS_EDGE_TOP: &str = "artisan-overview-agents-edge-top";
 pub const AGENTS_EDGE_BOTTOM: &str = "artisan-overview-agents-edge-bottom";
 pub const GOAL_KEY: &str = "artisan-overview-goal";
+pub const TOGGLE: &str = "artisan-thread-details-toggle";
 const OUTER_WIDTH: f32 = 2.0f32.mul_add(Inset::Frame.px(), WIDTH);
 
 #[must_use]
 pub(crate) fn fits(content_width: f32) -> bool {
     content_width - crate::conversation::view::FULL_CHAT_WIDTH >= OUTER_WIDTH
+}
+
+#[must_use]
+pub(crate) fn toggle(
+    theme: &ArtisanTheme,
+    panel: crate::shell::workspace::SidePanel,
+    toggled: Rc<std::cell::Cell<bool>>,
+) -> Element {
+    use crate::shell::workspace::SidePanel;
+    let edge = crate::frame::strip::bar_height(theme);
+    let (label, ink) = match panel {
+        SidePanel::Overview => ("Show details", theme.colors.text_muted),
+        SidePanel::Inspector => ("Hide details", theme.colors.text),
+    };
+    let glyph = Container::new()
+        .width(edge)
+        .height(edge)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER),
+        )
+        .child(IconSize::Md.glyph(
+            AssetId::TABLER_LAYOUT_SIDEBAR_RIGHT,
+            ink.to_reference_paint(),
+        ))
+        .build();
+    Container::new()
+        .width(edge)
+        .height(edge)
+        .style(Style::new().flex_shrink(0.0))
+        .child(
+            HitArea::new(TOGGLE, theme, Role::Button, label)
+                .child(glyph)
+                .on_activate(move || toggled.set(true))
+                .build()
+                .debug_selector(TOGGLE),
+        )
+        .build()
 }
 
 #[derive(Clone)]

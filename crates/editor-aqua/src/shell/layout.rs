@@ -103,11 +103,6 @@ pub struct EntryLayout {
 
 const CONTROL_WIDTH: f32 = crate::ui::kit::control::caption::WIDTH;
 const CONTROL_GLYPH: f32 = crate::ui::kit::IconSize::Md.px();
-const CONTROLS_WIDTH: f32 = if cfg!(target_os = "macos") {
-    0.0
-} else {
-    CONTROL_WIDTH * 3.0
-};
 pub(crate) const CONTROL_INSET_X: f32 = (CONTROL_WIDTH - CONTROL_GLYPH) / 2.0;
 pub(crate) const CONTROL_INK_INSET: f32 = CONTROL_GLYPH * 5.0 / 24.0;
 
@@ -123,17 +118,5 @@ pub(crate) fn caption_controls(theme: &crate::ui::theme::ArtisanTheme) -> aqua_c
             w: CONTROL_WIDTH * 3.0,
             h: crate::frame::strip::bar_height(theme),
         }
-    }
-}
-
-pub(crate) fn meter_right(inspector: Option<f32>) -> f32 {
-    inspector.unwrap_or(0.0).max(CONTROLS_WIDTH) + crate::ui::kit::Space::S12.px()
-}
-
-pub(crate) fn header_right_inset(meter_right: f32, has_meter: bool) -> f32 {
-    if has_meter {
-        (meter_right + crate::ui::kit::Space::S24.px() - CONTROLS_WIDTH).max(0.0)
-    } else {
-        0.0
     }
 }

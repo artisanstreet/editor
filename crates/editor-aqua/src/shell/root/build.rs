@@ -480,8 +480,15 @@ impl RootViews {
         );
         let body = {
             {
-                let titlebar = (!untitled)
-                    .then(|| shell.titlebar.workspace(&theme, window, strip, None, None));
+                let details = overview_shown(&screen, card_width).then(|| {
+                    crate::frame::overview::toggle(
+                        &theme,
+                        workspace.side_panel,
+                        Rc::clone(&self.side_panel_toggled),
+                    )
+                });
+                let titlebar =
+                    (!untitled).then(|| shell.titlebar.workspace(&theme, window, strip, details));
                 crate::frame::view::body(
                     &theme,
                     titlebar,
