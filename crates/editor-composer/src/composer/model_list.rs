@@ -3,15 +3,11 @@ use std::time::Duration;
 use web_time::Instant;
 
 use super::picker::ModelRow;
-use editor_ui::kit::{Space, TextRole};
+use editor_ui::kit::{Row, Space, TextRole};
 use editor_ui::theme::ArtisanTheme;
 
-pub(crate) const ROW_GAP_PX: f32 = 1.0;
 pub(crate) const SECTION_SPACER: f32 = 4.0;
 pub(crate) const PADDING_TOP: f32 = 4.0;
-pub(crate) const PADDING_BOTTOM: f32 = 18.0;
-pub(crate) const PADDING_X: f32 = 8.0;
-const GAP: f32 = ROW_GAP_PX;
 const JUMP_DURATION: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +37,7 @@ pub(crate) fn gate_row_height(theme: &ArtisanTheme) -> f32 {
 }
 
 pub(crate) fn model_row_height(theme: &ArtisanTheme) -> f32 {
-    TextRole::Label.line_px(theme) + 16.0
+    Row::MenuItem.height(theme)
 }
 
 fn row_height(theme: &ArtisanTheme, row: &ModelRow) -> f32 {
@@ -61,16 +57,15 @@ impl ListLayout {
         for row in rows {
             let engine = row.engine();
             if section.is_some_and(|previous| previous != engine) {
-                y += SECTION_SPACER + GAP;
+                y += SECTION_SPACER;
             }
             section = Some(engine);
             tops.push(y);
-            y += row_height(theme, row) + GAP;
+            y += row_height(theme, row);
         }
-        let content = if rows.is_empty() { y } else { y - GAP };
         Self {
             tops,
-            height: content + PADDING_BOTTOM,
+            height: y,
             model: model_row_height(theme),
             spy_line: group_row_height(theme),
         }

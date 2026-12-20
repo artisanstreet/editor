@@ -1,10 +1,11 @@
 use super::close;
 use editor_ui::kit::{Media, Picker, Surface, Tone, Tooltip};
 
-const ALL: [Surface; 17] = [
+const ALL: [Surface; 18] = [
     Surface::Menu,
     Surface::Picker(Picker::List),
     Surface::Picker(Picker::Sheet),
+    Surface::Picker(Picker::Group),
     Surface::Tooltip(Tooltip::Brief),
     Surface::Tooltip(Tooltip::Card),
     Surface::Dialog,
@@ -129,6 +130,7 @@ fn floating_cards_cover_the_page_and_stand_apart_from_their_host() {
             let inset = painted_fill(Surface::Inset, theme);
             for surface in [
                 Surface::Menu,
+                Surface::Picker(Picker::Sheet),
                 Surface::Tooltip(Tooltip::Brief),
                 Surface::Pill(32.0),
             ] {
@@ -138,7 +140,7 @@ fn floating_cards_cover_the_page_and_stand_apart_from_their_host() {
             }
             for surface in [
                 Surface::Picker(Picker::List),
-                Surface::Picker(Picker::Sheet),
+                Surface::Picker(Picker::Group),
                 Surface::Tooltip(Tooltip::Card),
                 Surface::Dialog,
                 Surface::Composer,
