@@ -87,6 +87,17 @@ pub(super) struct Menus {
 pub(super) struct BrowserResolver {
     pub(super) browser: Option<ResolvedBrowser>,
     pub(super) browser_task: Option<(Option<String>, BrowserLookup)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) installed: InstalledBrowsers,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(super) struct InstalledBrowsers {
+    pub(super) names: Vec<String>,
+    pub(super) listing: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    pub(super) listed_for_settings: bool,
+    pub(super) listed_once: bool,
 }
 
 #[derive(Default)]

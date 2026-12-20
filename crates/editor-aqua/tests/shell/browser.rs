@@ -1,4 +1,4 @@
-use editor_aqua::shell::browser::{Browser, Engine, desktop_entry, pick, program_of};
+use editor_aqua::shell::browser::{Browser, Engine, desktop_entry, names, pick, program_of};
 use std::path::PathBuf;
 
 fn browser(name: &str, program: &str, handler: Option<&str>) -> Browser {
@@ -155,4 +155,16 @@ fn the_default_browser_is_read_from_the_default_applications_only() {
         ["gone.desktop", "firefox.desktop"]
     );
     assert!(desktop_entry::default_handlers("[Default Applications]\n").is_empty());
+}
+
+#[test]
+fn installed_browsers_are_offered_once_each_in_alphabetical_order() {
+    let installed = [
+        browser("Microsoft Edge", "msedge.exe", Some("MSEdgeHTM")),
+        browser("Helium", "helium/chrome.exe", Some("HeliumHTM.X")),
+        browser("helium", "per-user/helium/chrome.exe", None),
+        browser("  ", "nameless.exe", None),
+        browser("firefox", "firefox.exe", Some("FirefoxURL")),
+    ];
+    assert_eq!(names(&installed), ["firefox", "Helium", "Microsoft Edge"]);
 }
