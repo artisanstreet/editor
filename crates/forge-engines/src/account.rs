@@ -1296,14 +1296,16 @@ impl SignIn {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child =
-            crate::process::owned_command(command, forge_isolation::Containment::Shared).map_err(
-                |source| LoginError::Start {
-                    engine,
-                    args: "login --with-api-key".into(),
-                    source,
-                },
-            )?;
+        let mut child = crate::process::owned_command(
+            command,
+            forge_isolation::Containment::Shared,
+            crate::process::WindowsPrograms::for_checks(),
+        )
+        .map_err(|source| LoginError::Start {
+            engine,
+            args: "login --with-api-key".into(),
+            source,
+        })?;
         let mut stdin = child
             .stdin()
             .take()
@@ -1360,14 +1362,16 @@ impl SignIn {
             .env("NO_OPEN_BROWSER", "1");
         #[cfg(unix)]
         command.env("BROWSER", "true");
-        let mut child =
-            crate::process::owned_command(command, forge_isolation::Containment::Shared).map_err(
-                |source| LoginError::Start {
-                    engine,
-                    args: args.join(" "),
-                    source,
-                },
-            )?;
+        let mut child = crate::process::owned_command(
+            command,
+            forge_isolation::Containment::Shared,
+            crate::process::WindowsPrograms::for_checks(),
+        )
+        .map_err(|source| LoginError::Start {
+            engine,
+            args: args.join(" "),
+            source,
+        })?;
         *stdin_slot.lock().await = child.stdin().take();
         let (chunks, mut received) = mpsc::channel::<String>(16);
         #[expect(

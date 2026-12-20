@@ -5,7 +5,12 @@ async fn dropping_the_owner_closes_pipes_held_by_descendants() {
     command
         .args(["-c", "sleep 30 & echo ready; wait"])
         .stdout(Stdio::piped());
-    let mut child = owned_command(command, forge_isolation::Containment::Shared).unwrap();
+    let mut child = owned_command(
+        command,
+        forge_isolation::Containment::Shared,
+        WindowsPrograms::Reachable,
+    )
+    .unwrap();
     let mut pipe = BufReader::new(child.stdout().take().unwrap());
     let mut ready = String::new();
     pipe.read_line(&mut ready).await.unwrap();
