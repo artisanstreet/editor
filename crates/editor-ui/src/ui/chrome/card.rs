@@ -11,7 +11,6 @@ const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
 pub struct Surfaces {
     pub bg: Oklch,
     pub inner: Oklch,
-    pub sheet: Oklch,
     pub ink: Oklch,
     pub ink_dim: Oklch,
 }
@@ -32,7 +31,6 @@ impl Surfaces {
         Self {
             bg,
             inner,
-            sheet: colors.surface,
             ink,
             ink_dim,
         }

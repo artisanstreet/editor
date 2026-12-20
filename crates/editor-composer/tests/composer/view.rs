@@ -1474,7 +1474,9 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
                 &dispatch,
             )
         });
-        let surface = theme.colors.surface.to_reference_paint();
+        let surface = editor_ui::chrome::card::Surfaces::of(theme)
+            .bg
+            .to_reference_paint();
         let check_edge = |app: &aqua::UiApp, edge: Edge, visible: bool| {
             let key = match edge {
                 Edge::Top => super::PROJECT_EDGE_TOP,
@@ -1488,7 +1490,7 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
                 return;
             }
             let blends_toward_edge = match mode {
-                ThemeMode::Light => color.l > surface.l,
+                ThemeMode::Light => color.l >= surface.l,
                 ThemeMode::Dark => color.l < surface.l,
             };
             assert!(

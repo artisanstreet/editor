@@ -256,7 +256,7 @@ impl PickerPalette {
     fn of(theme: &ArtisanTheme) -> Self {
         let surfaces = editor_ui::chrome::card::Surfaces::of(theme);
         Self {
-            shell: Underlay::Sheet.floating_fill(&surfaces),
+            shell: Underlay::Inset.floating_fill(&surfaces),
             pane: Underlay::Card.floating_fill(&surfaces),
             ink: surfaces.ink.to_paint(),
             ink_dim: surfaces.ink_dim.to_paint(),

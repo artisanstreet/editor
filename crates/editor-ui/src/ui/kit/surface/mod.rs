@@ -46,7 +46,6 @@ pub enum Underlay {
     Frame,
     Card,
     Inset,
-    Sheet,
 }
 
 impl Underlay {
@@ -55,7 +54,6 @@ impl Underlay {
         match self {
             Self::Frame | Self::Inset => surfaces.bg,
             Self::Card => surfaces.inner,
-            Self::Sheet => surfaces.sheet,
         }
     }
 }
@@ -127,10 +125,10 @@ impl Surface {
     #[must_use]
     const fn material(self, surfaces: &Surfaces, frame: Oklch) -> Material {
         match self {
-            Self::Menu | Self::Pill(_) | Self::Tooltip(Tooltip::Brief) => {
-                Material::Floating(Underlay::Inset)
-            }
-            Self::Picker(Picker::Sheet) => Material::Floating(Underlay::Sheet),
+            Self::Menu
+            | Self::Picker(Picker::Sheet)
+            | Self::Pill(_)
+            | Self::Tooltip(Tooltip::Brief) => Material::Floating(Underlay::Inset),
             Self::Picker(Picker::List | Picker::Group)
             | Self::Tooltip(Tooltip::Card)
             | Self::Dialog

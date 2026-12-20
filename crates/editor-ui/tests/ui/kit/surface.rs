@@ -130,6 +130,7 @@ fn floating_cards_cover_the_page_and_stand_apart_from_their_host() {
             let inset = painted_fill(Surface::Inset, theme);
             for surface in [
                 Surface::Menu,
+                Surface::Picker(Picker::Sheet),
                 Surface::Tooltip(Tooltip::Brief),
                 Surface::Pill(32.0),
             ] {
