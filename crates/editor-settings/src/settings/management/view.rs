@@ -26,6 +26,8 @@ struct Page<'a> {
     core: &'a Core,
     theme: &'a ArtisanTheme,
     emit: &'a Rc<dyn Fn(ViewAction)>,
+    #[cfg(target_arch = "wasm32")]
+    wake: aqua::mailbox::Sender<()>,
 }
 
 fn label(method: Method) -> &'static str {
@@ -36,7 +38,59 @@ fn label(method: Method) -> &'static str {
     }
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
+    fn of(
+        controller: &'a SettingsController,
+        core: &'a Core,
+        theme: &'a ArtisanTheme,
+        emit: &'a Rc<dyn Fn(ViewAction)>,
+    ) -> Self {
+        Self {
+            form: &controller.management,
+            core,
+            theme,
+            emit,
+            #[cfg(target_arch = "wasm32")]
+            wake: controller.wake_mailbox().sender(),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn choose_picture(&self) -> Element {
+        self.action("picture", "Choose image", Action::Open(Edit::Picture))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn choose_picture(&self) -> Element {
+        let emit = Rc::clone(self.emit);
+        let wake = self.wake.clone();
+        let announce: Rc<dyn Fn(Action)> = Rc::new(move |action| {
+            emit(ViewAction::Manage(action));
+            match wake.send(()) {
+                Ok(()) | Err(aqua::mailbox::SendError::Full(())) => {}
+                Err(aqua::mailbox::SendError::Closed(())) => {
+                    tracing::debug!("a profile picture arrived after settings closed");
+                }
+            }
+        });
+        ui::button(
+            self.theme,
+            "account-picture",
+            "Choose image",
+            ButtonTone::Neutral,
+            self.core.account().management().busy(),
+            move || {
+                if let Err(error) = super::browser_picture::open(Rc::clone(&announce)) {
+                    announce(Action::Open(Edit::Picture));
+                    announce(Action::Picked(Err(editor_core::Problem::detailed(
+                        "Couldn’t open the file picker.",
+                        format!("{error:?}"),
+                    ))));
+                }
+            },
+        )
+    }
+
     fn button(&self, id: &str, title: &str, tone: ButtonTone, action: ViewAction) -> Element {
         let emit = Rc::clone(self.emit);
         ui::button(
@@ -91,12 +145,11 @@ impl Page<'_> {
                 Some(self.action("phone", "Edit", Action::Open(Edit::Phone))),
             ));
         }
-        #[cfg(not(target_arch = "wasm32"))]
         rows.push(Self::row(
             "Profile picture",
             "avatar photo image",
             "",
-            Some(self.action("picture", "Choose image", Action::Open(Edit::Picture))),
+            Some(self.choose_picture()),
         ));
         if let Some(quota) = self.core.account().relay_quota() {
             rows.push(Self::row("Plan", "subscription", quota.plan.label(), None));
@@ -468,12 +521,7 @@ pub(crate) fn editing(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<Section<Element>> {
-    let page = Page {
-        form: &controller.management,
-        core,
-        theme,
-        emit,
-    };
+    let page = Page::of(controller, core, theme, emit);
     page.form.edit.as_ref().map(|edit| page.edit(edit))
 }
 
@@ -484,12 +532,7 @@ pub(crate) fn profile_rows(
     emit: &Rc<dyn Fn(ViewAction)>,
     hero: Element,
 ) -> Vec<Row<Element>> {
-    let page = Page {
-        form: &controller.management,
-        core,
-        theme,
-        emit,
-    };
+    let page = Page::of(controller, core, theme, emit);
     page.profile(hero, core.account().management().settings())
 }
 
@@ -499,12 +542,7 @@ pub(crate) fn sections(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Section<Element>> {
-    let page = Page {
-        form: &controller.management,
-        core,
-        theme,
-        emit,
-    };
+    let page = Page::of(controller, core, theme, emit);
     let account = core.account();
     let management = account.management();
     let profile = account
