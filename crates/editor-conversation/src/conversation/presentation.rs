@@ -29,14 +29,6 @@ fn prepare_body(
     vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
 ) -> Result<PreparationProof, editor_ui::markdown::presenter::PresenterError> {
     match slot {
-        Slot::Text(super::fold::TextSection::ToolImage) => {
-            let path = source
-                .replace('\\', "\\\\")
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            presenter.prepare(engine, &format!("![](<{path}>)"))
-        }
         Slot::Text(super::fold::TextSection::User) => {
             presenter.prepare_message(engine, source, vocabulary)
         }

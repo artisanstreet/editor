@@ -19,7 +19,7 @@ use test_support::editor::rows::{
     service_parts, services, source_ids,
 };
 use test_support::editor::ui::{mount, mounted, node_with_key, painted_texts, ui_app};
-use test_support::items::{self, assistant_reply, read_tool, user_message};
+use test_support::items::{self, assistant_reply, user_message};
 use test_support::wait::wait_until;
 
 fn source(id: u64, text: &str) -> SelectionSource {
@@ -106,7 +106,10 @@ fn mounted_fresh_work_rows_enter_in_admission_order_across_factory_rebuilds() {
                         id.clone(),
                         thread.clone(),
                         u64::try_from(index).unwrap() + 1,
-                        read_tool("src/main.rs"),
+                        artisan_api::ItemKind::Notice {
+                            kind: artisan_api::NoticeKind::Info,
+                            text: "The session was compacted.".into(),
+                        },
                     )
                 });
                 let row = Row::WorkEntry {

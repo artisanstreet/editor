@@ -122,45 +122,43 @@ impl<'a> Target<'a> {
         }
     }
 
-    pub(super) fn memory_label(&self) -> String {
+    pub(super) fn words(&self) -> (Cow<'static, str>, String) {
+        match self.memory() {
+            Some(MemoryCall::Check) => return ("Checking".into(), "memory".to_owned()),
+            Some(MemoryCall::Read(names)) => {
+                return (
+                    "Reading".into(),
+                    match names.as_slice() {
+                        [name] => format!("memory {name}"),
+                        names => format!("memories {}", names.join(", ")),
+                    },
+                );
+            }
+            Some(MemoryCall::Make) => return ("Making".into(), self.memory_label()),
+            Some(MemoryCall::Forget) => return ("Forgetting".into(), self.memory_label()),
+            None => {}
+        }
+        if let Some((app, tool)) = own(&self.server, &self.tool) {
+            return match app {
+                App::Editor => editor_words(tool),
+                App::Browser => browser_words(tool),
+                App::Computer => computer_words(tool),
+            };
+        }
+        let object = match (&*self.server, &*self.tool) {
+            ("", "") => "an MCP tool".to_owned(),
+            ("", tool) => tool.to_owned(),
+            (server, "") => server_label(server),
+            (server, tool) => format!("{tool} in {}", server_label(server)),
+        };
+        ("Calling".into(), object)
+    }
+
+    fn memory_label(&self) -> String {
         match self.arguments.read::<Named>() {
             Some(Ok(memory)) => format!("memory {}", memory.name),
             Some(Err(_)) | None => "a memory".to_owned(),
         }
-    }
-
-    pub(super) fn label(&self) -> String {
-        if let Some((app, tool)) = own(&self.server, &self.tool) {
-            return match tool {
-                "" => app.name().to_owned(),
-                tool => format!("{} › {}", app.name(), action(app, tool)),
-            };
-        }
-        match (&*self.server, &*self.tool) {
-            ("", "") => "an MCP tool".to_owned(),
-            ("", tool) => tool.to_owned(),
-            (server, "") => server_label(server),
-            (server, tool) => format!("{} › {tool}", server_label(server)),
-        }
-    }
-}
-
-impl App {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Editor => "Artisan",
-            Self::Browser => "Artisan Browser",
-            Self::Computer => "Computer",
-        }
-    }
-}
-
-pub(super) fn tool_name(name: &str) -> String {
-    match qualified(name) {
-        Some((server, tool)) => {
-            own(server, tool).map_or_else(|| tool.to_owned(), |(app, tool)| action(app, tool))
-        }
-        None => name.to_owned(),
     }
 }
 
@@ -194,49 +192,64 @@ fn own<'a>(server: &str, tool: &'a str) -> Option<(App, &'a str)> {
     }
 }
 
-fn action(app: App, tool: &str) -> String {
-    match (app, tool) {
-        (App::Editor, "recall") => "Read memories",
-        (App::Editor, "remember") => "Make a memory",
-        (App::Editor, "forget") => "Forget a memory",
-        (App::Browser, "close") => "Close tab",
-        (App::Browser, "eval") => "Run script",
-        (App::Browser, "fill") => "Fill field",
-        (App::Browser, "history") => "Go through history",
-        (App::Browser, "navigate") => "Open page",
-        (App::Browser, "press") => "Press key",
-        (App::Browser, "select") => "Select option",
-        (App::Browser, "snapshot") => "Read page",
-        (App::Browser, "tabs") => "Read tabs",
-        (App::Browser, "type") => "Type text",
-        (App::Browser, "wait_for") => "Wait for page",
-        (App::Computer, "clipboard") => "Use clipboard",
-        (App::Computer, "input") => "Use mouse and keyboard",
-        (App::Computer, "launch") => "Open app",
-        (App::Computer, "window") => "Manage window",
-        (App::Computer, "windows") => "Read windows",
-        (App::Computer, "zoom") => "Zoom in",
-        (App::Browser | App::Computer, "screenshot") => "Take screenshot",
-        (App::Browser | App::Computer, "handoff") => "Hand over to you",
-        (App::Editor | App::Browser | App::Computer, tool) => return sentence(tool),
-    }
-    .to_owned()
+fn browser_words(tool: &str) -> (Cow<'static, str>, String) {
+    let (verb, object) = match tool {
+        "click" => ("Clicking", "on the page"),
+        "close" => ("Closing", "a tab"),
+        "eval" => ("Running", "a script on the page"),
+        "fill" => ("Filling", "in a field"),
+        "handoff" => ("Waiting", "for you in the browser"),
+        "history" => ("Going", "through the tab's history"),
+        "hover" => ("Pointing", "at the page"),
+        "navigate" => ("Opening", "a page"),
+        "press" => ("Pressing", "a key"),
+        "screenshot" => ("Taking", "a screenshot of the page"),
+        "scroll" => ("Scrolling", "the page"),
+        "select" => ("Choosing", "an option"),
+        "snapshot" => ("Reading", "the page"),
+        "tabs" => ("Reading", "the open tabs"),
+        "type" => ("Typing", "on the page"),
+        "wait_for" => ("Waiting", "for the page"),
+        _ => ("Using", "the browser"),
+    };
+    (verb.into(), object.to_owned())
 }
 
-fn sentence(tool: &str) -> String {
-    let words: Vec<&str> = tool
+fn computer_words(tool: &str) -> (Cow<'static, str>, String) {
+    let (verb, object) = match tool {
+        "clipboard" => ("Using", "the clipboard"),
+        "handoff" => ("Waiting", "for you at the computer"),
+        "input" => ("Using", "the mouse and keyboard"),
+        "launch" => ("Opening", "an app"),
+        "screenshot" => ("Taking", "a screenshot"),
+        "window" => ("Arranging", "a window"),
+        "windows" => ("Reading", "the open windows"),
+        "zoom" => ("Zooming", "in on the screen"),
+        _ => ("Using", "the computer"),
+    };
+    (verb.into(), object.to_owned())
+}
+
+fn editor_words(tool: &str) -> (Cow<'static, str>, String) {
+    let (verb, rest) = tool.split_once('_').unwrap_or((tool, ""));
+    let object: Vec<&str> = rest
         .split('_')
-        .enumerate()
-        .map(|(index, word)| match (index, word) {
-            (0, "list" | "get") => "read",
-            (0, "grep") => "search",
-            (_, "host") => "computer",
-            (_, "hosts") => "computers",
-            (_, "mcp") => "MCP",
-            (_, word) => word,
+        .map(|word| match word {
+            "host" => "computer",
+            "hosts" => "computers",
+            "mcp" => "MCP",
+            word => word,
         })
         .collect();
-    capitalized(&words.join(" "))
+    let verb = match verb {
+        "" => return ("Using".into(), "Artisan".to_owned()),
+        "list" | "get" => "Reading".into(),
+        "grep" => "Searching".into(),
+        "set" => "Setting".into(),
+        "cancel" => "Cancelling".into(),
+        verb => format!("{}ing", capitalized(verb.strip_suffix('e').unwrap_or(verb))).into(),
+    };
+    (verb, object.join(" "))
 }
 
 fn server_label(server: &str) -> String {

@@ -1399,29 +1399,6 @@ impl Conversation {
         }
     }
 
-    pub(crate) fn toggle_chain(
-        &mut self,
-        core: &Core,
-        id: &ItemId,
-        open: bool,
-        reduce_motion: bool,
-        now: Instant,
-    ) {
-        if !reduce_motion {
-            self.disclosures.start_disclosure(
-                &self.rows,
-                &self.row_heights,
-                RowKey::Chain(id.clone()),
-                open,
-                now,
-            );
-        }
-        if let Some(view) = &mut self.view {
-            view.ui.make_mut().entry(id.clone()).or_default().chain_open = Some(open);
-            self.rebuild(core);
-        }
-    }
-
     pub(crate) fn toggle_item(&mut self, core: &Core, id: &ItemId, open: bool) {
         if let Some(view) = &mut self.view {
             view.ui.make_mut().entry(id.clone()).or_default().expanded = Some(open);
@@ -1955,7 +1932,6 @@ fn shape_source<'a>(
             seq,
             running: false,
         }),
-        (fold::Slot::Text(fold::TextSection::ToolImage), _) => None,
         (fold::Slot::Text(_), _) => slot.inline_text(item).map(|source| ShapeSource {
             text: ShapeText::Inline(source),
             revision: saved,

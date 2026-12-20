@@ -1,7 +1,7 @@
 use super::{Fetch, PAGE, ROWS_PAGE, State, ThreadView};
 use crate::conversation::activity::{ActivityCategory, category};
-use crate::conversation::fold::{Row, WorkDemand};
-use artisan_api::{ItemId, ItemKind, ItemsPage, Seq, WorkSpan};
+use crate::conversation::fold::Row;
+use artisan_api::{ItemId, ItemKind, Seq, WorkSpan};
 
 const MIN_GROUP: usize = 8;
 
@@ -9,7 +9,6 @@ const MIN_GROUP: usize = 8;
 pub(super) struct Summary {
     before: Seq,
     categories: Vec<ActivityCategory>,
-    demand: WorkDemand,
 }
 
 impl ThreadView {
@@ -37,12 +36,7 @@ impl ThreadView {
             if self.entries() + incoming <= limit {
                 break;
             }
-            if ids.as_slice().len() < MIN_GROUP + 2
-                || self
-                    .ui
-                    .get(ids.key())
-                    .is_some_and(|ui| ui.chain_open == Some(true))
-            {
+            if ids.as_slice().len() < MIN_GROUP + 2 {
                 continue;
             }
             let entries = ids.as_slice();
@@ -56,14 +50,10 @@ impl ThreadView {
                 continue;
             }
             let mut start = 1;
-            let mut demand = WorkDemand::Visible;
             for (index, id) in entries.iter().enumerate().skip(1) {
                 if id == ids.key() || index + 1 == entries.len() {
                     if index >= start + MIN_GROUP {
-                        self.summarize(&entries[start..index], id, demand);
-                    }
-                    if self.summary_before(id).is_some() {
-                        demand = WorkDemand::Scroll;
+                        self.summarize(&entries[start..index], id);
                     }
                     start = index + 1;
                 }
@@ -71,7 +61,7 @@ impl ThreadView {
         }
     }
 
-    fn summarize(&mut self, group: &[ItemId], next: &ItemId, demand: WorkDemand) {
+    fn summarize(&mut self, group: &[ItemId], next: &ItemId) {
         let (Some(start), Some(following)) = (self.position_of(&group[0]), self.item(next)) else {
             return;
         };
@@ -79,7 +69,7 @@ impl ThreadView {
         if start >= before || !self.items.contains_key(&before) {
             return;
         }
-        let first = self.summary_before(&group[0]).map_or(start, |(at, ..)| at);
+        let first = self.summary_before(&group[0]).map_or(start, |(at, _)| at);
         if self
             .work
             .range(first..before)
@@ -99,14 +89,14 @@ impl ThreadView {
             {
                 return;
             }
-            if let Some((_, prefix, _)) = self.summary_before(&item.id) {
+            if let Some((_, prefix)) = self.summary_before(&item.id) {
                 categories.extend_from_slice(prefix);
             }
             let Some(kind) = category(item) else { return };
             categories.push(kind);
             last = position;
         }
-        if let Some((at, prefix, _)) = self.summary_before(next) {
+        if let Some((at, prefix)) = self.summary_before(next) {
             categories.extend_from_slice(prefix);
             last = self.work[&at].last;
         }
@@ -123,14 +113,9 @@ impl ThreadView {
         self.work.retain(|at, _| !(first..before).contains(at));
         self.summaries.retain(|at, _| !(first..before).contains(at));
         self.work.make_mut().insert(first, span);
-        self.summaries.make_mut().insert(
-            first,
-            Summary {
-                before,
-                categories,
-                demand,
-            },
-        );
+        self.summaries
+            .make_mut()
+            .insert(first, Summary { before, categories });
         for id in group {
             if let Some(item) = self.items.make_mut().remove(&self.positions[id]) {
                 self.forget_item(&item);
@@ -138,42 +123,13 @@ impl ThreadView {
         }
     }
 
-    pub(crate) fn has_summaries(&self) -> bool {
-        !self.summaries.is_empty()
-    }
-
-    pub(crate) fn summary_before(
-        &self,
-        id: &ItemId,
-    ) -> Option<(Seq, &[ActivityCategory], WorkDemand)> {
+    pub(crate) fn summary_before(&self, id: &ItemId) -> Option<(Seq, &[ActivityCategory])> {
         if self.summaries.is_empty() {
             return None;
         }
         let position = self.position_of(id)?;
         let (&first, summary) = self.summaries.range(..position).next_back()?;
-        (summary.before == position).then_some((first, &summary.categories, summary.demand))
-    }
-
-    pub(super) fn restore_summary(&mut self, first: Seq, page: &ItemsPage) -> bool {
-        if self.summaries.is_empty() {
-            return false;
-        }
-        let summaries = self.summaries.make_mut();
-        let Some(summary) = summaries.get_mut(&first) else {
-            return false;
-        };
-        if page.more
-            && let Some(item) = page.items.first()
-        {
-            summary.before = item.position;
-            summary.demand = WorkDemand::Scroll;
-            summary
-                .categories
-                .truncate(summary.categories.len().saturating_sub(page.items.len()));
-        } else {
-            summaries.remove(&first);
-        }
-        true
+        (summary.before == position).then_some((first, &summary.categories))
     }
 
     pub(super) fn prune_summaries(&mut self) {

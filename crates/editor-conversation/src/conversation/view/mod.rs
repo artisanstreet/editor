@@ -122,14 +122,11 @@ fn row_frame_with_body_observer(
     }
     let gap = disclosure.gap.unwrap_or(model.gap);
     let chained = match model.row.semantic() {
-        Row::WorkEntry { id, .. } => model
-            .items
-            .get(id)
-            .is_some_and(|item| crate::conversation::activity::category(item).is_some()),
         Row::Text { slot, .. } => slot.is_card(),
         Row::Projected { .. }
         | Row::Work { .. }
         | Row::WorkHeader(_)
+        | Row::WorkEntry { .. }
         | Row::Chain { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)

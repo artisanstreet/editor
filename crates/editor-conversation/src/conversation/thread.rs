@@ -59,7 +59,7 @@ impl LiveText {
 pub struct ItemUi {
     pub expanded: Option<bool>,
     pub arrived: Option<web_time::Instant>,
-    pub chain_open: Option<bool>,
+    pub chain_key: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -614,9 +614,7 @@ impl ThreadView {
                 self.work.make_mut().remove(&first);
             }
         }
-        if !self.restore_summary(first, &page) {
-            self.keep_chain_key(after);
-        }
+        self.keep_chain_key(after);
         for run in page.runs {
             self.remember_run(run);
         }
@@ -642,8 +640,7 @@ impl ThreadView {
                 .make_mut()
                 .entry(item.id.clone())
                 .or_default()
-                .chain_open
-                .get_or_insert(false);
+                .chain_key = true;
         }
     }
 
