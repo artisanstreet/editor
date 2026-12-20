@@ -175,6 +175,18 @@ pub enum OpenRelayError {
     },
 }
 
+impl OpenRelayError {
+    pub(crate) fn relay_close(&self) -> Option<artisan_account::relay_client::RelayClose> {
+        match self {
+            Self::Ticket { source, .. } => {
+                artisan_account::relay_client::RelayClose::of_ticket_refusal(source)
+            }
+            Self::Dial { source, .. } => source.relay_close(),
+            Self::Off { .. } | Self::Key { .. } => None,
+        }
+    }
+}
+
 pub(crate) async fn open_relay(
     route: RelayRoute,
     core: CoreSessionClient,

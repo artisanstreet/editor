@@ -46,6 +46,8 @@ pub enum Outage {
     ForgeStopped { restarting: bool },
     ForgeStalled,
     MachineOffline { machine: String },
+    MachineRemoved { machine: String },
+    OverQuota { machine: String },
     Unauthorized,
     Incompatible(Outdated),
 }
@@ -290,6 +292,15 @@ impl HostData {
         self.retry_now();
         self.probe_wsl();
     }
+    pub(crate) const fn removed_from_account(&self) -> bool {
+        matches!(
+            self.status,
+            ConnectionStatus::Offline {
+                fault: Some(ForgeFault::Removed),
+                ..
+            }
+        )
+    }
     #[must_use]
     pub fn outage(&self) -> Option<Outage> {
         let fault = match &self.status {
@@ -302,6 +313,16 @@ impl HostData {
         match fault {
             ForgeFault::Unauthorized => return Some(Outage::Unauthorized),
             ForgeFault::Incompatible(outdated) => return Some(Outage::Incompatible(outdated)),
+            ForgeFault::Removed => {
+                return Some(Outage::MachineRemoved {
+                    machine: self.name.clone(),
+                });
+            }
+            ForgeFault::OverQuota => {
+                return Some(Outage::OverQuota {
+                    machine: self.name.clone(),
+                });
+            }
             ForgeFault::Unreachable
             | ForgeFault::Unresponsive
             | ForgeFault::Unrecognised
@@ -347,7 +368,11 @@ impl HostData {
                 Some(Outage::WslStopped { .. }) => "WSL stopped",
                 Some(Outage::ForgeStopped { .. }) => "Forge stopped",
                 Some(
-                    Outage::MachineOffline { .. } | Outage::Unauthorized | Outage::Incompatible(_),
+                    Outage::MachineOffline { .. }
+                    | Outage::MachineRemoved { .. }
+                    | Outage::OverQuota { .. }
+                    | Outage::Unauthorized
+                    | Outage::Incompatible(_),
                 )
                 | None => "Offline",
             }),

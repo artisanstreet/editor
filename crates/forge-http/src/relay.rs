@@ -1,7 +1,7 @@
 use artisan_account::{
     AuthenticateFrame, ChannelCtx, ChannelId, Frame, FrameKind, HelloFrame, InitiatorConfirm,
     NoiseChannel, NoiseError, PROTOCOL_VERSION, Phase, RelayErrorCode, RelayHop, RelayRole,
-    ServerFrame,
+    ServerFrame, relay_client::RelayClose,
 };
 use artisan_api::Reassembly;
 use futures::{SinkExt as _, StreamExt as _};
@@ -85,6 +85,8 @@ pub(crate) enum ServeChannelError {
         code: RelayErrorCode,
         message: String,
     },
+    #[error("Relay closed the tunnel: {0}")]
+    Closed(RelayClose),
     #[error("draw the static key of channel {channel}")]
     StaticKey {
         channel: ChannelId,
@@ -128,6 +130,31 @@ pub(crate) enum ChannelError {
     },
     #[error(transparent)]
     Frame(#[from] SendFrameError),
+}
+
+impl ServeChannelError {
+    pub(crate) const fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Closed(close) => Some(*close),
+            Self::Connect { .. }
+            | Self::Encode { .. }
+            | Self::Send { .. }
+            | Self::Read(_)
+            | Self::Control(_)
+            | Self::LocalHelloMissing
+            | Self::LocalHello(_)
+            | Self::LocalVersion { .. }
+            | Self::LocalControl
+            | Self::DirectControl
+            | Self::DirectAuthTimeout
+            | Self::DirectPongTimeout
+            | Self::Decode(_)
+            | Self::Refused { .. }
+            | Self::StaticKey { .. }
+            | Self::Noise(_)
+            | Self::Frame(_) => None,
+        }
+    }
 }
 
 pub(crate) struct Tunnel {
@@ -558,6 +585,11 @@ async fn handle_ws_message(
                     frame: "pong",
                     source: Box::new(source),
                 })?;
+        }
+        Ws::Close(Some(frame)) if carrier == Carrier::Relay => {
+            return Err(ServeChannelError::Closed(RelayClose::from_code(u16::from(
+                frame.code,
+            ))));
         }
         Ws::Close(_) => return Ok(InboundAction::Close),
         Ws::Pong(_) => {

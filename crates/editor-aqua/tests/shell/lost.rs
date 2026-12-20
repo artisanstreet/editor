@@ -160,6 +160,79 @@ fn the_gear_on_the_loading_screen_opens_settings() {
 }
 
 #[test]
+fn the_loading_screen_says_why_the_relay_keeps_a_computer_away() {
+    use editor_aqua::core::Problem;
+    use editor_aqua::core::client::ForgeFault;
+    let cases = [
+        (
+            ForgeFault::Removed,
+            [
+                "Forge was removed from your account.",
+                "Sign in on that computer to add it again.",
+            ],
+        ),
+        (
+            ForgeFault::OverQuota,
+            [
+                "Forge can't be reached.",
+                "Your account has used all of this month's remote data.",
+            ],
+        ),
+    ];
+    for (fault, expected) in cases {
+        let forge = forge_whose_stream_always_closes();
+        let config = HostConfig {
+            id: HostId("studio".into()),
+            name: "Forge".into(),
+            address: forge.address().to_owned(),
+            fingerprint: forge.fingerprint().to_owned(),
+            kind: HostKind::Remote,
+        };
+        let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
+        let mut opened = ThreadShell::open_on_at(
+            config.clone(),
+            "lost-thread",
+            Motion::Reduced,
+            manual.clock(),
+        );
+        opened
+            .shell
+            .core
+            .host_mut(&config.id)
+            .expect("the machine is connected")
+            .status = ConnectionStatus::Offline {
+            attempt: 1,
+            reason: Problem::new("Lost the connection to Forge."),
+            fault: Some(fault),
+        };
+        let theme = ArtisanTheme::resolved();
+        let mut screen = LostScreen::default();
+        let clock = manual.clock();
+        screen.advance(&opened.shell.core, clock.now(), true);
+        manual.advance(EXPLAIN_AFTER);
+        let now = clock.now();
+        screen.advance(&opened.shell.core, now, true);
+        let cover = screen.cover(
+            &opened.shell.core,
+            &Cover {
+                theme: &theme,
+                scale: 1.0,
+                now,
+                reduced: true,
+            },
+        );
+        let app = test_support::editor::ui::mounted(900.0, 700.0, cover);
+        let texts = test_support::editor::ui::painted_texts(&app);
+        for line in expected {
+            assert!(
+                texts.iter().any(|text| text == line),
+                "{line:?} in {texts:?} for {fault:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_window_with_no_reachable_machine_shows_only_the_loading_screen() {
     let forge = forge_whose_stream_always_closes();
     let config = HostConfig {

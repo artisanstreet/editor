@@ -29,8 +29,10 @@ pub fn offline_line(host: &HostData) -> String {
             Outage::WslHung { .. }
             | Outage::WslStopped { .. }
             | Outage::ForgeStopped { .. }
-            | Outage::ForgeStalled,
+            | Outage::ForgeStalled
+            | Outage::OverQuota { .. },
         ) => format!("{name} is unavailable"),
+        Some(Outage::MachineRemoved { .. }) => format!("{name} was removed"),
         Some(Outage::MachineOffline { .. }) | None => format!("{name} is offline"),
     }
 }

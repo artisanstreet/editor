@@ -1,11 +1,11 @@
 use artisan_runtime::sleep;
 use tokio::sync::mpsc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{BinaryType, Event, MessageEvent, WebSocket};
+use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
 use super::{
-    Frame, Inbound, OpenFailure, Outbound, PING_INTERVAL, RELAY_PING, RELAY_PONG, ServerFrame,
-    Socket, SocketError,
+    Frame, Inbound, OpenFailure, Outbound, PING_INTERVAL, RELAY_PING, RELAY_PONG, RelayClose,
+    ServerFrame, Socket, SocketError,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -31,8 +31,18 @@ enum Incoming {
     Open,
     Text(String),
     Binary(Vec<u8>),
-    Closed,
+    Closed { code: u16 },
     Error,
+}
+
+const NO_STATUS: u16 = 1005;
+const ABNORMAL: u16 = 1006;
+
+const fn closed(code: u16) -> SocketError {
+    match code {
+        NO_STATUS | ABNORMAL => SocketError::PeerClosed,
+        code => SocketError::Closed(RelayClose::from_code(code)),
+    }
 }
 
 struct BrowserSocket {
@@ -40,7 +50,7 @@ struct BrowserSocket {
     incoming: mpsc::UnboundedReceiver<Incoming>,
     _open: Closure<dyn FnMut(Event)>,
     _message: Closure<dyn FnMut(MessageEvent)>,
-    _close: Closure<dyn FnMut(Event)>,
+    _close: Closure<dyn FnMut(CloseEvent)>,
     _error: Closure<dyn FnMut(Event)>,
 }
 
@@ -73,9 +83,9 @@ impl BrowserSocket {
                 publish(&sender, incoming);
             }
         });
-        let close: Closure<dyn FnMut(Event)> = Closure::new({
+        let close: Closure<dyn FnMut(CloseEvent)> = Closure::new({
             let sender = sender.clone();
-            move |_| publish(&sender, Incoming::Closed)
+            move |event: CloseEvent| publish(&sender, Incoming::Closed { code: event.code() })
         });
         let error: Closure<dyn FnMut(Event)> =
             Closure::new(move |_| publish(&sender, Incoming::Error));
@@ -96,7 +106,9 @@ impl BrowserSocket {
     async fn open(&mut self) -> Result<(), SocketCause> {
         match self.incoming.recv().await {
             Some(Incoming::Open) => Ok(()),
-            Some(Incoming::Text(_) | Incoming::Binary(_) | Incoming::Closed | Incoming::Error)
+            Some(
+                Incoming::Text(_) | Incoming::Binary(_) | Incoming::Closed { .. } | Incoming::Error,
+            )
             | None => Err(SocketCause::Browser),
         }
     }
@@ -140,7 +152,8 @@ impl BrowserSocket {
                             Some(Incoming::Binary(bytes)) => Inbound::Frame(Frame::decode(&bytes).map_err(SocketError::Frame)?),
                             Some(Incoming::Open) => continue,
                             Some(Incoming::Error) => return Err(SocketError::Read(SocketCause::Browser)),
-                            Some(Incoming::Closed) | None => return Err(SocketError::PeerClosed),
+                            Some(Incoming::Closed { code }) => return Err(closed(code)),
+                            None => return Err(SocketError::PeerClosed),
                         };
                         if frames.send(Ok(frame)).is_err() {
                             return Ok(());

@@ -1141,7 +1141,9 @@ const fn unavailable(outage: &editor_core::Outage) -> &'static str {
         | editor_core::Outage::WslStopped { .. }
         | editor_core::Outage::ForgeStopped { .. }
         | editor_core::Outage::ForgeStalled
-        | editor_core::Outage::MachineOffline { .. } => {
+        | editor_core::Outage::MachineOffline { .. }
+        | editor_core::Outage::MachineRemoved { .. }
+        | editor_core::Outage::OverQuota { .. } => {
             "Forge isn't reachable right now. This page comes back as soon as it reconnects."
         }
     }

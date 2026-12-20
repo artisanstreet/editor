@@ -22,6 +22,13 @@ pub struct Failed<E> {
     error: E,
 }
 
+impl<E> Failed<E> {
+    #[must_use]
+    pub const fn error(&self) -> &E {
+        &self.error
+    }
+}
+
 #[derive(Debug)]
 pub struct Unreached<E> {
     pub machine: String,
