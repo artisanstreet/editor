@@ -717,7 +717,7 @@ fn thread_id(value: &str) -> ThreadId {
     ThreadId::from(id)
 }
 
-fn harness(name: &str) -> Result<EngineId> {
+pub(crate) fn harness(name: &str) -> Result<EngineId> {
     EngineId::ALL
         .into_iter()
         .find(|engine| engine.as_str() == name.to_ascii_lowercase())

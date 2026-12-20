@@ -8,6 +8,7 @@ mod remote;
 pub mod server;
 mod tools;
 mod transcript;
+mod usage;
 mod validation;
 
 pub use awareness::AwarenessError;
@@ -124,7 +125,10 @@ impl ArtisanMcp {
         }
         let text = match memory::call(&self.hub, caller, canonical, arguments.clone()).await? {
             Some(text) => text,
-            None => tools::call(&self.hub, caller, canonical, arguments).await?,
+            None => match usage::call(&self.hub, canonical, arguments.clone()).await? {
+                Some(text) => text,
+                None => tools::call(&self.hub, caller, canonical, arguments).await?,
+            },
         };
         Ok(ToolResult {
             content: vec![Content::Text(text)],
@@ -155,6 +159,7 @@ impl ToolSet for ArtisanMcp {
         core.into_iter()
             .chain(memory::tools())
             .chain(tools)
+            .chain(usage::tools())
             .collect()
     }
 
