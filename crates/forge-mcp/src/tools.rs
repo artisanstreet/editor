@@ -88,12 +88,6 @@ pub(crate) async fn editor_hosts(hub: &Hub) -> Result<Vec<EditorHost>> {
 }
 
 #[derive(Deserialize)]
-struct PairedHost {
-    name: String,
-    address: String,
-}
-
-#[derive(Deserialize)]
 struct SignInStarted {
     authorize_url: String,
 }
@@ -408,7 +402,7 @@ fn setting_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "list_settings",
-            description: "Every setting with its value, owner (forge: shared by every Editor of this host; editor: this device), description and allowed values.",
+            description: "Every setting with its value, description and allowed values. Settings belong to the account and are the same on every computer.",
             properties: || json!({}),
             required: &[],
             output_schema: None,
@@ -448,26 +442,8 @@ fn host_tools() -> Vec<Tool> {
             destructive: false,
         },
         Tool {
-            name: "add_host",
-            description: "Pairs the Editor with a Forge: kind this_computer, wsl (with distro), or remote (with address, code and fingerprint, which `ae pair --local` shows on the other machine; ask the user for them). Asks the user first.",
-            properties: || {
-                json!({
-                    "kind": { "type": "string", "enum": ["this_computer", "wsl", "remote"] },
-                    "distro": { "type": "string" },
-                    "address": { "type": "string", "description": "host:port" },
-                    "code": { "type": "string" },
-                    "fingerprint": { "type": "string" },
-                    "navigate_user": navigate_user_schema(),
-                })
-            },
-            required: &["kind"],
-            output_schema: None,
-            read_only: false,
-            destructive: false,
-        },
-        Tool {
             name: "remove_host",
-            description: "Unpairs a host (by id or name). Asks the user first.",
+            description: "Removes a computer from the Editor's list (by id or name). Asks the user first. Computers join by signing in to the account, so there is no tool to add one.",
             properties: || json!({ "host": { "type": "string" } }),
             required: &["host"],
             output_schema: None,
@@ -683,6 +659,17 @@ async fn navigate_if_asked(hub: &Hub, navigate_user: bool, page: &str) -> String
         Ok(_) => format!(" Opened settings: {page}."),
         Err(error) => format!(" Couldn't open settings: {error}"),
     }
+}
+
+fn current_setting(key: &str) -> Result<&'static artisan_api::SettingDecl> {
+    if let Some(replacement) = artisan_api::superseded_setting(key) {
+        return Err(Refused(format!(
+            "The setting {key} was replaced by {replacement}; see list_settings."
+        ))
+        .into());
+    }
+    setting_decl(key)
+        .ok_or_else(|| Refused(format!("There is no setting {key}; see list_settings.")).into())
 }
 
 fn setting_page(key: &str) -> &'static str {
@@ -1324,8 +1311,11 @@ pub(crate) async fn call(
         }
         "list_settings" => {
             let mut editor_open = true;
-            let mut out = String::from("| Setting | Key | Value | Kept by |\n|---|---|---|---|\n");
-            for decl in artisan_api::SETTINGS {
+            let mut out = String::from("| Setting | Key | Value |\n|---|---|---|\n");
+            for decl in artisan_api::SETTINGS
+                .iter()
+                .filter(|decl| artisan_api::superseded_setting(decl.key).is_none())
+            {
                 let value = match decl.owner {
                     SettingOwner::Forge => Some(
                         store
@@ -1376,7 +1366,7 @@ pub(crate) async fn call(
                 };
                 writeln!(
                     out,
-                    "| **{}**: {} | `{}` | {} | {} |",
+                    "| **{}**: {} | `{}` | {} |",
                     decl.label,
                     format::cell(decl.description),
                     decl.key,
@@ -1384,10 +1374,6 @@ pub(crate) async fn call(
                         || "the Editor isn't open".to_owned(),
                         |value| format!("`{value}` ({allowed})")
                     ),
-                    match decl.owner {
-                        SettingOwner::Forge => "this host",
-                        SettingOwner::Editor => "this device",
-                    },
                 )
                 .expect(STRING_WRITE);
             }
@@ -1399,12 +1385,7 @@ pub(crate) async fn call(
                 key: String,
             }
             let get: Get = args(arguments)?;
-            let decl = setting_decl(&get.key).ok_or_else(|| {
-                Refused(format!(
-                    "There is no setting {}; see list_settings.",
-                    get.key
-                ))
-            })?;
+            let decl = current_setting(&get.key)?;
             let value = match decl.owner {
                 SettingOwner::Forge => store
                     .setting(decl.key)
@@ -1427,12 +1408,7 @@ pub(crate) async fn call(
                 navigate_user: bool,
             }
             let set: Set = args(arguments)?;
-            let decl = setting_decl(&set.key).ok_or_else(|| {
-                Refused(format!(
-                    "There is no setting {}; see list_settings.",
-                    set.key
-                ))
-            })?;
+            let decl = current_setting(&set.key)?;
             decl.check(&set.value)
                 .map_err(|error| Refused(error.to_string()))?;
             if decl.needs_approval {
@@ -1479,13 +1455,13 @@ pub(crate) async fn call(
                     .flatten()
                     .collect();
                     format!(
-                        "- **{}** · {}{} `{}`",
+                        "- **{}**, {}{} `{}`",
                         host.name,
                         host.address,
                         if states.is_empty() {
                             String::new()
                         } else {
-                            format!(" · {}", states.join(", "))
+                            format!(", {}", states.join(", "))
                         },
                         host.id,
                     )
@@ -1496,53 +1472,6 @@ pub(crate) async fn call(
             } else {
                 lines.join("\n")
             })
-        }
-        "add_host" => {
-            #[derive(Deserialize)]
-            struct Add {
-                kind: String,
-                distro: Option<String>,
-                address: Option<String>,
-                code: Option<String>,
-                fingerprint: Option<String>,
-                #[serde(default)]
-                navigate_user: bool,
-            }
-            let add: Add = args(arguments)?;
-            let navigate_user = add.navigate_user;
-            let host_detail = match (
-                add.kind.as_str(),
-                add.distro.as_deref(),
-                add.address.as_deref(),
-            ) {
-                ("wsl", Some(distro), _) => format!("WSL host {distro}"),
-                ("remote", _, Some(address)) => format!("remote host {address}"),
-                _ => format!("{} host", add.kind),
-            };
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Pair the Editor with {host_detail}"),
-            )
-            .await?;
-            let call = EditorCall::HostAdd {
-                kind: add.kind,
-                distro: add.distro,
-                address: add.address,
-                code: add.code,
-                fingerprint: add.fingerprint,
-            };
-            let added = hub
-                .call_editor(call)
-                .await
-                .map_err(forge("pair the host in the Editor"))?;
-            let added: PairedHost = editor_reply("add_host", added)?;
-            let note = navigate_if_asked(hub, navigate_user, "hosts").await;
-            Ok(format!(
-                "Paired with **{}** ({}).{note}",
-                added.name, added.address
-            ))
         }
         "remove_host" => {
             #[derive(Deserialize)]

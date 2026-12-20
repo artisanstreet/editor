@@ -20,7 +20,6 @@ pub(crate) fn canonical(name: &str) -> &str {
         "settings_get" => "get_setting",
         "settings_set" => "set_setting",
         "hosts_list" => "list_hosts",
-        "host_add" => "add_host",
         "host_remove" => "remove_host",
         "host_switch" => "switch_host",
         "projects_list" => "list_projects",

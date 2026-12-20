@@ -637,6 +637,11 @@ pub fn setting_decl(key: &str) -> Option<&'static SettingDecl> {
     SETTINGS.iter().find(|decl| decl.key == key)
 }
 
+#[must_use]
+pub fn superseded_setting(key: &str) -> Option<&'static str> {
+    (key == "dark_mode").then_some("theme")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingSaved {
     pub revision: crate::Seq,
