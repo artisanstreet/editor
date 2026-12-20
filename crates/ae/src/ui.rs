@@ -26,8 +26,6 @@ pub(crate) enum AskError {
     Read(#[source] std::io::Error),
     #[error("no terminal to ask {question}; pass {flag}")]
     NoTerminal { question: String, flag: String },
-    #[error("no terminal to ask {question}; run this in one")]
-    TerminalOnly { question: String },
 }
 
 pub(crate) fn prompt_error(error: std::io::Error) -> AskError {
