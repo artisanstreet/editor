@@ -6,7 +6,7 @@ use artisan_api::{
     EditorCall, EngineId, InstallState, ItemId, ItemsQuery, McpMutation, McpServer, Permissions,
     ProjectId, SettingOwner, SignInState, ThreadId, UpdateThread, setting_decl,
 };
-use forge_runs::{Hub, Refused, SpawnAgent};
+use forge_runs::{ConfigChange, Hub, Refused, SpawnAgent, ThreadMessage};
 use forge_store::{GrepCursor, GrepQuery, RecallKind, RecallScope, SearchCursor};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -45,6 +45,8 @@ pub enum CallToolError {
     },
     #[error(transparent)]
     Machines(#[from] crate::machines::MachinesError),
+    #[error(transparent)]
+    Attach(#[from] crate::images::AttachError),
 }
 
 impl CallToolError {
@@ -52,6 +54,7 @@ impl CallToolError {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::Machines(error) => Failure::Refused(diagnostics::chain(error)),
+            Self::Attach(error) => error.failure(),
             Self::Forge { source, .. } => source.failure(),
             Self::Vanished { .. }
             | Self::Render(_)
@@ -257,6 +260,7 @@ fn thread_tools() -> Vec<Tool> {
                     "context_window": { "type": "integer", "minimum": 1, "maximum": 100_000_000, "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window." },
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window." },
                     "permissions": { "type": "string", "enum": ["auto", "full"] },
+                    "images": images_schema(),
                 })
             },
             required: &["host", "title"],
@@ -275,7 +279,7 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "update_thread",
-            description: "Renames, archives or unarchives a thread, settles it (marks it seen), or marks it unread. The thread defaults to this one.",
+            description: "Renames, archives or unarchives a thread, settles it (marks it seen), marks it unread, or changes its harness, model and other run settings for its next turn. Left-out settings stay; a value that doesn't fit comes back as a warning. Permissions never exceed this thread's. The thread defaults to this one.",
             properties: || {
                 json!({
                     "thread": { "type": "string" },
@@ -283,6 +287,14 @@ fn thread_tools() -> Vec<Tool> {
                     "archived": { "type": "boolean" },
                     "settled": { "type": "boolean", "description": "true marks it read and settled." },
                     "unread": { "type": "boolean", "description": "true marks it unread." },
+                    "harness": { "type": "string", "description": HARNESS },
+                    "model": { "type": "string" },
+                    "effort": { "type": "string", "description": "An effort id from list_models. For OpenCode reasoning choices use variant." },
+                    "speed": { "type": "string", "description": "A speed id from list_models." },
+                    "variant": { "type": "string", "description": "A variant id from list_models (including OpenCode reasoning choices)." },
+                    "context_window": { "type": "integer", "minimum": 1, "maximum": 100_000_000, "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window." },
+                    "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over the thread's options when harness and model stay the same." },
+                    "permissions": { "type": "string", "enum": ["auto", "full"] },
                 })
             },
             required: &[],
@@ -330,6 +342,7 @@ fn agent_tools() -> Vec<Tool> {
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window." },
                     "permissions": { "type": "string", "enum": ["auto", "full"] },
                     "background": { "type": "boolean" },
+                    "images": images_schema(),
                     "project": { "type": "string", "description": "On another machine, the project there; default this project's name." },
                 })
             },
@@ -356,12 +369,7 @@ fn agent_tools() -> Vec<Tool> {
         Tool {
             name: "message_agent",
             description: "Send a follow-up to a child agent you spawned, using its agent ID.",
-            properties: || {
-                json!({
-                    "agent": { "type": "string" },
-                    "text": { "type": "string" },
-                })
-            },
+            properties: || json!({ "agent": { "type": "string" }, "text": { "type": "string" }, "images": images_schema() }),
             required: &["agent", "text"],
             output_schema: None,
             read_only: false,
@@ -661,6 +669,14 @@ fn navigation_tools() -> Vec<Tool> {
             destructive: false,
         },
     ]
+}
+
+fn images_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Absolute paths of image files on this machine to attach. Threads on another machine take none.",
+    })
 }
 
 fn navigate_user_schema() -> Value {
@@ -1030,8 +1046,11 @@ pub(crate) async fn call(
                 context_window: Option<u64>,
                 options: Option<serde_json::Map<String, Value>>,
                 permissions: Option<String>,
+                #[serde(default)]
+                images: Vec<String>,
             }
             let create: Create = args(arguments)?;
+            let images = crate::images::attach(hub, &create.images).await?;
             let (thread, warnings) = hub
                 .start_thread(
                     caller,
@@ -1048,6 +1067,7 @@ pub(crate) async fn call(
                         options: create.options,
                         permissions: permissions(create.permissions.as_deref())?,
                         background: false,
+                        images,
                     },
                 )
                 .await
@@ -1086,8 +1106,26 @@ pub(crate) async fn call(
                 archived: Option<bool>,
                 settled: Option<bool>,
                 unread: Option<bool>,
+                harness: Option<String>,
+                model: Option<String>,
+                effort: Option<String>,
+                speed: Option<String>,
+                variant: Option<String>,
+                context_window: Option<u64>,
+                options: Option<serde_json::Map<String, Value>>,
+                permissions: Option<String>,
             }
             let update: Update = args(arguments)?;
+            let change = ConfigChange {
+                harness: update.harness.as_deref().map(harness).transpose()?,
+                model: update.model,
+                effort: update.effort,
+                speed: update.speed,
+                variant: update.variant,
+                context_window: update.context_window,
+                options: update.options,
+                permissions: permissions(update.permissions.as_deref())?,
+            };
             let thread = update
                 .thread
                 .as_deref()
@@ -1135,7 +1173,16 @@ pub(crate) async fn call(
                         thread: thread.clone(),
                     })?;
             }
-            Ok(format!("Now {}", format::thread(hub, &current)))
+            let mut warnings = Vec::new();
+            if !change.is_empty() {
+                (current, warnings) = hub
+                    .reconfigure_thread(caller, &thread, change)
+                    .await
+                    .map_err(forge("change the thread's settings"))?;
+            }
+            let mut out = format!("Now {}", format::thread(hub, &current));
+            format::warnings(&mut out, &warnings);
+            Ok(out)
         }
         "list_requests" => {
             let mut requests = Vec::new();
@@ -1228,9 +1275,12 @@ pub(crate) async fn call(
                 permissions: Option<String>,
                 #[serde(default)]
                 background: bool,
+                #[serde(default)]
+                images: Vec<String>,
             }
             let spawn: Spawn = args(arguments)?;
             let spawn_background = spawn.background;
+            let images = crate::images::attach(hub, &spawn.images).await?;
             let info = hub
                 .spawn_agent(
                     caller,
@@ -1246,6 +1296,7 @@ pub(crate) async fn call(
                         options: spawn.options,
                         permissions: permissions(spawn.permissions.as_deref())?,
                         background: spawn.background,
+                        images,
                     },
                 )
                 .await
@@ -1283,10 +1334,20 @@ pub(crate) async fn call(
             struct Message {
                 agent: String,
                 text: String,
+                #[serde(default)]
+                images: Vec<String>,
             }
             let message: Message = args(arguments)?;
+            let images = crate::images::attach(hub, &message.images).await?;
             let info = hub
-                .message_agent(caller, &message.agent, message.text)
+                .message_agent(
+                    caller,
+                    &message.agent,
+                    ThreadMessage {
+                        text: message.text,
+                        images,
+                    },
+                )
                 .await
                 .map_err(forge("message the agent"))?;
             Ok(format!("Sent to {}", format::agent(&info)))

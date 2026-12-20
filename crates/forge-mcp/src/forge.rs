@@ -26,6 +26,8 @@ pub enum ForgeError {
     #[error(transparent)]
     MessageAgent(#[from] forge_runs::MessageAgentError),
     #[error(transparent)]
+    ReconfigureThread(#[from] forge_runs::ReconfigureThreadError),
+    #[error(transparent)]
     SaveGlobalPrompt(#[from] forge_runs::SaveGlobalPromptError),
     #[error(transparent)]
     SetSkillEnabled(#[from] forge_runs::SetSkillEnabledError),
@@ -98,6 +100,7 @@ impl ForgeError {
             Self::InstallSkill(error) => error.class(),
             Self::McpAuth(error) => error.class(),
             Self::MessageAgent(error) => error.class(),
+            Self::ReconfigureThread(error) => error.class(),
             Self::SaveGlobalPrompt(error) => error.class(),
             Self::SetSkillEnabled(error) => error.class(),
             Self::SkillCatalog(error) => error.class(),

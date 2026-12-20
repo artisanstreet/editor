@@ -6,5 +6,7 @@ mod memory;
 mod remote;
 #[path = "server.rs"]
 mod server;
+#[path = "threads.rs"]
+mod threads;
 #[path = "tools.rs"]
 mod tools;

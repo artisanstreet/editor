@@ -1,6 +1,7 @@
 mod awareness;
 mod forge;
 mod format;
+mod images;
 pub mod machines;
 mod memory;
 mod names;

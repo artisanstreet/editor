@@ -536,6 +536,8 @@ fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {
 #[derive(Deserialize)]
 struct MessageThere {
     text: String,
+    #[serde(default)]
+    images: Vec<String>,
 }
 
 async fn message_there(
@@ -547,6 +549,13 @@ async fn message_there(
     arguments: Value,
 ) -> Result<String> {
     let message: MessageThere = args(arguments)?;
+    if !message.images.is_empty() {
+        return Err(Refused(format!(
+            "An agent on {} takes text only: leave out images.",
+            machine.label
+        ))
+        .into());
+    }
     let _delivered: Item = machines
         .call(
             machine,
