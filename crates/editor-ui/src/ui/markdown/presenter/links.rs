@@ -23,12 +23,23 @@ impl Link<'_> {
     }
 }
 
+const fn embeds(kind: MediaKind) -> bool {
+    match kind {
+        MediaKind::Image | MediaKind::Audio => true,
+        MediaKind::Video => cfg!(not(target_arch = "wasm32")),
+    }
+}
+
+fn embedded(destination: &str) -> Option<MediaLink<'_>> {
+    MediaLink::parse(destination).filter(|link| embeds(link.kind))
+}
+
 fn has_prose(spans: &[Span]) -> bool {
     spans.iter().any(|span| match span {
         Span::Image { .. } => false,
         Span::Text(text) => !text.trim().is_empty(),
         Span::Emphasis(inner) | Span::Strong(inner) => has_prose(inner),
-        Span::Link { destination, .. } => MediaLink::parse(destination).is_none(),
+        Span::Link { destination, .. } => embedded(destination).is_none(),
         Span::Html(_)
         | Span::Code(_)
         | Span::Command(_)
@@ -46,7 +57,7 @@ fn collect<'a>(spans: &'a [Span], links: &mut Vec<Link<'a>>) {
                 }
             }
             Span::Link { label, destination } => {
-                if let Some(target) = MediaLink::parse(destination) {
+                if let Some(target) = embedded(destination) {
                     links.push(Link { target, label });
                 } else {
                     collect(label, links);
