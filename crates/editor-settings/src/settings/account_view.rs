@@ -94,7 +94,7 @@ fn sign_in(
     };
     let mut body = ui::stack(Space::S8);
     match core.account().phase() {
-        AccountPhase::SignedOut
+        AccountPhase::SignedOut { .. }
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
         | AccountPhase::Passkey
@@ -304,7 +304,7 @@ fn upgrade(
 ) -> Section<Element> {
     let providers = matches!(
         core.account().phase(),
-        AccountPhase::SignedOut | AccountPhase::Error { .. }
+        AccountPhase::SignedOut { .. } | AccountPhase::Error { .. }
     )
     .then(|| {
         ui::actions()

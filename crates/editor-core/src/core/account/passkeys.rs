@@ -151,7 +151,7 @@ impl Account {
     pub(super) fn passkey_failed(&mut self, error: &PasskeySignInError) {
         self.sign_in = None;
         self.phase = match sign_in_failure(error) {
-            None => AccountPhase::SignedOut,
+            None => AccountPhase::SignedOut { ended: None },
             Some(message) => {
                 tracing::warn!(error = %::diagnostics::chain(error), "passkey sign-in failed");
                 AccountPhase::Error { message }

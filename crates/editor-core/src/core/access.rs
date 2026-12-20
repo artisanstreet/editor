@@ -39,7 +39,7 @@ pub(crate) fn entry_gate(phase: &AccountPhase) -> EntryGate {
         AccountPhase::Authenticated { profile, .. } => EntryGate::Ready {
             account_id: profile.account_id.clone(),
         },
-        AccountPhase::SignedOut
+        AccountPhase::SignedOut { .. }
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
         | AccountPhase::Passkey

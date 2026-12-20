@@ -143,7 +143,7 @@ impl Setup {
                     feature = "qualification"
                 )) || !matches!(
                     core.account().phase(),
-                    crate::core::AccountPhase::SignedOut
+                    crate::core::AccountPhase::SignedOut { .. }
                 ) =>
             {
                 Page::SignIn

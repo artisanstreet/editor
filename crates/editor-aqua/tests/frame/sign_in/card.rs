@@ -125,7 +125,10 @@ fn turning_the_phone_keeps_the_email_field_focused() {
                 ..ArtisanTheme::resolved()
             },
             Props {
-                view: &View::Form { problem: None },
+                view: &View::Form {
+                    problem: None,
+                    ended: None,
+                },
                 sign_in: &sign_in,
                 email: Container::new().build().with_key("email").focusable(true),
                 code: Container::new().build(),

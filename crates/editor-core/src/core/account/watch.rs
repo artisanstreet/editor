@@ -1,4 +1,4 @@
-use super::{Account, Message, is_session_invalid};
+use super::{Account, Message, SessionEnd};
 use crate::core::access;
 use crate::core::runtime::{AbortOnDropHandle, runtime};
 use crate::core::screen::{Screen, SettingsPage};
@@ -100,7 +100,7 @@ impl Account {
                         let listed = live_ids(&machines);
                         listed.len() != known.len() || !listed.iter().all(|id| known.contains(*id))
                     }
-                    Err(error) if is_session_invalid(&error) => true,
+                    Err(error) if SessionEnd::of(&error).is_some() => true,
                     Err(error) => {
                         tracing::debug!(
                             generation,

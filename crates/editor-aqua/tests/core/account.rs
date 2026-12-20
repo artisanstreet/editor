@@ -1,10 +1,13 @@
-use editor_aqua::core::{AccountPhase, Core, EditorFiles, Services};
+use axum::http::StatusCode;
+use editor_aqua::core::{AccountPhase, Core, EditorFiles, Services, SessionEnd};
 use std::{
     io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _},
     net::{TcpListener, TcpStream},
     sync::mpsc,
     time::{Duration, Instant},
 };
+use test_support::editor::account::fail_syncs;
+use test_support::editor::core::test_core;
 
 fn wait_for(core: &mut Core, phase: impl Fn(&AccountPhase) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -13,6 +16,10 @@ fn wait_for(core: &mut Core, phase: impl Fn(&AccountPhase) -> bool) {
         core.drain_with(|_, _| {});
         std::thread::yield_now();
     }
+}
+
+fn signed_out(core: &Core) -> bool {
+    matches!(core.account().phase(), AccountPhase::SignedOut { .. })
 }
 
 #[derive(Clone, Copy)]
@@ -108,7 +115,7 @@ fn cancelled_requests_cannot_lock_out_retries_or_apply_late_responses() {
     assert_eq!(request["email"], "test@example.invalid");
     entry.sign_in().emit()(editor_aqua::frame::sign_in::Event::Cancel);
     entry.dispatch(&mut core);
-    assert!(matches!(core.account().phase(), AccountPhase::SignedOut));
+    assert!(signed_out(&core));
     let success = serde_json::json!({"request_id":"request", "request_secret":"secret", "expires_at":"2099-01-01T00:00:00Z"}).to_string();
     reply.send((200, success.clone())).unwrap();
     core.account_mut()
@@ -134,14 +141,14 @@ fn cancelled_requests_cannot_lock_out_retries_or_apply_late_responses() {
         matches!(phase, AccountPhase::Error { .. })
     });
     core.account_mut().dismiss_error();
-    assert!(matches!(core.account().phase(), AccountPhase::SignedOut));
+    assert!(signed_out(&core));
     server.join().unwrap();
 }
 
 #[test]
 fn a_late_cancel_does_not_clear_an_authenticated_profile() {
     let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
+    let mut core = test_core(directory.path());
     let original = core.account().profile().unwrap().clone();
     let mut entry = editor_aqua::shell::entry::Entry::new(
         None,
@@ -150,4 +157,58 @@ fn a_late_cancel_does_not_clear_an_authenticated_profile() {
     entry.sign_in().emit()(editor_aqua::frame::sign_in::Event::Cancel);
     entry.dispatch(&mut core);
     assert_eq!(core.account().profile(), Some(&original));
+}
+
+#[test]
+fn a_session_core_ends_signs_out_with_the_reason() {
+    for (status, reason) in [
+        (StatusCode::UNAUTHORIZED, SessionEnd::Expired),
+        (StatusCode::GONE, SessionEnd::AccountGone),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut core = test_core(directory.path());
+        let account = core.account().profile().unwrap().account_id.clone();
+        fail_syncs(&account, status);
+        core.account_mut().refresh();
+        wait_for(&mut core, |phase| {
+            matches!(phase, AccountPhase::SignedOut { .. })
+        });
+        assert_eq!(
+            core.account().phase(),
+            &AccountPhase::SignedOut {
+                ended: Some(reason)
+            },
+            "{status} names why the session ended"
+        );
+    }
+}
+
+#[test]
+fn signing_out_on_purpose_carries_no_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_core(directory.path());
+    core.account_mut().sign_out();
+    assert_eq!(
+        core.account().phase(),
+        &AccountPhase::SignedOut { ended: None }
+    );
+}
+
+#[test]
+fn an_unreachable_core_keeps_the_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_core(directory.path());
+    let account = core.account().profile().unwrap().account_id.clone();
+    fail_syncs(&account, StatusCode::SERVICE_UNAVAILABLE);
+    core.account_mut().refresh();
+    wait_for(&mut core, |phase| {
+        matches!(
+            phase,
+            AccountPhase::Authenticated {
+                verified: false,
+                ..
+            }
+        )
+    });
+    assert!(core.account().profile().is_some());
 }

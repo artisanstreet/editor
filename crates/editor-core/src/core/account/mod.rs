@@ -78,9 +78,35 @@ use crate::core::runtime::AbortOnDropHandle;
 
 pub type AccountMachine = artisan_account::network::MachineEntry;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    Expired,
+    AccountGone,
+}
+
+impl SessionEnd {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Expired => "You were signed out. Sign in again.",
+            Self::AccountGone => "This account is no longer available.",
+        }
+    }
+
+    pub(super) fn of(error: &NetworkError) -> Option<Self> {
+        match error.core_code() {
+            Some("unauthorized") => Some(Self::Expired),
+            Some("gone") => Some(Self::AccountGone),
+            Some(_) | None => None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum AccountPhase {
-    SignedOut,
+    SignedOut {
+        ended: Option<SessionEnd>,
+    },
     Restoring,
     Requesting,
     Browser {
@@ -430,8 +456,8 @@ impl Account {
             #[cfg(not(target_arch = "wasm32"))]
             (None, Some(_), None) => AccountPhase::Restoring,
             #[cfg(target_arch = "wasm32")]
-            (None, Some(_), None) => AccountPhase::SignedOut,
-            (None, None, _) => AccountPhase::SignedOut,
+            (None, Some(_), None) => AccountPhase::SignedOut { ended: None },
+            (None, None, _) => AccountPhase::SignedOut { ended: None },
         };
         #[cfg(target_arch = "wasm32")]
         let phase = redirect_problem().map_or(phase, |message| AccountPhase::Error { message });
@@ -492,7 +518,7 @@ impl Account {
     pub fn profile(&self) -> Option<&AccountProfile> {
         match &self.phase {
             AccountPhase::Authenticated { profile, .. } => Some(profile),
-            AccountPhase::SignedOut
+            AccountPhase::SignedOut { .. }
             | AccountPhase::Restoring
             | AccountPhase::Requesting
             | AccountPhase::Browser { .. }
@@ -603,7 +629,7 @@ impl Account {
         self.last_error = Some(problem);
         self.changed();
     }
-    fn clear_session(&mut self) {
+    fn clear_session(&mut self, ended: Option<SessionEnd>) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_some()
             && let Err(error) = self.services.vault.delete(&self.files.dir, &self.base_url)
@@ -622,7 +648,7 @@ impl Account {
             };
         }
         self.binding = None;
-        self.phase = AccountPhase::SignedOut;
+        self.phase = AccountPhase::SignedOut { ended };
         self.reset_fleet();
         self.stop_watching_machines();
         self.relay_quota = None;
@@ -832,7 +858,7 @@ impl Account {
     pub fn dismiss_error(&mut self) {
         self.sign_in = None;
         self.sign_generation += 1;
-        self.phase = AccountPhase::SignedOut;
+        self.phase = AccountPhase::SignedOut { ended: None };
         self.changed();
     }
     pub fn refresh(&mut self) {
@@ -861,7 +887,7 @@ impl Account {
                     },
                     Err(_) => None,
                 };
-                let retry = matches!(&result, Err(error) if !is_session_invalid(error));
+                let retry = matches!(&result, Err(error) if SessionEnd::of(error).is_none());
                 let (applied, acknowledged) = tokio::sync::oneshot::channel();
                 if sender
                     .send(Message::Synced(generation, result, quota, applied))
@@ -893,7 +919,7 @@ impl Account {
                 }
             });
         }
-        self.clear_session();
+        self.clear_session(None);
     }
     pub fn sign_out_everywhere(&mut self) {
         self.request_action(None);
@@ -1235,7 +1261,9 @@ impl Account {
                 self.events.account(AccountEvent::Synced);
                 self.changed();
             }
-            Err(error) if is_session_invalid(&error) => self.clear_session(),
+            Err(error) if let Some(ended) = SessionEnd::of(&error) => {
+                self.clear_session(Some(ended));
+            }
             Err(error) => {
                 tracing::warn!(?error, "Core unreachable; keeping the saved session");
                 if let AccountPhase::Authenticated { verified, .. } = &mut self.phase {
@@ -1262,8 +1290,10 @@ impl Account {
         self.request = None;
         match result {
             Ok(()) if remove => self.refresh(),
-            Ok(()) => self.clear_session(),
-            Err(error) if is_session_invalid(&error) => self.clear_session(),
+            Ok(()) => self.clear_session(None),
+            Err(error) if let Some(ended) = SessionEnd::of(&error) => {
+                self.clear_session(Some(ended));
+            }
             Err(source) if remove => self.report(
                 "Couldn't remove this Forge from your account.",
                 &AccountRequestError::RemoveForge(source),
@@ -1304,9 +1334,6 @@ impl BrowserFailure {
     }
 }
 
-fn is_session_invalid(error: &NetworkError) -> bool {
-    matches!(error, NetworkError::Core { code, .. } if matches!(code.as_str(), "unauthorized" | "gone"))
-}
 fn plain_failure(error: &NetworkError) -> String {
     match error.core_code() {
         Some("bad_request") => "Core could not use that request. Check the email address.",
@@ -1323,7 +1350,7 @@ fn plain_failure(error: &NetworkError) -> String {
 impl std::fmt::Debug for AccountPhase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
-            Self::SignedOut => "SignedOut",
+            Self::SignedOut { .. } => "SignedOut",
             Self::Restoring => "Restoring",
             Self::Requesting => "Requesting",
             Self::Browser { .. } => "Browser",

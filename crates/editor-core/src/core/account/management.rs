@@ -1,5 +1,5 @@
 use super::{
-    AbortOnDropHandle, Account, Message, NetworkError, SessionToken, is_session_invalid,
+    AbortOnDropHandle, Account, Message, NetworkError, SessionEnd, SessionToken,
     passkeys::{self, AddPasskeyError},
     runtime,
 };
@@ -113,9 +113,9 @@ impl Account {
         match result {
             Ok(()) => self.management_saved(),
             Err(AddPasskeyError::Challenge(source) | AddPasskeyError::Save(source))
-                if is_session_invalid(&source) =>
+                if let Some(ended) = SessionEnd::of(&source) =>
             {
-                self.clear_session();
+                self.clear_session(Some(ended));
             }
             Err(error) => {
                 if let Some(message) = passkeys::add_failure(&error) {
@@ -133,9 +133,11 @@ impl Account {
         match result {
             Ok(Outcome::Loaded(settings)) => management.settings = Some(settings),
             Ok(Outcome::Enrolling(enrollment)) => management.enrollment = Some(enrollment),
-            Ok(Outcome::Disabled) => self.clear_session(),
+            Ok(Outcome::Disabled) => self.clear_session(None),
             Ok(Outcome::Saved) => self.management_saved(),
-            Err(error) if is_session_invalid(&error) => self.clear_session(),
+            Err(error) if let Some(ended) = SessionEnd::of(&error) => {
+                self.clear_session(Some(ended));
+            }
             Err(error) => {
                 let message = match error.core_code() {
                     Some("forbidden") => "Check your authenticator code and try again.",

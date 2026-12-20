@@ -266,7 +266,10 @@ fn dismissing_the_prompt_returns_to_the_sign_in_form_without_an_error() {
         core.drain();
         !matches!(core.account().phase(), AccountPhase::Passkey)
     });
-    assert!(matches!(core.account().phase(), AccountPhase::SignedOut));
+    assert!(matches!(
+        core.account().phase(),
+        AccountPhase::SignedOut { ended: None }
+    ));
 }
 
 #[test]

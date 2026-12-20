@@ -56,7 +56,7 @@ impl Account {
         if !cfg!(any(target_arch = "wasm32", target_os = "ios"))
             && self.session.is_none()
             && self.local.is_none()
-            && matches!(self.phase, AccountPhase::SignedOut)
+            && matches!(self.phase, AccountPhase::SignedOut { .. })
         {
             self.save_local(Some(LocalAccount::SettingUp));
         }

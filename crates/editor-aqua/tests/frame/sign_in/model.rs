@@ -1,4 +1,4 @@
-use editor_aqua::core::account::{AccountPhase, Approval, Factor, SecondFactor};
+use editor_aqua::core::account::{AccountPhase, Approval, Factor, SecondFactor, SessionEnd};
 use editor_aqua::frame::sign_in::model::{
     EmailProblem, Feedback, Page, Provider, Step, View, checked_email, feedback_of, locked,
     page_of, view_of,
@@ -111,13 +111,30 @@ fn verifying_a_code_locks_the_code_page() {
 
 #[test]
 fn the_signed_out_form_reports_the_email_problem() {
-    let view = view_of(&AccountPhase::SignedOut, Some(EmailProblem::Missing));
+    let signed_out = AccountPhase::SignedOut { ended: None };
+    let view = view_of(&signed_out, Some(EmailProblem::Missing));
     assert!(!locked(&view));
     assert!(matches!(feedback_of(&view), Feedback::Error(_)));
-    assert_eq!(
-        feedback_of(&view_of(&AccountPhase::SignedOut, None)),
-        Feedback::None
-    );
+    assert_eq!(feedback_of(&view_of(&signed_out, None)), Feedback::None);
+}
+
+#[test]
+fn the_form_says_why_the_session_ended_until_the_email_needs_fixing() {
+    for ended in [SessionEnd::Expired, SessionEnd::AccountGone] {
+        let phase = AccountPhase::SignedOut { ended: Some(ended) };
+        assert_eq!(
+            feedback_of(&view_of(&phase, None)),
+            Feedback::Error(ended.message().to_owned())
+        );
+        assert_eq!(
+            feedback_of(&view_of(&phase, Some(EmailProblem::Malformed))),
+            feedback_of(&view_of(
+                &AccountPhase::SignedOut { ended: None },
+                Some(EmailProblem::Malformed)
+            )),
+            "an email problem replaces the reason"
+        );
+    }
 }
 
 #[test]
@@ -157,6 +174,9 @@ fn locked_sign_in_attempts_keep_cancellation_available() {
     assert!(cancellable(&View::Browser {
         provider: Provider::Google
     }));
-    assert!(!cancellable(&View::Form { problem: None }));
+    assert!(!cancellable(&View::Form {
+        problem: None,
+        ended: None
+    }));
     assert!(!cancellable(&View::Restoring));
 }
