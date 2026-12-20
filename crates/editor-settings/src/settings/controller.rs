@@ -183,6 +183,7 @@ pub struct SettingsController {
     pub(crate) diagnostics_result: Option<Result<(), Problem>>,
     pub(crate) skill_pending: std::collections::HashSet<String>,
     pub(crate) skill_error: Option<Problem>,
+    pub(crate) mapping: super::desktops::Mapping,
     pub(crate) editor_setting_error: Option<Problem>,
     parked_prompts: HashMap<String, (PromptForm, String)>,
     setting_writes: SettingWrites,
@@ -257,6 +258,7 @@ impl Default for SettingsController {
             diagnostics_result: None,
             skill_pending: std::collections::HashSet::new(),
             skill_error: None,
+            mapping: super::desktops::Mapping::Idle,
             editor_setting_error: None,
             parked_prompts: HashMap::new(),
             setting_writes: SettingWrites::default(),
@@ -445,6 +447,12 @@ impl SettingsController {
     }
 
     pub fn sync(&mut self, core: &mut Core) {
+        if !self.shows(core, SettingsPage::RemoteDesktops)
+            || core.settings().preferences().remote_desktops.keyboard
+                != artisan_api::desktop::LayoutKeys::Custom
+        {
+            self.mapping = super::desktops::Mapping::Idle;
+        }
         let account_shown = self.shows(core, SettingsPage::Account);
         self.management.sync(core, account_shown);
         #[cfg(not(target_arch = "wasm32"))]

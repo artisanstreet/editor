@@ -1,7 +1,4 @@
-use super::{
-    Action, INSTALL_COMMAND, LayoutKeys, Limit, Mapping, Panel, Quality, State, View, Viewer,
-    computers, input::Clipboard,
-};
+use super::{Action, INSTALL_COMMAND, Panel, State, View, Viewer, computers, input::Clipboard};
 use crate::core::{ForgePath, HostData};
 use crate::ui::{
     carved::{
@@ -9,10 +6,9 @@ use crate::ui::{
         glyph::Icon,
     },
     kit::{
-        Button, ButtonSize, ButtonTone, Divider, IconSize, Label, ProblemNotice, Space, Spaced,
-        Surface, TextRole,
+        Button, ButtonSize, ButtonTone, IconSize, Label, ProblemNotice, Space, Spaced, Surface,
+        TextRole,
     },
-    segmented_control::{Segment, SegmentedControl},
     theme::ArtisanTheme,
 };
 use aqua_core::Role;
@@ -66,9 +62,6 @@ pub(super) fn page(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, width
     {
         body = body.child(ProblemNotice::new("desktop-clipboard-problem", *theme, problem).build());
     }
-    if let Some(error) = &viewer.preferences_error {
-        body = body.child(ProblemNotice::new("desktop-preferences-problem", *theme, error).build());
-    }
     if !host.is_live() {
         body = body.child(description(
             theme,
@@ -96,10 +89,10 @@ pub(super) fn page(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, width
 fn header(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer) -> Element {
     let connection = if !host.is_live() {
         "Offline"
-    } else if viewer.profile.path == ForgePath::Relay {
+    } else if viewer.path == ForgePath::Relay {
         "ADR requires Plus"
     } else {
-        computers::route(viewer.profile.path)
+        computers::route(viewer.path)
     };
     let caption = match viewer.state {
         State::Active {
@@ -186,31 +179,6 @@ fn setting(
     row.padded(padding).child(name).child(controls).build()
 }
 
-fn choice<T: Copy + Eq + 'static>(
-    theme: &ArtisanTheme,
-    actions: &Actions,
-    label: &'static str,
-    current: T,
-    options: &[(T, &'static str)],
-    action: fn(T) -> Action,
-) -> Element {
-    let send = Rc::clone(actions);
-    let (&(first, name), rest) = options
-        .split_first()
-        .expect("invariant: a desktop setting offers at least one choice");
-    SegmentedControl::new(
-        format!("desktop-{label}"),
-        *theme,
-        label,
-        current,
-        Segment::new(first, name),
-    )
-    .options(rest.iter().map(|(value, name)| Segment::new(*value, *name)))
-    .carved()
-    .on_change(move |value| send.set(Some(action(value))))
-    .build()
-}
-
 fn settings_card(theme: &ArtisanTheme, rows: Vec<Element>) -> Element {
     Surface::Card
         .build(theme, rows)
@@ -250,220 +218,6 @@ fn setup(theme: &ArtisanTheme, actions: &Actions, width: f32) -> Element {
         .child(command)
         .build();
     settings_card(theme, vec![instructions])
-}
-
-pub(super) fn preferences(
-    theme: &ArtisanTheme,
-    core: &crate::core::Core,
-    desktop: &super::Desktop,
-    width: f32,
-) -> Element {
-    let Some(viewer) = &desktop.viewer else {
-        return description(
-            theme,
-            "Pair a Mac in Computers to configure its remote desktop.",
-        );
-    };
-    let mut body = Container::column().spaced(Space::S16);
-    let computers = core
-        .hosts()
-        .map(|(_, host)| host)
-        .filter(|host| host.desktop != Support::Unsupported)
-        .collect::<Vec<_>>();
-    let mut hosts = if computers.len() > 3 || width < 480.0 {
-        Container::column().style(Style::new().align(AlignItems::START))
-    } else {
-        Container::row()
-    }
-    .spaced(Space::S8);
-    for host in computers {
-        let pick = Rc::clone(&desktop.pick);
-        let id = host.id.clone();
-        let tone = if viewer.current(host) {
-            Tone::Horizon
-        } else {
-            Tone::Secondary
-        };
-        hosts = hosts.child(
-            CarvedButton::label(
-                format!("desktop-host-{id}"),
-                *theme,
-                tone,
-                host.name.clone(),
-            )
-            .on_activate(move |_| pick.set(Some(id.clone())))
-            .build(),
-        );
-    }
-    body = body.child(hosts.build());
-    if let Some(error) = &viewer.preferences_error {
-        body = body.child(ProblemNotice::new("desktop-save-problem", *theme, error).build());
-    }
-    body = body.child(settings(theme, viewer, width));
-    if viewer.settings.keyboard == LayoutKeys::Custom {
-        body = body.child(shortcuts(theme, viewer));
-    }
-    body.build()
-}
-
-fn settings(theme: &ArtisanTheme, viewer: &Viewer, width: f32) -> Element {
-    let prefs = &viewer.settings;
-    let actions = &viewer.action;
-    let quality = choice(
-        theme,
-        actions,
-        "Picture quality",
-        prefs.quality,
-        &[
-            (Quality::Clarity, "Clarity"),
-            (Quality::Balanced, "Balanced"),
-            (Quality::Competitive, "Competitive"),
-            (Quality::Native, "Native"),
-        ],
-        Action::Quality,
-    );
-    let limit = choice(
-        theme,
-        actions,
-        "Bandwidth limit",
-        prefs.limit,
-        &[
-            (Limit::Ten, "10 Mbps"),
-            (Limit::Fifty, "50 Mbps"),
-            (Limit::Hundred, "100 Mbps"),
-            (Limit::Unlimited, "Unlimited"),
-        ],
-        Action::Bandwidth,
-    );
-    let scale = choice(
-        theme,
-        actions,
-        "Display size",
-        prefs.actual,
-        &[(false, "Fit to window"), (true, "Actual pixels")],
-        Action::Actual,
-    );
-    let keys = choice(
-        theme,
-        actions,
-        "Keyboard",
-        prefs.keyboard,
-        &[
-            (LayoutKeys::Familiar, "Familiar"),
-            (LayoutKeys::Native, "Native"),
-            (LayoutKeys::Physical, "Physical"),
-            (LayoutKeys::Custom, "Custom"),
-        ],
-        Action::Keyboard,
-    );
-    let picture = match prefs.quality {
-        Quality::Clarity => "Lossless text and colour at up to 60 fps.",
-        Quality::Balanced => "Up to 90 fps. Moving areas sharpen when they stop.",
-        Quality::Competitive => "Stronger compression for fast motion at up to 240 fps.",
-        Quality::Native => "Lossless updates at up to 120 fps on a fast connection.",
-    };
-    let keyboard = match prefs.keyboard {
-        LayoutKeys::Familiar => "Type with your layout. Ctrl sends Command outside Mac terminals.",
-        LayoutKeys::Native => "Type with your layout. The Windows key sends Command.",
-        LayoutKeys::Physical => "Send key presses using the Mac’s keyboard layout.",
-        LayoutKeys::Custom => "Use the shortcuts you define below. Other keys use Native mode.",
-    };
-    let size = if prefs.actual {
-        "Show pixels one to one. Drag with the middle mouse button to pan."
-    } else {
-        "Show the whole screen at its original aspect ratio."
-    };
-    settings_card(
-        theme,
-        vec![
-            setting(theme, "Picture quality", picture, quality, width),
-            Divider::Rule.build(theme, 0.0),
-            setting(
-                theme,
-                "Bandwidth limit",
-                "Lower limits can reduce the frame rate.",
-                limit,
-                width,
-            ),
-            Divider::Rule.build(theme, 0.0),
-            setting(theme, "Display size", size, scale, width),
-            Divider::Rule.build(theme, 0.0),
-            setting(theme, "Keyboard", keyboard, keys, width),
-        ],
-    )
-}
-
-fn shortcuts(theme: &ArtisanTheme, viewer: &Viewer) -> Element {
-    let (label, prompt, action) = match viewer.mapping {
-        Mapping::Idle => (
-            "Add shortcut",
-            "Custom shortcuts".to_owned(),
-            Action::Record,
-        ),
-        Mapping::Source => (
-            "Cancel",
-            "Press the shortcut on this computer.".into(),
-            Action::StopRecording,
-        ),
-        Mapping::Target(source) => (
-            "Cancel",
-            format!("Press the shortcut to send for {}.", source.label()),
-            Action::StopRecording,
-        ),
-    };
-    let send = Rc::clone(&viewer.action);
-    let mut list = Container::column()
-        .padded(Space::S12)
-        .spaced(Space::S8)
-        .child(
-            Container::row()
-                .style(Style::new().align(AlignItems::CENTER))
-                .child(
-                    TextRole::LabelStrong
-                        .text(theme, prompt)
-                        .wrap(true)
-                        .style(grow())
-                        .build(),
-                )
-                .child(
-                    CarvedButton::label("desktop-record", *theme, Tone::Secondary, label)
-                        .on_activate(move |_| send.set(Some(action)))
-                        .build(),
-                )
-                .build(),
-        );
-    for (index, &(source, target)) in viewer.settings.bindings.iter().enumerate() {
-        let send = Rc::clone(&viewer.action);
-        let name = source.label();
-        list = list.child(
-            Container::row()
-                .style(Style::new().align(AlignItems::CENTER))
-                .spaced(Space::S12)
-                .child(TextRole::Label.text(theme, name.clone()).build())
-                .child(IconSize::Md.glyph(
-                    AssetId::TABLER_ARROW_RIGHT,
-                    theme.colors.text_muted.to_reference_paint(),
-                ))
-                .child(
-                    TextRole::Label
-                        .text(theme, target.label())
-                        .style(grow())
-                        .build(),
-                )
-                .child(
-                    CarvedButton::new(
-                        format!("desktop-remove-{index}"),
-                        *theme,
-                        Tone::Quiet,
-                        Content::Icon(Icon::Trash, format!("Remove {name}")),
-                    )
-                    .on_activate(move |_| send.set(Some(Action::Remove(source))))
-                    .build(),
-                )
-                .build(),
-        );
-    }
-    settings_card(theme, vec![list.build()])
 }
 
 fn clipboard(theme: &ArtisanTheme, viewer: &Viewer, width: f32) -> Element {

@@ -336,7 +336,7 @@ fn leaving_setup_via_the_sidebar_returns_to_the_thread_in_one_step() {
 }
 
 #[test]
-fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts() {
+fn all_computers_use_the_same_display_and_keyboard_preferences() {
     let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
     let mut opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
     let other = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
@@ -361,7 +361,7 @@ fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts(
     aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(choose));
     click(&mut aqua, &mut app, "computers-manage");
     click(&mut aqua, &mut app, "sidebar-settings-remote-desktops");
-    click(&mut aqua, &mut app, "desktop-host-studio");
+
     for label in ["Balanced", "50 Mbps", "Custom"] {
         app.ui.ui_mut().layout().unwrap();
         test_support::editor::ui::click_text(app.ui.ui_mut(), label);
@@ -374,10 +374,6 @@ fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts(
         aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(key));
         aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(key));
     }
-    click(&mut aqua, &mut app, "desktop-host-mini");
-    app.ui.ui_mut().layout().unwrap();
-    test_support::editor::ui::click_text(app.ui.ui_mut(), "Competitive");
-    aqua.dispatch_wake(&mut app, window_id());
     aqua.dispatch_input(
         &mut app,
         window_id(),
@@ -387,6 +383,31 @@ fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts(
             repeat: false,
         }),
     );
+    click(&mut aqua, &mut app, "computer-desktop-mini");
+    click(&mut aqua, &mut app, "desktop-connect");
+    assert!(matches!(
+        next(&other, Reply::Opened("mini".into())),
+        Request::Open
+    ));
+    let Request::Update { poll, .. } = next(&other, frame()) else {
+        panic!("the second computer must request its first frame")
+    };
+    assert_eq!(poll.quality, Quality::Balanced);
+    assert_eq!(poll.mbps, Some(50));
+    assert_eq!(poll.keyboard, Keyboard::Native);
+    wait_until(
+        "the second computer to present its desktop",
+        LIVENESS,
+        || {
+            aqua.pump_inbox(&mut app);
+            app.ui.ui_mut().layout().unwrap();
+            keyed(app.ui.ui(), "desktop-disconnect").is_some()
+        },
+    );
+    let pending = other.take("POST", "/desktop");
+    click(&mut aqua, &mut app, "desktop-disconnect");
+    pending.respond(frame());
+    assert!(matches!(next(&other, Reply::Closed), Request::Close { .. }));
     click(&mut aqua, &mut app, "computer-desktop-studio");
     assert!(!forge.asked("POST", "/desktop"));
     click(&mut aqua, &mut app, "desktop-connect");

@@ -128,6 +128,14 @@ async fn an_enrolled_reader_gets_the_selected_engine_without_the_editors_session
         "global_prompt",
         &json!("Use a test project.\nKeep changes small."),
     );
+    let desktops = json!({
+        "quality": "Balanced",
+        "actual": true,
+        "limit": "Fifty",
+        "keyboard": "Custom",
+        "bindings": [[{"code":38,"flags":2},{"code":40,"flags":8}]]
+    });
+    preferences.record(artisan_api::desktop::SETTINGS_KEY, &desktops);
     let update = Update {
         initialize: true,
         preferences,
@@ -141,6 +149,13 @@ async fn an_enrolled_reader_gets_the_selected_engine_without_the_editors_session
         .unwrap();
     let restored = machine.fleet().await.unwrap();
     assert!(restored.preferences.selected(EngineId::Codex));
+    assert_eq!(
+        restored
+            .preferences
+            .values(SettingOwner::Editor)
+            .collect::<Vec<_>>(),
+        vec![(artisan_api::desktop::SETTINGS_KEY, desktops)]
+    );
     assert_eq!(restored.preferences, published.preferences);
     assert_eq!(restored.preferences, update.preferences);
 }

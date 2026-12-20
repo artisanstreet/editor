@@ -1356,6 +1356,7 @@ pub(crate) async fn call(
                     artisan_api::SettingKind::SystemSwitch => {
                         "true, false or null to follow the system".to_owned()
                     }
+                    artisan_api::SettingKind::RemoteDesktops => "remote desktop preferences with quality, limit, actual, keyboard and bindings".to_owned(),
                     artisan_api::SettingKind::ModelCustomizations => {
                         "versioned model customization object: {version: 1, rules: [...]}"
                             .to_owned()

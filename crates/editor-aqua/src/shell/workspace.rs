@@ -144,6 +144,7 @@ impl SettingsPlatformEffect {
             | ViewAction::SetHostSetting(..)
             | ViewAction::RetryHostSetting(_)
             | ViewAction::SetCacheWarnings(_)
+            | ViewAction::Desktop(_)
             | ViewAction::DismissHostSetting(_) => None,
         }
     }
@@ -1957,7 +1958,6 @@ impl Workspace {
         theme: &crate::ui::theme::ArtisanTheme,
         build: &crate::settings::about::BuildInfo,
         account: Option<&crate::ui::chrome::account::Account>,
-        desktops: &dyn Fn() -> aqua_ui::element::Element,
     ) -> aqua_ui::element::Element {
         crate::settings::view::build_with_account(
             &self.settings,
@@ -1965,7 +1965,6 @@ impl Workspace {
             theme,
             build,
             account,
-            desktops,
             self.settings_emit(),
         )
     }

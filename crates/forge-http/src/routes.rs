@@ -376,6 +376,7 @@ impl Rejected {
                 | Value::InvalidSubagentLimit { key, .. }
                 | Value::NotAChoice { key, .. }
                 | Value::NotAnOption { key, .. }
+                | Value::RemoteDesktops { key, .. }
                 | Value::ModelCustomizations { key, .. }),
             ) => Failure::Setting(SettingFailure::InvalidValue {
                 key: (*key).to_owned(),

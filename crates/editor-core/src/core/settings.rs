@@ -185,6 +185,7 @@ impl ThemePreference {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorPreferences {
+    pub remote_desktops: artisan_api::desktop::Preferences,
     pub theme: ThemePreference,
     pub notifications: Switch,
     pub cache_warnings: Switch,
@@ -239,6 +240,8 @@ impl EditorPreferences {
             },
             notifications: switch("notifications"),
             cache_warnings: switch("cache_warnings"),
+            remote_desktops: serde_json::from_value(declared(artisan_api::desktop::SETTINGS_KEY))
+                .expect("invariant: validated remote desktop preferences decode"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),
             hide_bad_model_options: curated.map_or_else(

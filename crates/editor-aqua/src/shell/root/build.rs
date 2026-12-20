@@ -101,12 +101,13 @@ impl RootViews {
         self.dialogs.settings_pane_shown = self.dialogs.settings_pane.get();
         let Some(shown) = phase.workspace(now, reduced) else {
             self.dialogs.close_palette(ui);
-            self.dialogs.settings_panel = self.settings_panel(
+            self.dialogs.settings_panel = Self::settings_panel(
                 workspace,
                 &shell.core,
                 &shell.build,
                 &window_theme,
                 account.as_ref(),
+                &self.dialogs,
                 settings_space,
             );
             let key = workspace.selections.key;
@@ -276,12 +277,13 @@ impl RootViews {
         } else {
             self.dialogs.close_palette(ui);
         }
-        self.dialogs.settings_panel = self.settings_panel(
+        self.dialogs.settings_panel = Self::settings_panel(
             workspace,
             &shell.core,
             &shell.build,
             &window_theme,
             account.as_ref(),
+            &self.dialogs,
             settings_space,
         );
         aqua_core::checkpoint::reach();
@@ -537,31 +539,18 @@ impl RootViews {
     }
 
     fn settings_panel(
-        &self,
         workspace: &crate::shell::workspace::Workspace,
         core: &crate::core::Core,
         build: &crate::settings::about::BuildInfo,
         theme: &crate::ui::theme::ArtisanTheme,
         account: Option<&crate::ui::chrome::account::Account>,
+        dialogs: &super::owners::DialogHosts,
         space: layout::SettingsSpace,
     ) -> Option<Element> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
-        let facing = &self.dialogs.settings_pane;
+        let facing = &dialogs.settings_pane;
         settings_open.then(|| {
-            #[cfg(not(target_arch = "wasm32"))]
-            let desktops = || {
-                let layout = layout::settings_layout(space);
-                self.desktop.settings(
-                    core,
-                    theme,
-                    layout.size.width
-                        - layout.navigation_width
-                        - 2.0 * crate::ui::carved::tokens::PAGE_PAD_X,
-                )
-            };
-            #[cfg(target_arch = "wasm32")]
-            let desktops = || Container::new().build();
-            let page = workspace.settings_view(core, theme, build, account, &desktops);
+            let page = workspace.settings_view(core, theme, build, account);
             let narrow = theme.form == crate::ui::form::Form::Narrow;
             let (results, page) = if narrow && facing.get() == settings_frame::Pane::List {
                 (
@@ -601,7 +590,7 @@ impl RootViews {
             } else {
                 settings_frame::settings_title(theme, heading, account_name.as_deref(), account)
             };
-            let dismissed = Rc::clone(&self.dialogs.settings_dismissed);
+            let dismissed = Rc::clone(&dialogs.settings_dismissed);
             let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
             settings_frame::settings_panel_with_title(
                 theme,

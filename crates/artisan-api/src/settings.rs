@@ -15,6 +15,7 @@ pub enum SettingKind {
     Bool,
     SystemSwitch,
     ModelCustomizations,
+    RemoteDesktops,
     Choice { values: &'static [Option<u32>] },
     Options { values: &'static [&'static str] },
     Text { hint: &'static str },
@@ -46,6 +47,12 @@ pub enum SettingValueError {
     NotAnOption {
         key: &'static str,
         values: &'static [&'static str],
+    },
+    #[error("{key} takes remote desktop preferences")]
+    RemoteDesktops {
+        key: &'static str,
+        #[source]
+        source: serde_json::Error,
     },
     #[error("{key} takes a model customization set")]
     ModelCustomizations {
@@ -125,6 +132,9 @@ impl SettingDecl {
             SettingKind::SubagentLimit => serde_json::from_value::<SubagentLimit>(value.clone())
                 .map(drop)
                 .map_err(|source| SettingValueError::InvalidSubagentLimit { key, source }),
+            SettingKind::RemoteDesktops => crate::desktop::Preferences::deserialize(value)
+                .map(drop)
+                .map_err(|source| SettingValueError::RemoteDesktops { key, source }),
             SettingKind::ModelCustomizations => crate::model_customizations(value)
                 .map(|_| ())
                 .map_err(|source| SettingValueError::ModelCustomizations { key, source }),
@@ -401,6 +411,15 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: crate::desktop::SETTINGS_KEY,
+        owner: SettingOwner::Editor,
+        kind: SettingKind::RemoteDesktops,
+        default: "{}",
+        label: "Remote Desktops",
+        description: "Picture quality, bandwidth, display size and keyboard shortcuts for all remote desktops.",
+        needs_approval: false,
+    },
+    SettingDecl {
         key: "lower_refresh_rate",
         owner: SettingOwner::Editor,
         kind: SettingKind::Bool,
@@ -624,6 +643,7 @@ pub fn choice_values(key: &str) -> &'static [Option<u32>] {
             SettingKind::Bool
             | SettingKind::SubagentLimit
             | SettingKind::SystemSwitch
+            | SettingKind::RemoteDesktops
             | SettingKind::ModelCustomizations
             | SettingKind::Options { .. }
             | SettingKind::Text { .. },

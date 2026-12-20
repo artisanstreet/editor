@@ -135,6 +135,7 @@ pub enum ViewAction {
     SetStreaming(&'static str),
     ArtworkMenu(bool),
     SetArtwork(editor_core::DisplayedArtwork),
+    Desktop(super::desktops::Action),
     SetFrameRate(bool),
     SetVsync(bool),
     SetNotifications(bool),
@@ -452,6 +453,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::SetArtwork(artwork) => {
             controller.set_editor_setting(core, "displayed_artwork", artwork.key().into());
         }
+        ViewAction::Desktop(action) => controller.desktop_action(core, action),
         ViewAction::SetFrameRate(enabled) => {
             controller.set_editor_setting(core, "lower_refresh_rate", enabled.into());
         }
@@ -507,19 +509,10 @@ pub fn build(
     _visible: bool,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    build_with_account(
-        controller,
-        core,
-        theme,
-        build_info,
-        None,
-        &|| Container::new().build(),
-        emit,
-    )
+    build_with_account(controller, core, theme, build_info, None, emit)
 }
 
 struct Scene<'a> {
-    desktops: &'a dyn Fn() -> Element,
     controller: &'a SettingsController,
     core: &'a Core,
     theme: &'a ArtisanTheme,
@@ -534,7 +527,6 @@ pub fn build_with_account(
     theme: &ArtisanTheme,
     build_info: &BuildInfo,
     account: Option<&editor_ui::chrome::account::Account>,
-    desktops: &dyn Fn() -> Element,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let page = match core.screen() {
@@ -548,7 +540,6 @@ pub fn build_with_account(
         | Screen::Usage => SettingsPage::General,
     };
     let scene = Scene {
-        desktops,
         controller,
         core,
         theme,
@@ -604,9 +595,12 @@ const FOUND_ROWS: usize = 5;
 impl Scene<'_> {
     fn page(&self, page: SettingsPage) -> Element {
         let (theme, emit) = (self.theme, &self.emit);
-        let device_error = (page.parent() == SettingsPage::General)
-            .then(|| device_settings_error(self.controller, self.core, theme, Rc::clone(emit)))
-            .flatten();
+        let device_error = matches!(
+            page.parent(),
+            SettingsPage::General | SettingsPage::RemoteDesktops
+        )
+        .then(|| device_settings_error(self.controller, self.core, theme, Rc::clone(emit)))
+        .flatten();
         let host_failures = self
             .core
             .active_host()
@@ -639,12 +633,9 @@ impl Scene<'_> {
             (SettingsPage::Account, "profile identity avatar"),
             (SettingsPage::About, "version"),
             (SettingsPage::Hosts, "machines forges"),
-            (SettingsPage::Speech, "voice dictation"),
             #[cfg(not(target_arch = "wasm32"))]
-            (
-                SettingsPage::RemoteDesktops,
-                "picture quality bandwidth limit display size keyboard custom shortcuts",
-            ),
+            (SettingsPage::RemoteDesktops, "screen sharing"),
+            (SettingsPage::Speech, "voice dictation"),
         ];
         let engines = self
             .core
@@ -756,9 +747,7 @@ impl Scene<'_> {
                 super::account_view::page(controller, core, theme, self.account, emit)
             }
             SettingsPage::About => about(controller, theme, self.build_info, emit),
-            SettingsPage::RemoteDesktops => {
-                vec![Section::new(None, "", Body::Whole((self.desktops)()))]
-            }
+            SettingsPage::RemoteDesktops => super::desktops::page(controller, core, theme, emit),
             SettingsPage::Speech => super::speech_view::page(controller, core, theme, emit),
             SettingsPage::Hosts => hosts(controller, theme, core, emit),
             SettingsPage::Section(_)
