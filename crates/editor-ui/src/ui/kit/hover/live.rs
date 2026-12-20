@@ -27,7 +27,7 @@ fn key_of(name: &str) -> KeyHash {
     hash_key(Key::from(name))
 }
 
-fn light(owner: NodeId, hovered: bool) {
+pub fn light(owner: NodeId, hovered: bool) {
     let now = Instant::now();
     LIVE.with(|live| {
         let mut live = live.borrow_mut();
@@ -115,9 +115,16 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
 
 #[must_use]
 pub fn track(element: Element) -> Element {
+    track_unless(element, Rc::default())
+}
+
+#[must_use]
+pub fn track_unless(element: Element, passing: Rc<Cell<bool>>) -> Element {
     element
-        .on_input(InputKind::PointerEnter, EventPhase::Capture, |event| {
-            light(event.current_target, true);
+        .on_input(InputKind::PointerEnter, EventPhase::Capture, move |event| {
+            if !passing.get() {
+                light(event.current_target, true);
+            }
             InputResponse::default()
         })
         .on_input(InputKind::PointerLeave, EventPhase::Capture, |event| {

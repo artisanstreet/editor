@@ -294,6 +294,35 @@ impl<V: SectionViews> ShellApplication<V> {
         updated
     }
 
+    fn composer_takes(
+        &mut self,
+        ctx: &mut AppCtx<'_>,
+        id: AquaWindowId,
+        event: &InputEvent,
+    ) -> bool {
+        let _tm = Tm::new("input.dismiss");
+        let now = self.shell.core.clock().now();
+        self.shell
+            .entry
+            .workspace_mut()
+            .and_then(|workspace| workspace.composer.as_mut())
+            .is_some_and(|owner| {
+                if owner.steer_model_options(self.ui.ui(), event, now) {
+                    ctx.request_frame(id, FrameReason::ANIMATION);
+                }
+                if owner.move_model_focus(self.ui.ui_mut(), event) {
+                    return true;
+                }
+                match owner.dismiss_popups_for_event(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {
+                    Ok(consumed) => consumed,
+                    Err(error) => {
+                        tracing::warn!(error = %diagnostics::chain(&error), "could not dismiss composer popup");
+                        false
+                    }
+                }
+            })
+    }
+
     fn refresh_model_selection(&mut self, theme: &crate::ui::theme::ArtisanTheme, now: f64) {
         let images = self.shell.images().clone();
         let Some(owner) = self
@@ -332,6 +361,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 ) {
                     tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
                 }
+                crate::shell::workspace::sync_model_options(owner, ui, theme, host, now);
             }
             Err(error) => tracing::warn!(%error, "could not build composer model popup"),
         }
@@ -404,7 +434,7 @@ impl<V: SectionViews> ShellApplication<V> {
             match owner.advance_model_menu(self.ui.ui_mut(), self.shell.core.clock().now()) {
                 ModelUpdate::Unchanged => {}
                 ModelUpdate::Repaint => ctx.request_frame(id, FrameReason::ANIMATION),
-                ModelUpdate::EngineChanged => {
+                ModelUpdate::Rebuild => {
                     self.refresh_model_selection(&theme, ctx.now().as_secs_f64());
                     ctx.request_frame(id, FrameReason::ANIMATION);
                 }
@@ -1679,22 +1709,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 }
             }
         }
-        let dismissed = {
-            let _tm = Tm::new("input.dismiss");
-            self.shell
-                .entry
-                .workspace_mut()
-                .and_then(|workspace| workspace.composer.as_mut())
-                .is_some_and(|owner| {
-                    match owner.dismiss_popups_for_event(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {
-                        Ok(consumed) => consumed,
-                        Err(error) => {
-                            tracing::warn!(error = %diagnostics::chain(&error), "could not dismiss composer popup");
-                            false
-                        }
-                    }
-                })
-        };
+        let dismissed = self.composer_takes(ctx, id, event);
         if dismissed {
             ctx.request_frame(id, FrameReason::ANIMATION);
             self.drain(ctx, id, false);
