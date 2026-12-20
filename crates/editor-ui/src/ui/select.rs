@@ -502,8 +502,11 @@ impl<V: Clone + Eq + 'static> Select<V> {
                     .text_wrap(false),
             )
             .build();
-        let icon =
-            super::carved::glyph::glyph(super::carved::glyph::Icon::Selector, 13.0, carve.ink_dim);
+        let icon = super::carved::glyph::glyph(
+            super::carved::glyph::Icon::ChevronDown,
+            13.0,
+            carve.ink_dim,
+        );
         let mut button = bare_button()
             .width(Length::Pct(100.0))
             .height(super::carved::button::HEIGHT)
