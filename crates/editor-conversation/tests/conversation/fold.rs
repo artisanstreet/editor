@@ -1497,7 +1497,7 @@ fn notices_keep_their_meaning_when_work_is_collapsed() {
                 state: "complete".into(),
             },
             "Verify the layout",
-            Some(SystemNotice::Goal(super::GoalEvent::Complete)),
+            None,
         ),
         (NoticeKind::Safety, "Safety check", None),
         (NoticeKind::Info, "  ", None),
@@ -1578,4 +1578,32 @@ fn only_receipts_disappear_from_peer_messages() {
     let rows = expanded_rows(&view, None);
     assert!(rows.iter().any(|row| row.anchor() == Some(&keep)));
     assert!(!rows.iter().any(|row| row.anchor() == Some(&hide)));
+}
+
+#[test]
+fn a_goal_set_during_a_turn_joins_that_turn_s_activity_instead_of_its_own_row() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let goal = Item {
+        id: ItemId("goal".into()),
+        kind: ItemKind::Notice {
+            kind: artisan_api::NoticeKind::Goal {
+                state: "active".into(),
+            },
+            text: "Fix every cut corner".into(),
+        },
+        ..reply_in("swarm", 1)
+    };
+    assert!(view.apply_item(goal, None));
+    assert!(view.apply_item(tool_in("swarm", 2, Status::Done), None));
+    assert!(view.apply_item(reply_in("swarm", 3), None));
+    let folded = fold(&view, None, None);
+    assert!(
+        !folded.rows.iter().any(|row| matches!(row, Row::Notice(..))),
+        "the goal is not a row of its own"
+    );
+    assert_eq!(
+        row_shape(&folded.rows),
+        ["work swarm#0", "reply-3"],
+        "the goal and the command share one activity group before the reply"
+    );
 }

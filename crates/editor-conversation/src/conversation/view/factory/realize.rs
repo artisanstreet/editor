@@ -11,7 +11,7 @@ use crate::conversation::view::row_cache::RowOwner;
 use crate::conversation::view::{row_frame, status, work};
 use aqua_ui::collection::{BatchedCollectionRow, SelectionSourceBatch};
 use aqua_ui::element::Element;
-use artisan_api::{ItemId, ItemKind, RunId, Status, TextContent};
+use artisan_api::{ItemId, ItemKind, NoticeKind, RunId, Status, TextContent};
 use editor_ui::kit::{Space, Spaced};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -434,6 +434,10 @@ impl RowFactory {
                     Rc::clone(dispatch),
                 ),
                 ItemKind::Tool { .. }
+                | ItemKind::Notice {
+                    kind: NoticeKind::Goal { .. },
+                    ..
+                }
                 | ItemKind::UserMessage {
                     from_agent: Some(_),
                     ..
@@ -621,6 +625,10 @@ impl RowFactory {
                     let work = &self.work;
                     match &item.kind {
                         ItemKind::Tool { .. }
+                        | ItemKind::Notice {
+                            kind: NoticeKind::Goal { .. },
+                            ..
+                        }
                         | ItemKind::UserMessage {
                             from_agent: Some(_),
                             ..

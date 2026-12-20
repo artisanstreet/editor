@@ -1,6 +1,6 @@
 use artisan_api::{
-    AgentAction, FileOp, Item, ItemId, ItemKind, MessageDirection, SearchMode, Status, TextContent,
-    ToolKind,
+    AgentAction, FileOp, Item, ItemId, ItemKind, MessageDirection, NoticeKind, SearchMode, Status,
+    TextContent, ToolKind,
 };
 use std::collections::HashMap;
 
@@ -21,6 +21,45 @@ pub enum ActivityCategory {
     Tool,
     WebSearch,
     WebPage,
+    Goal(GoalEvent),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GoalEvent {
+    Set,
+    Updated,
+    Paused,
+    Blocked,
+    Complete,
+    Cleared,
+    UsageLimited,
+    BudgetLimited,
+}
+
+impl GoalEvent {
+    fn of(state: &str) -> Self {
+        match state {
+            "active" => Self::Set,
+            "complete" | "completed" => Self::Complete,
+            "paused" => Self::Paused,
+            "blocked" => Self::Blocked,
+            "usageLimited" | "usage_limited" => Self::UsageLimited,
+            "budgetLimited" | "budget_limited" => Self::BudgetLimited,
+            "cleared" => Self::Cleared,
+            _ => Self::Updated,
+        }
+    }
+
+    const fn verb(self) -> &'static str {
+        match self {
+            Self::Set => "Set",
+            Self::Updated => "Updated",
+            Self::Paused | Self::UsageLimited | Self::BudgetLimited => "Paused",
+            Self::Blocked => "Blocked",
+            Self::Complete => "Completed",
+            Self::Cleared => "Cleared",
+        }
+    }
 }
 
 impl ActivityCategory {
@@ -48,6 +87,27 @@ impl ActivityCategory {
             Self::Tool => counted("made a tool call", "made {n} tool calls"),
             Self::WebSearch => counted("searched the web", "ran {n} web searches"),
             Self::WebPage => counted("read a web page", "read {n} web pages"),
+            Self::Goal(GoalEvent::Set) => counted("set a goal", "set {n} goals"),
+            Self::Goal(GoalEvent::Updated) => {
+                counted("updated the goal", "updated the goal {n} times")
+            }
+            Self::Goal(GoalEvent::Paused) => {
+                counted("paused the goal", "paused the goal {n} times")
+            }
+            Self::Goal(GoalEvent::Blocked) => counted(
+                "was blocked on the goal",
+                "was blocked on the goal {n} times",
+            ),
+            Self::Goal(GoalEvent::Complete) => counted("completed the goal", "completed {n} goals"),
+            Self::Goal(GoalEvent::Cleared) => counted("cleared the goal", "cleared {n} goals"),
+            Self::Goal(GoalEvent::UsageLimited) => counted(
+                "paused the goal at the usage limit",
+                "paused the goal at the usage limit {n} times",
+            ),
+            Self::Goal(GoalEvent::BudgetLimited) => counted(
+                "paused the goal at the budget limit",
+                "paused the goal at the budget limit {n} times",
+            ),
         }
     }
 }
@@ -82,6 +142,10 @@ pub(crate) fn category(item: &Item) -> Option<ActivityCategory> {
             ToolKind::AgentMessage { .. } => C::Message,
             ToolKind::Agents { .. } | ToolKind::Mcp { .. } | ToolKind::Other { .. } => C::Tool,
         }),
+        ItemKind::Notice {
+            kind: NoticeKind::Goal { state },
+            ..
+        } => Some(C::Goal(GoalEvent::of(state))),
         ItemKind::UserMessage { .. }
         | ItemKind::AssistantMessage { .. }
         | ItemKind::Question { .. }
@@ -375,6 +439,16 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
                 ),
             ),
         },
+        ItemKind::Notice {
+            kind: NoticeKind::Goal { state },
+            text,
+        } => (
+            GoalEvent::of(state).verb().to_owned(),
+            text.inline()
+                .map(first_line)
+                .filter(|objective| !objective.is_empty())
+                .unwrap_or_else(|| "the goal".to_owned()),
+        ),
         ItemKind::UserMessage { .. }
         | ItemKind::AssistantMessage { .. }
         | ItemKind::Question { .. }
@@ -673,6 +747,7 @@ pub(crate) fn chain_icon(
         ActivityCategory::Subagent => AssetId::TABLER_BOT_ID,
         ActivityCategory::Message => AssetId::TABLER_MESSAGES,
         ActivityCategory::Workflow | ActivityCategory::Tool => AssetId::TABLER_TOOL,
+        ActivityCategory::Goal(_) => AssetId::TABLER_TARGET_ARROW,
     }
 }
 

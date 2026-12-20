@@ -142,3 +142,69 @@ fn deep_paths_keep_the_parent_filename_and_range_on_both_platforms() {
         assert_eq!(line(&item, &HashMap::new()).object, expected);
     }
 }
+
+#[test]
+fn a_goal_reads_as_one_more_step_of_the_turn_s_activity() {
+    let item = |id: &str, kind: ItemKind| Item {
+        id: ItemId(id.into()),
+        kind,
+        ..stored_edit(1)
+    };
+    let agent = |id: &str| {
+        item(
+            id,
+            ItemKind::Agent {
+                name: None,
+                description: "Map the popups".into(),
+                prompt: None,
+                agent_id: None,
+                context_used: None,
+                model: None,
+                background: true,
+                result: None,
+                label: None,
+                engine: None,
+                thread: None,
+                machine: None,
+            },
+        )
+    };
+    let goal = item(
+        "goal",
+        ItemKind::Notice {
+            kind: artisan_api::NoticeKind::Goal {
+                state: "active".into(),
+            },
+            text: "Fix every cut corner\nfrom the audit".into(),
+        },
+    );
+    let items = [
+        goal.clone(),
+        item(
+            "command",
+            ItemKind::Tool {
+                tool: ToolKind::Shell {
+                    command: "cargo test".into(),
+                    cwd: None,
+                    background: false,
+                    watch: false,
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+        ),
+        agent("a"),
+        agent("b"),
+    ];
+    assert_eq!(
+        super::chain_clause(items.iter().filter_map(super::category)),
+        "Set a goal, ran a command, delegated 2 tasks"
+    );
+    let row = line(&goal, &HashMap::new());
+    assert_eq!(
+        (row.verb.as_str(), row.object.as_str()),
+        ("Set", "Fix every cut corner")
+    );
+}
