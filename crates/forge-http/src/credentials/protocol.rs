@@ -79,6 +79,11 @@ struct Released {
     credential: Secret,
 }
 
+#[derive(Deserialize)]
+struct Lease {
+    granted: bool,
+}
+
 #[derive(Serialize)]
 struct Write<'a> {
     #[serde(flatten)]
@@ -217,6 +222,20 @@ impl Client {
         self.unlock()
             .await?
             .open(slot, revision, &sealed.credential)
+    }
+
+    pub(super) async fn renew(&self, slot: &Slot, revision: u32) -> Result<bool, RequestError> {
+        let body = Read { slot, revision };
+        match self
+            .post::<Lease>("/v1/editor/credentials/renew", &body)
+            .await
+        {
+            Ok(lease) => Ok(lease.granted),
+            Err(RequestError::Refused {
+                status: reqwest::StatusCode::NOT_FOUND,
+            }) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) async fn write(

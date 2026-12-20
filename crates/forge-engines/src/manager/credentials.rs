@@ -1,9 +1,11 @@
 mod files;
 mod login;
 mod opencode;
+mod renewal;
 mod slot;
 
 pub use login::Login;
+pub use renewal::{RenewError, Renewal};
 pub use slot::{InvalidSlot, Slot};
 
 use super::{Engines, lock, pooled::Pooled};
@@ -93,6 +95,29 @@ pub enum AccessError {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stored {
+    Absent,
+    Revoked,
+    Present(Login),
+}
+
+impl Stored {
+    #[must_use]
+    pub const fn login(&self) -> Option<&Login> {
+        match self {
+            Self::Present(login) => Some(login),
+            Self::Absent | Self::Revoked => None,
+        }
+    }
+}
+
+impl From<Option<Login>> for Stored {
+    fn from(login: Option<Login>) -> Self {
+        login.map_or(Self::Absent, Self::Present)
+    }
+}
+
 pub(crate) fn key(engine: EngineId, home: &Path) -> Option<Login> {
     if !matches!(engine, EngineId::Claude | EngineId::Antigravity) {
         return None;
@@ -173,7 +198,7 @@ impl Engines {
         }
     }
 
-    pub async fn credential(&self, slot: &Slot) -> Result<Option<Login>, AccessError> {
+    pub async fn credential(&self, slot: &Slot) -> Result<Stored, AccessError> {
         let engine = slot.engine();
         if self
             .login_target(slot)
@@ -185,7 +210,7 @@ impl Engines {
         if engine == EngineId::OpenCode {
             let folder = files::check(&home, "data/opencode")?;
             match folder.try_exists() {
-                Ok(false) => return Ok(None),
+                Ok(false) => return Ok(Stored::Absent),
                 Ok(true) => {}
                 Err(source) => {
                     return Err(AccessError::Read {
@@ -195,7 +220,7 @@ impl Engines {
                 }
             }
             let lease = self.lease(engine).ok_or(AccessError::Missing { engine })?;
-            opencode::load(lease.path(), &home).await
+            opencode::load(lease.path(), &home).await.map(Stored::from)
         } else {
             files::load(engine, &home)
         }
@@ -247,7 +272,8 @@ impl Engines {
             source,
         })? {
             lock(&self.slot(engine).pooled).retain(|kept| kept.id != *account);
-        } else if self.login_target(slot).is_none() && files::load(engine, &home)?.is_some() {
+        } else if self.login_target(slot).is_none() && files::load(engine, &home)? != Stored::Absent
+        {
             self.register_login(slot, &home)?;
         }
         Ok(())
@@ -262,7 +288,7 @@ impl Engines {
     ) -> Result<(), AccessError> {
         let engine = slot.engine();
         let home = self.login_home(slot);
-        if self.credential(slot).await?.as_ref() != expected {
+        if self.credential(slot).await?.login() != expected {
             return Err(AccessError::Changed { engine });
         }
         if engine == EngineId::OpenCode {

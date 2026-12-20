@@ -1,5 +1,6 @@
 use super::protocol::Entry;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) enum Origin {
@@ -28,10 +29,28 @@ impl Record {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Local<'a> {
+    Absent,
+    Revoked,
+    Present { fingerprint: &'a str, due: bool },
+}
+
+impl<'a> Local<'a> {
+    const fn fingerprint(self) -> Option<&'a str> {
+        match self {
+            Self::Present { fingerprint, .. } => Some(fingerprint),
+            Self::Absent | Self::Revoked => None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Keep,
     Save(u32),
+    Renew(u32),
+    Revoked,
     Remove(u32),
     Apply(u32),
     Compare(u32),
@@ -45,9 +64,10 @@ pub(super) fn plan(
     account: &str,
     record: Option<&Record>,
     remote: Option<&Entry>,
-    local: Option<&str>,
+    observed: Local<'_>,
     removing: bool,
 ) -> Action {
+    let local = observed.fingerprint();
     if let Some(previous) = record
         && previous.account != account
     {
@@ -79,7 +99,15 @@ pub(super) fn plan(
     {
         return Action::Remove(revision);
     }
-    match (record, local, entry.available) {
+    if entry.available {
+        available(record, revision, observed)
+    } else {
+        withdrawn(record, revision, local)
+    }
+}
+
+fn available(record: Option<&Record>, revision: u32, observed: Local<'_>) -> Action {
+    match (record, observed.fingerprint()) {
         (
             Some(Record {
                 revision: at,
@@ -87,21 +115,27 @@ pub(super) fn plan(
                 ..
             }),
             Some(current),
-            true,
-        ) if *at == revision => {
-            if fingerprint == current {
-                Action::Keep
-            } else {
+        ) if *at == revision => match observed {
+            Local::Present { due: true, .. } => Action::Renew(revision),
+            Local::Present { due: false, .. } if fingerprint == current => Action::Keep,
+            Local::Present { due: false, .. } | Local::Absent | Local::Revoked => {
                 Action::Save(revision)
             }
-        }
+        },
+        (
+            Some(Record {
+                revision: at,
+                status: Status::Bound { .. },
+                ..
+            }),
+            None,
+        ) if *at == revision && observed == Local::Revoked => Action::Revoked,
         (
             Some(Record {
                 status: Status::Bound { fingerprint, .. },
                 ..
             }),
             Some(current),
-            true,
         ) if fingerprint == current => Action::Apply(revision),
         (
             Some(Record {
@@ -110,17 +144,20 @@ pub(super) fn plan(
                 ..
             }),
             Some(current),
-            true,
         ) if fingerprint == current && *at == revision => Action::Keep,
-        (_, None, true) => Action::Apply(revision),
-        (_, Some(_), true) => Action::Compare(revision),
+        (_, None) => Action::Apply(revision),
+        (_, Some(_)) => Action::Compare(revision),
+    }
+}
+
+fn withdrawn(record: Option<&Record>, revision: u32, local: Option<&str>) -> Action {
+    match (record, local) {
         (
             Some(Record {
                 status: Status::Bound { fingerprint, .. },
                 ..
             }),
             Some(current),
-            false,
         ) if fingerprint == current => Action::Clear(revision),
         (
             Some(Record {
@@ -129,7 +166,6 @@ pub(super) fn plan(
                 ..
             }),
             Some(_),
-            false,
         ) if *at == revision => Action::Save(revision),
         (
             Some(Record {
@@ -138,10 +174,26 @@ pub(super) fn plan(
                 ..
             }),
             None,
-            false,
         ) if *at == revision => Action::Keep,
-        (_, None, false) => Action::Acknowledge(revision),
-        (_, Some(_), false) => Action::Keep,
+        (_, None) => Action::Acknowledge(revision),
+        (_, Some(_)) => Action::Keep,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Settlement {
+    Bind,
+    Adopt,
+    Publish,
+    Diverge,
+}
+
+pub(super) const fn settle(identical: bool, local_against_remote: Option<Ordering>) -> Settlement {
+    match (identical, local_against_remote) {
+        (true, _) => Settlement::Bind,
+        (false, Some(Ordering::Greater)) => Settlement::Publish,
+        (false, Some(Ordering::Less | Ordering::Equal)) => Settlement::Adopt,
+        (false, None) => Settlement::Diverge,
     }
 }
 

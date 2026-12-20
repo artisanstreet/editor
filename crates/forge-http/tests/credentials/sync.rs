@@ -15,6 +15,15 @@ use test_support::http::StubServer;
 
 type Cloud = Arc<Mutex<Option<String>>>;
 
+async fn login(engines: &Engines, slot: &Slot) -> Option<Login> {
+    engines
+        .credential(slot)
+        .await
+        .expect("read the engine login")
+        .login()
+        .cloned()
+}
+
 async fn list(State(cloud): State<Cloud>, headers: HeaderMap) -> Json<Value> {
     assert!(
         headers.contains_key("x-ast-machine"),
@@ -125,28 +134,41 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
     let data = tempfile::tempdir().unwrap();
     let service = signed_in(data.path());
     let mut observed = Observed::default();
-    synchronize(data.path(), &service, Some(&mut observed), server.url())
-        .await
-        .unwrap();
+    synchronize(
+        data.path(),
+        &service,
+        Some(&mut observed),
+        &mut Reports::default(),
+        server.url(),
+    )
+    .await
+    .unwrap();
     let state = || service.sign_in_state(EngineId::Codex);
     assert!(matches!(state(), SignInState::SignedIn { .. }));
     let removed = StubServer::serve(Router::new().route("/v1/editor/credentials/list", post(|| async {
         Json(json!({"account_id":"alice","entries":[{"engine":"codex","seat":"primary","revision":2,"available":false}]}))
     }))).await;
     let cli = Engines::new(data.path());
-    synchronize(data.path(), &cli, None, removed.url())
-        .await
-        .unwrap();
+    synchronize(
+        data.path(),
+        &cli,
+        None,
+        &mut Reports::default(),
+        removed.url(),
+    )
+    .await
+    .unwrap();
     assert!(matches!(state(), SignInState::SignedIn { .. }));
-    assert!(
-        cli.credential(&Slot::primary(EngineId::Codex))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    synchronize(data.path(), &service, Some(&mut observed), removed.url())
-        .await
-        .unwrap();
+    assert!(login(&cli, &Slot::primary(EngineId::Codex)).await.is_none());
+    synchronize(
+        data.path(),
+        &service,
+        Some(&mut observed),
+        &mut Reports::default(),
+        removed.url(),
+    )
+    .await
+    .unwrap();
     assert_eq!(state(), SignInState::SignedOut);
 }
 
@@ -156,21 +178,30 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
     let first = tempfile::tempdir().unwrap();
     let source = signed_in(first.path());
     let slot = Slot::primary(EngineId::Codex);
-    let original = source.credential(&slot).await.unwrap().unwrap();
-    synchronize(first.path(), &source, None, core.url())
-        .await
-        .unwrap();
+    let original = login(&source, &slot).await.unwrap();
+    synchronize(
+        first.path(),
+        &source,
+        None,
+        &mut Reports::default(),
+        core.url(),
+    )
+    .await
+    .unwrap();
     drop(source);
     let second = tempfile::tempdir().unwrap();
     let replacement = enrolled(second.path(), 2);
-    assert!(replacement.credential(&slot).await.unwrap().is_none());
-    synchronize(second.path(), &replacement, None, core.url())
-        .await
-        .unwrap();
-    assert_eq!(
-        replacement.credential(&slot).await.unwrap().as_ref(),
-        Some(&original)
-    );
+    assert!(login(&replacement, &slot).await.is_none());
+    synchronize(
+        second.path(),
+        &replacement,
+        None,
+        &mut Reports::default(),
+        core.url(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(login(&replacement, &slot).await.as_ref(), Some(&original));
     let state = fs::read_to_string(second.path().join("engine-logins/codex-primary.json")).unwrap();
     assert!(!state.contains("synthetic-login"));
     for (status, retained) in [
@@ -178,32 +209,51 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         (StatusCode::UNAUTHORIZED, false),
     ] {
         let deny = StubServer::serve(Router::new().fallback(move || async move { status })).await;
-        let result = synchronize(second.path(), &replacement, None, deny.url()).await;
+        let result = synchronize(
+            second.path(),
+            &replacement,
+            None,
+            &mut Reports::default(),
+            deny.url(),
+        )
+        .await;
         assert!(
             matches!(result, Err(SyncError::Remote(RequestError::Refused { status: actual })) if actual == status)
         );
-        assert_eq!(
-            replacement.credential(&slot).await.unwrap().is_some(),
-            retained
-        );
+        assert_eq!(login(&replacement, &slot).await.is_some(), retained);
         let source = Engines::new(first.path());
-        synchronize(first.path(), &source, None, deny.url())
-            .await
-            .unwrap_err();
-        assert_eq!(
-            source.credential(&slot).await.unwrap().as_ref(),
-            Some(&original)
-        );
+        synchronize(
+            first.path(),
+            &source,
+            None,
+            &mut Reports::default(),
+            deny.url(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(login(&source, &slot).await.as_ref(), Some(&original));
     }
-    synchronize(second.path(), &replacement, None, core.url())
-        .await
-        .unwrap();
-    assert_eq!(replacement.credential(&slot).await.unwrap(), Some(original));
+    synchronize(
+        second.path(),
+        &replacement,
+        None,
+        &mut Reports::default(),
+        core.url(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(login(&replacement, &slot).await, Some(original));
     fs::remove_file(second.path().join("ast_account.json")).unwrap();
-    synchronize(second.path(), &replacement, None, core.url())
-        .await
-        .unwrap();
-    assert!(replacement.credential(&slot).await.unwrap().is_none());
+    synchronize(
+        second.path(),
+        &replacement,
+        None,
+        &mut Reports::default(),
+        core.url(),
+    )
+    .await
+    .unwrap();
+    assert!(login(&replacement, &slot).await.is_none());
 }
 
 #[tokio::test]
@@ -234,40 +284,8 @@ async fn claude_oauth_session_replicates_to_a_newly_enrolled_computer() {
     )
     .await;
 
-    let install_claude = |data: &Path, id: u8| {
-        let engine = EngineId::Claude;
-        let claude = data.join("engines/claude");
-        let binary = claude
-            .join("versions/1.0.0")
-            .join(forge_engines::host_entry(engine).expect("Claude binary for this host"));
-        fs::create_dir_all(binary.parent().expect("binary folder"))
-            .expect("create the test installation");
-        fs::write(
-            &binary,
-            r#"#!/bin/sh
-if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && grep -q claudeAiOauth "$CLAUDE_CONFIG_DIR/.credentials.json"; then
-  echo '{"loggedIn":true,"email":"alice@example.test","subscriptionType":"max"}'
-else
-  echo '{"loggedIn":false}'
-fi
-"#,
-        )
-        .expect("install the test sign-in probe");
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
-            .expect("make the probe executable");
-        fs::write(claude.join("current"), "1.0.0").expect("select the test installation");
-        let identity = MachineAccount::Enrolled {
-            key: MachineKeypair::from_secret([id; 32]).expect("test computer key"),
-            machine_id: format!("machine-{id}"),
-            account_id: "alice".to_owned(),
-            email: None,
-        };
-        fs::write(data.join("ast_account.json"), identity.encode()).expect("enroll the computer");
-        Engines::new(data)
-    };
-
     let first = tempfile::tempdir().unwrap();
-    let source = install_claude(first.path(), 1);
+    let source = claude_computer(first.path(), 1);
     let claude_dir = source.home(EngineId::Claude).join(".claude");
     fs::create_dir_all(&claude_dir).unwrap();
     fs::write(
@@ -282,21 +300,30 @@ fi
     .unwrap();
 
     let slot = Slot::primary(EngineId::Claude);
-    let original = source.credential(&slot).await.unwrap().unwrap();
-    synchronize(first.path(), &source, None, server.url())
-        .await
-        .unwrap();
+    let original = login(&source, &slot).await.unwrap();
+    synchronize(
+        first.path(),
+        &source,
+        None,
+        &mut Reports::default(),
+        server.url(),
+    )
+    .await
+    .unwrap();
 
     let second = tempfile::tempdir().unwrap();
-    let joined = install_claude(second.path(), 2);
-    assert!(joined.credential(&slot).await.unwrap().is_none());
-    synchronize(second.path(), &joined, None, server.url())
-        .await
-        .unwrap();
-    assert_eq!(
-        joined.credential(&slot).await.unwrap().as_ref(),
-        Some(&original)
-    );
+    let joined = claude_computer(second.path(), 2);
+    assert!(login(&joined, &slot).await.is_none());
+    synchronize(
+        second.path(),
+        &joined,
+        None,
+        &mut Reports::default(),
+        server.url(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(login(&joined, &slot).await.as_ref(), Some(&original));
     assert!(matches!(
         joined.sign_in_state(EngineId::Claude),
         SignInState::SignedIn {
@@ -304,4 +331,273 @@ fi
             ..
         } if email == "alice@example.test"
     ));
+}
+
+type Address = (String, String);
+type Held = (u32, Option<String>, Option<String>);
+
+#[derive(Default)]
+struct Slots {
+    entries: std::collections::BTreeMap<Address, Held>,
+}
+
+type Fleet = Arc<Mutex<Slots>>;
+
+fn address(body: &Value) -> Address {
+    (
+        body["engine"].as_str().expect("an engine").to_owned(),
+        body["seat"].as_str().expect("a seat").to_owned(),
+    )
+}
+
+async fn fleet_list(State(fleet): State<Fleet>) -> Json<Value> {
+    let slots = fleet.lock().expect("read the test fleet");
+    let entries: Vec<Value> = slots
+        .entries
+        .iter()
+        .map(|((engine, seat), (revision, sealed, _))| {
+            json!({"engine": engine, "seat": seat, "revision": revision, "available": sealed.is_some()})
+        })
+        .collect();
+    Json(json!({"account_id": "alice", "entries": entries}))
+}
+
+async fn fleet_read(State(fleet): State<Fleet>, Json(body): Json<Value>) -> Json<Value> {
+    let slots = fleet.lock().expect("read the test fleet");
+    let (revision, sealed, _) = &slots.entries[&address(&body)];
+    assert_eq!(body["revision"], *revision, "read a stale revision");
+    Json(json!({"credential": sealed.as_ref().expect("an available login")}))
+}
+
+async fn fleet_write(
+    State(fleet): State<Fleet>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    let mut slots = fleet.lock().expect("write the test fleet");
+    let entry = slots
+        .entries
+        .entry(address(&body))
+        .or_insert((0, None, None));
+    if body["previous"] != entry.0 {
+        return Err(StatusCode::CONFLICT);
+    }
+    *entry = (
+        entry.0 + 1,
+        body["credential"].as_str().map(str::to_owned),
+        None,
+    );
+    Ok(Json(json!({"revision": entry.0})))
+}
+
+async fn fleet_renew(
+    State(fleet): State<Fleet>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let machine = headers["x-ast-machine"]
+        .to_str()
+        .expect("ASCII machine id")
+        .to_owned();
+    let mut slots = fleet.lock().expect("write the test fleet");
+    let granted = slots.entries.get_mut(&address(&body)).is_some_and(|entry| {
+        let free = entry.2.as_ref().is_none_or(|holder| *holder == machine);
+        let current = body["revision"] == entry.0 && entry.1.is_some();
+        if free && current {
+            entry.2 = Some(machine);
+        }
+        free && current
+    });
+    Json(json!({"granted": granted}))
+}
+
+async fn fleet() -> (StubServer, Fleet) {
+    let state = Fleet::default();
+    let router = Router::new()
+        .route("/v1/editor/credentials/list", post(fleet_list))
+        .route("/v1/editor/credentials/key", post(key))
+        .route("/v1/editor/credentials/write", post(fleet_write))
+        .route("/v1/editor/credentials/read", post(fleet_read))
+        .route("/v1/editor/credentials/renew", post(fleet_renew))
+        .with_state(Arc::clone(&state));
+    (StubServer::serve(router).await, state)
+}
+
+const RENEWING_CLAUDE: &str = r#"#!/bin/sh
+login="$CLAUDE_CONFIG_DIR/.credentials.json"
+if [ "$1" = "-p" ]; then
+  if grep -Eq '"expiresAt":1[,}]' "$login"; then
+    printf '%s' '{"claudeAiOauth":{"accessToken":"oat-renewed","refreshToken":"ort-renewed","expiresAt":4102444800000}}' > "$login"
+  fi
+  echo '{"result":""}'
+elif [ -f "$login" ] && grep -q '"accessToken":"[^"]' "$login"; then
+  echo '{"loggedIn":true,"email":"alice@example.test","subscriptionType":"max"}'
+else
+  echo '{"loggedIn":false}'
+fi
+"#;
+
+fn claude_computer(data: &Path, id: u8) -> Engines {
+    let engine = EngineId::Claude;
+    let claude = data.join("engines/claude");
+    let binary = claude
+        .join("versions/1.0.0")
+        .join(forge_engines::host_entry(engine).expect("Claude binary for this host"));
+    fs::create_dir_all(binary.parent().expect("binary folder"))
+        .expect("create the test installation");
+    fs::write(&binary, RENEWING_CLAUDE).expect("install the test Claude");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
+        .expect("make Claude executable");
+    fs::write(claude.join("current"), "1.0.0").expect("select the test installation");
+    let identity = MachineAccount::Enrolled {
+        key: MachineKeypair::from_secret([id; 32]).expect("test computer key"),
+        machine_id: format!("machine-{id}"),
+        account_id: "alice".to_owned(),
+        email: None,
+    };
+    fs::write(data.join("ast_account.json"), identity.encode()).expect("enroll the computer");
+    Engines::new(data)
+}
+
+fn sign_in_claude(engines: &Engines, access: &str, expires_at: i64) {
+    let folder = engines.home(EngineId::Claude).join(".claude");
+    fs::create_dir_all(&folder).expect("create the Claude folder");
+    fs::write(
+        folder.join(".credentials.json"),
+        json!({"claudeAiOauth": {"accessToken": access, "refreshToken": format!("ort-{access}"), "expiresAt": expires_at}}).to_string(),
+    )
+    .expect("save the Claude login");
+    fs::write(
+        folder.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"alice@example.test","accountUuid":"acc-alice"}}"#,
+    )
+    .expect("save the Claude account");
+}
+
+fn access_token(engines: &Engines) -> String {
+    let text = fs::read_to_string(
+        engines
+            .home(EngineId::Claude)
+            .join(".claude/.credentials.json"),
+    )
+    .expect("read the Claude login");
+    let login: Value = serde_json::from_str(&text).expect("decode the Claude login");
+    login["claudeAiOauth"]["accessToken"]
+        .as_str()
+        .expect("an access token")
+        .to_owned()
+}
+
+async fn sync(data: &Path, engines: &Engines, reports: &mut Reports, url: &str) {
+    synchronize(data, engines, None, reports, url)
+        .await
+        .expect("sync engine sign-ins");
+}
+
+#[tokio::test]
+async fn one_computer_renews_a_shared_login_before_it_expires_and_the_others_restore_it() {
+    let (core, fleet) = fleet().await;
+    let soon = artisan_api::now() + 10 * 60 * 1000;
+    let (desk, mini) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let desktop = claude_computer(desk.path(), 1);
+    sign_in_claude(&desktop, "oat-shared", soon);
+    let mut reports = Reports::default();
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    let laptop = claude_computer(mini.path(), 2);
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    assert_eq!(access_token(&laptop), "oat-shared");
+
+    let slot = ("claude".to_owned(), "primary".to_owned());
+    fleet.lock().unwrap().entries.get_mut(&slot).unwrap().2 = Some("machine-1".to_owned());
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    assert_eq!(
+        access_token(&laptop),
+        "oat-shared",
+        "renewed without the reservation"
+    );
+    assert_eq!(fleet.lock().unwrap().entries[&slot].0, 1);
+
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    assert_eq!(access_token(&desktop), "oat-renewed");
+    assert_eq!(fleet.lock().unwrap().entries[&slot].0, 2);
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    assert_eq!(access_token(&laptop), "oat-renewed");
+    assert!(reports.open.is_empty(), "{:?}", reports.open);
+}
+
+#[tokio::test]
+async fn a_login_the_provider_revoked_is_replaced_by_the_synced_one_and_otherwise_reported() {
+    let (core, _fleet) = fleet().await;
+    let later = artisan_api::now() + 6 * 60 * 60 * 1000;
+    let (desk, mini) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let desktop = claude_computer(desk.path(), 1);
+    sign_in_claude(&desktop, "oat-first", later);
+    let laptop = claude_computer(mini.path(), 2);
+    let mut reports = Reports::default();
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+
+    let blank = |engines: &Engines| {
+        fs::write(
+            engines
+                .home(EngineId::Claude)
+                .join(".claude/.credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}"#,
+        )
+        .unwrap();
+    };
+    sign_in_claude(&desktop, "oat-second", later + 1);
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    blank(&laptop);
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    assert_eq!(access_token(&laptop), "oat-second");
+    assert!(matches!(
+        laptop.sign_in_state(EngineId::Claude),
+        SignInState::SignedIn { .. }
+    ));
+
+    blank(&laptop);
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    assert_eq!(access_token(&laptop), "");
+    let slot = Subject::Slot(Slot::primary(EngineId::Claude));
+    assert!(
+        reports.open[&slot].contains("sign in again"),
+        "{:?}",
+        reports.open
+    );
+    blank(&desktop);
+    sign_in_claude(&desktop, "oat-third", later + 2);
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    assert_eq!(access_token(&laptop), "oat-third");
+    assert!(!reports.open.contains_key(&slot));
+}
+
+#[tokio::test]
+async fn copies_of_one_account_that_rotated_apart_settle_on_the_newest() {
+    let (core, fleet) = fleet().await;
+    let later = artisan_api::now() + 6 * 60 * 60 * 1000;
+    let (desk, mini) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let desktop = claude_computer(desk.path(), 1);
+    sign_in_claude(&desktop, "oat-shared", later);
+    let laptop = claude_computer(mini.path(), 2);
+    let mut reports = Reports::default();
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+
+    sign_in_claude(&desktop, "oat-newer", later + 2_000);
+    sign_in_claude(&laptop, "oat-older", later + 1_000);
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    sync(mini.path(), &laptop, &mut reports, core.url()).await;
+    assert_eq!(access_token(&desktop), "oat-newer");
+    assert_eq!(access_token(&laptop), "oat-newer");
+    assert_eq!(
+        fleet.lock().unwrap().entries[&("claude".to_owned(), "primary".to_owned())].0,
+        3
+    );
+    let record =
+        |data: &Path| fs::read_to_string(data.join("engine-logins/claude-primary.json")).unwrap();
+    assert!(record(desk.path()).contains("Bound"));
+    assert!(record(mini.path()).contains("Bound"));
 }
