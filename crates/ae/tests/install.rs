@@ -248,6 +248,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn screen_setup_runs_the_installed_forge_outside_path_and_returns_its_result() {
         let sandbox = Sandbox::without_forge(Listen::AnyPort);
@@ -259,6 +260,23 @@ mod tests {
         let setup = sandbox.ae(&["forge", "install-screen"]);
         assert_eq!(setup.status.code(), Some(17), "{setup:?}");
         assert!(!sandbox.listening());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn screen_setup_is_refused_off_macos_without_running_forge() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let ran = sandbox.root.path().join("forge-ran");
+        script(
+            &sandbox.installed,
+            &format!("#!/bin/sh\ntouch '{}'\nexit 17\n", ran.display()),
+        );
+        let setup = sandbox.ae(&["forge", "install-screen"]);
+        assert_eq!(setup.status.code(), Some(2), "{setup:?}");
+        assert!(
+            !ran.exists(),
+            "Forge ran with a flag it only takes on macOS"
+        );
     }
 
     #[test]
