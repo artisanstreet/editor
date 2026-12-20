@@ -60,7 +60,6 @@ pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {
 pub enum AccountLink {
     Terms,
     Privacy,
-    Recover,
 }
 
 impl AccountLink {
@@ -69,7 +68,6 @@ impl AccountLink {
         let path = match self {
             Self::Terms => "/terms",
             Self::Privacy => "/privacy",
-            Self::Recover => "/recover",
         };
         format!("https://artisan.st{path}")
     }
