@@ -22,6 +22,24 @@ pub(crate) enum Opening {
     },
 }
 
+#[derive(Debug)]
+pub(crate) enum Closing {
+    NothingOpen,
+    Closed,
+    StillOpen {
+        left: Vec<Rule>,
+        elevation: Option<sys::RunError>,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OtherForgesError {
+    #[error("look for Forge in WSL")]
+    Distros(#[source] crate::wsl::DistrosError),
+    #[error("ask Windows whether it has a Forge of its own")]
+    Windows(#[source] sys::RunError),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FirewallError {
     #[error("read the Windows firewall rules for Forge's direct port {DIRECT_PORT}")]
@@ -34,13 +52,29 @@ pub(crate) enum FirewallError {
         #[source]
         elevation: Option<sys::RunError>,
     },
+    #[error(
+        "Windows kept the firewall rules {} for Forge's direct port {DIRECT_PORT}; remove them from an administrator PowerShell with `{}`",
+        names(left),
+        removal(left)
+    )]
+    StillOpen {
+        left: Vec<Rule>,
+        #[source]
+        elevation: Option<sys::RunError>,
+    },
 }
 
 pub(crate) fn applies() -> bool {
     cfg!(windows) || crate::platform::in_wsl()
 }
 
-pub(crate) fn missing_rules(answer: &str) -> Option<Vec<Rule>> {
+struct Answer {
+    host: bool,
+    hyper_v: bool,
+    wsl: bool,
+}
+
+fn answered(answer: &str) -> Option<Answer> {
     let flags: Vec<bool> = answer
         .split_whitespace()
         .map(|flag| match flag {
@@ -50,30 +84,84 @@ pub(crate) fn missing_rules(answer: &str) -> Option<Vec<Rule>> {
         })
         .collect::<Option<_>>()?;
     match flags.as_slice() {
-        [host, hyper_v, wsl] => Some(
-            [
-                (!host).then_some(Rule::Host),
-                (*hyper_v && !wsl).then_some(Rule::Wsl),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-        ),
+        [host, hyper_v, wsl] => Some(Answer {
+            host: *host,
+            hyper_v: *hyper_v,
+            wsl: *wsl,
+        }),
         _ => None,
     }
 }
 
-fn missing() -> Result<Vec<Rule>, FirewallError> {
-    let answer = sys::powershell(&format!(
+fn only(host: bool, wsl: bool) -> Vec<Rule> {
+    [host.then_some(Rule::Host), wsl.then_some(Rule::Wsl)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+pub(crate) fn missing_rules(answer: &str) -> Option<Vec<Rule>> {
+    let answer = answered(answer)?;
+    Some(only(!answer.host, answer.hyper_v && !answer.wsl))
+}
+
+pub(crate) fn present_rules(answer: &str) -> Option<Vec<Rule>> {
+    let answer = answered(answer)?;
+    Some(only(answer.host, answer.hyper_v && answer.wsl))
+}
+
+fn rules() -> Result<String, FirewallError> {
+    sys::powershell(&format!(
         "$host_rule = [bool](Get-NetFirewallRule -Name '{HOST_RULE}' -ErrorAction SilentlyContinue); \
          $hyper_v = [bool](Get-Command Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue); \
          $wsl_rule = $hyper_v -and [bool](Get-NetFirewallHyperVRule -Name '{WSL_RULE}' -ErrorAction SilentlyContinue); \
          \"$host_rule $hyper_v $wsl_rule\""
     ))
-    .map_err(FirewallError::Read)?;
+    .map_err(FirewallError::Read)
+}
+
+fn missing() -> Result<Vec<Rule>, FirewallError> {
+    let answer = rules()?;
     missing_rules(&answer).ok_or_else(|| FirewallError::Unreadable {
         answer: answer.trim().to_owned(),
     })
+}
+
+fn present() -> Result<Vec<Rule>, FirewallError> {
+    let answer = rules()?;
+    present_rules(&answer).ok_or_else(|| FirewallError::Unreadable {
+        answer: answer.trim().to_owned(),
+    })
+}
+
+const fn name(rule: Rule) -> &'static str {
+    match rule {
+        Rule::Host => HOST_RULE,
+        Rule::Wsl => WSL_RULE,
+    }
+}
+
+fn names(rules: &[Rule]) -> String {
+    rules
+        .iter()
+        .map(|rule| name(*rule))
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+fn remove(rule: Rule) -> String {
+    match rule {
+        Rule::Host => format!("Remove-NetFirewallRule -Name '{HOST_RULE}'"),
+        Rule::Wsl => format!("Remove-NetFirewallHyperVRule -Name '{WSL_RULE}'"),
+    }
+}
+
+fn removal(rules: &[Rule]) -> String {
+    rules
+        .iter()
+        .map(|rule| remove(*rule))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn create(rule: Rule) -> String {
@@ -119,6 +207,79 @@ pub(crate) fn open() -> Result<Opening, FirewallError> {
             missing: left,
             elevation,
         })
+    }
+}
+
+pub(crate) fn close() -> Result<Closing, FirewallError> {
+    let present = present()?;
+    if present.is_empty() {
+        return Ok(Closing::NothingOpen);
+    }
+    let elevation = sys::powershell(&elevated(&removal(&present))).err();
+    let left = self::present()?;
+    if left.is_empty() {
+        Ok(Closing::Closed)
+    } else {
+        Ok(Closing::StillOpen { left, elevation })
+    }
+}
+
+fn other_forges() -> Result<Vec<String>, OtherForgesError> {
+    let here = std::env::var_os("WSL_DISTRO_NAME");
+    let mut others: Vec<String> = crate::wsl::distros_with_forge()
+        .map_err(OtherForgesError::Distros)?
+        .into_iter()
+        .filter(|distro| here.as_deref() != Some(std::ffi::OsStr::new(distro)))
+        .map(|distro| format!("{distro} (WSL)"))
+        .collect();
+    if crate::platform::in_wsl() {
+        let registered = sys::powershell(&format!(
+            "Test-Path -LiteralPath {}",
+            sys::ps_string(&crate::platform::uninstall_key(artisan_paths::App::Forge))
+        ))
+        .map_err(OtherForgesError::Windows)?;
+        if registered.trim() == "True" {
+            others.push("Windows".to_owned());
+        }
+    }
+    Ok(others)
+}
+
+fn closed() -> Result<(), FirewallError> {
+    match close()? {
+        Closing::NothingOpen => Ok(()),
+        Closing::Closed => {
+            crate::ui::success("Closed Forge's direct port in the Windows firewall.");
+            Ok(())
+        }
+        Closing::StillOpen { left, elevation } => Err(FirewallError::StillOpen { left, elevation }),
+    }
+}
+
+pub(crate) fn run_after_uninstall() {
+    if !applies() {
+        return;
+    }
+    match other_forges() {
+        Ok(others) if others.is_empty() => {}
+        Ok(others) => {
+            crate::ui::info(format!(
+                "Kept the Windows firewall rules for Forge's direct port: Forge in {} still uses them.",
+                others.join(" and ")
+            ));
+            return;
+        }
+        Err(error) => {
+            crate::ui::warning(format!(
+                "Kept the Windows firewall rules for Forge's direct port because another Forge may still use them: {}",
+                diagnostics::chain(&error)
+            ));
+            return;
+        }
+    }
+    crate::ui::step("Closing Forge's direct port in the Windows firewall (Windows asks first)");
+    if let Err(error) = closed() {
+        crate::ui::warning(diagnostics::chain(&error));
     }
 }
 
