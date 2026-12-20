@@ -4,6 +4,10 @@ use artisan_api::{
 };
 use std::collections::HashMap;
 
+mod call;
+
+use call::{MemoryCall, Target};
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ActivityCategory {
     Command,
@@ -15,6 +19,10 @@ pub enum ActivityCategory {
     ImageView,
     FileSearch,
     FolderList,
+    MemoryCheck,
+    MemoryForget,
+    MemoryMake,
+    MemoryRead { memories: u16 },
     Workflow,
     Message,
     Subagent,
@@ -24,6 +32,37 @@ pub enum ActivityCategory {
 }
 
 impl ActivityCategory {
+    const fn units(self) -> usize {
+        match self {
+            Self::MemoryRead { memories } => memories as usize,
+            Self::Command
+            | Self::FileCreate
+            | Self::FileDelete
+            | Self::FileEdit
+            | Self::FileMove
+            | Self::FileRead
+            | Self::ImageView
+            | Self::FileSearch
+            | Self::FolderList
+            | Self::MemoryCheck
+            | Self::MemoryForget
+            | Self::MemoryMake
+            | Self::Workflow
+            | Self::Message
+            | Self::Subagent
+            | Self::Tool
+            | Self::WebSearch
+            | Self::WebPage => 1,
+        }
+    }
+
+    const fn is_memory(self) -> bool {
+        matches!(
+            self,
+            Self::MemoryCheck | Self::MemoryForget | Self::MemoryMake | Self::MemoryRead { .. }
+        )
+    }
+
     fn count_label(self, count: usize) -> String {
         let counted = |one: &str, many: &str| {
             if count == 1 {
@@ -42,6 +81,10 @@ impl ActivityCategory {
             Self::ImageView => counted("viewed an image", "viewed {n} images"),
             Self::FileSearch => counted("searched files", "ran {n} searches"),
             Self::FolderList => counted("listed a folder", "listed {n} folders"),
+            Self::MemoryCheck => counted("checked memory", "checked memory {n} times"),
+            Self::MemoryForget => counted("forgot a memory", "forgot {n} memories"),
+            Self::MemoryMake => counted("made a memory", "made {n} memories"),
+            Self::MemoryRead { .. } => counted("read a memory", "read {n} memories"),
             Self::Workflow => counted("ran a workflow", "ran {n} workflows"),
             Self::Message => counted("exchanged a message", "exchanged {n} messages"),
             Self::Subagent => counted("delegated a task", "delegated {n} tasks"),
@@ -60,7 +103,7 @@ pub(crate) fn category(item: &Item) -> Option<ActivityCategory> {
             from_agent: Some(_),
             ..
         } => Some(C::Message),
-        ItemKind::Tool { tool, .. } => Some(match tool {
+        ItemKind::Tool { tool, title, .. } => Some(match tool {
             ToolKind::Shell { .. } => C::Command,
             ToolKind::Read { path, .. } if is_image_path(path) => C::ImageView,
             ToolKind::ViewImage { .. } => C::ImageView,
@@ -80,7 +123,16 @@ pub(crate) fn category(item: &Item) -> Option<ActivityCategory> {
             ToolKind::WebFetch { .. } => C::WebPage,
             ToolKind::Workflow { .. } => C::Workflow,
             ToolKind::AgentMessage { .. } => C::Message,
-            ToolKind::Agents { .. } | ToolKind::Mcp { .. } | ToolKind::Other { .. } => C::Tool,
+            ToolKind::Mcp {
+                server,
+                tool,
+                input,
+            } => target_category(&Target::mcp(server, tool, input.as_ref())),
+            ToolKind::Other { name, input } => {
+                Target::other(name, title.as_deref(), input.as_ref())
+                    .map_or(C::Tool, |target| target_category(&target))
+            }
+            ToolKind::Agents { .. } => C::Tool,
         }),
         ItemKind::UserMessage { .. }
         | ItemKind::AssistantMessage { .. }
@@ -264,9 +316,6 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
                     .trim_start_matches("http://")
                     .to_owned(),
             ),
-            ToolKind::Mcp { server, tool, .. } => {
-                (tense("Called", "Calling"), call_label(server, tool))
-            }
             ToolKind::Other { name, input } if name == "ToolSearch" => {
                 match input
                     .as_ref()
@@ -366,14 +415,22 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
                     .or(name.as_ref())
                     .map_or_else(|| "a workflow".to_owned(), |name| first_line(name)),
             ),
-            ToolKind::Other { name, input } => (
-                tense("Called", "Calling"),
-                other_label(
-                    name,
-                    title.as_deref(),
-                    input.as_ref().and_then(TextContent::inline),
-                ),
-            ),
+            ToolKind::Mcp {
+                server,
+                tool,
+                input,
+            } => target_words(&Target::mcp(server, tool, input.as_ref()), tense),
+            ToolKind::Other { name, input } => {
+                Target::other(name, title.as_deref(), input.as_ref()).map_or_else(
+                    || {
+                        (
+                            tense("Called", "Calling"),
+                            other_label(name, title.as_deref()),
+                        )
+                    },
+                    |target| target_words(&target, tense),
+                )
+            }
         },
         ItemKind::UserMessage { .. }
         | ItemKind::AssistantMessage { .. }
@@ -485,50 +542,37 @@ fn display_path(path: &str) -> String {
     format!("…{}", path.split_at(start).1)
 }
 
-fn call_label(server: &str, tool: &str) -> String {
-    let server = server.strip_prefix("claude_ai_").unwrap_or(server).trim();
-    let tool = tool.trim();
-    match (server, tool) {
-        ("", "") => "an MCP tool".to_owned(),
-        ("", tool) => tool.to_owned(),
-        (server, "") => server_label(server),
-        (server, tool) => format!("{} › {tool}", server_label(server)),
+fn target_category(target: &Target<'_>) -> ActivityCategory {
+    match target.memory() {
+        Some(MemoryCall::Check) => ActivityCategory::MemoryCheck,
+        Some(MemoryCall::Read(names)) => ActivityCategory::MemoryRead {
+            memories: u16::try_from(names.len()).unwrap_or(u16::MAX),
+        },
+        Some(MemoryCall::Make) => ActivityCategory::MemoryMake,
+        Some(MemoryCall::Forget) => ActivityCategory::MemoryForget,
+        None => ActivityCategory::Tool,
     }
 }
 
-#[derive(serde::Deserialize)]
-struct McpCall {
-    #[serde(alias = "ServerName", alias = "serverName", alias = "server_name")]
-    server: Option<String>,
-    #[serde(alias = "ToolName", alias = "toolName", alias = "tool_name")]
-    tool: Option<String>,
+fn target_words(target: &Target<'_>, tense: impl Fn(&str, &str) -> String) -> (String, String) {
+    match target.memory() {
+        Some(MemoryCall::Check) => (tense("Checked", "Checking"), "memory".to_owned()),
+        Some(MemoryCall::Read(names)) => (
+            tense("Read", "Reading"),
+            match names.as_slice() {
+                [name] => format!("memory {name}"),
+                names => format!("memories {}", names.join(", ")),
+            },
+        ),
+        Some(MemoryCall::Make) => (tense("Made", "Making"), target.memory_label()),
+        Some(MemoryCall::Forget) => (tense("Forgot", "Forgetting"), target.memory_label()),
+        None => (tense("Called", "Calling"), target.label()),
+    }
 }
 
-fn other_label(name: &str, title: Option<&str>, input: Option<&str>) -> String {
+fn other_label(name: &str, title: Option<&str>) -> String {
     let name = name.trim();
     let title = title.map(str::trim).filter(|title| !title.is_empty());
-    if let Some((server, tool)) = name
-        .strip_prefix("mcp__")
-        .and_then(|name| name.split_once("__"))
-    {
-        return call_label(server, tool);
-    }
-    if matches!(
-        name,
-        "call_mcp_tool" | "CallMcpTool" | "CallMCPTool" | "callMcpTool"
-    ) || name.eq_ignore_ascii_case("call mcp tool")
-    {
-        let fallback = title
-            .and_then(|title| title.strip_prefix("MCP Tool "))
-            .unwrap_or("");
-        return match input.map(serde_json::from_str::<McpCall>) {
-            Some(Ok(call)) => call_label(
-                call.server.as_deref().unwrap_or(""),
-                call.tool.as_deref().unwrap_or(fallback),
-            ),
-            Some(Err(_)) | None => call_label("", fallback),
-        };
-    }
     match (name, title) {
         ("" | "tool", Some(title)) => first_line(title),
         ("" | "tool", None) => "a tool".to_owned(),
@@ -560,19 +604,9 @@ fn tool_names(names: &str) -> String {
         .split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(|name| name.rsplit_once("__").map_or(name, |(_, tool)| tool))
+        .map(call::tool_name)
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn server_label(text: &str) -> String {
-    if text.eq_ignore_ascii_case("github") {
-        return "GitHub".to_owned();
-    }
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 #[derive(serde::Deserialize)]
@@ -627,9 +661,13 @@ pub(crate) fn agent_message(item: &Item) -> Option<AgentMessage> {
 pub(crate) fn chain_clause(categories: impl Iterator<Item = ActivityCategory>) -> String {
     let mut composition: Vec<(ActivityCategory, usize)> = Vec::new();
     for category in categories {
-        match composition.iter_mut().find(|(known, _)| *known == category) {
-            Some((_, count)) => *count += 1,
-            None => composition.push((category, 1)),
+        let kind = std::mem::discriminant(&category);
+        match composition
+            .iter_mut()
+            .find(|(known, _)| std::mem::discriminant(known) == kind)
+        {
+            Some((_, count)) => *count += category.units(),
+            None => composition.push((category, category.units())),
         }
     }
     let mut text = String::new();
@@ -657,7 +695,8 @@ pub(crate) fn chain_icon(
     let Some(first) = categories.next() else {
         return AssetId::TABLER_LIST_DETAILS;
     };
-    if categories.any(|category| category != first) {
+    if categories.any(|category| category != first && !(category.is_memory() && first.is_memory()))
+    {
         return AssetId::TABLER_LIST_DETAILS;
     }
     match first {
@@ -670,6 +709,10 @@ pub(crate) fn chain_icon(
         ActivityCategory::FolderList => AssetId::TABLER_FOLDER,
         ActivityCategory::WebSearch => AssetId::TABLER_WORLD_SEARCH,
         ActivityCategory::WebPage => AssetId::TABLER_WORLD,
+        ActivityCategory::MemoryCheck
+        | ActivityCategory::MemoryForget
+        | ActivityCategory::MemoryMake
+        | ActivityCategory::MemoryRead { .. } => AssetId::TABLER_BRAIN,
         ActivityCategory::Subagent => AssetId::TABLER_BOT_ID,
         ActivityCategory::Message => AssetId::TABLER_MESSAGES,
         ActivityCategory::Workflow | ActivityCategory::Tool => AssetId::TABLER_TOOL,

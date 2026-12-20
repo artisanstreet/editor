@@ -58,7 +58,7 @@ fn call(tool: ToolKind, title: Option<&str>) -> Item {
 }
 
 #[test]
-fn repeated_calls_across_engine_formats_count_together_and_keep_the_tool_identifier() {
+fn repeated_calls_across_engine_formats_count_together_and_read_as_words() {
     let mut items = [
         call(
             ToolKind::Mcp {
@@ -82,27 +82,129 @@ fn repeated_calls_across_engine_formats_count_together_and_keep_the_tool_identif
             },
             None,
         ),
+        call(
+            ToolKind::Other {
+                name: "mcp_artisan_list_hosts".into(),
+                input: Some(r#"{"toolSummary":"List computers"}"#.into()),
+            },
+            Some("Run mcp_artisan_list_hosts"),
+        ),
     ];
     for item in &items {
         let row = line(item, &HashMap::new());
         assert_eq!(row.verb, "Called");
-        assert_eq!(row.object, "Artisan › list_hosts");
+        assert_eq!(row.object, "Artisan › Read computers");
     }
     assert_eq!(
         super::chain_clause(items.iter().filter_map(super::category)),
-        "Made 3 tool calls"
+        "Made 4 tool calls"
     );
     for item in &mut items {
         item.status = Status::Running;
     }
     assert_eq!(
         super::doing(&[&items[0]], &HashMap::new()).as_deref(),
-        Some("Calling Artisan › list_hosts")
+        Some("Calling Artisan › Read computers")
     );
     assert_eq!(
         super::doing(&items.iter().collect::<Vec<_>>(), &HashMap::new()).as_deref(),
-        Some("Making 3 tool calls")
+        Some("Making 4 tool calls")
     );
+}
+
+fn mcp(server: &str, tool: &str, input: Option<&str>) -> Item {
+    call(
+        ToolKind::Mcp {
+            server: server.into(),
+            tool: tool.into(),
+            input: input.map(Into::into),
+        },
+        None,
+    )
+}
+
+#[test]
+fn artisan_tools_read_as_words_under_current_and_older_names_while_other_servers_keep_theirs() {
+    for (server, tool, expected) in [
+        ("artisan", "list_threads", "Artisan › Read threads"),
+        ("artisan", "thread_list", "Artisan › Read threads"),
+        ("artisan", "agent_message", "Artisan › Message agent"),
+        ("artisan", "list_mcp_servers", "Artisan › Read MCP servers"),
+        ("artisan_browser", "snapshot", "Artisan Browser › Read page"),
+        ("artisan", "browser_snapshot", "Artisan Browser › Read page"),
+        ("linear", "list_threads", "Linear › list_threads"),
+        ("linear", "recall", "Linear › recall"),
+    ] {
+        let row = line(&mcp(server, tool, None), &HashMap::new());
+        assert_eq!(
+            (row.verb.as_str(), row.object.as_str()),
+            ("Called", expected)
+        );
+    }
+}
+
+#[test]
+fn memory_calls_name_their_memories_and_count_each_one_read() {
+    let items = [
+        mcp("artisan", "recall", Some("{}")),
+        mcp("artisan", "recall", Some(r#"{"names":["no-interpuncts"]}"#)),
+        call(
+            ToolKind::Other {
+                name: "call_mcp_tool".into(),
+                input: Some(
+                    r#"{"Arguments":{"names":["mac-mini","taste"]},"ServerName":"artisan","ToolName":"recall"}"#
+                        .into(),
+                ),
+            },
+            Some("MCP Tool recall"),
+        ),
+        mcp(
+            "artisan",
+            "remember",
+            Some(r#"{"name":"tool-labels","body":"b"}"#),
+        ),
+        mcp("artisan", "forget", None),
+    ];
+    let rows: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let row = line(item, &HashMap::new());
+            format!("{} {}", row.verb, row.object)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Checked memory",
+            "Read memory no-interpuncts",
+            "Read memories mac-mini, taste",
+            "Made memory tool-labels",
+            "Forgot a memory",
+        ]
+    );
+    let clause = |items: &[Item]| super::chain_clause(items.iter().filter_map(super::category));
+    assert_eq!(
+        clause(&items),
+        "Checked memory, read 3 memories, made a memory, forgot a memory"
+    );
+    assert_eq!(clause(&items[1..2]), "Read a memory");
+}
+
+#[test]
+fn loaded_artisan_tools_read_as_words() {
+    let item = call(
+        ToolKind::Other {
+            name: "ToolSearch".into(),
+            input: Some(
+                r#"{"query":"select:mcp__artisan__list_threads,mcp__linear__get_issue,Monitor"}"#
+                    .into(),
+            ),
+        },
+        None,
+    );
+    let row = line(&item, &HashMap::new());
+    assert_eq!(row.verb, "Loaded");
+    assert_eq!(row.object, "Read threads, get_issue, Monitor");
 }
 
 #[test]
