@@ -97,6 +97,7 @@ pub trait SectionViews {
     ) -> Option<bool> {
         None
     }
+    fn touch_selected(&self) {}
     fn open_composer_images(&mut self, _shell: &mut Shell, _ui: &mut UiApp) -> bool {
         false
     }
@@ -1661,7 +1662,11 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.ui.touch_target(id, at)
     }
     fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {
-        self.ui.edit_menu(id)
+        let menu = self.ui.edit_menu(id);
+        if cfg!(not(target_os = "ios")) && menu == Some(aqua_core::EditMenu::Reading) {
+            self.views.touch_selected();
+        }
+        menu
     }
     fn leave_text(&mut self, id: AquaWindowId, exit: aqua_core::TextExit) -> bool {
         self.ui.leave_text(id, exit)

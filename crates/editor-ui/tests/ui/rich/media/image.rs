@@ -513,3 +513,77 @@ fn gallery_releases_pixels_offscreen_without_changing_the_row_height() {
         assert!((aspect - image_aspect(&state.loaded[0])).abs() < f32::EPSILON);
     }
 }
+
+#[test]
+fn holding_a_finger_on_an_image_offers_its_menu_without_opening_the_preview() {
+    use aqua::touch::TouchGestures;
+    use aqua_core::{InputEvent, PointerEvent, PointerKind};
+    use aqua_text::{SharedFonts, SharedRuns};
+    use std::cell::RefCell;
+    use std::time::Duration;
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 1)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let bytes: Arc<[u8]> = encoded.into_inner().into();
+    let fetcher = MediaFetcher::new("test", move |_| {
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let block = ImageBlock::linked(std::iter::once((
+        "chart.png".to_owned().into(),
+        "Chart".into(),
+    )));
+    let loader = Images::new();
+    let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+    let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
+    request_all(&state);
+    wait_until("the image to load", LIVENESS, || {
+        loader.drain(&assets);
+        state.refresh();
+        matches!(state.loaded[0], Loaded::Ready(..))
+    });
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let emit: Rc<dyn Fn(Action)> = Rc::new(move |action| sink.borrow_mut().push(action));
+    let view = state
+        .view(&block, &ArtisanTheme::resolved(), "gallery", 400.0, &emit)
+        .unwrap();
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| view).unwrap();
+    app.set_viewport(500.0, 400.0, 1.0);
+    app.build_frame().unwrap();
+    let at = aqua_core::Point::new(100.0, 70.0);
+    let finger = |buttons| PointerEvent {
+        contact: 7,
+        kind: PointerKind::Touch,
+        position: at,
+        buttons,
+    };
+    let after = |millis| aqua::Instant::ZERO + Duration::from_millis(millis);
+    let target = app.touch_target(at);
+    let mut gestures = TouchGestures::default();
+    let mut recognized = gestures.input(
+        &InputEvent::PointerDown(finger(1), PointerButton::Primary),
+        after(0),
+        |_| target,
+    );
+    recognized.extend(gestures.advance(after(150)));
+    recognized.extend(gestures.advance(after(600)));
+    recognized.extend(gestures.input(
+        &InputEvent::PointerUp(finger(0), PointerButton::Primary),
+        after(700),
+        |_| target,
+    ));
+    for event in &recognized {
+        app.handle_input(event);
+    }
+    assert!(
+        matches!(
+            actions.borrow().as_slice(),
+            [Action::CopyPath { index: 0, position }] if *position == at
+        ),
+        "a held finger asks for the image menu where it rests and nothing else"
+    );
+}
