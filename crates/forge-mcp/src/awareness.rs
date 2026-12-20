@@ -1,7 +1,7 @@
+use crate::Tool;
 use crate::forge::ForgeError;
 use crate::server::Failure;
 use crate::transcript::RenderError;
-use crate::{Tool, names};
 use artisan_api::{EngineId, ItemId, ProjectId, ThreadId};
 use forge_runs::Hub;
 use forge_store::discovery;
@@ -459,7 +459,7 @@ pub(crate) async fn call(
     raw_name: &str,
     arguments: Value,
 ) -> Result<Option<Value>> {
-    let name = names::canonical(raw_name);
+    let name = artisan_api::canonical_tool_name(raw_name);
     match name {
         "read_thread_item" => read_item(hub, caller, name, raw_name, arguments).await,
         "list_active_agents" | "list_active_threads" | "list_agents" | "list_threads" => {
