@@ -924,6 +924,7 @@ async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Re
         head: snapshot.head,
         forge_version: app.forge_version.clone(),
         desktop: crate::desktop::support().await,
+        platform: artisan_api::platform::Platform::current(),
         protocol: artisan_api::PROTOCOL_VERSION,
         projects: snapshot.projects,
         threads: snapshot.threads,

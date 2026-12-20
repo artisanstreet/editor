@@ -12,6 +12,7 @@ mod image;
 mod item;
 pub mod media;
 mod model;
+pub mod platform;
 mod reassembly;
 mod request;
 mod resource;
