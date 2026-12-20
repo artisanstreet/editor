@@ -5,6 +5,9 @@ use super::{
 };
 use crate::paths::{self, LocateError};
 use crate::ui::{self, AskError};
+use artisan_account::browser::{
+    self, AUTH_ORIGIN, Callback, Handoff, Problem, Provider, ReceiveError, SIGN_IN_TIMEOUT,
+};
 use artisan_account::network::NetworkError;
 use artisan_account::{
     AccountProfile, CoreSessionClient, MachineKeyError, MachineKeypair, SessionToken,
@@ -21,7 +24,15 @@ const UNREACHABLE_POLLS: u32 = 20;
 
 #[derive(Args, Default)]
 pub(crate) struct LoginArgs {
-    #[arg(long, help = "Your account's email (asks in a terminal)")]
+    #[arg(
+        long,
+        value_name = "PROVIDER",
+        value_parser = parse_provider,
+        conflicts_with = "email",
+        help = "Sign in through your browser with google or github"
+    )]
+    with: Option<Provider>,
+    #[arg(long, help = "Sign in with a link sent to your account's email")]
     email: Option<String>,
     #[arg(
         long,
@@ -35,6 +46,7 @@ pub(crate) struct LoginArgs {
 impl LoginArgs {
     pub(crate) const fn labelled(label: Option<String>, yes: bool) -> Self {
         Self {
+            with: None,
             email: None,
             label,
             yes,
@@ -60,6 +72,23 @@ pub(crate) enum LoginError {
     Session(#[source] NetworkError),
     #[error(transparent)]
     Client(#[from] BuildCoreClientError),
+    #[error("make the browser hand-off secrets")]
+    Handoff(#[source] getrandom::Error),
+    #[error("listen for the browser's redirect")]
+    Listen(#[source] std::io::Error),
+    #[error(transparent)]
+    Receive(#[from] ReceiveError),
+    #[error("{}", problem.message(*provider))]
+    Browser {
+        provider: Provider,
+        problem: Problem,
+    },
+    #[error("finish the {} sign-in", provider.name())]
+    Redeem {
+        provider: Provider,
+        #[source]
+        source: Box<NetworkError>,
+    },
     #[error("email a sign-in link")]
     Request(#[source] NetworkError),
     #[error("check sign-in {request_id}")]
@@ -211,24 +240,131 @@ fn ask_second_factor() -> Result<SecondFactor, AskError> {
     Ok(second_factor(&typed))
 }
 
-fn ask_email(given: Option<&str>) -> Result<String, AskError> {
-    match given {
-        Some(email) => Ok(email.trim().to_owned()),
-        None if ui::interactive() => {
-            let typed: String = cliclack::input("Email")
-                .placeholder("you@example.com")
-                .validate(|typed: &String| {
-                    if typed.trim().contains('@') {
-                        Ok(())
-                    } else {
-                        Err("Enter your account's email address")
-                    }
-                })
-                .interact()
-                .map_err(ui::prompt_error)?;
-            Ok(typed.trim().to_owned())
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Method {
+    Browser(Provider),
+    Email(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MethodChoice {
+    Browser(Provider),
+    Email,
+}
+
+fn parse_provider(value: &str) -> Result<Provider, String> {
+    Provider::ALL
+        .into_iter()
+        .find(|provider| provider.name().eq_ignore_ascii_case(value))
+        .ok_or_else(|| "sign in with google or github".to_owned())
+}
+
+fn choose_method(args: &LoginArgs) -> Result<Method, AskError> {
+    match (args.with, args.email.as_deref()) {
+        (Some(provider), _) => Ok(Method::Browser(provider)),
+        (None, Some(email)) => Ok(Method::Email(email.trim().to_owned())),
+        (None, None) if ui::interactive() => ask_method(),
+        (None, None) => Err(ui::needs_flag(
+            "how you sign in",
+            "--with google, --with github or --email",
+        )),
+    }
+}
+
+fn ask_method() -> Result<Method, AskError> {
+    let mut choices = Provider::ALL
+        .map(|provider| (MethodChoice::Browser(provider), provider.name(), ""))
+        .to_vec();
+    choices.push((MethodChoice::Email, "Email link", ""));
+    match cliclack::select("Sign in with")
+        .items(&choices)
+        .interact()
+        .map_err(ui::prompt_error)?
+    {
+        MethodChoice::Browser(provider) => Ok(Method::Browser(provider)),
+        MethodChoice::Email => ask_email().map(Method::Email),
+    }
+}
+
+fn ask_email() -> Result<String, AskError> {
+    let typed: String = cliclack::input("Email")
+        .placeholder("you@example.com")
+        .validate(|typed: &String| {
+            if typed.trim().contains('@') {
+                Ok(())
+            } else {
+                Err("Enter your account's email address")
+            }
+        })
+        .interact()
+        .map_err(ui::prompt_error)?;
+    Ok(typed.trim().to_owned())
+}
+
+fn sign_in_by_email(
+    runtime: &Runtime,
+    http: &CoreSessionClient,
+    email: &str,
+    label: &str,
+) -> Result<SessionToken, LoginError> {
+    let requested = runtime
+        .block_on(http.magic_request(email, label))
+        .map_err(LoginError::Request)?;
+    let sign_in = SignIn {
+        runtime,
+        http,
+        request_id: requested.request_id,
+        request_secret: requested.request_secret,
+    };
+    let progress = ui::Progress::spinner(format!("Open the link sent to {email}, on any device"));
+    let approval = match sign_in.wait() {
+        Ok(approval) => {
+            progress.done(format!("Approved from {email}"));
+            approval
         }
-        None => Err(ui::needs_flag("for your account's email", "--email")),
+        Err(error) => {
+            progress.fail("Couldn't sign in");
+            return Err(error);
+        }
+    };
+    sign_in.finish(&approval)
+}
+
+fn sign_in_by_browser(
+    runtime: &Runtime,
+    http: &CoreSessionClient,
+    provider: Provider,
+) -> Result<SessionToken, LoginError> {
+    let handoff = Handoff::generate().map_err(LoginError::Handoff)?;
+    let (listener, port) = browser::bind().map_err(LoginError::Listen)?;
+    let url = handoff.start_url(AUTH_ORIGIN, provider, port);
+    ui::step(format!(
+        "Finish in a browser on this computer. If none opens, visit:\n{url}"
+    ));
+    crate::platform::open_browser(&url);
+    let progress = ui::Progress::spinner(format!("Waiting for {}", provider.name()));
+    let redeemed = runtime.block_on(async {
+        match browser::receive(listener, handoff.state(), AUTH_ORIGIN, SIGN_IN_TIMEOUT).await? {
+            Callback::Code(code) => http
+                .desktop_redeem(&code, handoff.verifier())
+                .await
+                .map(|(_, session)| session)
+                .map_err(|source| LoginError::Redeem {
+                    provider,
+                    source: Box::new(source),
+                }),
+            Callback::Problem(problem) => Err(LoginError::Browser { provider, problem }),
+        }
+    });
+    match redeemed {
+        Ok(session) => {
+            progress.done(format!("Signed in with {}", provider.name()));
+            Ok(session)
+        }
+        Err(error) => {
+            progress.fail("Couldn't sign in");
+            Err(error)
+        }
     }
 }
 
@@ -380,31 +516,14 @@ pub(crate) fn login(core: Option<&str>, args: &LoginArgs) -> Result<(), LoginErr
         return Err(ui::needs_flag("whether to pair this computer", "--yes").into());
     }
     ui::intro("Sign in to Artisan");
-    let email = ask_email(args.email.as_deref())?;
+    let method = choose_method(args)?;
     let runtime = runtime().map_err(LoginError::Runtime)?;
     let http = CoreSessionClient::new(&forge_http::core::core_base_url(core))
         .map_err(LoginError::Session)?;
-    let requested = runtime
-        .block_on(http.magic_request(&email, &label))
-        .map_err(LoginError::Request)?;
-    let sign_in = SignIn {
-        runtime: &runtime,
-        http: &http,
-        request_id: requested.request_id,
-        request_secret: requested.request_secret,
+    let session = match &method {
+        Method::Browser(provider) => sign_in_by_browser(&runtime, &http, *provider)?,
+        Method::Email(email) => sign_in_by_email(&runtime, &http, email, &label)?,
     };
-    let progress = ui::Progress::spinner(format!("Open the link sent to {email}, on any device"));
-    let approval = match sign_in.wait() {
-        Ok(approval) => {
-            progress.done(format!("Approved from {email}"));
-            approval
-        }
-        Err(error) => {
-            progress.fail("Couldn't sign in");
-            return Err(error);
-        }
-    };
-    let session = sign_in.finish(&approval)?;
     let settled = settle(core, &runtime, &http, &session, label, args.yes);
     if let Err(error) = runtime.block_on(http.revoke_current(&session)) {
         ui::warning(format!(

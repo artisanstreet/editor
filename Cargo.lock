@@ -145,6 +145,7 @@ dependencies = [
  "forge-store",
  "futures",
  "gethostname",
+ "getrandom 0.4.3",
  "hex",
  "reqwest",
  "rusqlite",

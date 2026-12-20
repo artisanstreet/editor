@@ -1,12 +1,14 @@
-use crate::account_json::{account_file, forge_data_dir, run, stdout_json};
+use crate::account_json::{account_file, command, forge_data_dir, run, stdout_json};
 use artisan_account::{MachineAccount, MachineKeypair};
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
 use serde_json::json;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpStream;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
 
 const ACCOUNT: &str = "acct_test00000000000000000001";
@@ -116,7 +118,7 @@ async fn answer(
             "request_id": "mlr_1", "status": "email_approved", "totp_required": false,
             "email": EMAIL, "expires_at": "2030-01-01T00:00:00.000Z",
         }),
-        ("POST", "/v1/auth/magic/finalize") => {
+        ("POST", "/v1/auth/magic/finalize" | "/v1/auth/desktop/redeem") => {
             let body = json!({
                 "session_id": "ses_1", "account_id": ACCOUNT,
                 "expires_at": "2030-01-01T00:00:00.000Z", "totp_verified": false,
@@ -237,6 +239,52 @@ fn signing_in_pairs_this_computer_and_leaves_no_session_behind() {
         assert!(!denied.status.success());
         assert!(said(&denied).contains("Artisan Cloud"));
     }
+}
+
+#[test]
+fn signing_in_through_the_browser_pairs_without_sending_an_email() {
+    let home = tempfile::tempdir().unwrap();
+    let core = Core::with_machines(&[]);
+    let mut command = command(
+        home.path(),
+        &[
+            "account", "--core", &core.url, "login", "--with", "github", "--label", "server",
+            "--yes",
+        ],
+    )
+    .unwrap();
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut told = BufReader::new(child.stderr.take().unwrap()).lines();
+    let link = told
+        .by_ref()
+        .map(Result::unwrap)
+        .find(|line| line.contains("/desktop?"))
+        .unwrap();
+    let field = |name: &str| {
+        link.split(['?', '&'])
+            .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+            .unwrap()
+    };
+    assert_eq!(field("provider"), "github");
+
+    let mut browser = TcpStream::connect(format!("127.0.0.1:{}", field("port"))).unwrap();
+    write!(
+        browser,
+        "GET /callback?code=granted&state={} HTTP/1.1\r\n\r\n",
+        field("state")
+    )
+    .unwrap();
+    let rest: Vec<String> = told.map(Result::unwrap).collect();
+
+    assert!(child.wait().unwrap().success(), "{rest:?}");
+    assert_eq!(bound(home.path())["machine_id"], ADDED);
+    assert_eq!(core.calls("/v1/auth/desktop/redeem"), 1);
+    assert_eq!(core.calls("/v1/auth/magic/request"), 0);
+    assert_eq!(core.calls("/v1/sessions/current/revoke"), 1);
 }
 
 #[test]

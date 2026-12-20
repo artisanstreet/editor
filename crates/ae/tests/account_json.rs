@@ -195,11 +195,15 @@ fn route(method: &str, path: &str, polls: &AtomicUsize) -> (u16, String) {
     (code, body.to_string())
 }
 
-pub(crate) fn run(home: &std::path::Path, args: &[&str]) -> std::io::Result<Output> {
+pub(crate) fn command(home: &std::path::Path, args: &[&str]) -> std::io::Result<Command> {
     let mut command = ae();
     command.args(args);
     isolated(&mut command, home)?;
-    command.output()
+    Ok(command)
+}
+
+pub(crate) fn run(home: &std::path::Path, args: &[&str]) -> std::io::Result<Output> {
+    command(home, args)?.output()
 }
 
 pub(crate) fn stdout_json(output: &Output) -> serde_json::Result<serde_json::Value> {

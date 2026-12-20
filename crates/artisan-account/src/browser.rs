@@ -9,6 +9,9 @@ const REQUEST_LIMIT: usize = 16 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
+pub const SIGN_IN_TIMEOUT: Duration = Duration::from_mins(10);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Provider {
     Google,

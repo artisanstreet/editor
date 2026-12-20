@@ -19,8 +19,8 @@ use crate::core::{
     runtime::runtime,
     services::Services,
 };
-pub use artisan_account::browser::Provider;
 use artisan_account::browser::{self, Callback, Handoff, Problem, ReceiveError};
+pub use artisan_account::browser::{AUTH_ORIGIN, Provider};
 use artisan_account::network::{
     AccountProfile, CoreSessionClient, NetworkError, RelayQuota, SessionToken,
 };
@@ -31,9 +31,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 
 #[cfg(not(target_arch = "wasm32"))]
 const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
-const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
 pub const HAS_LOCAL_FORGE: bool = !cfg!(any(target_arch = "wasm32", target_os = "ios"));
-pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
 
 #[must_use]
 pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {
@@ -762,7 +760,8 @@ impl Account {
         self.changed();
         self.sign_in = Some(AbortOnDropHandle::new(runtime().spawn(async move {
             let callback =
-                browser::receive(listener, handoff.state(), &origin, BROWSER_TIMEOUT).await;
+                browser::receive(listener, handoff.state(), &origin, browser::SIGN_IN_TIMEOUT)
+                    .await;
             let message = match callback {
                 Ok(Callback::Code(code)) => Message::Finalized(
                     generation,
