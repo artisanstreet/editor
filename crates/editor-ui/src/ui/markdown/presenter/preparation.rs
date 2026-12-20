@@ -40,8 +40,9 @@ impl MarkdownPresenter {
         engine: &MarkdownEngine,
         source: &str,
         vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
+        images: usize,
     ) -> Result<PreparationProof, PresenterError> {
-        let marks = MessageMarks::new(source, vocabulary);
+        let marks = MessageMarks::new(source, vocabulary, images);
         self.prepare_with(engine, source, Some(marks), false)
     }
 
@@ -52,7 +53,7 @@ impl MarkdownPresenter {
         let (Some(marks), Some(projected)) = (self.marks.as_mut(), self.projected.as_ref()) else {
             return Ok(MentionRevision::Unchanged);
         };
-        if projected.mentions_differ(&self.source, vocabulary)? {
+        if projected.mentions_differ(&self.source, vocabulary, marks.images())? {
             return Ok(MentionRevision::Remarked);
         }
         marks.adopt(vocabulary);

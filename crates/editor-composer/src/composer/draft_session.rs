@@ -1313,8 +1313,8 @@ impl DraftSession {
             .is_some_and(|draft| draft.in_flight().is_some())
     }
 
-    pub(crate) fn sending_text(&self) -> Option<&str> {
-        Some(self.draft()?.in_flight()?.sent.text.as_str())
+    pub(crate) fn sending_draft(&self) -> Option<&DraftBody> {
+        Some(&self.draft()?.in_flight()?.sent)
     }
 
     pub(crate) fn sendable(&self) -> bool {

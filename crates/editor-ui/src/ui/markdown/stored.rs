@@ -274,7 +274,7 @@ impl MessageMentions {
         if self.current(vocabulary) {
             return Revision::Kept;
         }
-        match super::mentions::record_mentions(&self.record, self.start, source, vocabulary) {
+        match super::mentions::record_mentions(&self.record, self.start, source, vocabulary, 0) {
             Ok(resolved) if resolved == self.applied => {
                 self.resolved_with.replace(Arc::clone(vocabulary));
                 Revision::Kept
@@ -721,6 +721,7 @@ fn prepare_parts(
                 engine,
                 &mut super::NoFenceTokenMemo,
                 vocabulary,
+                0,
             )
             .map_err(normalized)?;
             (

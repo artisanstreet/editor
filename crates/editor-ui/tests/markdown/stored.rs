@@ -128,6 +128,7 @@ fn render_leaf(
             on_link: None,
             on_color: None,
             scope: None,
+            images: &[],
         },
         BodyServices {
             glyph: &glyph,
@@ -868,6 +869,7 @@ fn a_stored_message_leaf_marks_its_mentions_from_the_start_of_the_leaf() {
             &engine,
             &mut super::super::NoFenceTokenMemo,
             &vocabulary,
+            0,
         )
         .expect("stored leaf")
         .mentions
@@ -901,6 +903,7 @@ fn stored_metadata_closing_a_tag_it_never_opened_is_a_typed_error() {
         &engine,
         &mut super::super::NoFenceTokenMemo,
         &vocabulary,
+        0,
     );
     assert!(
         matches!(

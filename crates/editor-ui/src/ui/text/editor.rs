@@ -63,7 +63,13 @@ pub struct StyledToken {
     pub range: Range<usize>,
     pub color: Option<crate::ui::theme::Oklch>,
     pub font_weight: Option<aqua_text::FontWeight>,
-    pub glyph: Option<editor_assets::AssetId>,
+    pub glyph: Option<TokenGlyph>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenGlyph {
+    Icon(editor_assets::AssetId),
+    Image(aqua_core::ImageRef),
 }
 
 pub type Tokenizer = Rc<dyn Fn(&str) -> Vec<TokenRange>>;
@@ -231,6 +237,10 @@ impl Editor {
     pub fn set_styled_tokenizer(&mut self, tokenizer: Option<StyledTokenizer>) {
         self.tokenizer = tokenizer;
         *self.token_cache.get_mut() = None;
+    }
+    pub fn retokenize(&mut self) {
+        *self.token_cache.get_mut() = None;
+        self.paint_revision = self.paint_revision.wrapping_add(1);
     }
     pub fn styled_tokens(&self) -> Vec<StyledToken> {
         if let Some(tokens) = self.token_cache.borrow().as_ref() {

@@ -1,18 +1,30 @@
 use crate::ui::text::slice::slice;
 use std::ops::Range;
 
-use aqua_text::{InlineCellError, StyledSpan, TextStyle};
-use editor_assets::AssetId;
-
-use super::editor::StyledToken;
+use super::editor::{StyledToken, TokenGlyph};
 use crate::ui::theme::{Oklch, Opacity};
+use aqua_text::{InlineCellError, StyledSpan, TextStyle};
 
 pub(crate) const MENTION_GLYPH_CELL_PX: f32 = 20.0;
+pub(crate) const IMAGE_CELL_PX: f32 = 26.0;
+const IMAGE_PX: f32 = 22.0;
+const IMAGE_RADIUS_PX: f32 = 5.0;
+
+#[must_use]
+pub(crate) const fn image_paint(
+    image: aqua_core::ImageRef,
+) -> aqua_ui::tree::TextInlinePaintContent {
+    aqua_ui::tree::TextInlinePaintContent::Image {
+        image,
+        size: IMAGE_PX,
+        radius: IMAGE_RADIUS_PX,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphToken {
     pub range: Range<usize>,
-    pub asset: AssetId,
+    pub glyph: TokenGlyph,
     pub color: Oklch,
 }
 
@@ -73,18 +85,21 @@ pub fn compile_tokens(
             style.weight = weight;
         }
         let mut start = range.start;
-        if let Some(asset) = token.glyph
+        if let Some(glyph) = token.glyph.clone()
             && let Some(sigil) = slice(text, range.clone()).chars().next()
         {
             let sigil_end = start + sigil.len_utf8();
-            let cell = MENTION_GLYPH_CELL_PX.max(sigil_advance(sigil));
+            let cell = match &glyph {
+                TokenGlyph::Icon(_) => MENTION_GLYPH_CELL_PX.max(sigil_advance(sigil)),
+                TokenGlyph::Image(_) => IMAGE_CELL_PX,
+            };
             let span = StyledSpan::new(slice(text, start..sigil_end), style.clone())
                 .hsl_color([0.0, 0.0, 0.0, 0.0])
                 .inline_cell(cell)?;
             spans.push(span);
             glyphs.push(GlyphToken {
                 range: start..sigil_end,
-                asset,
+                glyph,
                 color: token.color.unwrap_or(foreground).at(Opacity::MentionGlyph),
             });
             start = sigil_end;

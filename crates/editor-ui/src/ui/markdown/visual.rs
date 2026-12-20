@@ -35,6 +35,7 @@ pub struct InlineStyle {
 pub enum InlineCell {
     Text,
     MentionGlyph,
+    Image,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +73,7 @@ impl InlineMention {
         match self.kind {
             artisan_mentions::MentionKind::Skill => editor_assets::AssetId::TABLER_FILE_SPARK,
             artisan_mentions::MentionKind::Thread => editor_assets::AssetId::TABLER_MESSAGE_CIRCLE,
+            artisan_mentions::MentionKind::Image(_) => editor_assets::AssetId::TABLER_PHOTO,
         }
     }
 }
@@ -80,6 +82,7 @@ const fn mention_color(theme: &ArtisanTheme, kind: artisan_mentions::MentionKind
     match kind {
         artisan_mentions::MentionKind::Skill => theme.colors.mention_skill,
         artisan_mentions::MentionKind::Thread => theme.colors.mention_connector,
+        artisan_mentions::MentionKind::Image(_) => theme.colors.text_muted,
     }
 }
 
@@ -188,11 +191,16 @@ impl PreparedInline {
                 style.families = vec![FontFamily::Named(theme.typography.mono.family.to_owned())];
                 style.letter_spacing_em = Some(0.0);
             }
-            if run.style.cell == InlineCell::MentionGlyph {
+            let cell = match run.style.cell {
+                InlineCell::Text => None,
+                InlineCell::MentionGlyph => Some(crate::ui::text::tokens::MENTION_GLYPH_CELL_PX),
+                InlineCell::Image => Some(crate::ui::text::tokens::IMAGE_CELL_PX),
+            };
+            if let Some(cell) = cell {
                 spans.push(
                     StyledSpan::new(slice(&self.source.text, run.range.clone()), style)
                         .hsl_color([0.0, 0.0, 0.0, 0.0])
-                        .inline_cell(crate::ui::text::tokens::MENTION_GLYPH_CELL_PX)
+                        .inline_cell(cell)
                         .expect("invariant: a mention sigil is one grapheme in a fixed cell"),
                 );
                 cursor = run.range.end;
@@ -285,6 +293,14 @@ pub fn prepare_inline(
                 replacement: Arc::from(""),
             }),
     );
+    copies.extend(
+        flat.image_slots
+            .iter()
+            .map(|(range, index)| CopySubstitution {
+                range: range.clone(),
+                replacement: Arc::from(artisan_mentions::image_mark(*index)),
+            }),
+    );
     copies.sort_by_key(|copy| copy.range.start);
     let styles: Vec<_> = flat
         .chains
@@ -328,7 +344,11 @@ pub fn prepare_inline(
                     InlineLayer::MentionSigil(kind) => {
                         style.color = Some(InlineColor::Solid(mention_color(theme, *kind)));
                         style.weight = Some(crate::ui::kit::TextRole::LabelStrong.spec().weight);
-                        style.cell = InlineCell::MentionGlyph;
+                        style.cell = match kind {
+                            artisan_mentions::MentionKind::Image(_) => InlineCell::Image,
+                            artisan_mentions::MentionKind::Skill
+                            | artisan_mentions::MentionKind::Thread => InlineCell::MentionGlyph,
+                        };
                     }
                 }
             }
@@ -466,6 +486,7 @@ pub struct BodyContext<'a> {
     pub on_link: Option<&'a Rc<dyn Fn(LinkAction)>>,
     pub on_color: Option<&'a Rc<dyn Fn(ShowCopyMenu)>>,
     pub scope: Option<&'a ResourceScope>,
+    pub images: &'a [Option<aqua_core::ImageRef>],
 }
 
 impl std::fmt::Debug for BodyContext<'_> {
@@ -488,6 +509,7 @@ impl<'a> BodyContext<'a> {
             on_link: None,
             on_color: None,
             scope: None,
+            images: &[],
         }
     }
 
@@ -615,6 +637,15 @@ pub(crate) fn interactive_leaf(
         });
     }
     for mention in &prepared.mentions {
+        if let artisan_mentions::MentionKind::Image(index) = mention.kind
+            && let Some(image) = body.images.get(index).cloned().flatten()
+        {
+            paints.push(aqua_ui::tree::TextInlinePaint {
+                bytes: mention.glyph.clone(),
+                content: crate::ui::text::tokens::image_paint(image),
+            });
+            continue;
+        }
         paints.push(aqua_ui::tree::TextInlinePaint {
             bytes: mention.glyph.clone(),
             content: aqua_ui::tree::TextInlinePaintContent::Svg {

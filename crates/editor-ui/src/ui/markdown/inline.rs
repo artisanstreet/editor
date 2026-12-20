@@ -29,10 +29,12 @@ pub(crate) struct FlatInline {
     pub(crate) file_icons: Vec<(usize, (editor_assets::AssetId, editor_assets::AssetId))>,
     pub(crate) file_slots: Vec<Range<usize>>,
     pub(crate) mention_slots: Vec<MentionSlot>,
+    pub(crate) image_slots: Vec<(Range<usize>, usize)>,
     pub(crate) swatches: bool,
     pub(crate) colors: Vec<InlineColor>,
 }
 
+const IMAGE_SLOT: char = '\u{fffc}';
 pub(crate) const SWATCH_SLOT: &str = "\u{2060}\u{2003}\u{2060}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,6 +186,11 @@ fn flatten(spans: &[Span], chain: &mut Vec<InlineLayer>, flat: &mut FlatInline, 
                 chain.pop();
             }
             Span::MentionLead { kind, name } => push_mention(flat, *kind, name, chain),
+            Span::Image { .. }
+            | Span::MentionTail {
+                kind: artisan_mentions::MentionKind::Image(_),
+                ..
+            } => {}
             Span::MentionTail { kind, text } => {
                 chain.push(InlineLayer::Mention(*kind));
                 let start = flat.source.len();
@@ -202,7 +209,6 @@ fn flatten(spans: &[Span], chain: &mut Vec<InlineLayer>, flat: &mut FlatInline, 
                 flatten(inner, chain, flat, in_link);
                 chain.pop();
             }
-            Span::Image { .. } => {}
             Span::Link { label, destination } => {
                 if is_openable_link_destination(destination) {
                     flatten_link(label, destination, chain, flat);
@@ -221,6 +227,19 @@ fn push_mention(
     chain: &mut Vec<InlineLayer>,
 ) {
     let start = flat.source.len();
+    if let artisan_mentions::MentionKind::Image(index) = kind {
+        flat.source.push(IMAGE_SLOT);
+        let end = flat.source.len();
+        flat.image_slots.push((start..end, index));
+        flat.mention_slots.push(MentionSlot {
+            sigil: start..end,
+            kind,
+        });
+        chain.push(InlineLayer::MentionSigil(kind));
+        emit(flat, start, end, chain);
+        chain.pop();
+        return;
+    }
     flat.source.push(kind.sigil());
     let sigil_end = flat.source.len();
     flat.source.push_str(name);

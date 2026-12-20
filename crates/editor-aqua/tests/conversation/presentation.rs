@@ -955,6 +955,7 @@ fn markdown_edits_keep_equal_heatmap_state_and_changed_models_reset_it() {
                     on_color: Rc::new(|_| {}),
                     reference_scope: None,
                     heatmap: &services,
+                    images: &[],
                 },
                 || {
                     next += 1;

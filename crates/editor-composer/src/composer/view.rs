@@ -1087,7 +1087,9 @@ impl ComposerOwner {
         let tokenizer = {
             let mut controller = self.controller.borrow_mut();
             controller.refresh_mentions(host);
-            controller.mentions.tokenizer(theme)
+            controller
+                .mentions
+                .tokenizer(theme, controller.live_thumbnails())
         };
         self.editor.set_tokenizer(Some(tokenizer));
     }

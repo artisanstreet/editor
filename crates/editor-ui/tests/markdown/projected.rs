@@ -46,7 +46,7 @@ fn vocabulary() -> Arc<MessageVocabulary> {
 
 fn leaves(source: &str, vocabulary: &Arc<MessageVocabulary>) -> (Vec<Vec<Piece>>, Vec<u64>) {
     let engine = MarkdownEngine::new();
-    let marks = MessageMarks::new(source, vocabulary);
+    let marks = MessageMarks::new(source, vocabulary, 0);
     let projected =
         ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
             .expect("projected message");
@@ -223,16 +223,16 @@ fn a_prepared_message_gains_and_loses_its_chip_with_the_vocabulary() {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
-        .prepare_message(&engine, source, &known)
+        .prepare_message(&engine, source, &known, 0)
         .expect("prepared with the chip");
     let chipped = presenter.projected_leaf_info(0).expect("leaf");
     presenter
-        .prepare_message(&engine, source, &unknown)
+        .prepare_message(&engine, source, &unknown, 0)
         .expect("prepared without the chip");
     assert!(!presenter.projected_leaf_is_current(0, &chipped));
     let plain_leaf = presenter.projected_leaf_info(0).expect("leaf");
     presenter
-        .prepare_message(&engine, source, &known)
+        .prepare_message(&engine, source, &known, 0)
         .expect("prepared with the chip again");
     assert!(!presenter.projected_leaf_is_current(0, &plain_leaf));
 }
@@ -263,7 +263,7 @@ fn a_bare_url_inside_a_title_stays_a_link() {
     assert!(!marked("open @Read https://example.com now"));
     let engine = MarkdownEngine::new();
     let source = "open @Read https://example.com now";
-    let marks = MessageMarks::new(source, &vocabulary());
+    let marks = MessageMarks::new(source, &vocabulary(), 0);
     let projected =
         ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
             .expect("projected message");
@@ -324,7 +324,7 @@ fn a_quoted_mention_gains_and_loses_its_chip_with_the_vocabulary() {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
-        .prepare_message(&engine, source, &known)
+        .prepare_message(&engine, source, &known, 0)
         .expect("prepared with the chip");
     let unknown = Arc::new(MessageVocabulary::new(&["workflow"], &["Sidebar lag"]));
     assert_eq!(
@@ -341,7 +341,7 @@ fn a_quoted_mention_gains_and_loses_its_chip_with_the_vocabulary() {
     );
     let chipped = presenter.projected_leaf_info(0).expect("leaf");
     presenter
-        .prepare_message(&engine, source, &unrelated)
+        .prepare_message(&engine, source, &unrelated, 0)
         .expect("kept");
     assert!(presenter.projected_leaf_is_current(0, &chipped));
 }
@@ -393,7 +393,7 @@ fn many_schemes_without_a_host_still_leave_the_mention_marked() {
 fn an_underscore_host_still_links_and_keeps_a_mention_beside_it() {
     let engine = MarkdownEngine::new();
     let source = "open http://_internal/path then $review";
-    let marks = MessageMarks::new(source, &vocabulary());
+    let marks = MessageMarks::new(source, &vocabulary(), 0);
     let projected =
         ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
             .expect("projected message");
@@ -414,4 +414,27 @@ fn an_underscore_host_still_links_and_keeps_a_mention_beside_it() {
     );
     assert!(marked(source));
     assert!(!marked("open http://_internal/$review"));
+}
+
+#[test]
+fn a_sent_message_shows_its_pictures_in_place_and_copies_their_names() {
+    let source = "Make [Image 2] look like **[Image 1]**, not [Image 3] or `[Image 1]`";
+    let engine = MarkdownEngine::new();
+    let marks = MessageMarks::new(source, &vocabulary(), 2);
+    let projected =
+        ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
+            .expect("projected message");
+    let flat =
+        super::super::inline::flatten_inline_with_swatches(projected.paragraph(0).expect("prose"));
+    assert_eq!(
+        flat.source,
+        "Make \u{fffc} look like \u{fffc}, not [Image 3] or [Image 1]"
+    );
+    assert_eq!(
+        flat.image_slots
+            .iter()
+            .map(|(_, index)| *index)
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
 }

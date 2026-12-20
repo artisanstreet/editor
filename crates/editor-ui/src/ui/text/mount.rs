@@ -10,7 +10,9 @@ use aqua_ui::input::{
 use aqua_ui::style::{Axis, Style, pct, px};
 use aqua_ui::tree::UiCommand;
 
-use super::editor::{CommandOutcome, EditOutcome, Editor, Mode, PasteOutcome, utf8_range_to_utf16};
+use super::editor::{
+    CommandOutcome, EditOutcome, Editor, Mode, PasteOutcome, TokenGlyph, utf8_range_to_utf16,
+};
 use super::metrics::EditorMetrics;
 use crate::ui::theme::ArtisanTheme;
 
@@ -834,19 +836,26 @@ fn token_presentation(
         .glyphs
         .into_iter()
         .map(|glyph| {
-            let asset = editor_assets::get(glyph.asset);
-            let tint = match asset.presentation {
-                editor_assets::Presentation::Tinted => Some(glyph.color.to_reference_paint()),
-                editor_assets::Presentation::FullColor => None,
+            let content = match glyph.glyph {
+                TokenGlyph::Icon(id) => {
+                    let asset = editor_assets::get(id);
+                    aqua_ui::tree::TextInlinePaintContent::FixedSvg {
+                        source: asset.source.into(),
+                        tint: match asset.presentation {
+                            editor_assets::Presentation::Tinted => {
+                                Some(glyph.color.to_reference_paint())
+                            }
+                            editor_assets::Presentation::FullColor => None,
+                        },
+                        size: 15.0,
+                        intrinsic: asset.intrinsic_dimensions(),
+                    }
+                }
+                TokenGlyph::Image(image) => super::tokens::image_paint(image),
             };
             aqua_ui::tree::TextInlinePaint {
                 bytes: glyph.range,
-                content: aqua_ui::tree::TextInlinePaintContent::FixedSvg {
-                    source: asset.source.into(),
-                    tint,
-                    size: 15.0,
-                    intrinsic: asset.intrinsic_dimensions(),
-                },
+                content,
             }
         })
         .collect();

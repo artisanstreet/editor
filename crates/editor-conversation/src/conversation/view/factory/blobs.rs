@@ -20,7 +20,45 @@ impl Placement {
     }
 }
 
+pub(super) fn sent_images(item: &artisan_api::Item) -> &[artisan_api::BlobHash] {
+    match &item.kind {
+        ItemKind::UserMessage { images, .. } => images,
+        ItemKind::AssistantMessage { .. }
+        | ItemKind::Tool { .. }
+        | ItemKind::Agent { .. }
+        | ItemKind::Question { .. }
+        | ItemKind::Plan { .. }
+        | ItemKind::Image { .. }
+        | ItemKind::Compaction { .. }
+        | ItemKind::Notice { .. }
+        | ItemKind::Error { .. } => &[],
+    }
+}
+
 impl RowFactory {
+    pub(super) fn inline_images(
+        &self,
+        item: &artisan_api::Item,
+    ) -> Vec<Option<aqua_core::ImageRef>> {
+        use editor_core::host::BlobImage;
+        use editor_ui::media_frame::MediaFrame;
+        let ItemKind::UserMessage { text, .. } = &item.kind else {
+            return Vec::new();
+        };
+        let images = sent_images(item);
+        let width = MediaFrame::sent_attachment_edge(text.byte_len() != 0, images.len());
+        let edge = artisan_api::Edge::covering(width * 2.0, self.blob_images.scale);
+        images
+            .iter()
+            .map(
+                |hash| match self.blob_images.images.observe(hash, edge).current() {
+                    Some(BlobImage::Ready(image)) => Some((*image).clone().into()),
+                    Some(BlobImage::Loading | BlobImage::Failed(_)) | None => None,
+                },
+            )
+            .collect()
+    }
+
     pub(super) fn user_attachments(
         &self,
         owner: &super::super::row_cache::RowOwner,

@@ -543,23 +543,26 @@ fn special_command_token_is_atomic_and_only_recognized_at_start() {
     use editor_aqua::ui::text::editor::{Editor, Mode};
     use editor_aqua::ui::theme::ArtisanTheme;
     let mentions = Mentions::default();
-    let tokenizer = mentions.tokenizer(ArtisanTheme::for_mode(
-        editor_aqua::ui::theme::ThemeMode::Dark,
-    ));
+    let tokenizer = mentions.tokenizer(
+        ArtisanTheme::for_mode(editor_aqua::ui::theme::ThemeMode::Dark),
+        std::rc::Rc::default(),
+    );
     let mut editor = Editor::new("/goal ship", Mode::Prompt);
     editor.set_styled_tokenizer(Some(tokenizer));
     editor.set_selection(5..5, false);
     editor.delete_toward(false, false);
     assert_eq!(editor.text(), " ship");
     assert_eq!(
-        mentions.tokenizer(ArtisanTheme::for_mode(
-            editor_aqua::ui::theme::ThemeMode::Dark
-        ))("see /goal later"),
+        mentions.tokenizer(
+            ArtisanTheme::for_mode(editor_aqua::ui::theme::ThemeMode::Dark),
+            std::rc::Rc::default()
+        )("see /goal later"),
         <[editor_aqua::ui::text::StyledToken; 0]>::default()
     );
-    let compact_tokens = mentions.tokenizer(ArtisanTheme::for_mode(
-        editor_aqua::ui::theme::ThemeMode::Dark,
-    ))("/compact\n\nkeep going");
+    let compact_tokens = mentions.tokenizer(
+        ArtisanTheme::for_mode(editor_aqua::ui::theme::ThemeMode::Dark),
+        std::rc::Rc::default(),
+    )("/compact\n\nkeep going");
     assert_eq!(compact_tokens.len(), 1);
     assert_eq!(compact_tokens[0].range, 0..8);
 }

@@ -241,6 +241,7 @@ fn real_forge_stored_markdown_loads_bounded_pages_and_revokes_leaf_proof() {
                 on_link: None,
                 on_color: None,
                 scope: None,
+                images: &[],
             },
             BodyServices {
                 glyph: &glyph,

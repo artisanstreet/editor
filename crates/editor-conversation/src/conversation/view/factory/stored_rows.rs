@@ -183,6 +183,7 @@ impl RowFactory {
                 on_link: Some(&self.on_link),
                 on_color: Some(&self.on_color),
                 scope: Some(&resource_scope),
+                images: &[],
             },
             SelectionPlace {
                 document,
