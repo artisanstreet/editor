@@ -130,6 +130,7 @@ pub(crate) enum Menu {
     #[cfg(not(target_arch = "wasm32"))]
     Microphone,
     Streaming,
+    Desktop,
     Artwork,
     Subagents,
     Retention,
@@ -159,6 +160,7 @@ pub struct SettingsController {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) microphone: super::microphone::Microphone,
     pub speech_select: Rc<RefCell<editor_ui::select::SelectState<editor_speech::Language>>>,
+    pub desktops: super::desktops::Controls,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub(crate) browser_icons: super::browser_view::Icons,
     pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
@@ -221,6 +223,7 @@ impl Default for SettingsController {
             speech_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
+            desktops: super::desktops::Controls::default(),
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
@@ -353,6 +356,7 @@ impl SettingsController {
                 .font_select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
+            Menu::Desktop => self.desktops.advance_edges(ui, theme, reduced, now),
             Menu::Streaming => self
                 .streaming_select
                 .borrow()

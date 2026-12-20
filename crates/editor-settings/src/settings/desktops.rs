@@ -1,5 +1,5 @@
 use super::{
-    controller::SettingsController,
+    controller::{Menu, SettingsController},
     search::{Detail, Row, Section},
     ui,
     view::ViewAction,
@@ -9,10 +9,10 @@ use artisan_api::desktop::{Chord, LayoutKeys, Limit, Preferences, Quality, SETTI
 use editor_core::Core;
 use editor_ui::{
     kit::ButtonTone,
-    segmented_control::{Segment, SegmentedControl},
+    select::{Select, SelectEntry, SelectMenu, SelectState},
     theme::ArtisanTheme,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum Mapping {
@@ -24,6 +24,7 @@ pub(crate) enum Mapping {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
+    Menu(bool),
     Quality(Quality),
     Bandwidth(Limit),
     Actual(bool),
@@ -60,6 +61,10 @@ impl SettingsController {
     pub(super) fn desktop_action(&mut self, core: &mut Core, action: Action) {
         let mut prefs = core.settings().preferences().remote_desktops.clone();
         match action {
+            Action::Menu(open) => {
+                self.reported_menus.report(Menu::Desktop, open);
+                return;
+            }
             Action::Record => {
                 self.mapping = Mapping::Source;
                 return;
@@ -87,29 +92,179 @@ impl SettingsController {
     }
 }
 
-fn choice<T: Copy + Eq + 'static>(
-    theme: &ArtisanTheme,
-    actions: &Rc<dyn Fn(ViewAction)>,
+#[derive(Debug)]
+struct Dropdown<T: 'static> {
+    key: &'static str,
     label: &'static str,
-    current: T,
-    options: &[(T, &'static str)],
+    options: &'static [(T, &'static str)],
     action: fn(T) -> Action,
-) -> Element {
-    let send = Rc::clone(actions);
-    let (&(first, name), rest) = options
-        .split_first()
-        .expect("invariant: a desktop setting offers at least one choice");
-    SegmentedControl::new(
-        format!("desktop-{label}"),
-        *theme,
-        label,
-        current,
-        Segment::new(first, name),
-    )
-    .options(rest.iter().map(|(value, name)| Segment::new(*value, *name)))
-    .carved()
-    .on_change(move |value| send(ViewAction::Desktop(action(value))))
-    .build()
+    state: Rc<RefCell<SelectState<T>>>,
+}
+
+impl<T: Copy + Eq + 'static> Dropdown<T> {
+    fn new(
+        key: &'static str,
+        label: &'static str,
+        options: &'static [(T, &'static str)],
+        action: fn(T) -> Action,
+    ) -> Self {
+        Self {
+            key,
+            label,
+            options,
+            action,
+            state: Rc::new(RefCell::new(SelectState::new(web_time::Instant::now()))),
+        }
+    }
+
+    fn entries(&self) -> Vec<SelectEntry<T>> {
+        self.options
+            .iter()
+            .map(|&(value, label)| SelectEntry::item(value, label))
+            .collect()
+    }
+
+    fn trigger(&self, current: T, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+        let change = Rc::clone(emit);
+        let open = Rc::clone(emit);
+        let action = self.action;
+        ui::fixed(
+            Select::new(
+                self.key,
+                *theme,
+                Some(current),
+                self.entries(),
+                Rc::clone(&self.state),
+            )
+            .label(self.label)
+            .on_change(move |value| change(ViewAction::Desktop(action(value))))
+            .on_open_change(move |visible| open(ViewAction::Desktop(Action::Menu(visible))))
+            .build(),
+        )
+    }
+
+    fn popup(&self, current: T, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Popup {
+        let is_open = self.state.borrow().is_open();
+        let content = is_open.then(|| {
+            let change = Rc::clone(emit);
+            let open = Rc::clone(emit);
+            let action = self.action;
+            SelectMenu::new(
+                *theme,
+                Some(current),
+                self.entries(),
+                Rc::clone(&self.state),
+                ui::CONTROL_WIDTH,
+            )
+            .on_change(move |value| change(ViewAction::Desktop(action(value))))
+            .on_open_change(move |visible| open(ViewAction::Desktop(Action::Menu(visible))))
+            .into_parts()
+        });
+        (self.key, content)
+    }
+}
+
+type Popup = (
+    &'static str,
+    Option<(Element, aqua_ui::popup::PopupOptions)>,
+);
+
+#[derive(Debug)]
+pub struct Controls {
+    quality: Dropdown<Quality>,
+    limit: Dropdown<Limit>,
+    size: Dropdown<bool>,
+    keyboard: Dropdown<LayoutKeys>,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            quality: Dropdown::new(
+                "settings-desktop-quality",
+                "Picture quality",
+                &[
+                    (Quality::Clarity, "Clarity"),
+                    (Quality::Balanced, "Balanced"),
+                    (Quality::Competitive, "Competitive"),
+                    (Quality::Native, "Native"),
+                ],
+                Action::Quality,
+            ),
+            limit: Dropdown::new(
+                "settings-desktop-limit",
+                "Bandwidth limit",
+                &[
+                    (Limit::Ten, "10 Mbps"),
+                    (Limit::Fifty, "50 Mbps"),
+                    (Limit::Hundred, "100 Mbps"),
+                    (Limit::Unlimited, "Unlimited"),
+                ],
+                Action::Bandwidth,
+            ),
+            size: Dropdown::new(
+                "settings-desktop-size",
+                "Display size",
+                &[(false, "Fit to window"), (true, "Actual pixels")],
+                Action::Actual,
+            ),
+            keyboard: Dropdown::new(
+                "settings-desktop-keyboard",
+                "Keyboard",
+                &[
+                    (LayoutKeys::Familiar, "Familiar"),
+                    (LayoutKeys::Native, "Native"),
+                    (LayoutKeys::Physical, "Physical"),
+                    (LayoutKeys::Custom, "Custom"),
+                ],
+                Action::Keyboard,
+            ),
+        }
+    }
+}
+
+impl Controls {
+    pub fn popups(
+        &self,
+        prefs: &Preferences,
+        theme: &ArtisanTheme,
+        emit: Rc<dyn Fn(ViewAction)>,
+    ) -> [Popup; 4] {
+        [
+            self.quality.popup(prefs.quality, theme, &emit),
+            self.limit.popup(prefs.limit, theme, &emit),
+            self.size.popup(prefs.actual, theme, &emit),
+            self.keyboard.popup(prefs.keyboard, theme, &emit),
+        ]
+    }
+
+    pub(super) fn advance_edges(
+        &self,
+        ui: &mut aqua::UiApp,
+        theme: &ArtisanTheme,
+        reduced: bool,
+        now: web_time::Instant,
+    ) -> bool {
+        self.quality
+            .state
+            .borrow()
+            .advance_edges(ui, theme, reduced, now)
+            || self
+                .limit
+                .state
+                .borrow()
+                .advance_edges(ui, theme, reduced, now)
+            || self
+                .size
+                .state
+                .borrow()
+                .advance_edges(ui, theme, reduced, now)
+            || self
+                .keyboard
+                .state
+                .borrow()
+                .advance_edges(ui, theme, reduced, now)
+    }
 }
 
 pub(super) fn page(
@@ -119,53 +274,11 @@ pub(super) fn page(
     actions: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Section<Element>> {
     let prefs = &core.settings().preferences().remote_desktops;
-    let quality = choice(
-        theme,
-        actions,
-        "Picture quality",
-        prefs.quality,
-        &[
-            (Quality::Clarity, "Clarity"),
-            (Quality::Balanced, "Balanced"),
-            (Quality::Competitive, "Competitive"),
-            (Quality::Native, "Native"),
-        ],
-        Action::Quality,
-    );
-    let limit = choice(
-        theme,
-        actions,
-        "Bandwidth limit",
-        prefs.limit,
-        &[
-            (Limit::Ten, "10 Mbps"),
-            (Limit::Fifty, "50 Mbps"),
-            (Limit::Hundred, "100 Mbps"),
-            (Limit::Unlimited, "Unlimited"),
-        ],
-        Action::Bandwidth,
-    );
-    let scale = choice(
-        theme,
-        actions,
-        "Display size",
-        prefs.actual,
-        &[(false, "Fit to window"), (true, "Actual pixels")],
-        Action::Actual,
-    );
-    let keys = choice(
-        theme,
-        actions,
-        "Keyboard",
-        prefs.keyboard,
-        &[
-            (LayoutKeys::Familiar, "Familiar"),
-            (LayoutKeys::Native, "Native"),
-            (LayoutKeys::Physical, "Physical"),
-            (LayoutKeys::Custom, "Custom"),
-        ],
-        Action::Keyboard,
-    );
+    let controls = &controller.desktops;
+    let quality = controls.quality.trigger(prefs.quality, theme, actions);
+    let limit = controls.limit.trigger(prefs.limit, theme, actions);
+    let scale = controls.size.trigger(prefs.actual, theme, actions);
+    let keys = controls.keyboard.trigger(prefs.keyboard, theme, actions);
     let picture = match prefs.quality {
         Quality::Clarity => "Lossless text and colour at up to 60 fps.",
         Quality::Balanced => "Up to 90 fps. Moving areas sharpen when they stop.",

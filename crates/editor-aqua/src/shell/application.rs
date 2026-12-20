@@ -195,6 +195,7 @@ pub struct ShellApplication<V> {
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub microphone_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub speech_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    desktop_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 4],
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -499,6 +500,7 @@ impl<V: SectionViews> ShellApplication<V> {
             &mut self.gear_popup,
         ]
         .into_iter()
+        .chain(self.desktop_popups.iter_mut())
         .flatten()
         {
             if popup.is_open(self.ui.ui()) {
@@ -620,6 +622,7 @@ impl<V: SectionViews> ShellApplication<V> {
             font_popup: None,
             microphone_popup: None,
             speech_popup: None,
+            desktop_popups: Default::default(),
             streaming_popup: None,
             artwork_popup: None,
             zoom_popup: None,
@@ -1056,6 +1059,9 @@ impl<V: SectionViews> ShellApplication<V> {
         close_popup(self.ui.ui_mut(), &mut self.font_popup);
         close_popup(self.ui.ui_mut(), &mut self.microphone_popup);
         close_popup(self.ui.ui_mut(), &mut self.speech_popup);
+        for popup in &mut self.desktop_popups {
+            close_popup(self.ui.ui_mut(), popup);
+        }
         close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
         close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
         close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
@@ -1148,6 +1154,20 @@ impl<V: SectionViews> ShellApplication<V> {
             ),
         ] {
             sync_popup(ui, popup, key, content, now);
+        }
+        if settings.shows(&self.shell.core, editor_core::SettingsPage::RemoteDesktops) {
+            let menus = settings.desktops.popups(
+                &self.shell.core.settings().preferences().remote_desktops,
+                &theme,
+                emit(),
+            );
+            for (popup, (key, content)) in self.desktop_popups.iter_mut().zip(menus) {
+                sync_popup(ui, popup, key, content, now);
+            }
+        } else {
+            for popup in &mut self.desktop_popups {
+                close_popup(ui, popup);
+            }
         }
         self.sync_settings_menus(settings_open, now);
         self.sync_artwork_popup(settings_open, now);
@@ -1696,6 +1716,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             &mut self.gear_popup,
         ]
         .into_iter()
+        .chain(self.desktop_popups.iter_mut())
         .flatten()
         {
             match popup.request_dismissal(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {

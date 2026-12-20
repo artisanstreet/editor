@@ -362,11 +362,39 @@ fn all_computers_use_the_same_display_and_keyboard_preferences() {
     click(&mut aqua, &mut app, "computers-manage");
     click(&mut aqua, &mut app, "sidebar-settings-remote-desktops");
 
-    for label in ["Balanced", "50 Mbps", "Custom"] {
-        app.ui.ui_mut().layout().unwrap();
-        test_support::editor::ui::click_text(app.ui.ui_mut(), label);
+    use aqua_core::NamedKey;
+    for (field, selection) in [
+        ("settings-desktop-quality", NamedKey::Down),
+        ("settings-desktop-limit", NamedKey::Down),
+        ("settings-desktop-size", NamedKey::End),
+        ("settings-desktop-keyboard", NamedKey::End),
+    ] {
+        let ui = app.ui.ui_mut();
+        ui.layout().unwrap();
+        let trigger = ui
+            .tree()
+            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(field)))
+            .unwrap();
+        ui.tree_mut().set_focused(Some(trigger));
+        for key in [NamedKey::Home, selection, NamedKey::Enter] {
+            let event = KeyEvent {
+                key: Key::Named(key),
+                modifiers: Modifiers::NONE,
+                repeat: false,
+            };
+            ui.handle_input(&InputEvent::KeyDown(event));
+            ui.handle_input(&InputEvent::KeyUp(event));
+        }
         aqua.dispatch_wake(&mut app, window_id());
     }
+    assert!(
+        app.shell
+            .core
+            .settings()
+            .preferences()
+            .remote_desktops
+            .actual
+    );
     click(&mut aqua, &mut app, "desktop-record");
     let source = chord('j', Modifiers::CONTROL);
     let target = chord('k', Modifiers::LOGO);
@@ -378,7 +406,7 @@ fn all_computers_use_the_same_display_and_keyboard_preferences() {
         &mut app,
         window_id(),
         &InputEvent::KeyDown(KeyEvent {
-            key: Key::Named(aqua_core::NamedKey::Escape),
+            key: Key::Named(NamedKey::Escape),
             modifiers: Modifiers::NONE,
             repeat: false,
         }),
