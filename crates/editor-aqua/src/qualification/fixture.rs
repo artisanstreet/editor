@@ -1038,7 +1038,7 @@ impl ForgeServer {
     pub async fn start(data_dir: PathBuf, listen: SocketAddr) -> Result<Self, StartForgeError> {
         let server = forge_http::start(forge_http::ServeConfig {
             data_dir: data_dir.clone(),
-            listen,
+            listen: listen.into(),
         })
         .await
         .map_err(|source| StartForgeError::Start {

@@ -57,7 +57,9 @@ fn note(log: Option<&PathBuf>, line: &str) -> Result<(), LegacyError> {
 
 fn serve(log: Option<&PathBuf>) -> Result<(), LegacyError> {
     let data = App::Forge.data().map_err(LegacyError::Data)?;
-    let listen = artisan_paths::forge_listen(&data).map_err(LegacyError::Listen)?;
+    let listen = artisan_paths::forge_listen(&data)
+        .map_err(LegacyError::Listen)?
+        .unrecorded();
     let database = data.join("forge.sqlite3");
     if database.is_file() {
         let found: usize = rusqlite::Connection::open(&database)

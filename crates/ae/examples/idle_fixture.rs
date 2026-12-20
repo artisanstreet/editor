@@ -91,7 +91,7 @@ async fn main() -> Result<(), FixtureError> {
     create(&project)?;
     let server = forge_http::start(forge_http::ServeConfig {
         data_dir: root.join("forge"),
-        listen: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        listen: "127.0.0.1:0".parse().expect("invariant: a valid address"),
     })
     .await?;
     let store = server.store();

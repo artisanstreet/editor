@@ -46,7 +46,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "ADDRESS",
-        help = "Where to listen (default: `listen` in Forge's config.json, else 127.0.0.1:47900)"
+        help = "Where to listen (default: `listen` in Forge's config.json, else 127.0.0.1:47900, or 127.0.0.1:27900 when that is taken)"
     )]
     listen: Option<SocketAddr>,
     #[arg(
@@ -190,6 +190,10 @@ enum PlatformError {
 #[cfg(not(unix))]
 #[derive(Debug, thiserror::Error)]
 enum PlatformError {
+    #[error("read the address Forge listens on")]
+    Address(#[source] std::io::Error),
+    #[error(transparent)]
+    Record(#[from] artisan_paths::RecordError),
     #[error("remove {}", path.display())]
     Remove {
         path: PathBuf,
@@ -222,7 +226,7 @@ enum TracingError {
 fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
     let data_dir = paths.data().to_owned();
     let listen = match cli.listen {
-        Some(listen) => listen,
+        Some(listen) => listen.into(),
         None => artisan_paths::forge_listen(&data_dir)?,
     };
     tracing::info!(version = LONG_VERSION, data = %data_dir.display(), %listen, "starting Forge");
@@ -297,7 +301,7 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
                     })?;
                 let public = match cli.public {
                     Some(public) => public,
-                    None => artisan_paths::forge_listen(&config.data_dir)?,
+                    None => artisan_paths::forge_listen(&config.data_dir)?.expected(),
                 };
                 let server = forge_http::start_generation(config, registry, public).await?;
                 let ready = cli
@@ -348,6 +352,16 @@ async fn serve_recorded(
     let pid_file = config.data_dir.join("forge.pid");
     let own = std::process::id();
     let forge = forge_http::start(config).await?;
+    artisan_paths::Listening {
+        pid: own,
+        address: forge.local_addr().map_err(PlatformError::Address)?,
+    }
+    .record(
+        stop_file
+            .parent()
+            .expect("invariant: the stop file is in the data folder"),
+    )
+    .map_err(PlatformError::Record)?;
     let stop_watch = StopWatch::start(&stop_file)?;
     std::fs::write(&pid_file, own.to_string()).map_err(|source| PlatformError::WritePid {
         path: pid_file.clone(),
