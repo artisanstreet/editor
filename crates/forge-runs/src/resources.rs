@@ -146,6 +146,17 @@ impl Written {
             },
         ))
     }
+
+    fn unescaped(&self) -> Option<Self> {
+        if has_scheme(&self.path, "file://") {
+            return None;
+        }
+        let path = percent_decoded(&self.path);
+        (path != self.path).then_some(Self {
+            path,
+            from_home: self.from_home,
+        })
+    }
 }
 
 fn block_sources(value: &serde_json::Value, found: &mut Vec<String>) {
@@ -511,6 +522,21 @@ impl Access {
             })
     }
 
+    fn open_written(
+        &self,
+        written: &Written,
+        folder: &Path,
+        host: &Host,
+    ) -> Result<Shown, ResourceError> {
+        match self.open_shown(&host_path(written, folder, host)?) {
+            Err(ResourceError::Missing) => match written.unescaped() {
+                Some(unescaped) => self.open_shown(&host_path(&unescaped, folder, host)?),
+                None => Err(ResourceError::Missing),
+            },
+            opened => opened,
+        }
+    }
+
     fn open_shown(&self, live: &Path) -> Result<Shown, ResourceError> {
         let scoped = self.locate(live).and_then(|located| {
             self.open(&located)
@@ -780,7 +806,7 @@ impl Hub {
             .thread_folder(thread)
             .await
             .map_err(ResourceError::Folder)?;
-        let live = host_path(written, &folder, &HOST);
+        let written = written.clone();
         let hub = self.clone();
         tokio::task::spawn_blocking(move || {
             if let Some(kept) = snapshot.as_deref() {
@@ -790,7 +816,9 @@ impl Hub {
                     Err(error) => return Err(error),
                 }
             }
-            let opened = hub.resource_access(&folder).open_shown(&live?)?;
+            let opened = hub
+                .resource_access(&folder)
+                .open_written(&written, &folder, &HOST)?;
             match snapshot.as_deref().filter(|_| keep_at_view) {
                 Some(target) => read(opened.keep_at_view(target)?),
                 None => read(opened),
@@ -836,13 +864,16 @@ impl Hub {
             let targets = shown.into_iter().filter_map(|written| {
                 hub.store()
                     .resource_snapshot_target(&thread, &item, &written.path, written.from_home)
-                    .map(|target| (host_path(&written, &folder, &HOST), target))
+                    .map(|target| (written, target))
             });
-            for (live, target) in targets {
+            for (written, target) in targets {
                 if target.is_file() {
                     continue;
                 }
-                if let Err(error) = live.and_then(|live| access.open_shown(&live)?.capture(&target)) {
+                if let Err(error) = access
+                    .open_written(&written, &folder, &HOST)
+                    .and_then(|mut shown| shown.capture(&target))
+                {
                     tracing::debug!(%thread, %item, "resource not kept: {}", diagnostics::chain(&error));
                 }
             }
