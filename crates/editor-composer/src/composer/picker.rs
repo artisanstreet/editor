@@ -239,6 +239,19 @@ pub(crate) fn available_engine(
 }
 
 #[must_use]
+pub(crate) fn configured_model<'a>(
+    host: &'a editor_core::HostData,
+    config: &EngineConfig,
+) -> Option<&'a Model> {
+    let id = config.model.as_ref()?;
+    host.engines
+        .get(&config.engine)?
+        .models
+        .iter()
+        .find(|model| &model.id == id)
+}
+
+#[must_use]
 pub(crate) fn offered_engines(host: &editor_core::HostData) -> Vec<&artisan_api::EngineStatus> {
     host.engines
         .values()

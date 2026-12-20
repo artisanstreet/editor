@@ -411,6 +411,16 @@ impl AnimatedPickerHost {
         self.advance(app, now)
     }
 
+    pub fn settle(&mut self, app: &mut aqua::UiApp, now: f64) -> Result<(), PopoverError> {
+        self.open_duration = std::time::Duration::ZERO;
+        self.advance(app, now)
+    }
+
+    #[must_use]
+    pub fn bounds(&self, app: &aqua::UiApp) -> Option<aqua_core::Rect> {
+        app.host().service().bounds(self.popup.overlay)
+    }
+
     pub fn is_closing(&self) -> bool {
         self.motion.phase() == super::picker_motion::MenuPhase::Closing
     }

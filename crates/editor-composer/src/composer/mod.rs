@@ -10,6 +10,7 @@ pub mod file_upload;
 pub mod goal_strip;
 pub mod hosts;
 pub mod mentions;
+pub mod model_hover;
 pub mod model_line;
 pub mod model_list;
 pub mod model_switch;

@@ -2,7 +2,7 @@ use aqua::UiApp;
 use aqua_core::{InputEvent, Key, NamedKey, NodeId, Role};
 use aqua_ui::element::Element;
 
-pub(crate) const POPOVER_MENU: &str = "popover-menu";
+pub const POPOVER_MENU: &str = "popover-menu";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direction {
@@ -103,7 +103,8 @@ fn menu_below(ui: &UiApp, root: NodeId) -> Option<NodeId> {
         .find(|node| is_menu(ui, *node) && within(ui, *node, root))
 }
 
-pub(crate) fn within(ui: &UiApp, mut node: NodeId, menu: NodeId) -> bool {
+#[must_use]
+pub fn within(ui: &UiApp, mut node: NodeId, menu: NodeId) -> bool {
     loop {
         if node == menu {
             return true;
