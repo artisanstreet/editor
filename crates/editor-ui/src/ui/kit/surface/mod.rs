@@ -23,6 +23,7 @@ pub enum Tooltip {
 pub enum Picker {
     List,
     Sheet,
+    Group,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -45,6 +46,7 @@ pub enum Underlay {
     Frame,
     Card,
     Inset,
+    Sheet,
 }
 
 impl Underlay {
@@ -53,6 +55,7 @@ impl Underlay {
         match self {
             Self::Frame | Self::Inset => surfaces.bg,
             Self::Card => surfaces.inner,
+            Self::Sheet => surfaces.sheet,
         }
     }
 }
@@ -88,15 +91,14 @@ impl Surface {
     const fn corner(self) -> Corner {
         match self {
             Self::Menu
-            | Self::Picker(Picker::List)
+            | Self::Picker(Picker::List | Picker::Sheet)
             | Self::Tooltip(_)
             | Self::Inset
             | Self::Code
             | Self::Callout(_)
             | Self::Media(Media::Frame) => Corner::Fixed(Radius::Panel),
-            Self::Dialog | Self::Picker(Picker::Sheet) | Self::Card | Self::Bubble => {
-                Corner::Fixed(Radius::Shell)
-            }
+            Self::Picker(Picker::Group) => Corner::Fixed(Radius::Row),
+            Self::Dialog | Self::Card | Self::Bubble => Corner::Fixed(Radius::Shell),
             Self::Composer => Corner::Fixed(Radius::Well),
             Self::Field | Self::Media(Media::Thumb) => Corner::Fixed(Radius::Field),
             Self::Pill(_) => Corner::Full,
@@ -106,19 +108,19 @@ impl Surface {
     #[must_use]
     pub const fn padding(self) -> Option<Space> {
         match self {
-            Self::Menu | Self::Picker(Picker::List) | Self::Inset | Self::Pill(_) => {
-                Some(Space::S6)
-            }
+            Self::Menu
+            | Self::Picker(Picker::List | Picker::Sheet)
+            | Self::Inset
+            | Self::Pill(_) => Some(Space::S6),
             Self::Tooltip(Tooltip::Brief)
             | Self::Dialog
-            | Self::Picker(Picker::Sheet)
             | Self::Card
             | Self::Code
             | Self::Composer
             | Self::Field => Some(Space::S8),
             Self::Callout(_) | Self::Bubble => Some(Space::S12),
             Self::Tooltip(Tooltip::Card) => Some(Space::S16),
-            Self::Media(_) => None,
+            Self::Picker(Picker::Group) | Self::Media(_) => None,
         }
     }
 
@@ -128,9 +130,11 @@ impl Surface {
             Self::Menu | Self::Pill(_) | Self::Tooltip(Tooltip::Brief) => {
                 Material::Floating(Underlay::Inset)
             }
-            Self::Picker(_) | Self::Tooltip(Tooltip::Card) | Self::Dialog | Self::Composer => {
-                Material::Floating(Underlay::Card)
-            }
+            Self::Picker(Picker::Sheet) => Material::Floating(Underlay::Sheet),
+            Self::Picker(Picker::List | Picker::Group)
+            | Self::Tooltip(Tooltip::Card)
+            | Self::Dialog
+            | Self::Composer => Material::Floating(Underlay::Card),
             Self::Card => Material::Outlined(Depth::Raised, surfaces.bg),
             Self::Inset => Material::Outlined(Depth::Recessed, surfaces.inner),
             Self::Code => Material::Outlined(Depth::Recessed, frame),

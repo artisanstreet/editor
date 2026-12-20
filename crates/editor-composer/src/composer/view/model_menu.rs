@@ -18,8 +18,8 @@ use editor_ui::{
     carved::{Carve, lamp::Lamp, tabs::selection, well::sunken},
     chrome::glide::{CubicBezier, Glide, Transition},
     kit::{
-        Divider, Hover, IconSize, Link, LinkTone, Picker, Spaced, Surface, Underlay, live,
-        surface::Depth,
+        Divider, Hover, IconSize, Link, LinkTone, Picker, Row, Space, Spaced, Surface, Underlay,
+        live, surface::Depth,
     },
     theme::{self, ArtisanTheme, Opacity},
 };
@@ -30,11 +30,10 @@ use web_time::Instant;
 
 const SHELL_MAX_WIDTH: f32 = 536.0;
 const SHELL_MIN_WIDTH: f32 = 320.0;
-const SHELL_PADDING: f32 = 6.0;
+const SHELL_PADDING: f32 = Space::S6.px();
 const SHELL_GAP: f32 = 6.0;
 const SHELL_RADIUS: f32 = 14.0;
 
-const ENG_BAR_INSET: f32 = 8.0;
 const ENG_BAR_GAP: f32 = 4.0;
 const ENG_BAR_PADDING: f32 = 3.0;
 const ENG_BAR_RADIUS: f32 = 9.0;
@@ -43,12 +42,12 @@ const ENG_BTN_HEIGHT: f32 = 32.0;
 const ENG_BTN_RADIUS: f32 = 6.5;
 const ENG_BAR_HEIGHT: f32 = 2.0f32.mul_add(ENG_BAR_PADDING, ENG_BTN_HEIGHT);
 
-const ENG_BAR_SPACE: f32 = ENG_BAR_INSET + ENG_BAR_HEIGHT + ENG_BAR_GAP;
-const MODEL_LIST_HEIGHT: f32 = 286.0;
+const ENG_BAR_SPACE: f32 = ENG_BAR_HEIGHT + ENG_BAR_GAP;
+const MODEL_LIST_HEIGHT: f32 = 294.0;
 const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
 const SHELL_MIN_HEIGHT: f32 = 2.0f32.mul_add(SHELL_PADDING, LEFT_HEIGHT);
 
-const MODEL_LIST_LEAST: f32 = 150.0;
+const MODEL_LIST_LEAST: f32 = 158.0;
 
 pub(super) fn shortfall(viewport_height: f32) -> f32 {
     (SHELL_MIN_HEIGHT + MENU_VIEWPORT_MARGIN - viewport_height)
@@ -257,7 +256,7 @@ impl PickerPalette {
     fn of(theme: &ArtisanTheme) -> Self {
         let surfaces = editor_ui::chrome::card::Surfaces::of(theme);
         Self {
-            shell: Underlay::Inset.floating_fill(&surfaces),
+            shell: Underlay::Sheet.floating_fill(&surfaces),
             pane: Underlay::Card.floating_fill(&surfaces),
             ink: surfaces.ink.to_paint(),
             ink_dim: surfaces.ink_dim.to_paint(),
@@ -388,7 +387,7 @@ fn axis_uses_vertical_track(
 }
 
 fn engine_tab_width(list_width: f32, engines: usize) -> f32 {
-    let strip = 2.0f32.mul_add(-(ENG_BAR_INSET + ENG_BAR_PADDING), list_width);
+    let strip = 2.0f32.mul_add(-ENG_BAR_PADDING, list_width);
     (strip / super::rows(engines.max(1))).clamp(0.0, ENG_BTN_WIDTH)
 }
 
@@ -405,12 +404,7 @@ fn model_engine_bar(
     let mut bar = Container::row().height(ENG_BAR_HEIGHT).style(
         Depth::Raised
             .style(theme, palette.pane)
-            .absolute_at(
-                Some(ENG_BAR_INSET),
-                Some(ENG_BAR_INSET),
-                Some(ENG_BAR_INSET),
-                None,
-            )
+            .absolute_at(Some(0.0), Some(0.0), Some(0.0), None)
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
             .shadows(editor_ui::chrome::card::rest_shadows(theme))
@@ -575,22 +569,17 @@ fn model_list_pane(
     dispatch: &Dispatch,
 ) -> Element {
     use super::super::model_list::{
-        PADDING_BOTTOM, PADDING_TOP, PADDING_X, ROW_GAP_PX, SECTION_SPACER, group_row_height,
-        model_row_height,
+        PADDING_TOP, SECTION_SPACER, group_row_height, model_row_height,
     };
     use super::super::picker::ModelRow;
-    let row_inset = SHELL_PADDING + PADDING_X;
-    let mut rows = Container::column().style(
-        Style::new()
-            .flex_shrink(0.0)
-            .row_gap(ROW_GAP_PX)
-            .padding_insets(Insets {
-                top: SHELL_PADDING + ENG_BAR_SPACE + PADDING_TOP,
-                right: SHELL_PADDING + PADDING_X,
-                bottom: SHELL_PADDING + PADDING_BOTTOM,
-                left: row_inset,
-            }),
-    );
+    let row_pad = Row::MenuItem.pad().x.px();
+    let mut rows =
+        Container::column().style(Style::new().flex_shrink(0.0).padding_insets(Insets {
+            top: SHELL_PADDING + ENG_BAR_SPACE + PADDING_TOP,
+            right: SHELL_PADDING,
+            bottom: SHELL_PADDING,
+            left: SHELL_PADDING,
+        }));
     let mut section = None;
     for entry in &picker.models {
         let engine = entry.engine();
@@ -613,9 +602,9 @@ fn model_list_pane(
                                 .flex_shrink(0.0)
                                 .padding_insets(Insets {
                                     top: 6.0,
-                                    right: 8.0,
+                                    right: row_pad,
                                     bottom: 4.0,
-                                    left: 8.0,
+                                    left: row_pad,
                                 })
                                 .align(AlignItems::CENTER),
                         )
@@ -683,9 +672,9 @@ fn model_list_pane(
                             .flex_shrink(0.0)
                             .padding_insets(Insets {
                                 top: 6.0,
-                                right: 8.0,
+                                right: row_pad,
                                 bottom: 4.0,
-                                left: 8.0,
+                                left: row_pad,
                             })
                             .align(AlignItems::CENTER)
                             .justify(JustifyContent::SPACE_BETWEEN),
@@ -744,18 +733,18 @@ fn model_list_pane(
                     .flex_shrink(0.0)
                     .padding_insets(Insets {
                         top: 0.0,
-                        right: 9.0,
+                        right: row_pad,
                         bottom: 0.0,
-                        left: 9.0,
+                        left: row_pad,
                     })
-                    .column_gap(10.0)
+                    .column_gap(Row::MenuItem.gap().px())
                     .radius(Length::Px(8.0))
                     .align(AlignItems::CENTER);
                 let mut button = bare_button()
                     .height(model_row_height(theme))
                     .style(row_style)
                     .child(live::layer(Hover::Neutral, theme, 8.0, false))
-                    .child(glyph(icon, 14.0, palette.ink))
+                    .child(glyph(icon, IconSize::Md.px(), palette.ink))
                     .child(
                         picker_text(theme, model.name.clone(), 14.0, 20.0, false, palette.ink)
                             .wrap(false)
@@ -772,7 +761,7 @@ fn model_list_pane(
                 if chosen {
                     button = button.child(Lamp::Left.layer(
                         theme,
-                        -row_inset,
+                        -SHELL_PADDING,
                         model_row_height(theme) / 2.0,
                         id,
                     ));
@@ -811,7 +800,7 @@ fn model_list_pane(
             editor_ui::scroll_edge::gradient_band(
                 editor_ui::scroll_edge::Edge::Top,
                 palette.shell,
-                SHELL_PADDING + ENG_BAR_INSET + ENG_BAR_HEIGHT / 2.0,
+                SHELL_PADDING + ENG_BAR_HEIGHT / 2.0,
             )
             .style(Style::new().radius(Length::Px(SHELL_RADIUS))),
         )

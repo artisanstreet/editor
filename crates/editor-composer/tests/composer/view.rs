@@ -1819,3 +1819,112 @@ fn every_engine_stays_inside_the_menu_on_half_a_folded_screen() {
         "{tabs:?} beside {tuning:?}"
     );
 }
+
+fn row_inset(mounted: &Mounted, menu: &str, row: &str) -> (f32, f32) {
+    let rect = |key| {
+        let node = editor_ui::scroll_edge::keyed(&mounted.app, key).unwrap();
+        mounted.app.tree().visual_rect(node).unwrap()
+    };
+    let (menu, row) = (rect(menu), rect(row));
+    (row.x - menu.x, row.h)
+}
+
+#[test]
+fn the_model_project_and_machine_menus_inset_their_rows_alike() {
+    use crate::composer::{
+        hosts::host_choices,
+        picker::{Menu, PickerState},
+    };
+    use artisan_api::{EngineConfig, EngineId, Model};
+
+    let mut fixture = ProjectsHost::with_projects(2);
+    let machines = host_choices(&fixture.core);
+    let machine = fixture.id.clone();
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    let model = Model {
+        id: "gpt-6.2-sol".into(),
+        ..Model::default()
+    };
+    let config = EngineConfig {
+        model: Some(model.id.clone()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    let mut status = engine(
+        r#"{"state":"signed_in","account":null}"#,
+        r#"{"state":"fresh","observed_at":0}"#,
+    );
+    status.models = vec![model].into();
+    host.engines.insert(status.engine, status);
+    let picker_for = |menu| {
+        let mut picker = PickerState::default();
+        picker.menu = Some(menu);
+        picker.refresh(host, Some(&config));
+        picker
+    };
+    let theme = ArtisanTheme::resolved();
+    let viewport = aqua_core::Size::new(420.0, 600.0);
+    let projects = picker_for(Menu::Project);
+    let models = picker_for(Menu::Model);
+    let project_menu = Mounted::new(|dispatch| {
+        super::project_menu(
+            &theme,
+            host,
+            &projects,
+            None,
+            viewport,
+            aqua_core::Point::ZERO,
+            &dispatch,
+        )
+    });
+    let machine_menu =
+        Mounted::new(|dispatch| super::host_menu(&theme, &machines, &machine, viewport, &dispatch));
+    let model_menu = Mounted::new(|dispatch| {
+        super::model_menu::model_menu(
+            &theme,
+            host,
+            &models,
+            Some(&config),
+            viewport,
+            &super::ModelMenuFrame {
+                scroll: 0.0,
+                shortfall: 0.0,
+                spied: Some(EngineId::Codex),
+                axis_thumbs: Vec::new(),
+                reduced_motion: false,
+            },
+            (host.instance(), 0),
+            &dispatch,
+        )
+    });
+    let machine_row = row_inset(
+        &machine_menu,
+        "composer-host-menu",
+        &format!("composer-host-{machine}"),
+    );
+    for (name, mounted, menu, row) in [
+        (
+            "New project",
+            &project_menu,
+            "composer-project-menu",
+            "composer-project-New project",
+        ),
+        (
+            "project",
+            &project_menu,
+            "composer-project-menu",
+            "composer-project-project-0",
+        ),
+        (
+            "model",
+            &model_menu,
+            "composer-model-menu",
+            "composer-model-codex-gpt-6.2-sol",
+        ),
+    ] {
+        let (left, height) = row_inset(mounted, menu, row);
+        assert!(
+            (left - machine_row.0).abs() < 0.01 && (height - machine_row.1).abs() < 0.01,
+            "the {name} row sits {left} in at {height} tall, the machine row {machine_row:?}"
+        );
+    }
+}

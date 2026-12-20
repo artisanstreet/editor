@@ -23,7 +23,7 @@ pub fn host_menu(
     viewport: aqua_core::Size,
     dispatch: &Dispatch,
 ) -> Element {
-    let surface = Surface::Picker(Picker::List);
+    let surface = Surface::Picker(Picker::Sheet);
     let muted = theme.colors.text_muted.to_reference_paint();
     let rows = hosts.iter().map(|host| {
         let chosen = &host.id == selected;
