@@ -194,7 +194,7 @@ impl PreparedInline {
             let cell = match run.style.cell {
                 InlineCell::Text => None,
                 InlineCell::MentionGlyph => Some(crate::ui::text::tokens::MENTION_GLYPH_CELL_PX),
-                InlineCell::Image => Some(crate::ui::text::tokens::IMAGE_CELL_PX),
+                InlineCell::Image => Some(style.size_px),
             };
             if let Some(cell) = cell {
                 spans.push(
@@ -642,7 +642,7 @@ pub(crate) fn interactive_leaf(
         {
             paints.push(aqua_ui::tree::TextInlinePaint {
                 bytes: mention.glyph.clone(),
-                content: crate::ui::text::tokens::image_paint(image),
+                content: crate::ui::text::tokens::image_paint(image, theme),
             });
             continue;
         }

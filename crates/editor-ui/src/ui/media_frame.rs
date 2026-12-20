@@ -20,6 +20,7 @@ use super::{
 const FRAME: Surface = Surface::Media(MediaKind::Frame);
 const THUMB: Surface = Surface::Media(MediaKind::Thumb);
 const EDGE: f32 = 1.0;
+const ATTACHMENT_PX: f32 = 72.0;
 const PHOTO_RADIUS: f32 = 8.0;
 
 pub(crate) fn rounded_clip(width: f32, height: f32, radius: f32) -> ClipPath {
@@ -347,6 +348,10 @@ impl MediaFrame {
         self
     }
 
+    pub(crate) fn thumb_roundness() -> f32 {
+        THUMB.radius_px() / ATTACHMENT_PX
+    }
+
     pub(crate) fn thumb_inner_radius() -> f32 {
         concentric(THUMB.radius_px(), EDGE)
     }
@@ -458,7 +463,7 @@ impl MediaFrame {
     const fn dimensions(&self) -> (f32, f32) {
         match self.size {
             FrameSize::Aspect { aspect, width } => (width, width / aspect),
-            FrameSize::Attachment => (72.0, 72.0),
+            FrameSize::Attachment => (ATTACHMENT_PX, ATTACHMENT_PX),
             FrameSize::SentAttachment { width } => (width, width),
             FrameSize::Transcript { aspect, width } => {
                 let width = width.min(576.0).min(480.0 * aspect);
