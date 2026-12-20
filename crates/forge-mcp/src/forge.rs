@@ -10,6 +10,14 @@ pub enum ForgeError {
     #[error(transparent)]
     RemoteAgentMoved(#[from] forge_runs::RemoteAgentMovedError),
     #[error(transparent)]
+    AdoptSkill(#[from] forge_runs::AdoptSkillError),
+    #[error(transparent)]
+    DiscardSkill(#[from] forge_runs::DiscardSkillError),
+    #[error(transparent)]
+    MarketplaceInstall(#[from] forge_runs::MarketplaceInstallError),
+    #[error(transparent)]
+    MarketplaceSearch(#[from] forge_runs::MarketplaceSearchError),
+    #[error(transparent)]
     Approval(#[from] forge_runs::ApprovalError),
     #[error(transparent)]
     CallEditor(#[from] forge_runs::CallEditorError),
@@ -90,6 +98,10 @@ impl ForgeError {
     fn class(&self) -> ErrorClass {
         match self {
             Self::AgentQuery(error) => error.class(),
+            Self::AdoptSkill(error) => error.class(),
+            Self::DiscardSkill(error) => error.class(),
+            Self::MarketplaceInstall(error) => error.class(),
+            Self::MarketplaceSearch(error) => error.class(),
             Self::Approval(error) => error.class(),
             Self::CallEditor(error) => error.class(),
             Self::CancelAgent(error) => error.class(),

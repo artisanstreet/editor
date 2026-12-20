@@ -1826,7 +1826,20 @@ pub(crate) async fn call(
                     format!(
                         "- **{}** · {} `{}`{}",
                         skill.name,
-                        if skill.enabled { "on" } else { "off" },
+                        match (skill.origin, skill.enabled) {
+                            (artisan_api::SkillOrigin::Discovered, _) =>
+                                "found in a harness, not managed (adopt_skill or discard_skill)",
+                            (
+                                artisan_api::SkillOrigin::FirstParty
+                                | artisan_api::SkillOrigin::User,
+                                true,
+                            ) => "on",
+                            (
+                                artisan_api::SkillOrigin::FirstParty
+                                | artisan_api::SkillOrigin::User,
+                                false,
+                            ) => "off",
+                        },
                         skill.id,
                         if skill.description.is_empty() {
                             String::new()

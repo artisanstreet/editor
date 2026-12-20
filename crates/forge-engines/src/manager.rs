@@ -55,6 +55,7 @@ pub enum EngineChange {
 struct Inner {
     layout: Layout,
     http: reqwest::Client,
+    marketplace: crate::Marketplace,
     statuses: broadcast::Sender<EngineChange>,
     revision: AtomicU64,
     slots: [Slot; EngineId::ALL.len()],
@@ -300,7 +301,17 @@ impl Engines {
     }
 
     #[must_use]
+    pub fn marketplace(&self) -> &crate::Marketplace {
+        &self.inner.marketplace
+    }
+
+    #[must_use]
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self::with_marketplace(data_dir, crate::Marketplace::default())
+    }
+
+    #[must_use]
+    pub fn with_marketplace(data_dir: impl AsRef<Path>, marketplace: crate::Marketplace) -> Self {
         let layout = Layout::new(data_dir.as_ref());
         let slots = EngineId::ALL.map(|engine| {
             let mut machine = install::machine();
@@ -329,6 +340,7 @@ impl Engines {
             inner: Arc::new(Inner {
                 layout,
                 http,
+                marketplace,
                 statuses: broadcast::channel(64).0,
                 revision: AtomicU64::new(1),
                 slots,
