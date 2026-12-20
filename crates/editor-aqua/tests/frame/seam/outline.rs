@@ -101,28 +101,23 @@ fn moving_lips_only_rasterize_the_top_of_the_sheet() {
 
 #[test]
 fn transcript_fade_tracks_the_tab_when_the_panel_moves_and_the_title_resizes() {
-    use editor_aqua::frame::seam::outline::{LIFT, content_clip, fade_profile};
+    use editor_aqua::frame::seam::outline::{LIFT, TEXT_EDGE, content_clip, fade_profile};
     for offset in [0.0, 317.25] {
         let bounds = Rect::from_edges(offset + 2.0, 44.0 - LIFT, offset + 798.0, 68.0);
         for width in [140.5, 510.0, 805.0] {
             let tab = Rect::from_edges(0.0, 4.0, width, 42.0);
-            let bands = fade_profile(bounds, tab);
-            let first = bands.first().unwrap();
-            let last = bands.last().unwrap();
+            let sheet = Rect::from_edges(offset, 42.0, offset + 800.0, 542.0);
+            let bands = fade_profile(bounds, sheet, tab, 1.5);
+            let first = bands.first().unwrap().bounds;
+            let last = bands.last().unwrap().bounds;
             test_support::assert_near!(first.x, bounds.x);
             test_support::assert_near!(last.right(), bounds.right());
             test_support::assert_near!(first.y, bounds.y);
-            for pair in bands.windows(2) {
-                test_support::assert_near!(pair[0].right(), pair[1].x);
-                assert!(pair[0].y <= pair[1].y);
-                test_support::assert_near!(pair[0].h, pair[1].h);
-            }
             if width < bounds.w {
                 let shoulder = offset + width;
                 assert!(first.right() < shoulder && last.x > shoulder);
                 test_support::assert_near!(last.y, 44.0);
-                let sheet = Rect::from_edges(offset, 42.0, offset + 800.0, 542.0);
-                let path = content_clip(bounds, sheet, tab);
+                let path = content_clip(bounds, sheet, tab, TEXT_EDGE);
                 let clip_top = |x: f32| {
                     path.windows(2)
                         .find_map(|points| match points {
@@ -138,7 +133,7 @@ fn transcript_fade_tracks_the_tab_when_the_panel_moves_and_the_title_resizes() {
                 assert!(clip_top(width + 50.0) > 40.0);
             }
             let closed = Rect::from_edges(tab.x, tab.bottom(), tab.right(), tab.bottom());
-            test_support::assert_near!(fade_profile(bounds, closed)[0].y, 44.0);
+            test_support::assert_near!(fade_profile(bounds, sheet, closed, 1.5)[0].bounds.y, 44.0);
         }
     }
 }
@@ -170,10 +165,10 @@ fn the_open_drawer_wraps_the_tab_and_releases_it_while_sliding() {
 
 #[test]
 fn sheet_content_is_clipped_only_at_corners_it_reaches() {
-    use editor_aqua::frame::seam::outline::{EDGE, LIFT, content_clip};
+    use editor_aqua::frame::seam::outline::{EDGE, LIFT, TEXT_EDGE, content_clip};
     let sheet = Rect::from_edges(300.0, 42.0, 1100.0, 742.0);
     let reaches = |bounds: Rect, tab: Rect, corner: Point| {
-        content_clip(bounds, sheet, tab)
+        content_clip(bounds, sheet, tab, TEXT_EDGE)
             .into_iter()
             .filter_map(|command| match command {
                 PathCommand::Move(to) | PathCommand::Line(to) => Some(to),
@@ -214,4 +209,103 @@ fn sheet_content_is_clipped_only_at_corners_it_reaches() {
         Point::new(full.x, sheet.y + EDGE)
     ));
     assert!(reaches(full, open, Point::new(full.x, full.y)));
+}
+
+#[test]
+fn scrolled_text_is_cut_at_one_distance_from_the_tab_curve() {
+    use editor_aqua::frame::seam::outline::{EDGE, LIFT, TEXT_EDGE, content_clip};
+    let sheet = Rect::from_edges(300.0, 42.0, 1100.0, 742.0);
+    let bounds = Rect::from_edges(
+        sheet.x + EDGE,
+        sheet.y + EDGE - LIFT,
+        sheet.right() - EDGE,
+        sheet.bottom() - EDGE,
+    );
+    let tab = Rect::from_edges(0.0, 4.0, 240.0, 42.0);
+    let lip = Rect::from_edges(sheet.x, sheet.y - tab.h, sheet.x + tab.right(), sheet.y);
+    let (radius, end) = trace(sheet, Some(lip), 0.0)
+        .into_iter()
+        .filter_map(|command| match command {
+            PathCommand::Arc {
+                radii,
+                sweep: false,
+                to,
+                ..
+            } => Some((radii.x, to)),
+            PathCommand::Arc { .. }
+            | PathCommand::Move(_)
+            | PathCommand::Line(_)
+            | PathCommand::Quadratic { .. }
+            | PathCommand::Cubic { .. }
+            | PathCommand::Close => None,
+        })
+        .next_back()
+        .unwrap();
+    let center = Point::new(end.x, end.y - radius);
+    let gaps = content_clip(bounds, sheet, tab, TEXT_EDGE)
+        .into_iter()
+        .filter_map(|command| match command {
+            PathCommand::Move(to) | PathCommand::Line(to) => {
+                Some(Point::new(to.x + bounds.x, to.y + bounds.y))
+            }
+            PathCommand::Arc { .. }
+            | PathCommand::Quadratic { .. }
+            | PathCommand::Cubic { .. }
+            | PathCommand::Close => None,
+        })
+        .filter(|point| {
+            point.x > lip.right() - EDGE
+                && point.x < end.x
+                && point.y > bounds.y + 2.0
+                && point.y < sheet.y + LIFT
+        })
+        .map(|point| (point.x - center.x).hypot(point.y - center.y) - radius)
+        .collect::<Vec<_>>();
+    assert!(gaps.len() > 8);
+    for gap in gaps {
+        assert!((gap - TEXT_EDGE).abs() < 0.01, "{gap}");
+    }
+}
+
+#[test]
+fn the_fade_keeps_one_brightness_at_one_distance_from_the_tab_curve() {
+    use editor_aqua::frame::seam::outline::{LIFT, fade_profile};
+    let sheet = Rect::from_edges(300.25, 42.0, 1100.0, 742.0);
+    let bounds = Rect::from_edges(302.25, 44.0 - LIFT, 1098.0, 88.0);
+    let tab = Rect::from_edges(0.0, 4.0, 240.0, 42.0);
+    let reach = bounds.h - LIFT;
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let bands = fade_profile(bounds, sheet, tab, scale);
+        let depth_at = |x: f32, y: f32| {
+            let mut covering = bands.iter().filter(|band| {
+                band.bounds.x <= x
+                    && x < band.bounds.right()
+                    && band.bounds.y <= y
+                    && y < band.bounds.bottom()
+            });
+            let depth = covering.next().map_or(reach, |band| {
+                let along = (y - band.bounds.y) / band.bounds.h;
+                (band.depth[1] - band.depth[0])
+                    .mul_add(along, band.depth[0])
+                    .clamp(0.0, reach)
+            });
+            assert!(covering.next().is_none(), "two bands paint {x}, {y}");
+            depth
+        };
+        for row in 0..40_u8 {
+            let y = f32::from(row) + 46.1;
+            let across = (0..200_u8)
+                .map(|step| depth_at(f32::from(step).mul_add(0.5, 470.1), y))
+                .collect::<Vec<_>>();
+            for pair in across.windows(2) {
+                assert!(
+                    (pair[0] - pair[1]).abs() < 1.6,
+                    "the fade jumps from {} to {} at {scale}x, {y}",
+                    pair[0],
+                    pair[1]
+                );
+                assert!(pair[0] + 0.5 >= pair[1]);
+            }
+        }
+    }
 }

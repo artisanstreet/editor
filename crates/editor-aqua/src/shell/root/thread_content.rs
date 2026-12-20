@@ -506,6 +506,7 @@ impl RootViews {
                         crate::frame::seam::fade(
                             Rc::clone(&self.sidebar_views.seam),
                             top_color.to_reference_paint(),
+                            media_resources.scale,
                             reduced_motion,
                         ),
                     )

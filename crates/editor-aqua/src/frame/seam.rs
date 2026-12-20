@@ -269,7 +269,12 @@ fn transition(reduced: bool, target: Rect) -> ShapeTransition {
     }
 }
 
-pub(crate) fn fade(motion: Rc<RefCell<motion::Motion>>, color: Hsla, reduced: bool) -> Element {
+pub(crate) fn fade(
+    motion: Rc<RefCell<motion::Motion>>,
+    color: Hsla,
+    scale: f32,
+    reduced: bool,
+) -> Element {
     aqua::ui::Canvas::new()
         .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))])
         .on_paint(move |bounds| {
@@ -284,6 +289,7 @@ pub(crate) fn fade(motion: Rc<RefCell<motion::Motion>>, color: Hsla, reduced: bo
                     name: "artisan.thread-fade".into(),
                     parameters: [
                         color.h, color.s, color.l, color.a, sheet.x, sheet.y, sheet.w, sheet.h,
+                        scale,
                     ]
                     .into(),
                     paint: paint_fade,
@@ -311,38 +317,38 @@ fn paint_fade(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayItem
         h: parameters[7],
     }
     .translate(bounds.x, bounds.y);
-    let background = BackgroundPaint::LinearGradient {
-        angle: 180.0,
-        color_space: aqua_core::GradientColorSpace::Oklab,
-        stops: [
-            aqua_core::BackgroundStop {
-                percentage: 0.0,
-                color: solid,
-            },
-            aqua_core::BackgroundStop {
-                percentage: 1.0,
-                color: Hsla { a: 0.0, ..solid },
-            },
-        ],
-    };
-    let bands = outline::fade_profile(bounds, target)
+    let reach = bounds.h - outline::LIFT;
+    let bands = outline::fade_profile(bounds, sheet, target, parameters[8])
         .into_iter()
-        .map(|bounds| DisplayItem::BackgroundPaint {
-            bounds,
+        .map(|band| DisplayItem::BackgroundPaint {
+            bounds: band.bounds,
             corners: aqua_core::CornerRadii::uniform(0.0),
-            background,
+            background: fade_between(solid, band.depth, reach),
         });
-    std::iter::once(clip_to_sheet(bounds, sheet, target))
+    std::iter::once(clip_to_sheet(bounds, sheet, target, outline::EDGE))
         .chain(bands)
         .chain([DisplayItem::PopClip])
         .collect()
 }
 
-fn clip_to_sheet(bounds: Rect, sheet: Rect, tab: Rect) -> DisplayItem {
+fn fade_between(solid: Hsla, [from, to]: [f32; 2], reach: f32) -> BackgroundPaint {
+    let span = (to - from).max(f32::EPSILON);
+    let stop = |depth: f32, color: Hsla| aqua_core::BackgroundStop {
+        percentage: (depth - from) / span,
+        color,
+    };
+    BackgroundPaint::LinearGradient {
+        angle: 180.0,
+        color_space: aqua_core::GradientColorSpace::Oklab,
+        stops: [stop(0.0, solid), stop(reach, Hsla { a: 0.0, ..solid })],
+    }
+}
+
+fn clip_to_sheet(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> DisplayItem {
     DisplayItem::PushPathClip {
         bounds,
         path: Arc::new(VectorPath {
-            commands_local: outline::content_clip(bounds, sheet, tab),
+            commands_local: outline::content_clip(bounds, sheet, tab, curve_inset),
             origin_window_logical: bounds.origin(),
             element_transform: Transform2D::IDENTITY,
             style: PathPaint::Fill {
@@ -372,7 +378,7 @@ pub(crate) fn contour(
     let open = canvas()
         .on_paint(move |bounds| {
             let (sheet, tab) = motion.borrow().placement();
-            vec![clip_to_sheet(bounds, sheet, tab)]
+            vec![clip_to_sheet(bounds, sheet, tab, outline::TEXT_EDGE)]
         })
         .build()
         .exclude_from_hit_testing();
