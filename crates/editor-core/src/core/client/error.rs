@@ -143,8 +143,12 @@ pub enum CopyContentError {
 #[derive(Debug, thiserror::Error)]
 pub enum ExportContentError {
     #[cfg(target_arch = "wasm32")]
-    #[error("the browser cannot export directly to {path}")]
-    BrowserPath { path: std::path::PathBuf },
+    #[error("download the export as {name}")]
+    Download {
+        name: String,
+        #[source]
+        source: crate::core::browser_download::DownloadError,
+    },
     #[error("export destination {path} has no parent directory")]
     NoParent { path: std::path::PathBuf },
     #[error("create a temporary file beside {path}")]

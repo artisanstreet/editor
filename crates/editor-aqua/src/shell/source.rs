@@ -47,11 +47,10 @@ impl RowSourceDialogs {
         routes: &crate::ui::dialogs::DialogRoutes,
         window: AquaWindowId,
     ) {
-        let request = ctx.dialog(window, crate::ui::dialogs::save_file_spec("source.txt"));
         self.next = self.next.wrapping_add(1);
         let generation = self.next;
         let sender = self.picked.sender();
-        routes.route(request, move |outcome| {
+        crate::ui::dialogs::save_file(ctx, window, routes, "source.txt", move |outcome| {
             let result = crate::ui::dialogs::chosen_path(outcome);
             crate::core::runtime::runtime().spawn(async move {
                 if sender.send((generation, result)).await.is_err() {

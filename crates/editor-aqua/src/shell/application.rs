@@ -703,28 +703,24 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(workspace) = self.shell.entry.workspace() {
             let emit = workspace.settings_emit();
             let report = self.shell.build.diagnostics(self.shell.core.active_host());
-            let request = ctx.dialog(
+            crate::ui::dialogs::save_file(
+                ctx,
                 id,
-                crate::ui::dialogs::save_file_spec("artisan-diagnostics.txt"),
+                &self.shell.dialogs,
+                "artisan-diagnostics.txt",
+                move |outcome| {
+                    use crate::settings::view::ViewAction;
+                    let result = match crate::ui::dialogs::chosen_path(outcome) {
+                        Ok(Some(path)) => write_diagnostics(path, &report),
+                        Ok(None) => return,
+                        Err(error) => Err(crate::core::Problem::detailed(
+                            "Couldn't choose where to save diagnostics.",
+                            error,
+                        )),
+                    };
+                    emit(ViewAction::DiagnosticsExported(result));
+                },
             );
-            self.shell.dialogs.route(request, move |outcome| {
-                use crate::settings::view::ViewAction;
-                let result = match crate::ui::dialogs::chosen_path(outcome) {
-                    Ok(Some(path)) => std::fs::write(&path, report.as_bytes()).map_err(|source| {
-                        let error = crate::settings::about::WriteDiagnosticsError { path, source };
-                        crate::core::Problem::caused_by(
-                            "Couldn't save the diagnostics file.",
-                            &error,
-                        )
-                    }),
-                    Ok(None) => return,
-                    Err(error) => Err(crate::core::Problem::detailed(
-                        "Couldn't choose where to save diagnostics.",
-                        error,
-                    )),
-                };
-                emit(ViewAction::DiagnosticsExported(result));
-            });
         }
     }
 
@@ -2141,3 +2137,19 @@ fn theme_shimmer(dark: bool) -> aqua_core::scene::HslSnapshotTransition {
 #[cfg(test)]
 #[path = "../../tests/shell/application/idle_wakes.rs"]
 mod idle_wakes;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_diagnostics(path: std::path::PathBuf, report: &str) -> Result<(), crate::core::Problem> {
+    std::fs::write(&path, report.as_bytes()).map_err(|source| {
+        let error = crate::settings::about::WriteDiagnosticsError { path, source };
+        crate::core::Problem::caused_by("Couldn't save the diagnostics file.", &error)
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_diagnostics(path: std::path::PathBuf, report: &str) -> Result<(), crate::core::Problem> {
+    let parts = web_sys::js_sys::Array::of1(&wasm_bindgen::JsValue::from_str(report));
+    crate::core::browser_download::text(&path.to_string_lossy(), &parts).map_err(|error| {
+        crate::core::Problem::caused_by("Couldn't save the diagnostics file.", &error)
+    })
+}

@@ -1,4 +1,6 @@
-use aqua_protocol::{DialogKind, DialogOutcome, DialogSpec, RequestId};
+#[cfg(not(target_arch = "wasm32"))]
+use aqua_protocol::{DialogKind, DialogSpec};
+use aqua_protocol::{DialogOutcome, RequestId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -36,14 +38,36 @@ impl DialogRoutes {
     }
 }
 
-pub fn save_file_spec(file_name: &str) -> DialogSpec {
-    DialogSpec {
-        kind: DialogKind::SaveFile {
-            suggested_name: file_name.to_owned(),
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_file(
+    ctx: &mut aqua::AppCtx<'_>,
+    window: aqua::prelude::AquaWindowId,
+    routes: &DialogRoutes,
+    file_name: &str,
+    route: impl FnOnce(DialogOutcome) + 'static,
+) {
+    let request = ctx.dialog(
+        window,
+        DialogSpec {
+            kind: DialogKind::SaveFile {
+                suggested_name: file_name.to_owned(),
+            },
+            title: String::new(),
+            filters: Vec::new(),
         },
-        title: String::new(),
-        filters: Vec::new(),
-    }
+    );
+    routes.route(request, route);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn save_file(
+    _ctx: &mut aqua::AppCtx<'_>,
+    _window: aqua::prelude::AquaWindowId,
+    _routes: &DialogRoutes,
+    file_name: &str,
+    route: impl FnOnce(DialogOutcome) + 'static,
+) {
+    route(DialogOutcome::Chosen(vec![file_name.to_owned()]));
 }
 
 #[cfg(target_os = "ios")]
