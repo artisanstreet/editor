@@ -31,6 +31,12 @@ pub enum DecodeError {
     Fallback(#[source] serde_json::Error),
     #[error("read the MCP servers Claude reports")]
     McpServers(#[source] serde_json::Error),
+    #[error("read the progress Claude reports for workflow {tool}")]
+    WorkflowProgress {
+        tool: String,
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -744,8 +750,18 @@ impl ClaudeDecoder {
                     RefusalFallback::deserialize(frame).map_err(DecodeError::Fallback)?;
                 self.reroute(&fallback, out);
             }
-            "task_started" => self.task_started(frame, out),
-            "task_updated" if frame["patch"]["is_backgrounded"].as_bool() == Some(true) => {
+            "task_started" | "task_updated" | "task_progress" | "task_notification" => {
+                self.task(frame, out)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn task(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) -> Result<(), DecodeError> {
+        match str_at(frame, "subtype") {
+            Some("task_started") => self.task_started(frame, out),
+            Some("task_updated") if frame["patch"]["is_backgrounded"].as_bool() == Some(true) => {
                 if let Some(tool) = str_at(frame, "task_id")
                     .and_then(|task| self.task_tools.get(task))
                     .cloned()
@@ -753,7 +769,15 @@ impl ClaudeDecoder {
                     self.backgrounded(&tool, out);
                 }
             }
-            "task_notification" => self.task_notification(frame, out),
+            Some("task_progress") => out.extend(self.workflow_progress(frame)?),
+            Some("task_notification") => {
+                let progressed = self.workflow_progress(frame)?;
+                let before = out.len();
+                self.task_notification(frame, out);
+                if out.len() == before {
+                    out.extend(progressed);
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -845,6 +869,37 @@ impl ClaudeDecoder {
             }
             out.push(tool.event());
         }
+    }
+
+    fn workflow_progress(&mut self, frame: &Value) -> Result<Option<EngineEvent>, DecodeError> {
+        let Some(entries) = frame
+            .get("workflow_progress")
+            .filter(|entries| entries.is_array())
+        else {
+            return Ok(None);
+        };
+        let Some((id, tool)) = str_at(frame, "tool_use_id")
+            .and_then(|id| self.tools.get_mut(id).map(|tool| (id, tool)))
+        else {
+            return Ok(None);
+        };
+        let ItemKind::Tool {
+            tool: ToolKind::Workflow { progress, .. },
+            ..
+        } = &mut tool.kind
+        else {
+            return Ok(None);
+        };
+        let next =
+            super::workflow::progress(entries).map_err(|source| DecodeError::WorkflowProgress {
+                tool: id.to_owned(),
+                source,
+            })?;
+        if progress.as_ref() == Some(&next) {
+            return Ok(None);
+        }
+        *progress = Some(next);
+        Ok(Some(tool.event()))
     }
 
     fn task_notification(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {

@@ -5,6 +5,7 @@ pub mod permissions;
 mod resident;
 mod side;
 pub(crate) mod tools;
+mod workflow;
 
 pub(crate) use decoder::{ClaudeDecoder, DecodeError};
 use door::{Awaiting, Door, Ending, Session};

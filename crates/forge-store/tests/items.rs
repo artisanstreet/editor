@@ -266,6 +266,7 @@ async fn only_running_foreground_tools_and_agents_hold_the_turn() {
         tool: artisan_api::ToolKind::Workflow {
             name: Some("review-changes".into()),
             input: None,
+            progress: None,
         },
         title: None,
         output: None,

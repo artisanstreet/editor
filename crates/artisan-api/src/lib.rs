@@ -23,6 +23,7 @@ mod thread;
 #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
 pub mod tls;
 mod tunnel;
+mod workflow;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
 pub use browser::{
@@ -101,6 +102,7 @@ pub use tunnel::{
     TunnelChunk, TunnelRequest, TunnelResponse, chunk_at, chunk_bytes, chunk_count,
     request_body_bytes,
 };
+pub use workflow::{WorkflowAgent, WorkflowAgentState, WorkflowPhase, WorkflowProgress};
 
 pub type Timestamp = i64;
 

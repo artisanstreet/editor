@@ -635,7 +635,7 @@ async fn tool_summary(doc: &mut Doc<'_>, tool: &ToolKind) -> Result<()> {
             tool,
             input,
         } => named_input(doc, &format!("{server}.{tool}"), input.as_ref()).await?,
-        ToolKind::Workflow { name, input } => {
+        ToolKind::Workflow { name, input, .. } => {
             let name = name
                 .as_ref()
                 .map_or_else(|| "Workflow".to_owned(), |name| format!("Workflow {name}"));

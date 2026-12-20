@@ -472,6 +472,8 @@ pub struct InspectorWorkflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub status: crate::Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::WorkflowProgress>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

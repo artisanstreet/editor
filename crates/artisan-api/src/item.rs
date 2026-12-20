@@ -245,6 +245,8 @@ pub enum ToolKind {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<TextContent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<crate::WorkflowProgress>,
     },
     Other {
         name: String,
