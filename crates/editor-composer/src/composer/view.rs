@@ -58,6 +58,20 @@ pub enum ComposerAction {
         instance: editor_core::HostInstance,
         generation: u64,
     },
+    #[cfg(not(target_arch = "wasm32"))]
+    ChooseFiles,
+    #[cfg(not(target_arch = "wasm32"))]
+    PickedPaths {
+        paths: Vec<std::path::PathBuf>,
+        instance: editor_core::HostInstance,
+        generation: u64,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    FilePickerFailed {
+        reason: String,
+        instance: editor_core::HostInstance,
+        generation: u64,
+    },
     DroppedThread(editor_core::DraggedThread),
     TooltipHover {
         instance: editor_core::HostInstance,
@@ -330,7 +344,6 @@ fn model_details(
         .collect()
 }
 
-#[cfg(target_arch = "wasm32")]
 fn attach_button(theme: &ArtisanTheme, disabled: bool, open: impl Fn() + 'static) -> Element {
     IconButton::new(
         "composer-attach",
@@ -775,6 +788,11 @@ pub enum ComposerEffect {
     RetryQuestionPage,
     CloseNote,
     RetryThreadSettings,
+    #[cfg(not(target_arch = "wasm32"))]
+    ChooseFiles {
+        instance: editor_core::HostInstance,
+        generation: u64,
+    },
 }
 
 #[derive(Debug)]

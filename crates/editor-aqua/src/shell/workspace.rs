@@ -221,6 +221,8 @@ pub struct Workspace {
     )>,
     draft_sessions: crate::composer::persistence::DraftSessions,
     composer_actions: Rc<RefCell<VecDeque<crate::composer::view::ComposerAction>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    composer_file_request: Option<(editor_core::HostInstance, u64)>,
     sent_new_thread: Option<artisan_api::ThreadId>,
     composer_effects: Vec<crate::composer::view::ComposerEffect>,
     composer_editor_dirty: bool,
@@ -332,6 +334,8 @@ impl Workspace {
                 ),
             ),
             composer_actions: Rc::new(RefCell::new(VecDeque::new())),
+            #[cfg(not(target_arch = "wasm32"))]
+            composer_file_request: None,
             sent_new_thread: None,
             composer_effects: Vec::new(),
             composer_editor_dirty: false,
@@ -1191,6 +1195,11 @@ impl Workspace {
                         }
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                ComposerEffect::ChooseFiles {
+                    instance,
+                    generation,
+                } => self.composer_file_request = Some((instance, generation)),
                 effect @ (ComposerEffect::OpenImage(_)
                 | ComposerEffect::CloseNote
                 | ComposerEffect::RetryThreadSettings) => {
@@ -1225,6 +1234,37 @@ impl Workspace {
             image,
             format!("composer-attachment-{key}"),
         ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn choose_composer_files(
+        &mut self,
+        routes: &crate::ui::dialogs::DialogRoutes,
+        ctx: &mut aqua::AppCtx<'_>,
+        window: aqua::prelude::AquaWindowId,
+    ) {
+        use crate::composer::view::ComposerAction;
+        let Some((instance, generation)) = self.composer_file_request.take() else {
+            return;
+        };
+        let actions = Rc::clone(&self.composer_actions);
+        let request = ctx.dialog(window, crate::ui::dialogs::attach_files_spec());
+        routes.route(request, move |outcome| {
+            let action = match outcome {
+                aqua_protocol::DialogOutcome::Chosen(paths) => ComposerAction::PickedPaths {
+                    paths: paths.into_iter().map(Into::into).collect(),
+                    instance,
+                    generation,
+                },
+                aqua_protocol::DialogOutcome::Dismissed => return,
+                aqua_protocol::DialogOutcome::Failed(reason) => ComposerAction::FilePickerFailed {
+                    reason,
+                    instance,
+                    generation,
+                },
+            };
+            actions.borrow_mut().push_back(action);
+        });
     }
 
     pub(crate) fn take_composer_effects(&mut self) -> Vec<crate::composer::view::ComposerEffect> {

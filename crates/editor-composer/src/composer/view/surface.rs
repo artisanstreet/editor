@@ -475,7 +475,12 @@ impl ComposerOwner {
             ),
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let attach = None;
+        let attach = (!controller.questionnaire.writing_answer()).then(|| {
+            let choose = Rc::clone(&self.dispatch);
+            super::attach_button(theme, !controller.draft_editable(), move || {
+                choose(ComposerAction::ChooseFiles);
+            })
+        });
         #[cfg(target_arch = "wasm32")]
         let attach = self
             .browser_files
