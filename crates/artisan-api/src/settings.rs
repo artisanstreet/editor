@@ -550,7 +550,7 @@ pub const SETTINGS: &[SettingDecl] = &[
             ],
         },
         default: "\"none\"",
-        label: "Displayed artwork",
+        label: "Artwork",
         description: "Show a grayscale watercolor along the edges of the conversation panel.",
         needs_approval: false,
     },
