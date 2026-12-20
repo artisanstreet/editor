@@ -347,6 +347,10 @@ pub enum ExtensionFailure {
     PromptCandidateMissing { candidate: String },
     #[error("No browser {browser} is paired with this Forge.")]
     UnknownBrowser { browser: crate::BrowserId },
+    #[error("There is no memory {name}.")]
+    UnknownMemory { name: String },
+    #[error("Couldn't save memory {name}: {detail}")]
+    InvalidMemory { name: String, detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -557,7 +561,8 @@ impl ExtensionFailure {
             | Self::PromptChanged { .. }
             | Self::PromptNotDrifted { .. }
             | Self::PromptCandidateMissing { .. } => ErrorCode::Conflict,
-            Self::UnknownBrowser { .. } => ErrorCode::NotFound,
+            Self::InvalidMemory { .. } => ErrorCode::BadRequest,
+            Self::UnknownBrowser { .. } | Self::UnknownMemory { .. } => ErrorCode::NotFound,
         }
     }
 }

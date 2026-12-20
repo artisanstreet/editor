@@ -45,7 +45,7 @@ use editor_ui::{
 pub enum ViewAction {
     Navigate(Screen),
     SearchChanged,
-    ShowAllFound(SettingsPage, Option<&'static str>),
+    ShowAllFound(SettingsPage, Option<std::borrow::Cow<'static, str>>),
     EngineEdited,
     EnginePresentationChanged,
     EngineAction(artisan_api::EngineId, artisan_api::EngineCommand),
@@ -93,6 +93,12 @@ pub enum ViewAction {
     McpCancel,
     McpEdited,
     McpPresentationChanged,
+    MemoryOpen(super::memory::MemoryKey),
+    MemoryForget(super::memory::MemoryKey),
+    MemorySave,
+    MemoryCancel,
+    MemoryPresentationChanged,
+    ReloadMemories,
     McpSignIn(String),
     McpCancelSignIn(String),
     McpSignOut(String),
@@ -176,6 +182,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         action,
         ViewAction::PromptPresentationChanged
             | ViewAction::McpPresentationChanged
+            | ViewAction::MemoryPresentationChanged
             | ViewAction::AccountPresentationChanged
             | ViewAction::EnginePresentationChanged
     ) {
@@ -343,6 +350,11 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::McpRemove(server) => controller.remove_mcp(core, server),
         ViewAction::McpSave => controller.save_mcp(core),
         ViewAction::McpCancel => controller.cancel_mcp(),
+        ViewAction::MemoryOpen(key) => controller.open_memory(core, key),
+        ViewAction::MemoryForget(key) => controller.forget_memory(core, key),
+        ViewAction::MemorySave => controller.save_memory(core),
+        ViewAction::MemoryCancel => controller.memory.cancel(),
+        ViewAction::ReloadMemories => controller.reload_memories(core),
         ViewAction::EngineEdited
         | ViewAction::EnginePresentationChanged
         | ViewAction::AccountEdited
@@ -350,6 +362,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         | ViewAction::AccountPresentationChanged
         | ViewAction::McpEdited
         | ViewAction::McpPresentationChanged
+        | ViewAction::MemoryPresentationChanged
         | ViewAction::PromptChanged
         | ViewAction::PromptPresentationChanged
         | ViewAction::OpenUrl(_)
@@ -571,9 +584,10 @@ pub fn build_with_account(
     )
 }
 
-const FORGE_PAGES: [(SettingsPage, &str); 5] = [
+const FORGE_PAGES: [(SettingsPage, &str); 6] = [
     (SettingsPage::Threads, "conversations agents"),
     (SettingsPage::GlobalPrompt, "system instructions"),
+    (SettingsPage::Memory, "memories remember recall forget"),
     (
         SettingsPage::Section(SettingsSection::McpServers),
         "tools extensions",
@@ -690,7 +704,7 @@ impl Scene<'_> {
                 || self
                     .controller
                     .expanded
-                    .contains(&(hit.page, hit.section.title));
+                    .contains(&(hit.page, hit.section.title.clone()));
             content = content.child(found_section(theme, hit, expanded, emit));
         }
         content
@@ -745,6 +759,7 @@ impl Scene<'_> {
             SettingsPage::Section(_)
             | SettingsPage::Threads
             | SettingsPage::GlobalPrompt
+            | SettingsPage::Memory
             | SettingsPage::Extensions
             | SettingsPage::Engine(_) => {
                 unreachable!("invariant: {page:?} is built by its Forge")
@@ -788,6 +803,7 @@ impl Scene<'_> {
                     ui::prompt_window(prompt_card(controller, core, theme, emit)),
                 ),
             ],
+            SettingsPage::Memory => super::memory_view::sections(controller, host, theme, emit),
             SettingsPage::Extensions => [S::McpServers, S::Skills, S::Browser]
                 .into_iter()
                 .flat_map(|section| self.forge_sections(host, SettingsPage::Section(section)))
@@ -830,7 +846,10 @@ impl Scene<'_> {
 fn needs_forge(page: SettingsPage) -> bool {
     matches!(
         page.parent(),
-        SettingsPage::Threads | SettingsPage::Extensions | SettingsPage::Engine(_)
+        SettingsPage::Threads
+            | SettingsPage::Memory
+            | SettingsPage::Extensions
+            | SettingsPage::Engine(_)
     )
 }
 
@@ -924,7 +943,7 @@ pub(super) fn section_view(theme: &ArtisanTheme, section: Section<Element>) -> E
     };
     let body = with_footer(body, section.footer);
     match section.title {
-        Some(title) => ui::section(theme, title, section.action, body),
+        Some(title) => ui::section(theme, &title, section.action, body),
         None => ui::bare_section(body),
     }
 }
@@ -953,7 +972,7 @@ fn found_section(
                 .collect();
             if held_back {
                 let send = Rc::clone(emit);
-                let title = section.title;
+                let title = section.title.clone();
                 blocks.push(ui::row_of(
                     theme,
                     ui::button(
@@ -962,7 +981,7 @@ fn found_section(
                         format!("Show all {total}"),
                         ButtonTone::Quiet,
                         false,
-                        move || send(ViewAction::ShowAllFound(page, title)),
+                        move || send(ViewAction::ShowAllFound(page, title.clone())),
                     ),
                     None,
                     false,
@@ -976,7 +995,10 @@ fn found_section(
     let heading = ui::found_heading(
         theme,
         page.label(),
-        section.title.filter(|title| *title != page.label()),
+        section
+            .title
+            .as_deref()
+            .filter(|title| *title != page.label()),
         move || open(ViewAction::Navigate(Screen::Settings(page))),
     );
     ui::headed_section(heading, section.action, with_footer(body, section.footer))
@@ -2610,6 +2632,7 @@ pub fn gear_menu(
             ));
             entries
         }
+        Gear::Memory(key) => super::memory_view::gear_entries(key),
         Gear::Skill(_) => vec![Entry::Item(MenuItem::new(
             ViewAction::Navigate(Screen::Marketplace),
             "Open Marketplace",

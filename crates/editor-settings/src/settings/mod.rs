@@ -16,6 +16,8 @@ mod engine_view;
 pub mod engines;
 pub mod management;
 mod mcp_view;
+pub mod memory;
+mod memory_view;
 #[cfg(not(target_arch = "wasm32"))]
 mod microphone;
 pub mod preferences;

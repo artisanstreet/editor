@@ -203,6 +203,7 @@ pub(crate) fn router(app: App) -> Router {
         )
         .route("/prompt/resolve", post(crate::extensions::resolve_prompt))
         .merge(crate::folders::routes())
+        .merge(crate::memories::routes())
         .route("/fs/list", get(list_dir))
         .route(artisan_api::UPDATE_PATH, post(crate::update::start))
         .layer(middleware::from_fn_with_state(app.clone(), authorize));
@@ -739,6 +740,11 @@ route_errors! {
     PairBrowser(forge_browser::PairCodeError) => internal,
     RemoveBrowser(forge_browser::RemoveBrowserError) => remove_browser_failure,
     StartUpdate(crate::update::StartUpdateError) => crate::update::StartUpdateError::wire,
+    Memory(crate::memories::MemoryRouteError) => crate::memories::MemoryRouteError::wire,
+    MemorySummaries(forge_store::memories::MemorySummariesError) => internal,
+    OneMemory(forge_store::memories::OneMemoryError) => internal,
+    ReviseMemory(forge_store::memories::ReviseMemoryError) => internal,
+    ForgetMemory(forge_store::memories::ForgetError) => internal,
 }
 
 fn remove_browser_failure(error: &forge_browser::RemoveBrowserError) -> artisan_api::Failure {

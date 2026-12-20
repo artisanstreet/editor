@@ -594,6 +594,31 @@ pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
         .build()
 }
 
+pub(crate) fn text_area(theme: &ArtisanTheme, field: Element) -> Element {
+    let carve = Carve::of(theme);
+    Container::new()
+        .height(180.0)
+        .style(
+            editor_ui::carved::well::sunken(&carve, RADIUS_MD)
+                .flex_grow(1.0)
+                .min_width(Length::Px(0.0))
+                .padding_insets(aqua_core::Insets {
+                    left: 6.0,
+                    right: 6.0,
+                    top: 6.0,
+                    bottom: 6.0,
+                }),
+        )
+        .child(
+            Container::column()
+                .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+                .child(field)
+                .build(),
+        )
+        .child(outline_layer(&carve, RADIUS_MD))
+        .build()
+}
+
 pub(crate) fn form_block(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
     let carve = Carve::of(theme);
     Container::column()

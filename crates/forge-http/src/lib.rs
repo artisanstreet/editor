@@ -15,6 +15,7 @@ mod forwarded;
 mod gateway;
 mod generation;
 mod handshakes;
+mod memories;
 mod punch;
 mod relay;
 mod repository;

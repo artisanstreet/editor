@@ -36,6 +36,7 @@ pub enum SettingsPage {
     About,
     Threads,
     GlobalPrompt,
+    Memory,
     Extensions,
     Speech,
     Account,
@@ -123,6 +124,7 @@ impl SettingsPage {
             | Self::Hosts
             | Self::About
             | Self::Threads
+            | Self::Memory
             | Self::Extensions
             | Self::Speech
             | Self::Account
@@ -154,6 +156,7 @@ impl SettingsPage {
             | Self::Hosts
             | Self::About
             | Self::GlobalPrompt
+            | Self::Memory
             | Self::Speech
             | Self::Account => Vec::new(),
         }
@@ -168,6 +171,7 @@ impl SettingsPage {
             | Self::About
             | Self::Threads
             | Self::GlobalPrompt
+            | Self::Memory
             | Self::Extensions
             | Self::Speech
             | Self::Account
@@ -175,13 +179,14 @@ impl SettingsPage {
         }
     }
 
-    pub(crate) const ALL: [(Self, &'static str); 9] = [
+    pub(crate) const ALL: [(Self, &'static str); 10] = [
         (Self::General, "general"),
         (Self::Account, "account"),
         (Self::Hosts, "hosts"),
         (Self::About, "about"),
         (Self::Threads, "threads"),
         (Self::GlobalPrompt, "global-prompt"),
+        (Self::Memory, "memory"),
         (Self::Extensions, "extensions"),
         (Self::Speech, "speech"),
         (Self::Engine(EngineId::ALL[0]), "engines"),
@@ -197,6 +202,7 @@ impl SettingsPage {
             Self::Account => "Account",
             Self::Threads => "Threads",
             Self::GlobalPrompt => "Global Prompt",
+            Self::Memory => "Memory",
             Self::Extensions => "Extensions",
             Self::Speech => "Speech",
             Self::Engine(engine) => engine.display_name(),

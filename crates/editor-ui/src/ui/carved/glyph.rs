@@ -38,6 +38,7 @@ pub enum Icon {
     Spinner,
     Microphone,
     Check,
+    Brain,
 }
 
 impl Icon {
@@ -72,6 +73,7 @@ impl Icon {
             Self::Spinner => (AssetId::TABLER_LOADER_2, 2.2),
             Self::Microphone => (AssetId::TABLER_MICROPHONE, 1.8),
             Self::Check => (AssetId::TABLER_CHECK, 2.2),
+            Self::Brain => (AssetId::TABLER_BRAIN, 1.8),
         }
     }
 

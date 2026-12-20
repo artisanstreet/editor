@@ -134,6 +134,7 @@ fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
         "hosts" => SettingsPage::Hosts,
         "about" => SettingsPage::About,
         "prompt" => SettingsPage::GlobalPrompt,
+        "memory" => SettingsPage::Memory,
         "extensions" => SettingsPage::Extensions,
         "browser" => SettingsPage::Section(crate::core::SettingsSection::Browser),
         "speech" => SettingsPage::Speech,

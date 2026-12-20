@@ -309,6 +309,7 @@ impl Palette {
             ("About", SettingsPage::About),
             ("Threads and archive", SettingsPage::Threads),
             ("Global prompt", SettingsPage::GlobalPrompt),
+            ("Memory", SettingsPage::Memory),
             ("Skills and MCP servers", SettingsPage::Extensions),
             ("Speech", SettingsPage::Speech),
             ("Browser", SettingsPage::Section(SettingsSection::Browser)),

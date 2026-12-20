@@ -85,6 +85,7 @@ fn settings_entries() -> Vec<Entry> {
         SettingsPage::Section(crate::core::SettingsSection::Assistance),
         SettingsPage::Section(crate::core::SettingsSection::Archive),
         SettingsPage::GlobalPrompt,
+        SettingsPage::Memory,
         SettingsPage::Extensions,
         SettingsPage::Section(crate::core::SettingsSection::McpServers),
         SettingsPage::Section(crate::core::SettingsSection::Skills),
@@ -111,7 +112,7 @@ fn settings_entries() -> Vec<Entry> {
     entries
 }
 
-const SETTINGS_IDS: [&str; 21] = [
+const SETTINGS_IDS: [&str; 22] = [
     "settings-general",
     "settings-appearance",
     "settings-streaming",
@@ -122,6 +123,7 @@ const SETTINGS_IDS: [&str; 21] = [
     "settings-assistance",
     "settings-archive",
     "settings-global-prompt",
+    "settings-memory",
     "settings-extensions",
     "settings-mcps",
     "settings-skills",
@@ -135,7 +137,7 @@ const SETTINGS_IDS: [&str; 21] = [
     "settings-antigravity",
 ];
 
-const SETTINGS_LABELS: [&str; 21] = [
+const SETTINGS_LABELS: [&str; 22] = [
     "General",
     "Appearance",
     "Text streaming",
@@ -146,6 +148,7 @@ const SETTINGS_LABELS: [&str; 21] = [
     "Assistance",
     "Archive",
     "Global prompt",
+    "Memory",
     "Extensions",
     "MCPs",
     "Skills",

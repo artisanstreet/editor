@@ -1167,6 +1167,39 @@ impl ForgeClient {
             .await
     }
 
+    pub async fn memories(&self) -> Result<Vec<artisan_api::MemorySummary>, CallError> {
+        self.call(self.request(reqwest::Method::GET, "/memories"))
+            .await
+    }
+
+    pub async fn memory(
+        &self,
+        scope: &artisan_api::MemoryScope,
+        name: &str,
+    ) -> Result<artisan_api::Memory, CallError> {
+        self.call(self.request(reqwest::Method::GET, &scope.path(name)))
+            .await
+    }
+
+    pub async fn revise_memory(
+        &self,
+        scope: &artisan_api::MemoryScope,
+        name: &str,
+        revision: &artisan_api::ReviseMemory,
+    ) -> Result<artisan_api::Memory, CallError> {
+        self.call(self.json(reqwest::Method::PUT, &scope.path(name), revision))
+            .await
+    }
+
+    pub async fn forget_memory(
+        &self,
+        scope: &artisan_api::MemoryScope,
+        name: &str,
+    ) -> Result<(), CallError> {
+        self.call_empty(self.request(reqwest::Method::DELETE, &scope.path(name)))
+            .await
+    }
+
     pub async fn desktop(
         &self,
         request: &artisan_api::desktop::Request,

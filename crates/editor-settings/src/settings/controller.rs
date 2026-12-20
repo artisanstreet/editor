@@ -12,6 +12,7 @@ use editor_ui::text::editor::{Editor, Mode};
 use super::archive::{ArchiveForm, ArchiveRequest};
 use super::engines::{EngineRequest, EnginesForm};
 use super::extensions::{ExtensionsForm, MutationRequest};
+use super::memory::{MemoryForm, MemoryKey, MemoryResult, Operation, Ticket};
 use super::preferences::{
     SaveSettingError, SettingFailure, SettingKey, SettingRequest, SettingWrites,
 };
@@ -65,6 +66,7 @@ impl HostCompletion {
                 }
             }
             Completion::Archive(..)
+            | Completion::Memory(..)
             | Completion::Installed(_, _, Err(_))
             | Completion::Engine(..)
             | Completion::McpSignOut(..)
@@ -86,6 +88,7 @@ enum Completion {
     Engine(EngineRequest, Result<(), Problem>),
     Installed(EngineId, EngineRequest, Result<(), Problem>),
     Prompt(PromptRequest, Result<GlobalPrompt, Problem>),
+    Memory(Ticket, MemoryResult),
     McpSignOut(String, Result<(), Problem>),
     Skill {
         skill: String,
@@ -99,6 +102,7 @@ pub enum Gear {
     Computer(String),
     Mcp(artisan_api::McpServer),
     Skill(String),
+    Memory(MemoryKey),
     Browser(artisan_api::BrowserId),
     Account(EngineId),
     PooledAccount(EngineId, artisan_api::AccountId),
@@ -112,6 +116,12 @@ impl Gear {
             Self::Computer(id) => format!("settings-gear-computer-{id}"),
             Self::Mcp(server) => format!("settings-gear-mcp-{}", server.name),
             Self::Skill(id) => format!("settings-gear-skill-{id}"),
+            Self::Memory(key) => match &key.scope {
+                artisan_api::MemoryScope::Global => format!("settings-gear-memory-{}", key.name),
+                artisan_api::MemoryScope::Project { project } => {
+                    format!("settings-gear-memory-{project}-{}", key.name)
+                }
+            },
             Self::Browser(id) => format!("settings-gear-browser-{id}"),
             Self::Account(engine) => format!("settings-gear-account-{engine}"),
             Self::PooledAccount(engine, account) => {
@@ -166,7 +176,8 @@ pub struct SettingsController {
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
     version_selects:
         std::collections::BTreeMap<EngineId, Rc<RefCell<editor_ui::select::SelectState<String>>>>,
-    pub(crate) expanded: std::collections::HashSet<(SettingsPage, Option<&'static str>)>,
+    pub(crate) expanded:
+        std::collections::HashSet<(SettingsPage, Option<std::borrow::Cow<'static, str>>)>,
     searched: String,
     pub(crate) gear: Option<Gear>,
     pub(crate) management: super::management::Form,
@@ -176,6 +187,9 @@ pub struct SettingsController {
     pub extensions: ExtensionsForm,
     pub prompt: PromptForm,
     pub prompt_editor: Rc<RefCell<Editor>>,
+    pub(crate) memory: MemoryForm,
+    pub(crate) memory_description: Rc<RefCell<Editor>>,
+    pub(crate) memory_body: Rc<RefCell<Editor>>,
     pub(crate) search_editor: Rc<RefCell<Editor>>,
     pub scroll_edges: editor_ui::scroll_edge::ScrollEdges,
     pub prompt_edges: editor_ui::scroll_edge::ScrollEdges,
@@ -248,6 +262,9 @@ impl Default for SettingsController {
             extensions: ExtensionsForm::default(),
             prompt: PromptForm::default(),
             prompt_editor: Rc::new(RefCell::new(Editor::new("", Mode::Source))),
+            memory: MemoryForm::default(),
+            memory_description: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
+            memory_body: Rc::new(RefCell::new(Editor::new("", Mode::Source))),
             search_editor: Rc::new(RefCell::new(
                 Editor::new("", Mode::SingleLine).clearing_on_escape(),
             )),
@@ -396,6 +413,14 @@ impl SettingsController {
                 "settings-global-prompt-editor".to_owned(),
                 Rc::clone(&self.prompt_editor),
             ),
+            (
+                "settings-memory-description".to_owned(),
+                Rc::clone(&self.memory_description),
+            ),
+            (
+                "settings-memory-body".to_owned(),
+                Rc::clone(&self.memory_body),
+            ),
         ];
         editors.extend(
             self.management
@@ -441,6 +466,7 @@ impl SettingsController {
             self.archive.sync(None);
             self.prompt.sync_host(None);
             self.prompt_editor.borrow_mut().set_text("");
+            self.memory.sync_host(None);
         }
     }
 
@@ -497,6 +523,12 @@ impl SettingsController {
         }
         if page.parent() == SettingsPage::Threads || searching {
             self.sync_archive(core, host.as_ref());
+        }
+        if page == SettingsPage::Memory || searching {
+            self.memory.sync_host(host_name.clone());
+            if let Some(work) = self.memory.list() {
+                self.run_memory(core, work);
+            }
         }
         if (searching
             || matches!(
@@ -619,7 +651,10 @@ impl SettingsController {
                 ..
             }
             | editor_core::CoreEvent::HostsChanged
-            | editor_core::CoreEvent::ScreenChanged => self.archive.invalidate(),
+            | editor_core::CoreEvent::ScreenChanged => {
+                self.archive.invalidate();
+                self.memory.invalidate();
+            }
             editor_core::CoreEvent::Host { .. }
             | editor_core::CoreEvent::SettingsChanged
             | editor_core::CoreEvent::AccessChanged
@@ -628,6 +663,116 @@ impl SettingsController {
             | editor_core::CoreEvent::Account(_) => {}
         }
         self.sync(core);
+    }
+
+    fn memory_host(&self, core: &Core) -> bool {
+        core.active_host().map(editor_core::HostData::instance) == self.active_instance
+            && core.active_host().map(|host| host.id.0.as_str()) == self.memory.host()
+    }
+
+    pub(crate) fn open_memory(&mut self, core: &Core, key: MemoryKey) {
+        if !self.memory_host(core) {
+            return;
+        }
+        if let Some(work) = self.memory.open(key) {
+            self.memory_description.borrow_mut().set_text("");
+            self.memory_body.borrow_mut().set_text("");
+            self.run_memory(core, work);
+        }
+    }
+
+    pub(crate) fn save_memory(&mut self, core: &Core) {
+        if !self.memory_host(core) {
+            return;
+        }
+        let description = self.memory_description.borrow().text().to_owned();
+        let body = self.memory_body.borrow().text().to_owned();
+        if let Some(work) = self.memory.save(&description, &body) {
+            self.run_memory(core, work);
+        }
+    }
+
+    pub(crate) fn forget_memory(&mut self, core: &Core, key: MemoryKey) {
+        if !self.memory_host(core) {
+            return;
+        }
+        if let Some(work) = self.memory.forget(key) {
+            self.run_memory(core, work);
+        }
+    }
+
+    fn complete_memory(&mut self, ticket: &Ticket, result: MemoryResult) {
+        if let Some(memory) = self.memory.complete(ticket, result) {
+            self.memory_description
+                .borrow_mut()
+                .set_text(&memory.summary.description);
+            self.memory_body.borrow_mut().set_text(&memory.body);
+        }
+    }
+
+    pub(crate) fn reload_memories(&mut self, core: &Core) {
+        if !self.memory_host(core) {
+            return;
+        }
+        self.memory.invalidate();
+        if let Some(work) = self.memory.list() {
+            self.run_memory(core, work);
+        }
+    }
+
+    fn run_memory(&mut self, core: &Core, (ticket, operation): (Ticket, Operation)) {
+        let Some(host) = core.host(&HostId(ticket.host.clone())) else {
+            return;
+        };
+        let client = host.client.clone();
+        let instance = host.instance();
+        let id = host.id.clone();
+        let sender = self.completion.sender();
+        let failed = |headline: &'static str| {
+            move |error: editor_core::client::CallError| Problem::calling_forge(headline, &error)
+        };
+        self.tasks.retain(|task| !task.is_finished());
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = match operation {
+                        Operation::List => MemoryResult::Listed(
+                            client
+                                .memories()
+                                .await
+                                .map_err(failed("Couldn't read the memories.")),
+                        ),
+                        Operation::Read(key) => {
+                            let read = client
+                                .memory(&key.scope, &key.name)
+                                .await
+                                .map_err(failed("Couldn't open the memory."));
+                            MemoryResult::Read(key, read)
+                        }
+                        Operation::Revise(key, revision) => {
+                            let revised = client
+                                .revise_memory(&key.scope, &key.name, &revision)
+                                .await
+                                .map_err(failed("Couldn't save the memory."));
+                            MemoryResult::Revised(key, revised)
+                        }
+                        Operation::Forget(key) => {
+                            let forgot = client
+                                .forget_memory(&key.scope, &key.name)
+                                .await
+                                .map_err(failed("Couldn't delete the memory."));
+                            MemoryResult::Forgot(key, forgot)
+                        }
+                    };
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::Memory(ticket, result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     pub(crate) fn unarchive(&mut self, core: &mut Core, thread: artisan_api::ThreadId) {
@@ -1126,6 +1271,7 @@ impl SettingsController {
                     }
                 }
                 Completion::Archive(request, result) => self.archive.complete(&request, result),
+                Completion::Memory(ticket, result) => self.complete_memory(&ticket, result),
                 Completion::Mcp(request, result) => {
                     self.extensions.complete(&request, result);
                     self.lock_mcp_fields();

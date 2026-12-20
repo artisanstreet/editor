@@ -11,6 +11,7 @@ mod ids;
 mod image;
 mod item;
 pub mod media;
+mod memory;
 mod model;
 mod reassembly;
 mod request;
@@ -62,6 +63,7 @@ pub use item::{
     NamedModel, NoticeKind, Output, Phase, PlanStep, Question, QuestionAnswer, QuestionOption,
     SearchMode, Sender, SenderMachine, Status, StepStatus, ToolKind,
 };
+pub use memory::{Memory, MemoryKind, MemoryScope, MemorySummary, ReviseMemory};
 pub use model::{
     Capability, ChoiceSemantic, ConfigBinding, CustomizationScope, DiscoveryState, FieldSource,
     HIDE_BAD_MODEL_OPTIONS_KEY, MODEL_CUSTOMIZATIONS_KEY, ModelAxis, ModelChoice, ModelControl,
