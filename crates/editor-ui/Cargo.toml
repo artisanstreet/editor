@@ -62,37 +62,37 @@ chrono = { workspace = true, features = ["clock"] }
 data-url.workspace = true
 editor-core.workspace = true
 tracing.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
-ufbx.workspace = true
 tree-sitter.workspace = true
 tree-sitter-highlight.workspace = true
 tree-sitter-language.workspace = true
-tree-sitter-bash.workspace = true
-tree-sitter-c.workspace = true
-tree-sitter-c-sharp.workspace = true
-tree-sitter-cpp.workspace = true
-tree-sitter-css.workspace = true
 tree-sitter-diff.workspace = true
 tree-sitter-go.workspace = true
 tree-sitter-html.workspace = true
 tree-sitter-java.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-json.workspace = true
-tree-sitter-lua.workspace = true
 tree-sitter-nix.workspace = true
 tree-sitter-php.workspace = true
-tree-sitter-powershell.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-ruby.workspace = true
 tree-sitter-rust.workspace = true
-tree-sitter-sequel.workspace = true
-tree-sitter-swift.workspace = true
 tree-sitter-toml-ng.workspace = true
 tree-sitter-typescript.workspace = true
 tree-sitter-yaml.workspace = true
 tree-sitter-zig.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tree-sitter-c.workspace = true
+tree-sitter-c-sharp.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-css.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-lua.workspace = true
+tree-sitter-powershell.workspace = true
+tree-sitter-sequel.workspace = true
+tree-sitter-swift.workspace = true
+workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+ufbx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
