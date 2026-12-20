@@ -513,7 +513,6 @@ catalog! {
     (TABLER_REFRESH, "tabler.refresh", Some("0 0 24 24"), true, "svg/tabler/refresh.svg"),
     (TABLER_RUN_SPRINT, "tabler.run-sprint", Some("0 0 24 24"), true, "svg/tabler/run-sprint.svg"),
     (TABLER_SEARCH, "tabler.search", Some("0 0 24 24"), true, "svg/tabler/search.svg"),
-    (TABLER_SELECTOR, "tabler.selector", Some("0 0 24 24"), true, "svg/tabler/selector.svg"),
     (TABLER_SETTINGS, "tabler.settings", Some("0 0 24 24"), true, "svg/tabler/settings.svg"),
     (TABLER_SHIELD_LOCK, "tabler.shield-lock", Some("0 0 24 24"), true, "svg/tabler/shield-lock.svg"),
     (TABLER_SITEMAP, "tabler.sitemap", Some("0 0 24 24"), true, "svg/tabler/sitemap.svg"),

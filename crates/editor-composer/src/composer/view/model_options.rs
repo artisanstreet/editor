@@ -159,7 +159,7 @@ fn selector(
             .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, open))
             .child(name)
             .child(value(palette.ink))
-            .child(IconSize::Sm.glyph(AssetId::TABLER_SELECTOR, to_hsla(palette.ink_faint)))
+            .child(IconSize::Sm.glyph(AssetId::TABLER_CHEVRON_DOWN, to_hsla(palette.ink_faint)))
             .on_activate(move || dispatch(ComposerAction::SelectPane((!open).then_some(axis))))
             .build()
             .with_key(key)
