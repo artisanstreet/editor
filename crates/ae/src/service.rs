@@ -7,7 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(
+    all(test, not(target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "off macOS only the tests use the launch agent's text"
+    )
+)]
 mod launchd;
 mod leftovers;
 
@@ -101,6 +108,33 @@ pub(crate) enum UnloadAgentError {
         #[source]
         source: RunError,
     },
+    #[error("{target} is still loaded in launchd {} after it was unloaded", crate::ui::count(FORCE_DEADLINE.as_secs(), "second", "seconds"))]
+    StillLoaded { target: String },
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SuperviseError {
+    #[error(transparent)]
+    Agent(#[from] AutostartError),
+    #[error(transparent)]
+    Unload(#[from] UnloadAgentError),
+    #[error("launchd loaded {target} but didn't start Forge within {}", crate::ui::count(FORCE_DEADLINE.as_secs(), "second", "seconds"))]
+    NotStarted { target: String },
+}
+
+#[cfg(target_os = "macos")]
+impl From<SuperviseError> for StartError {
+    fn from(error: SuperviseError) -> Self {
+        Self::Supervise(Box::new(error))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl From<SuperviseError> for StopError {
+    fn from(error: SuperviseError) -> Self {
+        Self::Supervised(Box::new(error))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -219,6 +253,9 @@ pub(crate) enum StartError {
         #[source]
         source: std::io::Error,
     },
+    #[cfg(target_os = "macos")]
+    #[error("start Forge under launchd")]
+    Supervise(#[source] Box<SuperviseError>),
     #[error("stopping the Forge that didn't start failed too: {stopping}")]
     NotReadyNorStopped {
         #[source]
@@ -263,6 +300,12 @@ pub(crate) enum StopError {
     TimedOut { pid: u32 },
     #[error("clear what the stopped Forge left")]
     Clear(#[source] RemoveError),
+    #[cfg(target_os = "macos")]
+    #[error("stop the Forge that launchd runs")]
+    Supervised(#[source] Box<SuperviseError>),
+    #[cfg(target_os = "macos")]
+    #[error("Forge (pid {pid}) didn't stop within {} of launchd asking it to", crate::ui::count((STOP_DEADLINE + FORCE_DEADLINE).as_secs(), "second", "seconds"))]
+    Unloaded { pid: u32 },
     #[error("check whether Forge (pid {pid}) let go of its data folder")]
     Release {
         pid: u32,
@@ -526,31 +569,21 @@ fn enable_launch_agent(forge: &Path) -> Result<&'static str, AutostartError> {
             left_out.to_string_lossy()
         ));
     }
-    let text = launchd::agent_text(forge, path.as_ref().and_then(|path| path.kept.as_deref()));
+    let text = launchd::agent_text(
+        forge,
+        &log_file()?,
+        path.as_ref().and_then(|path| path.kept.as_deref()),
+    );
     sys::write(&agent, &text).map_err(AutostartError::WriteAgent)?;
     Ok("starts at login (launchd)")
 }
 
 #[cfg(target_os = "macos")]
 fn disable_launch_agent() -> Result<(), AutostartError> {
-    let agent = launchd::agent_path(&artisan_paths::home().map_err(AutostartError::Home)?);
-    let text = match std::fs::read_to_string(&agent) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(AutostartError::ReadAgent {
-                path: agent,
-                source,
-            });
-        }
-    };
-    if our_forges()?
-        .iter()
-        .any(|forge| launchd::agent_runs(&text, forge))
-    {
-        sys::remove(&agent).map_err(AutostartError::RemoveAgent)?;
+    match our_agent()? {
+        Some((agent, _)) => sys::remove(&agent).map_err(AutostartError::RemoveAgent),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -563,26 +596,197 @@ fn our_forges() -> Result<[PathBuf; 2], LocateError> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn unload_launch_agent() -> Result<(), UnloadAgentError> {
-    let user = sys::output("id", &["-u"]).map_err(UnloadAgentError::User)?;
-    let target = format!("gui/{}/{}", user.trim(), launchd::LABEL);
-    let job = match sys::output("launchctl", &["print", &target]) {
-        Ok(job) => job,
+struct Job {
+    target: String,
+    pid: Option<u32>,
+}
+
+#[cfg(target_os = "macos")]
+fn launchd_user() -> Result<String, UnloadAgentError> {
+    Ok(sys::output("id", &["-u"])
+        .map_err(UnloadAgentError::User)?
+        .trim()
+        .to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn loaded_job(target: &str) -> Result<Option<String>, UnloadAgentError> {
+    match sys::output("launchctl", &["print", target]) {
+        Ok(job) => Ok(Some(job)),
         Err(RunError::Failed { status, .. })
             if status.code().is_some_and(launchd::means_not_loaded) =>
         {
-            return Ok(());
+            Ok(None)
         }
-        Err(source) => return Err(UnloadAgentError::Inspect { target, source }),
+        Err(source) => Err(UnloadAgentError::Inspect {
+            target: target.to_owned(),
+            source,
+        }),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn our_job() -> Result<Option<Job>, UnloadAgentError> {
+    let target = launchd::target(&launchd_user()?);
+    let Some(job) = loaded_job(&target)? else {
+        return Ok(None);
     };
-    if our_forges()?
+    Ok(our_forges()?
         .iter()
         .any(|forge| launchd::job_runs(&job, forge))
-    {
-        sys::run("launchctl", &["bootout", &target])
-            .map_err(|source| UnloadAgentError::Unload { target, source })?;
+        .then(|| Job {
+            target,
+            pid: launchd::job_pid(&job),
+        }))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn unload_launch_agent() -> Result<(), UnloadAgentError> {
+    our_job()?.map_or(Ok(()), |job| unload(&job))
+}
+
+#[cfg(target_os = "macos")]
+fn unload(job: &Job) -> Result<(), UnloadAgentError> {
+    sys::run("launchctl", &["bootout", &job.target]).map_err(|source| {
+        UnloadAgentError::Unload {
+            target: job.target.clone(),
+            source,
+        }
+    })?;
+    let started = Instant::now();
+    loop {
+        if loaded_job(&job.target)?.is_none() {
+            return Ok(());
+        }
+        if started.elapsed() >= FORCE_DEADLINE {
+            return Err(UnloadAgentError::StillLoaded {
+                target: job.target.clone(),
+            });
+        }
+        std::thread::sleep(POLL);
     }
-    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+enum Launched {
+    Supervised(u32),
+    Unsupervised(RunError),
+}
+
+#[cfg(target_os = "macos")]
+fn our_agent() -> Result<Option<(PathBuf, String)>, AutostartError> {
+    let agent = launchd::agent_path(&artisan_paths::home().map_err(AutostartError::Home)?);
+    let text = match std::fs::read_to_string(&agent) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(AutostartError::ReadAgent {
+                path: agent,
+                source,
+            });
+        }
+    };
+    Ok(our_forges()?
+        .iter()
+        .any(|forge| launchd::agent_runs(&text, forge))
+        .then_some((agent, text)))
+}
+
+#[cfg(target_os = "macos")]
+fn launch_supervised(forge: &Path, log: &Path) -> Result<Option<Launched>, SuperviseError> {
+    let Some((agent, written)) = our_agent()? else {
+        return Ok(None);
+    };
+    let current = launchd::agent_text(forge, log, launchd::agent_search_path(&written).as_deref());
+    if current != written {
+        sys::write(&agent, &current).map_err(AutostartError::WriteAgent)?;
+    }
+    if let Some(job) = our_job()? {
+        unload(&job)?;
+    }
+    let user = launchd_user()?;
+    let target = launchd::target(&user);
+    if let Err(error) = sys::run(
+        "launchctl",
+        &[
+            "bootstrap",
+            &launchd::domain(&user),
+            &agent.to_string_lossy(),
+        ],
+    ) {
+        return Ok(Some(Launched::Unsupervised(error)));
+    }
+    let started = Instant::now();
+    loop {
+        if let Some(pid) = loaded_job(&target)?.as_deref().and_then(launchd::job_pid) {
+            return Ok(Some(Launched::Supervised(pid)));
+        }
+        if started.elapsed() >= FORCE_DEADLINE {
+            return Err(SuperviseError::NotStarted { target });
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn launch(forge: &Path, log: &Path) -> Result<u32, StartError> {
+    match launch_supervised(forge, log)? {
+        Some(Launched::Supervised(pid)) => return Ok(pid),
+        Some(Launched::Unsupervised(error)) => crate::ui::warning(format!(
+            "launchd couldn't start Forge, so Forge isn't restarted if it stops unexpectedly until you next log in: {}",
+            diagnostics::chain(&error)
+        )),
+        None => {}
+    }
+    Ok(launch_detached(forge, log)?)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn launch(forge: &Path, log: &Path) -> Result<u32, StartError> {
+    Ok(launch_detached(forge, log)?)
+}
+
+fn launch_detached(forge: &Path, log: &Path) -> Result<u32, SpawnError> {
+    sys::spawn_detached(
+        Command::new(forge)
+            .env_remove("LD_LIBRARY_PATH")
+            .arg("--log")
+            .arg(log)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn stop_supervised(pid: u32, data: &Path) -> Result<bool, StopError> {
+    let Some(job) = our_job().map_err(SuperviseError::from)? else {
+        return Ok(false);
+    };
+    unload(&job).map_err(SuperviseError::from)?;
+    let Some(supervised) = job.pid else {
+        return Ok(false);
+    };
+    if !wait_stopped(supervised, data, STOP_DEADLINE + FORCE_DEADLINE)? {
+        return Err(StopError::Unloaded { pid: supervised });
+    }
+    if supervised != pid {
+        return Ok(false);
+    }
+    sys::remove(&pid_file()?).map_err(StopError::Clear)?;
+    sys::remove(&data.join("forge.pid")).map_err(StopError::Clear)?;
+    Ok(true)
+}
+
+fn stop_started(pid: u32, data: &Path) -> Result<(), StopError> {
+    #[cfg(target_os = "macos")]
+    if stop_supervised(pid, data)? {
+        return Ok(());
+    }
+    if process_exists(pid) {
+        stop_process(pid, data)
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn disable_autostart() -> Result<(), AutostartError> {
@@ -699,14 +903,7 @@ fn start_unlocked(readiness: Readiness) -> Result<Option<u32>, StartError> {
         }
     })?;
     let log = paths.state().join("forge.log");
-    let pid = sys::spawn_detached(
-        Command::new(&forge)
-            .env_remove("LD_LIBRARY_PATH")
-            .arg("--log")
-            .arg(&log)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-    )?;
+    let pid = launch(&forge, &log)?;
     match wait_ready(pid, address, readiness, &log) {
         Ok(Ready::Recorded) => {}
         Ok(Ready::Serving) => {
@@ -717,9 +914,7 @@ fn start_unlocked(readiness: Readiness) -> Result<Option<u32>, StartError> {
             })?;
         }
         Err(error) => {
-            if process_exists(pid)
-                && let Err(stopping) = stop_process(pid, &data)
-            {
+            if let Err(stopping) = stop_started(pid, &data) {
                 return Err(StartError::NotReadyNorStopped {
                     source: error,
                     stopping: diagnostics::chain(&stopping),
@@ -896,9 +1091,11 @@ fn stop_unlocked() -> Result<bool, StopError> {
         return Ok(was);
     }
     let Some(pid) = running_pid().map_err(StopError::Running)? else {
+        #[cfg(target_os = "macos")]
+        unload_launch_agent().map_err(SuperviseError::from)?;
         return Ok(false);
     };
-    stop_process(pid, &data()?)?;
+    stop_started(pid, &data()?)?;
     Ok(true)
 }
 
