@@ -1,4 +1,4 @@
-use crate::endpoints::{DIRECT_PORT, Stack};
+use crate::endpoints::{DIRECT_PORT, FALLBACK_DIRECT_PORT, Stack};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -153,6 +153,34 @@ async fn bind_direct(port: u16) -> Result<(tokio::net::TcpListener, Stack), Dire
     }
 }
 
+struct DirectListener {
+    listener: tokio::net::TcpListener,
+    stack: Stack,
+    port: u16,
+}
+
+async fn bind_first_free(
+    preferred: u16,
+    fallback: u16,
+) -> Result<DirectListener, DirectListenError> {
+    let (port, (listener, stack)) = match bind_direct(preferred).await {
+        Ok(bound) => (preferred, bound),
+        Err(error) => {
+            tracing::info!(
+                error = diagnostics::chain(&error),
+                fallback,
+                "trying the fallback port for direct connections"
+            );
+            (fallback, bind_direct(fallback).await?)
+        }
+    };
+    Ok(DirectListener {
+        listener,
+        stack,
+        port,
+    })
+}
+
 async fn spawn_direct(
     identity: &crate::sync::MachineIdentity,
     app: &crate::routes::App,
@@ -161,10 +189,10 @@ async fn spawn_direct(
 ) {
     let bound = async {
         let core = crate::core::CoreClient::new(&crate::core::core_base_url(None))?;
-        let (listener, stack) = bind_direct(DIRECT_PORT).await?;
-        Ok::<_, DirectListenError>((core, listener, stack))
+        let direct = bind_first_free(DIRECT_PORT, FALLBACK_DIRECT_PORT).await?;
+        Ok::<_, DirectListenError>((core, direct))
     };
-    let (core, listener, stack) = match bound.await {
+    let (core, direct) = match bound.await {
         Ok(bound) => bound,
         Err(error) => {
             tracing::warn!(
@@ -175,14 +203,19 @@ async fn spawn_direct(
             return;
         }
     };
-    tracing::info!(machine = %identity.machine_id, port = DIRECT_PORT, ?stack, "listening for direct connections");
+    let DirectListener {
+        listener,
+        stack,
+        port,
+    } = direct;
+    tracing::info!(machine = %identity.machine_id, port, ?stack, "listening for direct connections");
     tasks.spawn(
         crate::endpoints::Publisher {
             core: core.clone(),
             machine: identity.machine_id.clone(),
             secret: identity.secret,
             stack,
-            port: DIRECT_PORT,
+            port,
         }
         .run(shutdown.clone()),
     );
@@ -305,3 +338,7 @@ async fn relay_turn(
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/account_service/unit.rs"]
+mod tests;
