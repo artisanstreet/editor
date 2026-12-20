@@ -22,6 +22,7 @@ const INSTALL_COMMAND: &str = "ae forge install-screen";
 #[derive(Default)]
 pub(super) struct Desktop {
     viewer: Option<Viewer>,
+    pick: Rc<Cell<Option<crate::core::HostId>>>,
 }
 
 struct Viewer {
@@ -81,8 +82,37 @@ enum Action {
 }
 
 impl Desktop {
-    fn sync(&mut self, core: &Core) {
-        let host = if let Screen::RemoteDesktop { host } = core.workspace_screen() {
+    pub(super) fn recording(&self) -> bool {
+        self.viewer
+            .as_ref()
+            .is_some_and(|viewer| !matches!(viewer.mapping, Mapping::Idle))
+    }
+
+    pub(super) fn settings(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Element {
+        view::preferences(theme, core, self, width)
+    }
+
+    fn sync(&mut self, shell: &Shell) {
+        let core = &shell.core;
+        let editing = matches!(
+            core.screen(),
+            Screen::Settings(crate::core::SettingsPage::RemoteDesktops)
+        ) || (matches!(core.screen(), Screen::Settings(_))
+            && shell
+                .entry
+                .workspace()
+                .is_some_and(|workspace| workspace.settings.searching()));
+        let host = if editing {
+            self.viewer
+                .as_ref()
+                .and_then(|viewer| core.host(&viewer.profile.host))
+                .filter(|host| host.desktop != Support::Unsupported)
+                .or_else(|| {
+                    core.hosts()
+                        .map(|(_, host)| host)
+                        .find(|host| host.desktop != Support::Unsupported)
+                })
+        } else if let Screen::RemoteDesktop { host } = core.workspace_screen() {
             core.host(host)
         } else {
             None
@@ -102,8 +132,15 @@ impl Desktop {
                     .viewer
                     .as_mut()
                     .expect("invariant: a matching desktop viewer exists");
-                if !host.is_live() || !matches!(core.screen(), Screen::RemoteDesktop { .. }) {
+                if editing {
+                    if matches!(viewer.state, State::Active { .. }) {
+                        viewer.reset();
+                    }
+                } else if !host.is_live() || !matches!(core.screen(), Screen::RemoteDesktop { .. })
+                {
                     viewer.reset();
+                } else {
+                    viewer.mapping = Mapping::Idle;
                 }
             }
         }
@@ -114,7 +151,7 @@ impl Desktop {
     }
 
     pub(super) fn build(&mut self, shell: &Shell, window: &ObservedWindowState) -> Option<Element> {
-        self.sync(&shell.core);
+        self.sync(shell);
         let viewer = self.viewer.as_mut()?;
         if !viewer.presenting() {
             return None;
@@ -132,7 +169,12 @@ impl Desktop {
 
     pub(super) fn page(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Option<Element> {
         let viewer = self.viewer.as_ref()?;
-        let host = core.host_if_instance(&viewer.profile.host, viewer.instance)?;
+        let Screen::RemoteDesktop { host } = core.workspace_screen() else {
+            return None;
+        };
+        let host = core
+            .host_if_instance(host, viewer.instance)
+            .filter(|host| viewer.current(host))?;
         Some(view::page(theme, host, viewer, width))
     }
 
@@ -159,6 +201,13 @@ impl Desktop {
         consumed: bool,
     ) -> Option<bool> {
         let core = &mut shell.core;
+        let escape = matches!(event, InputEvent::KeyDown(key) if key.key == Key::Named(NamedKey::Escape) && !key.repeat && key.modifiers.is_empty());
+        if let Some(viewer) = self.viewer.as_mut()
+            && !matches!(viewer.mapping, Mapping::Idle)
+            && matches!(event, InputEvent::KeyDown(key) if !key.repeat)
+        {
+            return Some(viewer.record(event, escape));
+        }
         if input::toggle(event) {
             if matches!(
                 core.screen(),
@@ -170,7 +219,6 @@ impl Desktop {
             }
             return Some(true);
         }
-        let escape = matches!(event, InputEvent::KeyDown(key) if key.key == Key::Named(NamedKey::Escape) && !key.repeat && key.modifiers.is_empty());
         if matches!(core.screen(), Screen::Computers) && escape && !consumed {
             core.go_back();
             return Some(true);
@@ -182,9 +230,6 @@ impl Desktop {
         let host = core
             .host_if_instance(host, viewer.instance)
             .filter(|host| viewer.current(host))?;
-        if !matches!(viewer.mapping, Mapping::Idle) && matches!(event, InputEvent::KeyDown(_)) {
-            return Some(viewer.record(event, escape));
-        }
         if viewer.presenting() {
             if !host.is_live() {
                 viewer.reset();
@@ -220,12 +265,20 @@ impl Desktop {
         ctx: &mut aqua::AppCtx<'_>,
         window: AquaWindowId,
     ) -> bool {
+        if let Some(id) = self.pick.take()
+            && let Some(host) = shell.core.host(&id)
+        {
+            self.viewer = Some(Viewer::new(host, shell.core.files()));
+            return true;
+        }
         let Some(viewer) = self.viewer.as_mut() else {
             return false;
         };
         let action = viewer.action.take();
         let core = &mut shell.core;
-        if !matches!(core.screen(), Screen::RemoteDesktop { host } if *host == viewer.profile.host)
+        let editing = matches!(core.screen(), Screen::Settings(_));
+        if !editing
+            && !matches!(core.screen(), Screen::RemoteDesktop { host } if *host == viewer.profile.host)
         {
             return false;
         }
@@ -235,7 +288,7 @@ impl Desktop {
         }
         let Some(host) = core
             .host_if_instance(&viewer.profile.host, viewer.instance)
-            .filter(|host| viewer.current(host) && host.is_live())
+            .filter(|host| viewer.current(host) && (editing || host.is_live()))
         else {
             return viewer.reset();
         };

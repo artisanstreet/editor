@@ -86,10 +86,6 @@ pub(super) fn page(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, width
         if needs_setup {
             body = body.child(setup(theme, &viewer.action, width));
         }
-        body = body.child(settings(theme, viewer, width));
-        if viewer.settings.keyboard == LayoutKeys::Custom {
-            body = body.child(shortcuts(theme, viewer));
-        }
         if !needs_setup {
             body = body.child(clipboard(theme, viewer, width));
         }
@@ -254,6 +250,60 @@ fn setup(theme: &ArtisanTheme, actions: &Actions, width: f32) -> Element {
         .child(command)
         .build();
     settings_card(theme, vec![instructions])
+}
+
+pub(super) fn preferences(
+    theme: &ArtisanTheme,
+    core: &crate::core::Core,
+    desktop: &super::Desktop,
+    width: f32,
+) -> Element {
+    let Some(viewer) = &desktop.viewer else {
+        return description(
+            theme,
+            "Pair a Mac in Computers to configure its remote desktop.",
+        );
+    };
+    let mut body = Container::column().spaced(Space::S16);
+    let computers = core
+        .hosts()
+        .map(|(_, host)| host)
+        .filter(|host| host.desktop != Support::Unsupported)
+        .collect::<Vec<_>>();
+    let mut hosts = if computers.len() > 3 || width < 480.0 {
+        Container::column().style(Style::new().align(AlignItems::START))
+    } else {
+        Container::row()
+    }
+    .spaced(Space::S8);
+    for host in computers {
+        let pick = Rc::clone(&desktop.pick);
+        let id = host.id.clone();
+        let tone = if viewer.current(host) {
+            Tone::Horizon
+        } else {
+            Tone::Secondary
+        };
+        hosts = hosts.child(
+            CarvedButton::label(
+                format!("desktop-host-{id}"),
+                *theme,
+                tone,
+                host.name.clone(),
+            )
+            .on_activate(move |_| pick.set(Some(id.clone())))
+            .build(),
+        );
+    }
+    body = body.child(hosts.build());
+    if let Some(error) = &viewer.preferences_error {
+        body = body.child(ProblemNotice::new("desktop-save-problem", *theme, error).build());
+    }
+    body = body.child(settings(theme, viewer, width));
+    if viewer.settings.keyboard == LayoutKeys::Custom {
+        body = body.child(shortcuts(theme, viewer));
+    }
+    body.build()
 }
 
 fn settings(theme: &ArtisanTheme, viewer: &Viewer, width: f32) -> Element {

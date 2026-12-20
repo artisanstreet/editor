@@ -38,6 +38,7 @@ pub enum SettingsPage {
     GlobalPrompt,
     Extensions,
     Speech,
+    RemoteDesktops,
     Account,
     Engine(EngineId),
 }
@@ -125,6 +126,7 @@ impl SettingsPage {
             | Self::Threads
             | Self::Extensions
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account
             | Self::Engine(_)) => page,
         }
@@ -155,6 +157,7 @@ impl SettingsPage {
             | Self::About
             | Self::GlobalPrompt
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account => Vec::new(),
         }
     }
@@ -170,12 +173,13 @@ impl SettingsPage {
             | Self::GlobalPrompt
             | Self::Extensions
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account
             | Self::Engine(_) => true,
         }
     }
 
-    pub(crate) const ALL: [(Self, &'static str); 9] = [
+    pub(crate) const ALL: [(Self, &'static str); 10] = [
         (Self::General, "general"),
         (Self::Account, "account"),
         (Self::Hosts, "hosts"),
@@ -184,6 +188,7 @@ impl SettingsPage {
         (Self::GlobalPrompt, "global-prompt"),
         (Self::Extensions, "extensions"),
         (Self::Speech, "speech"),
+        (Self::RemoteDesktops, "remote-desktops"),
         (Self::Engine(EngineId::ALL[0]), "engines"),
     ];
 
@@ -199,6 +204,7 @@ impl SettingsPage {
             Self::GlobalPrompt => "Global Prompt",
             Self::Extensions => "Extensions",
             Self::Speech => "Speech",
+            Self::RemoteDesktops => "Remote Desktops",
             Self::Engine(engine) => engine.display_name(),
         }
     }

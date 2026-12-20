@@ -507,10 +507,19 @@ pub fn build(
     _visible: bool,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    build_with_account(controller, core, theme, build_info, None, emit)
+    build_with_account(
+        controller,
+        core,
+        theme,
+        build_info,
+        None,
+        &|| Container::new().build(),
+        emit,
+    )
 }
 
 struct Scene<'a> {
+    desktops: &'a dyn Fn() -> Element,
     controller: &'a SettingsController,
     core: &'a Core,
     theme: &'a ArtisanTheme,
@@ -525,6 +534,7 @@ pub fn build_with_account(
     theme: &ArtisanTheme,
     build_info: &BuildInfo,
     account: Option<&editor_ui::chrome::account::Account>,
+    desktops: &dyn Fn() -> Element,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let page = match core.screen() {
@@ -538,6 +548,7 @@ pub fn build_with_account(
         | Screen::Usage => SettingsPage::General,
     };
     let scene = Scene {
+        desktops,
         controller,
         core,
         theme,
@@ -629,6 +640,11 @@ impl Scene<'_> {
             (SettingsPage::About, "version"),
             (SettingsPage::Hosts, "machines forges"),
             (SettingsPage::Speech, "voice dictation"),
+            #[cfg(not(target_arch = "wasm32"))]
+            (
+                SettingsPage::RemoteDesktops,
+                "picture quality bandwidth limit display size keyboard custom shortcuts",
+            ),
         ];
         let engines = self
             .core
@@ -740,6 +756,9 @@ impl Scene<'_> {
                 super::account_view::page(controller, core, theme, self.account, emit)
             }
             SettingsPage::About => about(controller, theme, self.build_info, emit),
+            SettingsPage::RemoteDesktops => {
+                vec![Section::new(None, "", Body::Whole((self.desktops)()))]
+            }
             SettingsPage::Speech => super::speech_view::page(controller, core, theme, emit),
             SettingsPage::Hosts => hosts(controller, theme, core, emit),
             SettingsPage::Section(_)
@@ -821,6 +840,7 @@ impl Scene<'_> {
             )
             | SettingsPage::Hosts
             | SettingsPage::About
+            | SettingsPage::RemoteDesktops
             | SettingsPage::Speech
             | SettingsPage::Account => unreachable!("invariant: {page:?} needs no Forge"),
         }

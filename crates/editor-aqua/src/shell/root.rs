@@ -191,7 +191,7 @@ fn overview_shown(screen: &Screen, card_width: f32) -> bool {
 impl RootViews {
     #[cfg(not(target_arch = "wasm32"))]
     fn desktop_input_allowed(&self, shell: &Shell) -> bool {
-        !matches!(shell.core.screen(), Screen::Settings(_))
+        (!matches!(shell.core.screen(), Screen::Settings(_)) || self.desktop.recording())
             && self.media_views.image_preview.is_none()
             && self.dialogs.palette.is_none()
             && shell.entry.workspace().is_some()

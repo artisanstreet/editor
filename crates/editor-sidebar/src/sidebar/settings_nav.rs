@@ -31,11 +31,12 @@ const GROUP_GAP: f32 = 36.0;
 const INSET: f32 = 16.0;
 const LABEL: Type = Type::sans(14.4, 20.0, 400);
 
-const TOOLS: [(SettingsPage, Icon); 10] = [
+const TOOLS: [(SettingsPage, Icon); 11] = [
     (SettingsPage::General, Icon::Gear),
     (SettingsPage::Account, Icon::User),
     (SettingsPage::About, Icon::Info),
     (SettingsPage::Hosts, Icon::Laptop),
+    (SettingsPage::RemoteDesktops, Icon::Terminal),
     (SettingsPage::Threads, Icon::Messages),
     (SettingsPage::GlobalPrompt, Icon::FileText),
     (SettingsPage::Speech, Icon::Microphone),
@@ -173,8 +174,9 @@ pub fn build(
     let tools = TOOLS
         .iter()
         .filter(|(page, _)| {
-            *page != SettingsPage::Hosts
-                || host.is_none_or(|host| host.id != editor_core::HostId::local())
+            (*page != SettingsPage::Hosts
+                || host.is_none_or(|host| host.id != editor_core::HostId::local()))
+                && (*page != SettingsPage::RemoteDesktops || !cfg!(target_arch = "wasm32"))
         })
         .map(|&(page, icon)| Entry {
             page,

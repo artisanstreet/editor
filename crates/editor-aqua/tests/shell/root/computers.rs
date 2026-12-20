@@ -214,7 +214,7 @@ fn a_forge_without_setup_information_can_recover_from_missing_screen_and_permiss
 }
 
 #[test]
-fn scrolling_the_rail_grid_opens_a_computer_below_the_fold_and_reaches_its_keyboard() {
+fn scrolling_the_rail_grid_opens_a_computer_below_the_fold() {
     let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
     let mut opened = ThreadShell::open_stubbed(&forge, "first", "thread", Motion::Reduced);
     let mini = stub_host("second", "Mac mini", &forge);
@@ -251,7 +251,6 @@ fn scrolling_the_rail_grid_opens_a_computer_below_the_fold_and_reaches_its_keybo
         app.shell.core.screen(),
         &Screen::RemoteDesktop { host: mini.id }
     );
-    scroll(&mut app, "desktop-Keyboard");
     assert!(!forge.asked("POST", "/desktop"));
 }
 
@@ -339,7 +338,18 @@ fn leaving_setup_via_the_sidebar_returns_to_the_thread_in_one_step() {
 #[test]
 fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts() {
     let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
-    let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
+    let mut opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
+    let other = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let mini = stub_host("mini", "Mac mini", &other);
+    connect(&mut opened.shell.core, &mini);
+    wait_until("second desktop to connect", LIVENESS, || {
+        opened.shell.core.drain_with(|_, _| {});
+        opened
+            .shell
+            .core
+            .host(&mini.id)
+            .is_some_and(HostData::is_live)
+    });
     let (mut aqua, mut app, _directory) = start(opened, 1200.0, 800.0);
     let chord = |key, modifiers| KeyEvent {
         key: Key::Char(key),
@@ -349,7 +359,9 @@ fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts(
     let choose = chord('d', Modifiers::CONTROL.union(Modifiers::SHIFT));
     aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(choose));
     aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(choose));
-    click(&mut aqua, &mut app, "computer-desktop-studio");
+    click(&mut aqua, &mut app, "computers-manage");
+    click(&mut aqua, &mut app, "sidebar-settings-remote-desktops");
+    click(&mut aqua, &mut app, "desktop-host-studio");
     for label in ["Balanced", "50 Mbps", "Custom"] {
         app.ui.ui_mut().layout().unwrap();
         test_support::editor::ui::click_text(app.ui.ui_mut(), label);
@@ -362,7 +374,19 @@ fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts(
         aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(key));
         aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(key));
     }
-    click(&mut aqua, &mut app, "desktop-back");
+    click(&mut aqua, &mut app, "desktop-host-mini");
+    app.ui.ui_mut().layout().unwrap();
+    test_support::editor::ui::click_text(app.ui.ui_mut(), "Competitive");
+    aqua.dispatch_wake(&mut app, window_id());
+    aqua.dispatch_input(
+        &mut app,
+        window_id(),
+        &InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(aqua_core::NamedKey::Escape),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        }),
+    );
     click(&mut aqua, &mut app, "computer-desktop-studio");
     assert!(!forge.asked("POST", "/desktop"));
     click(&mut aqua, &mut app, "desktop-connect");
