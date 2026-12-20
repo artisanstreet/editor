@@ -28,8 +28,13 @@ fn requested(flag: &str) -> bool {
     }
 }
 
+mod sign_in_return;
+
 #[wasm_bindgen]
 pub async fn start(canvas: HtmlCanvasElement) -> Result<(), JsValue> {
+    if let Some(returned) = sign_in_return::Returned::here()? {
+        return returned.hand_over(&canvas).await;
+    }
     let files = EditorFiles {
         dir: "browser".into(),
     };

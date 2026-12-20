@@ -230,3 +230,22 @@ fn removing_a_host_abandons_its_sign_ins() {
     );
     drop(silent_forge);
 }
+
+#[test]
+fn only_a_providers_answer_counts_as_a_returning_sign_in() {
+    use editor_core::mcp_sign_in::returned_state;
+    for (query, state) in [
+        ("?code=abc&state=st%26te%2F1", Some("st&te/1")),
+        (
+            "state=denied-attempt&error=access_denied",
+            Some("denied-attempt"),
+        ),
+        ("?thread=host/thread", None),
+        ("?state=unanswered", None),
+        ("?code=abc", None),
+        ("?code=abc&state=", None),
+        ("", None),
+    ] {
+        assert_eq!(returned_state(query).as_deref(), state, "{query}");
+    }
+}
