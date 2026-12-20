@@ -3,6 +3,8 @@ use super::controller::Conversation;
 use super::viewport::Input;
 use aqua::Instant;
 use aqua_ui::collection::{CollectionRevealAlignment, FollowMode, FollowState};
+use aqua_ui::element::Key;
+use aqua_ui::tree::hash_key;
 use std::time::Duration;
 
 #[derive(Debug, Default)]
@@ -206,6 +208,35 @@ pub fn pause_tail(ui: &mut aqua::UiApp) -> bool {
     following_tail(ui) && ui.pause_collection_following_tail(TRANSCRIPT)
 }
 
+fn distance_from_end(ui: &aqua::UiApp) -> Option<f32> {
+    let tree = ui.tree();
+    let list = tree.sole_node_with_key(hash_key(Key::from(TRANSCRIPT)))?;
+    Some(tree.scroll_limit(list).y - tree.scroll_offset(list)?.y)
+}
+
+fn hold_end(ui: &mut aqua::UiApp, smooth: &mut SmoothScroll, x: f32) -> Option<bool> {
+    let distance = distance_from_end(ui)?;
+    let mut moved = enter_tail(ui);
+    if let Err(error) = ui.layout() {
+        tracing::warn!(%error, "could not measure the transcript after its work folded away");
+        return Some(moved);
+    }
+    if distance <= 1.0 {
+        return Some(smooth.reflow() || moved);
+    }
+    let tree = ui.tree();
+    let list = tree
+        .sole_node_with_key(hash_key(Key::from(TRANSCRIPT)))
+        .expect("invariant: the measured conversation-transcript is still mounted");
+    let end = tree.scroll_limit(list).y;
+    moved |= leave_tail(ui);
+    moved |= ui.scroll_collection_to(
+        TRANSCRIPT,
+        aqua_core::Point::new(x, (end - distance).max(0.0)),
+    );
+    Some(moved)
+}
+
 pub fn apply_step(ui: &mut aqua::UiApp, step: Step, x: f32) -> bool {
     match step {
         Step::Idle => false,
@@ -230,6 +261,7 @@ pub fn apply_directive(
             smooth.cancel();
             Some(enter_tail(ui))
         }
+        ScrollDirective::HoldEnd => hold_end(ui, smooth, x),
         ScrollDirective::EaseToEnd => {
             let left = leave_tail(ui);
             if !matches!(smooth, SmoothScroll::Tail { .. }) {

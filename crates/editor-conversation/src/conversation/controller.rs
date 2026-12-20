@@ -150,6 +150,7 @@ enum Completion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScrollAction {
     End,
+    Hold,
     Tail,
     To(Seq),
     Row(RowKey),
@@ -213,6 +214,23 @@ fn unread_after(core: &Core, host: &HostId, thread: &ThreadId) -> Option<Seq> {
         .get(thread)
         .filter(|summary| summary.is_unread())
         .map(|summary| summary.read_seq)
+}
+
+fn end_hold(view: &ThreadView, shown: &[(Row, u64)], next: &[(Row, u64)]) -> Option<ScrollAction> {
+    (view.viewport.state().is_following() && folds_above_kept_rows(shown, next))
+        .then_some(ScrollAction::Hold)
+}
+
+fn folds_above_kept_rows(shown: &[(Row, u64)], next: &[(Row, u64)]) -> bool {
+    if next.len() >= shown.len() {
+        return false;
+    }
+    let kept: HashSet<RowKey> = next.iter().map(|(row, _)| row.key()).collect();
+    shown
+        .iter()
+        .rev()
+        .skip_while(|(row, _)| !kept.contains(&row.key()))
+        .any(|(row, _)| !kept.contains(&row.key()))
 }
 
 fn next_rows_epoch() -> u64 {
@@ -801,6 +819,7 @@ impl Conversation {
             );
             let rows = self.disclosures.retain_disclosure_rows(projected);
             if self.rows != rows {
+                self.scroll.extend(end_hold(view, &self.rows, &rows));
                 self.rows = Shared::new(rows);
                 self.rows_epoch = next_rows_epoch();
                 self.retain_row_heights();

@@ -243,6 +243,9 @@ impl TranscriptObservations {
             if let Some(last) = &mut state.previous {
                 last.scroll_y = origin;
             }
+            if position.folded_away(conversation) {
+                state.reader.get_or_insert(ReaderMove::Later);
+            }
         } else if reflow && let Err(error) = app.layout() {
             tracing::warn!(%error, "could not measure updated transcript rows before continuing the scroll");
         }
