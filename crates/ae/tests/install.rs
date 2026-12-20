@@ -1526,4 +1526,92 @@ mod tests {
             "ae leaves lingering it never turned on alone"
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_forge_installed_in_wsl_is_started_by_windows_at_sign_in_until_it_is_uninstalled() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        script(
+            &sandbox.root.path().join("bin/powershell.exe"),
+            "#!/bin/sh\necho True True True\n",
+        );
+        let registry = recording(
+            &sandbox,
+            "reg.exe",
+            "if [ \"$1\" = query ]; then exit 0; fi",
+        );
+        let stage = sandbox.stage_forge(&forge_binary());
+
+        let installed = sandbox
+            .command(&[
+                "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
+            ])
+            .env("WSL_DISTRO_NAME", "Ubuntu-24.04")
+            .output()
+            .expect("run ae");
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(
+            told.contains("starts when you sign in to Windows"),
+            "{told}"
+        );
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        assert_eq!(
+            std::fs::read_to_string(&registry).expect("ae wrote the sign-in entry"),
+            format!(
+                "add {run_key} /v Artisan Forge (Ubuntu-24.04) /d conhost.exe --headless wsl.exe -d \"Ubuntu-24.04\" --exec sh -c \"cd && .local/bin/ae forge start; exec tail -f /dev/null\" /f\n"
+            )
+        );
+
+        let removed = sandbox
+            .command(&["uninstall", "forge", "--yes"])
+            .env("WSL_DISTRO_NAME", "Ubuntu-24.04")
+            .output()
+            .expect("run ae");
+
+        assert!(removed.status.success(), "{}", said(&removed));
+        assert!(
+            std::fs::read_to_string(&registry)
+                .expect("ae removed the sign-in entry")
+                .ends_with(&format!(
+                    "delete {run_key} /v Artisan Forge (Ubuntu-24.04) /f\n"
+                )),
+            "the removed Forge is no longer started at sign-in"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wsl_install_that_cannot_reach_windows_says_so_and_falls_back_to_what_linux_offers() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        script(
+            &sandbox.root.path().join("bin/powershell.exe"),
+            "#!/bin/sh\necho True True True\n",
+        );
+        script(
+            &sandbox.root.path().join("bin/reg.exe"),
+            "#!/bin/sh\necho 'Exec format error' >&2\nexit 126\n",
+        );
+        let stage = sandbox.stage_forge(&forge_binary());
+
+        let installed = sandbox
+            .command(&[
+                "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
+            ])
+            .env("WSL_DISTRO_NAME", "Ubuntu")
+            .output()
+            .expect("run ae");
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(
+            told.contains("Windows won't start Forge in Ubuntu when you sign in"),
+            "{told}"
+        );
+        assert!(
+            told.contains("starts when this computer starts (cron)"),
+            "{told}"
+        );
+    }
 }

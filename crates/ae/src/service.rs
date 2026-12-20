@@ -13,6 +13,7 @@ mod launchd;
 mod leftovers;
 mod linger;
 mod session;
+mod windows_sign_in;
 
 pub(crate) use linger::Linger;
 
@@ -85,6 +86,8 @@ pub(crate) enum AutostartError {
     Cron(#[source] Box<cron::CronError>),
     #[error(transparent)]
     Linger(Box<linger::LingerError>),
+    #[error(transparent)]
+    WindowsSignIn(Box<windows_sign_in::SignInError>),
     #[cfg(target_os = "macos")]
     #[error("find the home folder for Forge's launch agent")]
     Home(#[source] EnvPathError),
@@ -515,6 +518,7 @@ pub(crate) enum Autostart {
     Launchd,
     DesktopSession,
     Cron,
+    WindowsSignIn,
     Manual,
 }
 
@@ -530,6 +534,7 @@ impl std::fmt::Display for Autostart {
             Self::Launchd => "starts at login (launchd)",
             Self::DesktopSession => "starts when you log in to the desktop",
             Self::Cron => "starts when this computer starts (cron)",
+            Self::WindowsSignIn => "starts when you sign in to Windows",
             Self::Manual => {
                 "start it with `ae forge start` after a restart (there is no systemd user session, desktop session or crontab here to start it)"
             }
@@ -620,9 +625,35 @@ fn start_with_systemd() -> Result<Autostart, AutostartError> {
     Ok(Autostart::Systemd(linger))
 }
 
+fn wsl_distro() -> Option<String> {
+    std::env::var_os("WSL_DISTRO_NAME")
+        .filter(|_| crate::platform::in_wsl())
+        .map(|distro| distro.to_string_lossy().into_owned())
+}
+
+fn start_from_windows(distro: &str, inside: Autostart) -> Autostart {
+    match windows_sign_in::register(distro) {
+        Ok(()) => Autostart::WindowsSignIn,
+        Err(error) => {
+            crate::ui::warning(format!(
+                "Windows won't start Forge in {distro} when you sign in: {}",
+                diagnostics::chain(&error)
+            ));
+            inside
+        }
+    }
+}
+
 pub(crate) fn enable_autostart() -> Result<Autostart, AutostartError> {
     let forge = paths::binary(App::Forge)?;
-    if systemd_available() {
+    if let Some(distro) = wsl_distro() {
+        let inside = if systemd_available() {
+            start_with_systemd()?
+        } else {
+            start_without_systemd(&forge)?
+        };
+        Ok(start_from_windows(&distro, inside))
+    } else if systemd_available() {
         start_with_systemd()
     } else if cfg!(windows) {
         sys::run(
@@ -727,6 +758,10 @@ pub(crate) fn disable_autostart() -> Result<(), AutostartError> {
         if manager {
             sys::run("systemctl", &["--user", "daemon-reload"])?;
         }
+    }
+    if let Some(distro) = wsl_distro() {
+        windows_sign_in::unregister(&distro)
+            .map_err(|error| AutostartError::WindowsSignIn(Box::new(error)))?;
     }
     if cfg!(target_os = "linux") {
         linger::undo(&linger_record()?).map_err(|error| AutostartError::Linger(Box::new(error)))?;
