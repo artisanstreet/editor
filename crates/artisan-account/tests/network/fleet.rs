@@ -144,3 +144,6 @@ async fn an_enrolled_reader_gets_the_selected_engine_without_the_editors_session
     assert_eq!(restored.preferences, published.preferences);
     assert_eq!(restored.preferences, update.preferences);
 }
+
+#[path = "fleet/outbox.rs"]
+mod outbox;

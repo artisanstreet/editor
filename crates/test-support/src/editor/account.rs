@@ -21,6 +21,9 @@ struct Session {
     sync: SyncReply,
     pairing: Pairing,
     fleet: Fleet,
+    fleet_writes: Vec<Vec<String>>,
+    refused_fleet_keys: Vec<String>,
+    failing_fleet_writes: Option<(StatusCode, u32)>,
 }
 
 #[derive(Clone)]
@@ -160,7 +163,10 @@ async fn read_fleet(headers: HeaderMap) -> Response {
     }
 }
 
-async fn write_fleet(headers: HeaderMap, axum::Json(update): axum::Json<Update>) -> Response {
+async fn write_fleet(
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> Response {
     let Some(token) = bearer(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -168,6 +174,35 @@ async fn write_fleet(headers: HeaderMap, axum::Json(update): axum::Json<Update>)
     let Some(session) = sessions.get_mut(&token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let keys: Vec<String> = body["preferences"]
+        .as_object()
+        .expect("the Editor writes fleet preferences as an object")
+        .keys()
+        .cloned()
+        .collect();
+    session.fleet_writes.push(keys.clone());
+    if let Some((status, remaining)) = &mut session.failing_fleet_writes
+        && *remaining > 0
+    {
+        *remaining -= 1;
+        return status.into_response();
+    }
+    if keys
+        .iter()
+        .any(|key| session.refused_fleet_keys.contains(key))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error": {
+                "code": "bad_request",
+                "message": "invalid request",
+                "request_id": "stub",
+            }})),
+        )
+            .into_response();
+    }
+    let update: Update =
+        serde_json::from_value(body).expect("the Editor writes a fleet update Core can read");
     if !update.initialize || session.fleet.revision == 0 {
         session.fleet.preferences.extend(update.preferences);
         session.fleet.revision += 1;
@@ -284,6 +319,23 @@ fn session<R>(account_id: &str, change: impl FnOnce(&mut Session) -> R) -> R {
     change(session)
 }
 
+pub fn refuse_fleet_key(account_id: &str, key: &str) {
+    session(account_id, |session| {
+        session.refused_fleet_keys.push(key.to_owned());
+    });
+}
+
+pub fn fail_fleet_writes(account_id: &str, status: StatusCode, times: u32) {
+    session(account_id, |session| {
+        session.failing_fleet_writes = Some((status, times));
+    });
+}
+
+#[must_use]
+pub fn fleet_writes(account_id: &str) -> Vec<Vec<String>> {
+    session(account_id, |session| session.fleet_writes.clone())
+}
+
 pub fn fail_syncs(account_id: &str, status: StatusCode) {
     session(account_id, |session| session.sync = SyncReply::Fail(status));
 }
@@ -385,6 +437,9 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
                 revision: 0,
                 preferences: Preferences::default(),
             },
+            fleet_writes: Vec::new(),
+            refused_fleet_keys: Vec::new(),
+            failing_fleet_writes: None,
         },
     );
     profile

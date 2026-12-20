@@ -75,6 +75,7 @@ pub enum NetworkError {
     #[error("{action}: Core refused the call: {code} (request {request_id})")]
     Core {
         action: &'static str,
+        status: u16,
         code: String,
         message: String,
         request_id: String,
@@ -94,6 +95,19 @@ impl NetworkError {
             Self::Client(_)
             | Self::Transport { .. }
             | Self::UnexpectedStatus { .. }
+            | Self::Decode { .. }
+            | Self::NoSession { .. }
+            | Self::Proof { .. }
+            | Self::Stopped { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> Option<u16> {
+        match self {
+            Self::Core { status, .. } | Self::UnexpectedStatus { status, .. } => Some(*status),
+            Self::Client(_)
+            | Self::Transport { .. }
             | Self::Decode { .. }
             | Self::NoSession { .. }
             | Self::Proof { .. }
@@ -306,6 +320,7 @@ impl CoreSessionClient {
         match serde_json::from_slice::<CoreErrorBody>(&body) {
             Ok(parsed) => Err(NetworkError::Core {
                 action,
+                status,
                 code: parsed.error.code,
                 message: parsed.error.message,
                 request_id: parsed.error.request_id,

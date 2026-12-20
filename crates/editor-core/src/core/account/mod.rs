@@ -242,7 +242,7 @@ enum Message {
     Fleet(
         u64,
         Option<artisan_account::network::fleet::Update>,
-        Result<artisan_account::network::fleet::Fleet, NetworkError>,
+        Result<artisan_account::network::fleet::Fleet, artisan_account::network::fleet::FleetError>,
     ),
     Requested(
         u64,
