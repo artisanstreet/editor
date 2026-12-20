@@ -16,7 +16,7 @@ enum ExtractAudioError {
 
 async fn extract(video: &NamedTempFile) -> Result<NamedTempFile, ExtractAudioError> {
     let audio = NamedTempFile::new().map_err(ExtractAudioError::Output)?;
-    let status = super::command("ffmpeg", video)
+    let status = super::command(super::Tool::Ffmpeg, video)
         .map_err(ExtractAudioError::Input)?
         .args([
             "-nostdin", "-i", "fd:", "-map", "0:a:0", "-c:a", "copy", "-f", "matroska", "-fd", "1",

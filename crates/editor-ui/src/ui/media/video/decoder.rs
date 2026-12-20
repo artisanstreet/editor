@@ -1,6 +1,8 @@
 mod audio;
+mod tool;
 
 use self::audio::AudioTrack;
+use self::tool::Tool;
 use super::{DecodedFrame, Frames, MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::media::source::{Download, MediaFailure, MediaLoadError, media_permit, received};
 use serde::Deserialize;
@@ -112,8 +114,8 @@ impl Clip {
     }
 }
 
-fn command(name: &str, file: &NamedTempFile) -> Result<Command, Error> {
-    let mut cmd = Command::new(name);
+fn command(tool: Tool, file: &NamedTempFile) -> Result<Command, Error> {
+    let mut cmd = Command::new(tool.program());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     cmd.args(INPUT)
@@ -231,7 +233,7 @@ pub(super) async fn prepare(
     frames: Arc<Frames>,
 ) -> Result<(), Error> {
     let file = input_file(&source, provider).await?;
-    let output = command("ffprobe", &file)?
+    let output = command(Tool::Ffprobe, &file)?
         .args([
             "-show_entries",
             "stream=codec_type,width,height,duration:stream_side_data=rotation:format=duration",
@@ -287,7 +289,7 @@ async fn read_frames(
     mode: Mode,
     frames: &Frames,
 ) -> Result<Option<Instant>, Error> {
-    let mut cmd = command("ffmpeg", &clip.file)?;
+    let mut cmd = command(Tool::Ffmpeg, &clip.file)?;
     if !start.is_zero() {
         cmd.arg("-ss").arg(start.as_secs_f64().to_string());
     }
