@@ -2121,7 +2121,7 @@ fn artwork_row(
     .build();
     Row::setting(
         "Displayed artwork",
-        "painting picture cherry blossom tree background",
+        "painting picture watercolor cherry blossom tree swallows koi heron jellyfish background",
         Container::new()
             .width(ARTWORK_WIDTH)
             .style(Style::new().flex_shrink(0.0))

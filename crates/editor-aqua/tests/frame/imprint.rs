@@ -6,6 +6,7 @@ use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::element::Container;
 use editor_aqua::frame::imprint;
 use editor_aqua::ui::kit::Radius;
+use editor_core::Artwork;
 
 #[test]
 #[expect(
@@ -22,7 +23,7 @@ fn artwork_is_clipped_to_the_sheet_when_painting_in_encoded_srgb() {
         Container::new()
             .width(400.0)
             .height(300.0)
-            .child(imprint::layer(image.clone()))
+            .child(imprint::layer(Artwork::CherryBlossom, image.clone()))
             .build()
     })
     .unwrap();
@@ -39,18 +40,28 @@ fn artwork_is_clipped_to_the_sheet_when_painting_in_encoded_srgb() {
 }
 
 #[test]
-fn resizing_the_sheet_keeps_the_branch_in_the_upper_left_and_clear_of_the_composer() {
-    use aqua_core::{Size, image::ImagePlacement};
+fn resizing_keeps_the_paintings_at_the_edges_and_the_koi_in_opposite_corners() {
+    for artwork in Artwork::ALL {
+        check_placement(artwork);
+    }
+}
 
+fn check_placement(artwork: Artwork) {
+    use aqua_core::{Size, image::ImagePlacement};
     let assets = ImageAssets::default();
-    let pixels = DecodedImage::from_rgba(3, 2, vec![255; 24]).unwrap();
+    let pixels = image::load_from_memory(editor_aqua::ui::artwork::picture(artwork))
+        .unwrap()
+        .into_rgba8();
+    let (width, height) = pixels.dimensions();
+    let natural = Size::new(width as f32, height as f32);
+    let pixels = DecodedImage::from_rgba(width, height, pixels.into_raw()).unwrap();
     let image = ImageRef::from(assets.insert(pixels).unwrap());
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(move |_| {
         Container::new()
             .width(aqua_ui::style::Length::Pct(100.0))
             .height(aqua_ui::style::Length::Pct(100.0))
-            .child(imprint::layer(image.clone()))
+            .child(imprint::layer(artwork, image.clone()))
             .build()
     })
     .unwrap();
@@ -59,35 +70,40 @@ fn resizing_the_sheet_keeps_the_branch_in_the_upper_left_and_clear_of_the_compos
         app.set_viewport(width, height, 1.25);
         app.build_frame().unwrap();
         let scene = app.tree_mut().emit_scene();
-        let branch = scene
-            .iter()
-            .find_map(|(_, item)| {
-                if let DisplayItem::Image {
-                    bounds,
-                    fit,
-                    position,
-                    source,
-                    ..
-                } = item
-                {
-                    Some(
-                        ImagePlacement::resolve(
-                            *bounds,
-                            Size::new(3.0, 2.0),
-                            *fit,
-                            *position,
-                            *source,
-                        )
-                        .unwrap()
-                        .destination,
-                    )
-                } else {
-                    None
+        let mut paintings = scene.iter().filter_map(|(_, item)| {
+            let DisplayItem::Image {
+                bounds,
+                fit,
+                position,
+                source,
+                ..
+            } = item
+            else {
+                return None;
+            };
+            Some(ImagePlacement::resolve(*bounds, natural, *fit, *position, *source).unwrap())
+        });
+        let first = paintings.next().unwrap();
+        let bounds = first.destination;
+        match artwork {
+            Artwork::CherryBlossom | Artwork::Swallows | Artwork::Koi => {
+                assert_eq!((bounds.x, bounds.y), (0.0, 0.0));
+                assert!(bounds.bottom() < height / 2.0);
+                assert!(bounds.right() < width);
+                if artwork == Artwork::Koi {
+                    let second = paintings.next().unwrap();
+                    assert!(first.source.right() <= second.source.x);
+                    assert!(second.destination.y > height / 2.0);
+                    assert!((second.destination.right() - width).abs() < 1.0);
+                    assert!((second.destination.bottom() - height).abs() < 1.0);
                 }
-            })
-            .unwrap();
-        assert_eq!((branch.x, branch.y), (0.0, 0.0));
-        assert!(branch.bottom() < height / 2.0);
-        assert!(branch.right() < width);
+            }
+            Artwork::Heron | Artwork::Jellyfish => {
+                assert!(bounds.x > width / 2.0);
+                assert!(bounds.y > 0.0);
+                assert!(bounds.bottom() <= height);
+            }
+        }
+        assert!(paintings.next().is_none());
     }
 }

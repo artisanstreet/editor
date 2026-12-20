@@ -95,9 +95,12 @@ impl RootViews {
         workspace.load_artwork(&app_media.image_assets, shell.preferences.artwork);
         let artwork = match shell.preferences.artwork {
             editor_core::DisplayedArtwork::None => None,
-            editor_core::DisplayedArtwork::Shown(key) => {
-                workspace.settings.artwork_thumbnails.get(&key).cloned()
-            }
+            editor_core::DisplayedArtwork::Shown(key) => workspace
+                .settings
+                .artwork_thumbnails
+                .get(&key)
+                .cloned()
+                .map(|image| crate::frame::imprint::layer(key, image)),
         };
         if self.workspace_key != Some(workspace.selections.key) {
             self.release_workspace_views(ui);

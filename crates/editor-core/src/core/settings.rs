@@ -43,20 +43,38 @@ pub enum Streaming {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Artwork {
     CherryBlossom,
+    Swallows,
+    Koi,
+    Heron,
+    Jellyfish,
 }
 
 impl Artwork {
-    pub const ALL: [Self; 1] = [Self::CherryBlossom];
+    pub const ALL: [Self; 5] = [
+        Self::CherryBlossom,
+        Self::Swallows,
+        Self::Koi,
+        Self::Heron,
+        Self::Jellyfish,
+    ];
 
     const fn key(self) -> &'static str {
         match self {
             Self::CherryBlossom => "cherry_blossom",
+            Self::Swallows => "swallows",
+            Self::Koi => "koi",
+            Self::Heron => "heron",
+            Self::Jellyfish => "jellyfish",
         }
     }
 
     pub const fn title(self) -> &'static str {
         match self {
             Self::CherryBlossom => "Cherry Blossom",
+            Self::Swallows => "Swallows",
+            Self::Koi => "Koi",
+            Self::Heron => "Heron",
+            Self::Jellyfish => "Jellyfish",
         }
     }
 }

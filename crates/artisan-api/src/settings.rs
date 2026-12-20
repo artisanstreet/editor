@@ -540,11 +540,18 @@ pub const SETTINGS: &[SettingDecl] = &[
         key: "displayed_artwork",
         owner: SettingOwner::Editor,
         kind: SettingKind::Options {
-            values: &["none", "cherry_blossom"],
+            values: &[
+                "none",
+                "cherry_blossom",
+                "swallows",
+                "koi",
+                "heron",
+                "jellyfish",
+            ],
         },
         default: "\"none\"",
         label: "Displayed artwork",
-        description: "Show a painted cherry branch in the upper-left corner of the conversation panel.",
+        description: "Show a grayscale watercolor along the edges of the conversation panel.",
         needs_approval: false,
     },
     SettingDecl {
