@@ -9,16 +9,11 @@ use aqua::images::ImageAssets;
 use aqua_core::ImageRef;
 use aqua_ui::element::Element;
 use artisan_api::desktop::Support;
-use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet, hash_map::Entry},
-    hash::{DefaultHasher, Hash, Hasher},
-    rc::Rc,
-};
+use std::{cell::Cell, collections::HashSet, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct Grid {
-    pictures: HashMap<Artwork, ImageRef>,
+    picture: Option<ImageRef>,
     action: Rc<Cell<Option<Action>>>,
 }
 
@@ -102,14 +97,10 @@ impl Grid {
         width: f32,
     ) -> Element {
         let computers = computers(core);
-        let mut used = HashSet::new();
+        let picture = self.picture(assets);
         let cards = computers
             .iter()
-            .map(|computer| {
-                let artwork = wallpaper(&computer.id, &mut used);
-                let picture = self.picture(assets, artwork);
-                view::card(theme, computer, picture, &self.action)
-            })
+            .map(|computer| view::card(theme, computer, picture.clone(), &self.action))
             .collect::<Vec<_>>();
         let note = if cfg!(target_arch = "wasm32") {
             Some("To control a remote desktop, open Computers in the native Artisan Editor app.")
@@ -124,35 +115,17 @@ impl Grid {
         view::page(theme, width, cards, &self.action, note)
     }
 
-    fn picture(&mut self, assets: &ImageAssets, artwork: Artwork) -> Option<ImageRef> {
-        match self.pictures.entry(artwork) {
-            Entry::Occupied(entry) => Some(entry.get().clone()),
-            Entry::Vacant(entry) => match crate::frame::imprint::thumbnail(assets, artwork) {
-                Ok(image) => Some(entry.insert(image).clone()),
+    fn picture(&mut self, assets: &ImageAssets) -> Option<ImageRef> {
+        if self.picture.is_none() {
+            match crate::frame::imprint::load(assets, Artwork::CherryBlossom) {
+                Ok(image) => self.picture = Some(image),
                 Err(error) => {
-                    tracing::warn!(?artwork, error = %diagnostics::chain(&error), "could not show the computer artwork");
-                    None
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not show the computer artwork")
                 }
-            },
+            }
         }
+        self.picture.clone()
     }
-}
-
-fn wallpaper(id: &HostId, used: &mut HashSet<Artwork>) -> Artwork {
-    if used.len() == Artwork::ALL.len() {
-        used.clear();
-    }
-    let mut hash = DefaultHasher::new();
-    id.hash(&mut hash);
-    let start = usize::try_from(hash.finish() % Artwork::ALL.len() as u64)
-        .expect("invariant: a wallpaper index fits the bundled artwork list");
-    Artwork::ALL
-        .into_iter()
-        .cycle()
-        .skip(start)
-        .take(Artwork::ALL.len())
-        .find(|artwork| used.insert(*artwork))
-        .expect("invariant: each group of computers has unused artwork")
 }
 
 fn computers(core: &Core) -> Vec<Computer> {

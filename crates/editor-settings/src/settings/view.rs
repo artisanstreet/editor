@@ -2119,7 +2119,7 @@ fn artwork_row(
     .build();
     Row::setting(
         "Displayed artwork",
-        "painting photograph picture engraving background",
+        "painting picture cherry blossom tree background",
         ui::fixed(select),
     )
 }

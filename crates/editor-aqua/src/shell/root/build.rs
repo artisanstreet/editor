@@ -76,7 +76,6 @@ impl RootViews {
             return Ok(entry);
         }
         let app_media = Self::app_media(shell, window);
-        self.imprint_scale = crate::measure::narrow(window.scale_factor);
         let phase = self.lost.advance(&shell.core, now, reduced);
         let cover = crate::shell::lost::Cover {
             theme: &theme,
@@ -92,8 +91,14 @@ impl RootViews {
             workspace
                 .settings
                 .prepare_browser_icons(&shell.core, &app_media.image_assets);
-            workspace.load_artwork_thumbnails(&app_media.image_assets, shell.preferences.artwork);
         }
+        workspace.load_artwork(&app_media.image_assets, shell.preferences.artwork);
+        let artwork = match shell.preferences.artwork {
+            editor_core::DisplayedArtwork::None => None,
+            editor_core::DisplayedArtwork::Shown(key) => {
+                workspace.settings.artwork_thumbnails.get(&key).cloned()
+            }
+        };
         if self.workspace_key != Some(workspace.selections.key) {
             self.release_workspace_views(ui);
             self.workspace_key = Some(workspace.selections.key);
@@ -508,7 +513,7 @@ impl RootViews {
                         motion: Rc::clone(&self.sidebar_views.seam),
                         clock: shell.core.clock().clone(),
                     },
-                    self.imprint.image().as_ref(),
+                    artwork,
                     reduced,
                 )
             }
@@ -639,7 +644,6 @@ impl RootViews {
         }
         self.sync_account_menu(shell, ui, ctx, window);
         self.sync_sign_in(shell, ui, ctx, window);
-        self.sync_imprint(shell, ui, ctx, window);
         if self.sidebar_views.sidebar.take_search_focus() {
             ui.focus_key(crate::frame::search::QUERY);
         }

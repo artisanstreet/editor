@@ -1925,7 +1925,7 @@ impl Workspace {
         crate::marketplace::view::build(&self.marketplace, core, theme, self.marketplace_emit())
     }
 
-    pub(crate) fn load_artwork_thumbnails(
+    pub(crate) fn load_artwork(
         &mut self,
         assets: &aqua::images::ImageAssets,
         selected: editor_core::DisplayedArtwork,
@@ -1938,7 +1938,7 @@ impl Workspace {
             if let std::collections::hash_map::Entry::Vacant(slot) =
                 self.settings.artwork_thumbnails.entry(artwork)
             {
-                match crate::frame::imprint::thumbnail(assets, artwork) {
+                match crate::frame::imprint::load(assets, artwork) {
                     Ok(image) => {
                         slot.insert(image);
                     }

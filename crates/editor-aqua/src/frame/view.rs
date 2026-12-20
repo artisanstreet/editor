@@ -67,7 +67,7 @@ pub(crate) fn body(
     overlay: Element,
     content: Vec<Element>,
     seam: crate::frame::seam::Seam,
-    artwork: Option<&std::sync::Arc<aqua::images::ImageHandle>>,
+    artwork: Option<aqua_core::ImageRef>,
     reduced: bool,
 ) -> Element {
     let edge = crate::frame::seam::drawer_edge(theme, Rc::clone(&seam.motion));
