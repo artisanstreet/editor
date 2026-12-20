@@ -90,3 +90,94 @@ fn a_stop_asked_for_while_forge_starts_stops_it() {
     assert!(log.contains("asked to stop by"), "{log}");
     assert!(!data.join("forge.pid").exists(), "{log}");
 }
+
+#[cfg(windows)]
+fn sandboxed(dir: &std::path::Path, data: &std::path::Path) -> Command {
+    let mut command = Command::new(test_support::built_binary!("forge"));
+    command.arg("--data").arg(data);
+    for (variable, folder) in [
+        ("USERPROFILE", "home"),
+        ("LOCALAPPDATA", "local"),
+        ("APPDATA", "roaming"),
+    ] {
+        let folder = dir.join(folder);
+        std::fs::create_dir_all(&folder).expect("create the sandboxed profile folder");
+        command.env(variable, folder);
+    }
+    command
+}
+
+#[cfg(windows)]
+fn serving(data: &std::path::Path, other_than: Option<u32>) -> u32 {
+    test_support::wait::wait_for(
+        "Forge to record that it serves",
+        test_support::wait::LIVENESS,
+        || {
+            std::fs::read_to_string(data.join("forge.pid"))
+                .ok()
+                .and_then(|pid| pid.trim().parse::<u32>().ok())
+                .filter(|pid| Some(*pid) != other_than)
+        },
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn a_forge_that_is_killed_while_serving_comes_back_and_then_stops_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut first = sandboxed(dir.path(), &data)
+        .args(["--listen", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    let crashed = serving(&data, None);
+    assert_eq!(crashed, first.id());
+
+    first.kill().unwrap();
+    first.wait().unwrap();
+
+    let restarted = serving(&data, Some(crashed));
+    std::fs::write(data.join("forge.stop"), restarted.to_string()).unwrap();
+    test_support::wait::wait_until(
+        "the restarted Forge to honour the stop request",
+        test_support::wait::LIVENESS,
+        || !data.join("forge.pid").exists(),
+    );
+    let log = std::fs::read_to_string(data.join("forge.log")).unwrap();
+    assert!(log.contains("Forge stopped unexpectedly"), "{log}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_forge_that_stopped_on_purpose_is_not_started_again() {
+    for (served, asked_to_stop) in [(None, None), (Some(4242), Some(4242))] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        if let Some(pid) = served {
+            std::fs::write(data.join("forge.pid"), pid.to_string()).unwrap();
+        }
+        if let Some(pid) = asked_to_stop {
+            std::fs::write(data.join("forge.stop"), pid.to_string()).unwrap();
+        }
+        let mut watching = sandboxed(dir.path(), &data)
+            .args(["--restart-after", "4242"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        drop(watching.stdin.take());
+
+        let status = test_support::wait::wait_for(
+            "the watching process to decide",
+            test_support::wait::LIVENESS,
+            || watching.try_wait().unwrap(),
+        );
+        assert!(status.success(), "{served:?} {asked_to_stop:?}");
+        assert!(
+            !data.join("forge.log").exists(),
+            "nothing was started again for {served:?} {asked_to_stop:?}"
+        );
+    }
+}

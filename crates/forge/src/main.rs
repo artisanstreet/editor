@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(not(unix))]
+mod restart;
 #[cfg(target_os = "macos")]
 mod screen;
 
@@ -57,6 +59,9 @@ struct Cli {
     log: Option<PathBuf>,
     #[arg(long, hide = true)]
     schema_version: bool,
+    #[cfg(not(unix))]
+    #[arg(long, hide = true, value_name = "PID")]
+    restart_after: Option<u32>,
     #[cfg(unix)]
     #[arg(long, hide = true)]
     backend: bool,
@@ -109,6 +114,10 @@ fn main() -> std::process::ExitCode {
     if cfg!(windows) && cli.log.is_none() {
         cli.log = Some(paths.state().join("forge.log"));
     }
+    #[cfg(not(unix))]
+    if let Some(forge) = cli.restart_after {
+        return restart_after_a_crash(forge, &cli, &paths);
+    }
     let recent = match init_tracing(cli.log.as_deref()) {
         Ok(recent) => recent,
         Err(error) => {
@@ -133,6 +142,53 @@ fn main() -> std::process::ExitCode {
             tracing::error!(error = chain, "Forge stopped");
             report(format_args!("{chain}"));
             std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restart_options(cli: &Cli) -> restart::Options {
+    restart::Options {
+        data: cli.data.clone(),
+        listen: cli.listen,
+        log: cli.log.clone(),
+    }
+}
+
+#[cfg(not(unix))]
+fn failed(error: &impl std::error::Error) -> std::process::ExitCode {
+    report(format_args!("{}", diagnostics::chain(error)));
+    std::process::ExitCode::FAILURE
+}
+
+#[cfg(not(unix))]
+fn restart_after_a_crash(
+    forge: u32,
+    cli: &Cli,
+    paths: &artisan_paths::Paths,
+) -> std::process::ExitCode {
+    match restart::ended(forge, paths.data()) {
+        Ok(restart::Verdict::Leave) => return std::process::ExitCode::SUCCESS,
+        Ok(restart::Verdict::Restart) => {}
+        Err(error) => return failed(&error),
+    }
+    if let Err(error) = init_tracing(cli.log.as_deref()) {
+        return failed(&error);
+    }
+    tracing::warn!(
+        forge,
+        "Forge stopped unexpectedly; starting it again in {} seconds",
+        restart::DELAY.as_secs()
+    );
+    match restart::restart(forge, paths.data(), &restart_options(cli)) {
+        Ok(restart::Verdict::Restart) => std::process::ExitCode::SUCCESS,
+        Ok(restart::Verdict::Leave) => {
+            tracing::info!(forge, "Forge was started or stopped meanwhile; leaving it");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            tracing::error!(error = diagnostics::chain(&error), "restart Forge");
+            failed(&error)
         }
     }
 }
@@ -335,7 +391,7 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
     }
     #[cfg(not(unix))]
     {
-        runtime.block_on(serve_recorded(config, stop))
+        runtime.block_on(serve_recorded(config, stop, &restart_options(cli)))
     }
 }
 
@@ -343,6 +399,7 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
 async fn serve_recorded(
     config: forge_http::ServeConfig,
     stop: impl Future<Output = ()>,
+    restart: &restart::Options,
 ) -> Result<(), RunError> {
     let stop_file = config.data_dir.join("forge.stop");
     let pid_file = config.data_dir.join("forge.pid");
@@ -353,6 +410,16 @@ async fn serve_recorded(
         path: pid_file.clone(),
         source,
     })?;
+    let watcher = match restart::watch(own, restart) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "Forge won't start again by itself if it crashes"
+            );
+            None
+        }
+    };
     forge.maintain_engines();
     forge
         .run_until(async {
@@ -364,6 +431,7 @@ async fn serve_recorded(
         .await;
     remove_if_present(&pid_file)?;
     remove_if_present(&stop_file)?;
+    drop(watcher);
     Ok(())
 }
 
