@@ -9,6 +9,15 @@ use crate::signin::{
     DesktopRedeemRequest, MagicFinalizeRequest, MagicFinalizeResponse, MagicRequest,
     MagicRequestResponse, MagicStatusRequest, MagicStatusResponse,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::signin::{RemoteRedeemRequest, RemoteRedeemResponse};
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteRedeemed {
+    Pending,
+    SignedIn(SessionToken),
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SessionToken(#[cfg(not(target_arch = "wasm32"))] artisan_api::Secret);
@@ -456,11 +465,27 @@ impl CoreSessionClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    async fn opened_session(
-        response: reqwest::Response,
-        action: &'static str,
-    ) -> Result<(MagicFinalizeResponse, SessionToken), NetworkError> {
-        let token = response
+    pub async fn remote_redeem(&self, verifier: &str) -> Result<RemoteRedeemed, NetworkError> {
+        let action = "collect the approved sign-in";
+        let request =
+            self.http
+                .post(self.url("/v1/auth/remote/redeem"))
+                .json(&RemoteRedeemRequest {
+                    verifier: verifier.to_owned(),
+                });
+        let response = Self::send(Self::authorize(request, None), action).await?;
+        let session = Self::session_cookie(&response);
+        match Self::read(response, action).await? {
+            RemoteRedeemResponse::Pending => Ok(RemoteRedeemed::Pending),
+            RemoteRedeemResponse::SignedIn => session
+                .map(RemoteRedeemed::SignedIn)
+                .ok_or(NetworkError::NoSession { action }),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn session_cookie(response: &reqwest::Response) -> Option<SessionToken> {
+        response
             .headers()
             .get_all(reqwest::header::SET_COOKIE)
             .iter()
@@ -470,11 +495,18 @@ impl CoreSessionClient {
                     .split(';')
                     .next()
                     .and_then(|pair| pair.trim().strip_prefix("ast_session="))
-                    .map(str::to_owned)
+                    .map(|token| SessionToken::new(token.to_owned()))
             })
-            .ok_or(NetworkError::NoSession { action })?;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn opened_session(
+        response: reqwest::Response,
+        action: &'static str,
+    ) -> Result<(MagicFinalizeResponse, SessionToken), NetworkError> {
+        let token = Self::session_cookie(&response).ok_or(NetworkError::NoSession { action })?;
         let finalized: MagicFinalizeResponse = Self::read(response, action).await?;
-        Ok((finalized, SessionToken::new(token)))
+        Ok((finalized, token))
     }
 
     #[cfg(target_arch = "wasm32")]

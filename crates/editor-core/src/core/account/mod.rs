@@ -33,7 +33,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
 pub const HAS_LOCAL_FORGE: bool = !cfg!(any(target_arch = "wasm32", target_os = "ios"));
-pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
+pub use artisan_account::AUTH_ORIGIN;
 
 #[must_use]
 pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {

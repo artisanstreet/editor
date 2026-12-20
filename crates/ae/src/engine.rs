@@ -401,7 +401,7 @@ async fn login(engines: &Engines, engine: EngineId, with_api_key: bool) -> Resul
                                 ""
                             };
                             ui::note("Open this link to sign in", format!("{link}{then}"));
-                            open_browser(link);
+                            crate::platform::open_browser(link);
                             shown_url = url;
                         }
                         if code.is_some() && code != shown_code {
@@ -436,31 +436,5 @@ async fn login(engines: &Engines, engine: EngineId, with_api_key: bool) -> Resul
                 return Err(LoginError::Cancelled);
             }
         }
-    }
-}
-
-fn open_browser(link: &str) {
-    if !ui::interactive() {
-        return;
-    }
-    let mut command = if cfg!(windows) || crate::platform::in_wsl() {
-        let mut command = std::process::Command::new("rundll32.exe");
-        command.args(["url.dll,FileProtocolHandler", link]);
-        command
-    } else if cfg!(target_os = "macos") {
-        let mut command = std::process::Command::new("open");
-        command.arg(link);
-        command
-    } else {
-        let mut command = std::process::Command::new("xdg-open");
-        command.arg(link);
-        command
-    };
-    if let Err(error) = crate::sys::spawn_detached(
-        command
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-    ) {
-        tracing::warn!("open {link} in the browser: {}", diagnostics::chain(&error));
     }
 }

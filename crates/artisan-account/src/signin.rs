@@ -96,6 +96,25 @@ impl std::fmt::Debug for MagicFinalizeRequest {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoteRedeemRequest {
+    pub verifier: String,
+}
+
+impl std::fmt::Debug for RemoteRedeemRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemoteRedeemRequest(redacted)")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(crate) enum RemoteRedeemResponse {
+    Pending,
+    SignedIn,
+}
+
 impl std::fmt::Debug for DesktopRedeemRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("DesktopRedeemRequest(redacted)")
