@@ -146,10 +146,6 @@ fn wait_for_approval(
     }
 }
 
-fn invitation(link: &str, code: &str) -> String {
-    format!("{link}\n\nOpen it on any device and check that the page shows {code}.")
-}
-
 fn question(membership: &Membership, label: &str, email: &str) -> String {
     let ask = match membership {
         Membership::Unpaired | Membership::Member { .. } => {
@@ -303,7 +299,9 @@ pub(crate) fn login(core: Option<&str>, args: &LoginArgs) -> Result<(), LoginErr
         .map_err(LoginError::Session)?;
     let sign_in = RemoteSignIn::generate()?;
     let link = sign_in.link(args.auth.as_deref().unwrap_or(AUTH_ORIGIN), &label);
-    ui::note("Sign in with this link", invitation(&link, &sign_in.code()));
+    ui::step("Open this link on any device to sign in:");
+    ui::status(&link);
+    ui::info(format!("The page should show the code {}.", sign_in.code()));
     if crate::platform::has_desktop() {
         crate::platform::open_browser(&link);
     }
