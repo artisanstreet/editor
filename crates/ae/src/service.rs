@@ -7,9 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod cron;
 #[cfg(target_os = "macos")]
 mod launchd;
 mod leftovers;
+mod linger;
+mod session;
+
+pub(crate) use linger::Linger;
 
 pub(crate) const UNIT: &str = "artisan-forge.service";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -64,6 +69,22 @@ pub(crate) enum AutostartError {
     Run(#[from] RunError),
     #[error("remove Forge's systemd unit")]
     Remove(#[source] RemoveError),
+    #[error("find where desktop sessions keep their startup entries")]
+    SessionFolder(#[source] EnvPathError),
+    #[error("read Forge's desktop startup entry {}", path.display())]
+    ReadSessionEntry {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("write Forge's desktop startup entry")]
+    WriteSessionEntry(#[source] WriteError),
+    #[error("remove Forge's desktop startup entry")]
+    RemoveSessionEntry(#[source] RemoveError),
+    #[error("remove Forge from the crontab")]
+    Cron(#[source] Box<cron::CronError>),
+    #[error(transparent)]
+    Linger(Box<linger::LingerError>),
     #[cfg(target_os = "macos")]
     #[error("find the home folder for Forge's launch agent")]
     Home(#[source] EnvPathError),
@@ -424,6 +445,14 @@ fn unit_text(forge: &Path, mode: StopMode, path: Option<&str>) -> String {
     )
 }
 
+fn chosen_directories(names: &[&'static str]) -> Vec<(&'static str, PathBuf)> {
+    names
+        .iter()
+        .filter_map(|name| Some((*name, PathBuf::from(std::env::var_os(name)?))))
+        .filter(|(_, directory)| directory.is_absolute())
+        .collect()
+}
+
 fn this_unit(mode: StopMode) -> Result<String, LocateError> {
     let path =
         std::env::var_os("PATH").map(|installer| service_path(&installer, &std::env::temp_dir()));
@@ -443,19 +472,13 @@ fn this_unit(mode: StopMode) -> Result<String, LocateError> {
         .find(key)
         .expect("invariant: the Forge unit has a fixed environment entry");
     let mut variables = String::new();
-    for name in [
+    for (name, directory) in chosen_directories(&[
         "XDG_DATA_HOME",
         "XDG_CONFIG_HOME",
         "XDG_STATE_HOME",
         "XDG_CACHE_HOME",
         "XDG_RUNTIME_DIR",
-    ] {
-        let Some(directory) = std::env::var_os(name).map(PathBuf::from) else {
-            continue;
-        };
-        if !directory.is_absolute() {
-            continue;
-        }
+    ]) {
         writeln!(
             variables,
             "Environment={}",
@@ -484,13 +507,123 @@ fn run_command(forge: &Path) -> String {
     format!("\"{}\"", forge.display())
 }
 
-pub(crate) fn enable_autostart() -> Result<&'static str, AutostartError> {
+#[derive(Debug)]
+pub(crate) enum Autostart {
+    Systemd(Linger),
+    SignIn,
+    #[cfg(target_os = "macos")]
+    Launchd,
+    DesktopSession,
+    Cron,
+    Manual,
+}
+
+impl std::fmt::Display for Autostart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Systemd(Linger::AlreadyOn | Linger::TurnedOn) => {
+                "starts when this computer starts (systemd)"
+            }
+            Self::Systemd(Linger::Off { .. }) => "starts at login (systemd)",
+            Self::SignIn => "starts at sign-in",
+            #[cfg(target_os = "macos")]
+            Self::Launchd => "starts at login (launchd)",
+            Self::DesktopSession => "starts when you log in to the desktop",
+            Self::Cron => "starts when this computer starts (cron)",
+            Self::Manual => {
+                "start it with `ae forge start` after a restart (there is no systemd user session, desktop session or crontab here to start it)"
+            }
+        })
+    }
+}
+
+fn linger_record() -> Result<PathBuf, LocateError> {
+    Ok(paths::layout(App::Forge)?.state().join("linger"))
+}
+
+fn session_entry() -> Result<PathBuf, AutostartError> {
+    Ok(session::entry_path(
+        &artisan_paths::xdg_config().map_err(AutostartError::SessionFolder)?,
+    ))
+}
+
+fn remove_session_entry() -> Result<(), AutostartError> {
+    let entry = session_entry()?;
+    let text = match std::fs::read_to_string(&entry) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(AutostartError::ReadSessionEntry {
+                path: entry,
+                source,
+            });
+        }
+    };
+    if our_forges()?
+        .iter()
+        .any(|forge| session::entry_runs(&text, forge))
+    {
+        sys::remove(&entry).map_err(AutostartError::RemoveSessionEntry)?;
+    }
+    Ok(())
+}
+
+fn start_without_systemd(forge: &Path) -> Result<Autostart, AutostartError> {
+    let log = log_file()?;
+    let forges = our_forges()?;
+    if session::exists() {
+        cron::remove(&forges).map_err(|error| AutostartError::Cron(Box::new(error)))?;
+        sys::write(&session_entry()?, &session::entry_text(forge, &log))
+            .map_err(AutostartError::WriteSessionEntry)?;
+        return Ok(Autostart::DesktopSession);
+    }
+    remove_session_entry()?;
+    let mut environment = chosen_directories(&[
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ]);
+    if let Some(path) = std::env::var_os("PATH")
+        .and_then(|installer| service_path(&installer, &std::env::temp_dir()).kept)
+    {
+        environment.push(("PATH", PathBuf::from(path)));
+    }
+    let scheduled =
+        cron::entry(forge, &log, &environment).and_then(|entry| cron::install(&entry, &forges));
+    match scheduled {
+        Ok(cron::Installed::Yes) => Ok(Autostart::Cron),
+        Ok(cron::Installed::NoCrontab) => Ok(Autostart::Manual),
+        Err(error) => {
+            crate::ui::warning(format!(
+                "Couldn't add Forge to the crontab: {}",
+                diagnostics::chain(&error)
+            ));
+            Ok(Autostart::Manual)
+        }
+    }
+}
+
+fn start_with_systemd() -> Result<Autostart, AutostartError> {
+    remove_session_entry()?;
+    cron::remove(&our_forges()?).map_err(|error| AutostartError::Cron(Box::new(error)))?;
+    write_unit(StopMode::Gateway)?;
+    sys::run("systemctl", &["--user", "daemon-reload"])?;
+    sys::run("systemctl", &["--user", "enable", UNIT])?;
+    let linger = linger::keep_running(&linger_record()?);
+    if let Linger::Off { user, error } = &linger {
+        crate::ui::warning(format!(
+            "Forge stops when you log out and waits for your next login after a restart: {}. To keep it running, run `sudo loginctl enable-linger {user}`",
+            diagnostics::chain(error)
+        ));
+    }
+    Ok(Autostart::Systemd(linger))
+}
+
+pub(crate) fn enable_autostart() -> Result<Autostart, AutostartError> {
     let forge = paths::binary(App::Forge)?;
     if systemd_available() {
-        write_unit(StopMode::Gateway)?;
-        sys::run("systemctl", &["--user", "daemon-reload"])?;
-        sys::run("systemctl", &["--user", "enable", UNIT])?;
-        Ok("starts at login (systemd)")
+        start_with_systemd()
     } else if cfg!(windows) {
         sys::run(
             "reg.exe",
@@ -504,19 +637,19 @@ pub(crate) fn enable_autostart() -> Result<&'static str, AutostartError> {
                 "/f",
             ],
         )?;
-        Ok("starts at sign-in")
+        Ok(Autostart::SignIn)
     } else if cfg!(target_os = "linux") {
-        Ok("start it with `ae forge start` (systemd isn't running here)")
+        start_without_systemd(&forge)
     } else {
         #[cfg(target_os = "macos")]
-        return enable_launch_agent(&forge);
+        return enable_launch_agent(&forge).map(|()| Autostart::Launchd);
         #[cfg(not(target_os = "macos"))]
-        Ok("start it with `ae forge start`")
+        Ok(Autostart::Manual)
     }
 }
 
 #[cfg(target_os = "macos")]
-fn enable_launch_agent(forge: &Path) -> Result<&'static str, AutostartError> {
+fn enable_launch_agent(forge: &Path) -> Result<(), AutostartError> {
     let agent = launchd::agent_path(&artisan_paths::home().map_err(AutostartError::Home)?);
     let path =
         std::env::var_os("PATH").map(|installer| service_path(&installer, &std::env::temp_dir()));
@@ -527,8 +660,7 @@ fn enable_launch_agent(forge: &Path) -> Result<&'static str, AutostartError> {
         ));
     }
     let text = launchd::agent_text(forge, path.as_ref().and_then(|path| path.kept.as_deref()));
-    sys::write(&agent, &text).map_err(AutostartError::WriteAgent)?;
-    Ok("starts at login (launchd)")
+    sys::write(&agent, &text).map_err(AutostartError::WriteAgent)
 }
 
 #[cfg(target_os = "macos")]
@@ -553,7 +685,6 @@ fn disable_launch_agent() -> Result<(), AutostartError> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 fn our_forges() -> Result<[PathBuf; 2], LocateError> {
     let name = App::Forge.binary_name();
     Ok([
@@ -596,6 +727,11 @@ pub(crate) fn disable_autostart() -> Result<(), AutostartError> {
         if manager {
             sys::run("systemctl", &["--user", "daemon-reload"])?;
         }
+    }
+    if cfg!(target_os = "linux") {
+        linger::undo(&linger_record()?).map_err(|error| AutostartError::Linger(Box::new(error)))?;
+        remove_session_entry()?;
+        cron::remove(&our_forges()?).map_err(|error| AutostartError::Cron(Box::new(error)))?;
     }
     if cfg!(windows) && run_entry()?.is_some_and(|command| command == run_command_of_forge()) {
         sys::run("reg.exe", &["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])?;

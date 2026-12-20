@@ -130,6 +130,36 @@ pub(crate) fn output(program: &str, args: &[&str]) -> Result<String, RunError> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+pub(crate) fn feed(program: &str, args: &[&str], input: &str) -> Result<(), RunError> {
+    use std::io::Write as _;
+    let start = |source| RunError::Start {
+        program: program.to_owned(),
+        source,
+    };
+    let mut child = quiet(Command::new(program).args(args))
+        .env_remove("LD_LIBRARY_PATH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(start)?;
+    let fed = child
+        .stdin
+        .take()
+        .expect("invariant: the child's stdin is piped")
+        .write_all(input.as_bytes());
+    let output = child.wait_with_output().map_err(start)?;
+    if !output.status.success() {
+        return Err(RunError::Failed {
+            program: program.to_owned(),
+            args: args.join(" "),
+            status: output.status,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    fed.map_err(start)
+}
+
 pub(crate) fn powershell(script: &str) -> Result<String, RunError> {
     let output = powershell_command(script)
         .output()
