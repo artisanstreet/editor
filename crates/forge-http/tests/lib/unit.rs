@@ -826,41 +826,6 @@ async fn refusals_name_what_is_missing_or_stale_and_only_switches_save_raw() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_editor_turns_computer_use_on_through_the_settings_route() {
-    let (_dir, address, store) = forge().await;
-    let editor = paired(&store, address, "computer use").await;
-    let on = editor
-        .http
-        .put(editor.url("/settings/computer_use"))
-        .json(&serde_json::json!(true))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(on.status(), 200);
-    let state: State = editor
-        .http
-        .get(editor.url("/state"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        state.settings.get("computer_use"),
-        Some(&serde_json::json!(true))
-    );
-    let garbled = editor
-        .http
-        .put(editor.url("/settings/computer_use"))
-        .json(&serde_json::json!("on"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(garbled.status(), 400);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_failing_store_answers_content_reads_as_internal_while_bad_ranges_stay_client_errors() {
     let (dir, address, store) = forge().await;
     let editor = paired(&store, address, "broken store").await;

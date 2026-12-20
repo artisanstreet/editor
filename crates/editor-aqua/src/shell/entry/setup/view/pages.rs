@@ -15,7 +15,6 @@ impl Feature {
             Self::Notifications => "Notifications",
             Self::Suggestions => "Suggestions",
             Self::Resume => "Continue after restart",
-            Self::ComputerUse => "Computer use",
             Self::Usage => "Usage analytics",
             Self::Crashes => "Crash reports",
         }

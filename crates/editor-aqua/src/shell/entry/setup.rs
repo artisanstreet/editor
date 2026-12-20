@@ -40,18 +40,16 @@ enum Feature {
     Notifications,
     Suggestions,
     Resume,
-    ComputerUse,
     Usage,
     Crashes,
 }
 
 impl Feature {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 6] = [
         Self::Voice,
         Self::Notifications,
         Self::Suggestions,
         Self::Resume,
-        Self::ComputerUse,
         Self::Usage,
         Self::Crashes,
     ];
@@ -62,7 +60,6 @@ impl Feature {
             Self::Notifications => "notifications",
             Self::Suggestions => "suggestions",
             Self::Resume => "continue_after_restart",
-            Self::ComputerUse => "computer_use",
             Self::Usage => editor_core::telemetry::USAGE_KEY,
             Self::Crashes => editor_core::telemetry::CRASHES_KEY,
         }

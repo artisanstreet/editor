@@ -356,15 +356,6 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: true,
     },
     SettingDecl {
-        key: "computer_use",
-        owner: SettingOwner::Forge,
-        kind: SettingKind::Bool,
-        default: "false",
-        label: "Computer use",
-        description: "Let agents capture and control the configured agent display. A virtual monitor still shares your keyboard and cursor; your input pauses automation. Moving your windows, launching apps and accessing the shared clipboard require approval.",
-        needs_approval: true,
-    },
-    SettingDecl {
         key: "curated_models",
         owner: SettingOwner::Editor,
         kind: SettingKind::SystemSwitch,

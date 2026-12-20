@@ -3332,28 +3332,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forge-computer"
-version = "0.0.4"
-dependencies = [
- "artisan-api",
- "base64 0.22.1",
- "diagnostics",
- "forge-engines",
- "forge-mcp",
- "forge-runs",
- "forge-store",
- "png",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "tracing",
- "windows 0.62.2",
- "workspace-hack",
-]
-
-[[package]]
 name = "forge-content"
 version = "0.0.4"
 dependencies = [
@@ -3427,7 +3405,6 @@ dependencies = [
  "dirs",
  "ed25519-dalek",
  "forge-browser",
- "forge-computer",
  "forge-engines",
  "forge-mcp",
  "forge-runs",
