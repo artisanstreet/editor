@@ -1,6 +1,7 @@
 use crate::forge::ForgeError;
 use crate::format;
 use crate::server::{Failure, Tool};
+use crate::servers;
 use crate::transcript::{self, Options, RenderError};
 use artisan_api::{
     EditorCall, EngineId, InstallState, ItemId, ItemsQuery, McpMutation, McpServer, Permissions,
@@ -11,7 +12,6 @@ use forge_store::{GrepCursor, GrepQuery, RecallKind, RecallScope, SearchCursor};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -526,7 +526,7 @@ fn extension_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "list_mcp_servers",
-            description: "The MCP servers every harness gets (environment values hidden).",
+            description: "The MCP servers every harness gets, with whether each is on and signed in. Environment and header values stay hidden.",
             properties: || json!({}),
             required: &[],
             output_schema: None,
@@ -535,7 +535,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_mcp_server",
-            description: "Adds or replaces an MCP server for every harness: a command (with args and env) or a url. Asks the user first. New threads get it.",
+            description: "Adds or replaces an MCP server for every harness: a command (with args and env) or a url (with headers and sse). Replacing the same url keeps its headers and sse unless given. Asks the user first. New threads get it.",
             properties: || {
                 json!({
                     "name": { "type": "string" },
@@ -543,6 +543,9 @@ fn extension_tools() -> Vec<Tool> {
                     "args": { "type": "array", "items": { "type": "string" } },
                     "env": { "type": "object", "additionalProperties": { "type": "string" } },
                     "url": { "type": "string" },
+                    "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "HTTP headers sent to a url server, such as Authorization. Values are kept secret and never shown again; {} removes them." },
+                    "sse": { "type": "boolean", "description": "The url speaks the older SSE transport (default false)." },
+                    "enabled": { "type": "boolean", "description": "false saves it turned off. Default on for a new server, unchanged for an existing one." },
                     "navigate_user": navigate_user_schema(),
                 })
             },
@@ -561,6 +564,15 @@ fn extension_tools() -> Vec<Tool> {
             destructive: true,
         },
         Tool {
+            name: "set_mcp_server_enabled",
+            description: "Turns a saved MCP server on or off in every harness without changing it. Asks the user first. New threads follow it.",
+            properties: || json!({ "name": { "type": "string" }, "enabled": { "type": "boolean" } }),
+            required: &["name", "enabled"],
+            output_schema: None,
+            read_only: false,
+            destructive: false,
+        },
+        Tool {
             name: "sign_in_mcp_server",
             description: "Signs in to an HTTP MCP server that refuses without one (HTTP 401; list_mcp_servers says `needs sign-in`), with the OAuth flow MCP specifies. Returns the link the user approves in their browser; Artisan then keeps the token for every harness and new threads get the server's tools. Needs the Editor open. Don't open settings for this.",
             properties: || json!({ "name": { "type": "string" }, "navigate_user": navigate_user_schema() }),
@@ -568,6 +580,15 @@ fn extension_tools() -> Vec<Tool> {
             output_schema: None,
             read_only: false,
             destructive: false,
+        },
+        Tool {
+            name: "sign_out_mcp_server",
+            description: "Signs out of an MCP server that list_mcp_servers shows as signed in: Artisan forgets its token and new threads lose its tools until someone signs in again. Asks the user first.",
+            properties: || json!({ "name": { "type": "string" } }),
+            required: &["name"],
+            output_schema: None,
+            read_only: false,
+            destructive: true,
         },
         Tool {
             name: "list_skills",
@@ -694,10 +715,10 @@ fn setting_page(key: &str) -> &'static str {
 
 const fn auth_note(status: Option<&artisan_api::McpAuthStatus>) -> &'static str {
     match status {
-        Some(artisan_api::McpAuthStatus::NeedsSignIn) => " · needs sign-in (sign_in_mcp_server)",
-        Some(artisan_api::McpAuthStatus::SignedIn) => " · signed in",
+        Some(artisan_api::McpAuthStatus::NeedsSignIn) => ", needs sign-in (sign_in_mcp_server)",
+        Some(artisan_api::McpAuthStatus::SignedIn) => ", signed in",
         Some(artisan_api::McpAuthStatus::NeedsToken) => {
-            " · refused without a token: it needs an Authorization header, which the user adds on its card"
+            ", refused without a token: give it an Authorization header with add_mcp_server"
         }
         None => "",
     }
@@ -1667,11 +1688,18 @@ pub(crate) async fn call(
                         String::new()
                     } else {
                         let keys: Vec<&str> = server.env.keys().map(String::as_str).collect();
-                        format!(" · env {}", keys.join(", "))
+                        format!(", env {}", keys.join(", "))
+                    };
+                    let headers = if server.headers.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", headers {}", servers::header_names(server))
                     };
                     format!(
-                        "- **{}** `{target}`{env}{}",
+                        "- **{}** `{target}`{env}{headers}{}{}{}",
                         server.name,
+                        if server.sse { ", sse" } else { "" },
+                        if server.disabled { ", off" } else { "" },
                         auth_note(auth.get(&server.name))
                     )
                 })
@@ -1679,61 +1707,39 @@ pub(crate) async fn call(
                 .join("\n"))
         }
         "add_mcp_server" => {
-            #[derive(Deserialize)]
-            struct Add {
-                name: String,
-                #[serde(default)]
-                command: String,
-                #[serde(default)]
-                args: Vec<String>,
-                #[serde(default)]
-                env: BTreeMap<String, String>,
-                url: Option<String>,
-                #[serde(default)]
-                navigate_user: bool,
-            }
-            let add: Add = args(arguments)?;
+            let add: servers::Add = args(arguments)?;
             let (added, navigate_user) = (add.name.clone(), add.navigate_user);
-            if OWN_SERVERS.contains(&add.name.as_str()) {
+            if OWN_SERVERS.contains(&added.as_str()) {
                 return Err(
                     Refused("That name is one of Artisan's own servers.".to_owned()).into(),
                 );
             }
-            if add.command.is_empty() == add.url.is_none() {
-                return Err(
-                    Refused("An MCP server has either a command or a url.".to_owned()).into(),
-                );
-            }
-            let what = add
+            let previous = mcp_servers(hub)
+                .await?
+                .into_iter()
+                .find(|server| server.name == added);
+            let server = add.server(previous.as_ref())?;
+            let what = server
                 .url
                 .clone()
-                .unwrap_or_else(|| format!("{} {}", add.command, add.args.join(" ")));
+                .unwrap_or_else(|| format!("{} {}", server.command, server.args.join(" ")));
+            let headers = if server.headers.is_empty() {
+                String::new()
+            } else {
+                format!(", sending the headers {}", servers::header_names(&server))
+            };
+            let off = if server.disabled { ", turned off" } else { "" };
             approve(
                 hub,
                 caller,
                 name,
-                format!("Give every harness the MCP server {} ({what})", add.name),
+                format!("Give every harness the MCP server {added} ({what}){headers}{off}"),
             )
             .await?;
-            let previous = mcp_servers(hub)
-                .await?
-                .into_iter()
-                .find(|server| server.name == add.name);
-            let disabled = previous.as_ref().is_some_and(|server| server.disabled);
+            let saved_off = server.disabled;
             let servers = hub
                 .mcp()
-                .mutate(McpMutation::Upsert {
-                    previous,
-                    server: McpServer {
-                        name: add.name,
-                        command: add.command,
-                        args: add.args,
-                        env: add.env,
-                        url: add.url,
-                        disabled,
-                        ..McpServer::default()
-                    },
-                })
+                .mutate(McpMutation::Upsert { previous, server })
                 .await
                 .map_err(forge("save the MCP servers"))?;
             hub.mcp().check_auth().await;
@@ -1748,14 +1754,62 @@ pub(crate) async fn call(
                     " It needs a sign-in first: sign_in_mcp_server."
                 }
                 Some(artisan_api::McpAuthStatus::NeedsToken) => {
-                    " It refuses without a token: the user adds an Authorization header on its card."
+                    " It refuses without a token: call add_mcp_server again with an Authorization header."
                 }
-                _ => "",
+                Some(artisan_api::McpAuthStatus::SignedIn) | None => "",
+            };
+            let state = if saved_off {
+                format!(" {added} is off; set_mcp_server_enabled turns it on.")
+            } else {
+                String::new()
             };
             let note = navigate_if_asked(hub, navigate_user, "extensions").await;
             Ok(format!(
-                "{} MCP servers; new threads get them.{sign_in}{note}",
+                "{} MCP servers; new threads get them.{state}{sign_in}{note}",
                 servers.len()
+            ))
+        }
+        "set_mcp_server_enabled" => {
+            #[derive(Deserialize)]
+            struct Enable {
+                name: String,
+                enabled: bool,
+            }
+            let enable: Enable = args(arguments)?;
+            let previous = mcp_servers(hub)
+                .await?
+                .into_iter()
+                .find(|server| server.name == enable.name)
+                .ok_or_else(|| Refused(format!("There is no MCP server {}.", enable.name)))?;
+            let state = if enable.enabled { "on" } else { "off" };
+            if previous.disabled != enable.enabled {
+                return Ok(format!("{} is already {state}.", enable.name));
+            }
+            approve(
+                hub,
+                caller,
+                name,
+                format!(
+                    "Turn the MCP server {} {state} in every harness",
+                    enable.name
+                ),
+            )
+            .await?;
+            let server = McpServer {
+                disabled: !enable.enabled,
+                ..previous.clone()
+            };
+            hub.mcp()
+                .mutate(McpMutation::Upsert {
+                    previous: Some(previous),
+                    server,
+                })
+                .await
+                .map_err(forge("save the MCP servers"))?;
+            hub.mcp().check_auth().await;
+            Ok(format!(
+                "{} is {state}; new threads follow it.",
+                enable.name
             ))
         }
         "remove_mcp_server" => {
@@ -1810,6 +1864,45 @@ pub(crate) async fn call(
                     sign_in.name
                 )
             })
+        }
+        "sign_out_mcp_server" => {
+            #[derive(Deserialize)]
+            struct SignOut {
+                name: String,
+            }
+            let sign_out: SignOut = args(arguments)?;
+            if !mcp_servers(hub)
+                .await?
+                .iter()
+                .any(|server| server.name == sign_out.name)
+            {
+                return Err(Refused(format!("There is no MCP server {}.", sign_out.name)).into());
+            }
+            let signed_in = hub
+                .mcp()
+                .auth()
+                .await
+                .map_err(forge("read the MCP sign-in states"))?
+                .get(&sign_out.name)
+                == Some(&artisan_api::McpAuthStatus::SignedIn);
+            if !signed_in {
+                return Err(Refused(format!("{} is not signed in.", sign_out.name)).into());
+            }
+            approve(
+                hub,
+                caller,
+                name,
+                format!("Sign out of the MCP server {}", sign_out.name),
+            )
+            .await?;
+            hub.mcp()
+                .sign_out(&sign_out.name)
+                .await
+                .map_err(forge("sign out of the MCP server"))?;
+            Ok(format!(
+                "Signed out of {}. sign_in_mcp_server signs in again.",
+                sign_out.name
+            ))
         }
         "list_skills" => {
             let skills = hub

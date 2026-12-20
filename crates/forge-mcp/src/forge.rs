@@ -24,6 +24,8 @@ pub enum ForgeError {
     #[error(transparent)]
     McpAuth(#[from] forge_runs::McpAuthError),
     #[error(transparent)]
+    McpStore(#[from] forge_runs::McpStoreError),
+    #[error(transparent)]
     MessageAgent(#[from] forge_runs::MessageAgentError),
     #[error(transparent)]
     SaveGlobalPrompt(#[from] forge_runs::SaveGlobalPromptError),
@@ -127,6 +129,7 @@ impl ForgeError {
             | Self::Forget(_)
             | Self::MemoryIndex(_)
             | Self::ReadMemory(_)
+            | Self::McpStore(_)
             | Self::TrackRemoteAgent(_)
             | Self::RemoteAgentMoved(_) => ErrorClass::Internal,
         }

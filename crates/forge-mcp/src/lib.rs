@@ -6,6 +6,7 @@ mod memory;
 mod names;
 mod remote;
 pub mod server;
+mod servers;
 mod tools;
 mod transcript;
 mod validation;
