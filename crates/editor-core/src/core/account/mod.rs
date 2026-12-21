@@ -22,7 +22,7 @@ use crate::core::{
 pub use artisan_account::browser::Provider;
 use artisan_account::browser::{self, Callback, Handoff, Problem, ReceiveError};
 use artisan_account::network::{
-    AccountProfile, CoreSessionClient, NetworkError, RelayQuota, SessionToken,
+    AccountProfile, CoreSessionClient, MagicStatus, NetworkError, RelayQuota, SessionToken,
 };
 pub use enrollment::LocalForge;
 use enrollment::{AeBinding, BindForgeError};
@@ -695,16 +695,17 @@ impl Account {
                     sender.offer(Message::PollFailed(generation, error)).await;
                     return;
                 }
-                let result = http.magic_status(&id, &secret).await.map(|status| {
-                    match status.status.as_str() {
-                        "pending" => SignInStatus::Waiting,
-                        "email_approved" => SignInStatus::Approved {
-                            email: status.email,
-                            totp_required: status.totp_required,
-                        },
-                        _ => SignInStatus::Expired,
-                    }
-                });
+                let result =
+                    http.magic_status(&id, &secret)
+                        .await
+                        .map(|status| match status.status {
+                            MagicStatus::Pending => SignInStatus::Waiting,
+                            MagicStatus::EmailApproved => SignInStatus::Approved {
+                                email: status.email,
+                                totp_required: status.totp_required,
+                            },
+                            MagicStatus::Completed | MagicStatus::Expired => SignInStatus::Expired,
+                        });
                 let done = !matches!(&result, Ok(SignInStatus::Waiting))
                     && !result.as_ref().is_err_and(NetworkError::is_unreachable);
                 let (applied, acknowledged) = tokio::sync::oneshot::channel();

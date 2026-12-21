@@ -11,7 +11,7 @@ fn status_and_finalize_reads_tolerate_future_fields() {
         "future": [1],
     });
     let status: MagicStatusResponse = serde_json::from_value(raw).unwrap();
-    assert_eq!(status.status, "pending");
+    assert_eq!(status.status, MagicStatus::Pending);
     let raw = serde_json::json!({
         "session_id": "sess_1",
         "account_id": "acct_1",
@@ -21,6 +21,28 @@ fn status_and_finalize_reads_tolerate_future_fields() {
     });
     let finalize: MagicFinalizeResponse = serde_json::from_value(raw).unwrap();
     assert_eq!(finalize.session_id, "sess_1");
+}
+
+#[test]
+fn every_status_core_sends_decodes_and_an_unknown_one_is_refused() {
+    let status = |status: &str| {
+        serde_json::from_value::<MagicStatusResponse>(serde_json::json!({
+            "request_id": "logreq_1",
+            "status": status,
+            "totp_required": false,
+            "email": "a@example.invalid",
+            "expires_at": "2030-01-01T00:00:00Z",
+        }))
+        .map(|response| response.status)
+    };
+    assert_eq!(status("pending").unwrap(), MagicStatus::Pending);
+    assert_eq!(
+        status("email_approved").unwrap(),
+        MagicStatus::EmailApproved
+    );
+    assert_eq!(status("completed").unwrap(), MagicStatus::Completed);
+    assert_eq!(status("expired").unwrap(), MagicStatus::Expired);
+    status("approved").expect_err("a status Core doesn't send is a decode failure");
 }
 
 #[test]

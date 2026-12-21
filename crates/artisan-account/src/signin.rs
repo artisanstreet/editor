@@ -29,10 +29,19 @@ pub(crate) struct MagicStatusRequest {
     pub request_secret: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MagicStatus {
+    Pending,
+    EmailApproved,
+    Completed,
+    Expired,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MagicStatusResponse {
     pub request_id: String,
-    pub status: String,
+    pub status: MagicStatus,
     pub totp_required: bool,
     pub email: String,
     pub expires_at: String,

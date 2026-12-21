@@ -5,6 +5,7 @@ pub mod telemetry;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::signin::MagicStatus;
 use crate::signin::{
     DesktopRedeemRequest, MagicFinalizeRequest, MagicFinalizeResponse, MagicRequest,
     MagicRequestResponse, MagicStatusRequest, MagicStatusResponse,
