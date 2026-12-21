@@ -406,13 +406,36 @@ pub struct RelayClient {
     exchange_deadline: Duration,
 }
 
+pub enum InitialTicket<'a> {
+    Issued {
+        ticket: &'a str,
+        cnf_secret: &'a [u8; 32],
+    },
+    Request,
+}
+
+impl std::fmt::Debug for InitialTicket<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Issued { .. } => "Issued(..)",
+            Self::Request => "Request",
+        })
+    }
+}
+
+impl InitialTicket<'_> {
+    #[must_use]
+    pub fn take(&mut self) -> Self {
+        std::mem::replace(self, Self::Request)
+    }
+}
+
 impl RelayClient {
     pub async fn connect(
         carrier: Carrier,
         account_id: &str,
         machine_id: &str,
-        ticket: &str,
-        cnf_secret: &[u8; 32],
+        admission: InitialTicket<'_>,
         forge_ed25519_b64u: &str,
         issuer: TicketIssuer,
     ) -> Result<Self, ConnectRelayError> {
@@ -432,10 +455,13 @@ impl RelayClient {
             issuer,
         });
         let cancel = CancellationToken::new();
-        let conn = route
-            .open_with("unary", ticket, cnf_secret, &cancel)
-            .await
-            .map_err(ConnectRelayError::Open)?;
+        let conn = match admission {
+            InitialTicket::Issued { ticket, cnf_secret } => {
+                route.open_with("unary", ticket, cnf_secret, &cancel).await
+            }
+            InitialTicket::Request => route.open("unary", &cancel).await,
+        }
+        .map_err(ConnectRelayError::Open)?;
         let hop = conn.hop;
         Ok(Self {
             route,
@@ -472,8 +498,10 @@ impl RelayClient {
             },
             account_id,
             machine_id,
-            &ticket.ticket,
-            keypair.secret(),
+            InitialTicket::Issued {
+                ticket: &ticket.ticket,
+                cnf_secret: keypair.secret(),
+            },
             forge_ed25519_b64u,
             issuer,
         )
@@ -854,7 +882,10 @@ impl Route {
             .send_frame(&Frame {
                 kind: FrameKind::Open,
                 channel,
-                payload: Vec::new(),
+                payload: match hop {
+                    Some(_) => Vec::new(),
+                    None => crate::DirectTicketHash::from_ticket(ticket).into_payload(),
+                },
             })
             .map_err(OpenFailure::Socket)?;
         let ctx = ChannelCtx {

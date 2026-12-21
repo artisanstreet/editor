@@ -1,6 +1,7 @@
 use super::tests::{ACCOUNT, MACHINE, app_in, app_with, ctx, test_app};
 use super::*;
 use artisan_account::NoiseChannel;
+use artisan_account::relay_client::InitialTicket;
 use base64::Engine as _;
 
 type StubSink = WsSink;
@@ -24,6 +25,7 @@ pub(super) fn b64u(bytes: &[u8]) -> String {
 #[derive(Clone, Copy)]
 pub(super) enum PeerCheck {
     Answers,
+    Direct,
     Hangs,
 }
 
@@ -51,7 +53,16 @@ pub(super) async fn stub_core(check: PeerCheck) -> test_support::http::StubServe
             let known = body["cnfPubX"]
                 .as_str()
                 .is_some_and(|key| admitted.lock().unwrap().contains(key));
-            if known {
+            let admitted = match check {
+                PeerCheck::Answers => body.get("directTicketHash").is_none(),
+                PeerCheck::Direct => {
+                    use sha2::{Digest as _, Sha256};
+
+                    body["directTicketHash"] == hex::encode(Sha256::digest("rtk_stub"))
+                }
+                PeerCheck::Hangs => unreachable!("a pending peer check never completes"),
+            };
+            if known && admitted {
                 axum::response::IntoResponse::into_response(axum::Json(
                     serde_json::json!({"account_id": ACCOUNT}),
                 ))
@@ -179,7 +190,12 @@ async fn forge_rejects_an_untrusted_relay_certificate_without_panicking() {
     );
 }
 
+fn direct_open() -> Vec<u8> {
+    DirectTicketHash::from_ticket("rtk_stub").into_payload()
+}
+
 struct StubRelay {
+    open_payload: Vec<u8>,
     sink: StubSink,
     source: StubSource,
     serve: tokio::task::JoinHandle<Result<(), ServeChannelError>>,
@@ -215,6 +231,7 @@ impl StubRelay {
             .expect("connect to Forge's direct listener");
         let (sink, source) = stream.split();
         Self {
+            open_payload: direct_open(),
             sink: Box::pin(sink),
             source: Box::pin(source),
             serve,
@@ -243,6 +260,7 @@ impl StubRelay {
             .unwrap();
         let (sink, source) = stream.split();
         let mut relay = Self {
+            open_payload: Vec::new(),
             sink: Box::pin(sink),
             source: Box::pin(source),
             serve,
@@ -329,7 +347,8 @@ impl StubRelay {
     }
 
     async fn handshake(&mut self, channel: u16, client: &[u8; 32]) -> NoiseChannel {
-        self.frame(FrameKind::Open, channel, Vec::new()).await;
+        self.frame(FrameKind::Open, channel, self.open_payload.clone())
+            .await;
         let mut editor = NoiseChannel::initiator(&[0x11_u8; 32], None, ctx(channel)).unwrap();
         let mut first = Vec::new();
         editor.next_handshake_message(&mut first).unwrap();
@@ -1108,7 +1127,7 @@ async fn a_background_agent_on_another_machine_reports_back_to_the_thread_that_s
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_client_gets_answers_without_the_relay() {
-    let mut direct = StubRelay::direct(PeerCheck::Answers).await;
+    let mut direct = StubRelay::direct(PeerCheck::Direct).await;
     let mut editor = direct.handshake(7, &ADMITTED_CLIENT).await;
     let confirm = direct.noise(7).await;
     editor
@@ -1130,7 +1149,7 @@ async fn a_direct_client_gets_answers_without_the_relay() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_client_outside_the_account_is_shut_out() {
-    let mut direct = StubRelay::direct(PeerCheck::Answers).await;
+    let mut direct = StubRelay::direct(PeerCheck::Direct).await;
     let _editor = direct.handshake(9, &UNKNOWN_CLIENT).await;
     let refused = direct.binary().await;
     assert_eq!(
@@ -1142,7 +1161,7 @@ async fn a_direct_client_outside_the_account_is_shut_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_client_cannot_speak_relay_control() {
-    let mut direct = StubRelay::direct(PeerCheck::Answers).await;
+    let mut direct = StubRelay::direct(PeerCheck::Direct).await;
     direct
         .control(serde_json::json!({"v": 1, "t": "ready", "role": "forge", "forge_online": true, "quota_remaining_bytes": 1}))
         .await;
@@ -1157,7 +1176,7 @@ async fn a_direct_client_cannot_speak_relay_control() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_editor_client_calls_forge_over_a_direct_carrier() {
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -1185,8 +1204,10 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
             },
             ACCOUNT,
             MACHINE,
-            "rtk_unused_on_direct",
-            &ADMITTED_CLIENT,
+            InitialTicket::Issued {
+                ticket: "rtk_stub",
+                cnf_secret: &ADMITTED_CLIENT,
+            },
             &b64u(&public_key(&FORGE_SECRET)),
             artisan_account::relay_client::TicketIssuer::Person {
                 core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
@@ -1216,7 +1237,7 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
 
 #[tokio::test]
 async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let live = listener.local_addr().unwrap();
     let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1250,6 +1271,10 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
         Some("ws://127.0.0.1:9"),
     );
     let forge_key = b64u(&public_key(&FORGE_SECRET));
+    let mut ticket = InitialTicket::Issued {
+        ticket: "rtk_reserved_for_the_first_attempt",
+        cnf_secret: &ADMITTED_CLIENT,
+    };
     let (carrier, client) = tokio::time::timeout(
         WAIT,
         artisan_account::connector::race(attempts, |carrier| {
@@ -1257,8 +1282,7 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
                 carrier,
                 ACCOUNT,
                 MACHINE,
-                "rtk_unused_on_direct",
-                &ADMITTED_CLIENT,
+                ticket.take(),
                 &forge_key,
                 artisan_account::relay_client::TicketIssuer::Person {
                     core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
@@ -1290,7 +1314,7 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
 
 #[tokio::test]
 async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let stun = stub_stun().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -1317,8 +1341,10 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
         },
         ACCOUNT,
         MACHINE,
-        "rtk_unused_on_direct",
-        &ADMITTED_CLIENT,
+        InitialTicket::Issued {
+            ticket: "rtk_stub",
+            cnf_secret: &ADMITTED_CLIENT,
+        },
         &b64u(&public_key(&FORGE_SECRET)),
         artisan_account::relay_client::TicketIssuer::Person {
             core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
@@ -1401,7 +1427,7 @@ async fn authenticate_direct_socket(
         }
     };
 
-    send_frame(sink, FrameKind::Open, Vec::new()).await;
+    send_frame(sink, FrameKind::Open, direct_open()).await;
     let mut editor = NoiseChannel::initiator(&[0x11_u8; 32], None, ctx(channel)).unwrap();
     let mut first = Vec::new();
     editor.next_handshake_message(&mut first).unwrap();
@@ -1422,7 +1448,7 @@ async fn authenticate_direct_socket(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadline() {
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -1463,8 +1489,10 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
             },
             ACCOUNT,
             MACHINE,
-            "rtk_unused_on_direct",
-            &ADMITTED_CLIENT,
+            InitialTicket::Issued {
+                ticket: "rtk_stub",
+                cnf_secret: &ADMITTED_CLIENT,
+            },
             &b64u(&public_key(&FORGE_SECRET)),
             artisan_account::relay_client::TicketIssuer::Person {
                 core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
@@ -1495,7 +1523,7 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let socket = socket2::Socket::new(
         socket2::Domain::IPV6,
         socket2::Type::STREAM,
@@ -1549,8 +1577,10 @@ async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
             },
             ACCOUNT,
             MACHINE,
-            "rtk_unused_on_direct",
-            &ADMITTED_CLIENT,
+            InitialTicket::Issued {
+                ticket: "rtk_stub",
+                cnf_secret: &ADMITTED_CLIENT,
+            },
             &b64u(&public_key(&FORGE_SECRET)),
             artisan_account::relay_client::TicketIssuer::Person {
                 core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
@@ -1582,7 +1612,7 @@ async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn authenticating_a_direct_connection_releases_its_unauthenticated_peer_slot() {
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -1626,7 +1656,7 @@ async fn authenticating_a_direct_connection_releases_its_unauthenticated_peer_sl
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -1679,7 +1709,7 @@ async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() {
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();

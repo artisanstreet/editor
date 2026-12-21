@@ -23,8 +23,8 @@ pub use enrollment::{
     normalise_code, sign_enrollment_proof, verify_enrollment_proof,
 };
 pub use frames::{
-    AuthenticateFrame, ChannelId, Frame, FrameError, FrameKind, HelloFrame, RelayErrorCode,
-    RelayHop, RelayRole, ServerFrame,
+    AuthenticateFrame, ChannelId, DirectTicketHash, Frame, FrameError, FrameKind, HelloFrame,
+    RelayErrorCode, RelayHop, RelayRole, ServerFrame,
 };
 pub use machine_file::{KeyProblem, MachineAccount, MachineFileError};
 pub use machine_proof::{

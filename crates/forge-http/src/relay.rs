@@ -1,7 +1,8 @@
+use crate::core::PeerAdmission;
 use artisan_account::{
-    AuthenticateFrame, ChannelCtx, ChannelId, Frame, FrameKind, HelloFrame, InitiatorConfirm,
-    NoiseChannel, NoiseError, PROTOCOL_VERSION, Phase, RelayErrorCode, RelayHop, RelayRole,
-    ServerFrame,
+    AuthenticateFrame, ChannelCtx, ChannelId, DirectTicketHash, Frame, FrameKind, HelloFrame,
+    InitiatorConfirm, NoiseChannel, NoiseError, PROTOCOL_VERSION, Phase, RelayErrorCode, RelayHop,
+    RelayRole, ServerFrame,
 };
 use artisan_api::Reassembly;
 use futures::{SinkExt as _, StreamExt as _};
@@ -74,6 +75,13 @@ pub(crate) enum ServeChannelError {
     LocalControl,
     #[error("a direct client sent a Relay control frame")]
     DirectControl,
+    #[error("read the {bytes}-byte ticket hash for direct channel {channel}")]
+    DirectTicket {
+        channel: ChannelId,
+        bytes: usize,
+        #[source]
+        source: std::array::TryFromSliceError,
+    },
     #[error("a direct client did not authenticate in time")]
     DirectAuthTimeout,
     #[error("a direct client stopped answering pings")]
@@ -146,12 +154,32 @@ pub(crate) struct Peer {
     pub(crate) stun_server: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Carrier {
     Relay,
-    LocalClient,
+    LocalClient(DirectTicketHash),
     Direct,
     Punched,
+}
+
+impl Carrier {
+    fn admission(
+        self,
+        channel: ChannelId,
+        payload: &[u8],
+    ) -> Result<PeerAdmission, ServeChannelError> {
+        match self {
+            Self::Relay => Ok(PeerAdmission::Hosted),
+            Self::LocalClient(ticket) => Ok(PeerAdmission::Direct(ticket)),
+            Self::Direct | Self::Punched => DirectTicketHash::try_from(payload)
+                .map(PeerAdmission::Direct)
+                .map_err(|source| ServeChannelError::DirectTicket {
+                    channel,
+                    bytes: payload.len(),
+                    source,
+                }),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -217,7 +245,7 @@ pub(crate) enum ServeDirectError {
 }
 
 enum Client {
-    Awaiting,
+    Awaiting(PeerAdmission),
     Verifying,
     Verified { account: String, plus: bool },
 }
@@ -501,7 +529,15 @@ where
         },
     )
     .await?;
-    serve_frames(sink, Box::pin(source), peer, Carrier::LocalClient, None).await
+    let ticket = DirectTicketHash::from_ticket(&hello.ticket);
+    serve_frames(
+        sink,
+        Box::pin(source),
+        peer,
+        Carrier::LocalClient(ticket),
+        None,
+    )
+    .await
 }
 
 async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
@@ -536,7 +572,7 @@ async fn handle_ws_message(
         Ws::Text(text) => match carrier {
             Carrier::Relay if text.as_str() == RELAY_PONG => {}
             Carrier::Relay => handle_control(&text, sink, connection).await?,
-            Carrier::LocalClient if text.as_str() == RELAY_PING => {
+            Carrier::LocalClient(_) if text.as_str() == RELAY_PING => {
                 sink.send(Ws::Text(RELAY_PONG.into()))
                     .await
                     .map_err(|source| ServeChannelError::Send {
@@ -544,7 +580,7 @@ async fn handle_ws_message(
                         source: Box::new(source),
                     })?;
             }
-            Carrier::LocalClient => return Err(ServeChannelError::LocalControl),
+            Carrier::LocalClient(_) => return Err(ServeChannelError::LocalControl),
             Carrier::Direct | Carrier::Punched => return Err(ServeChannelError::DirectControl),
         },
         Ws::Binary(bytes) => {
@@ -601,7 +637,7 @@ async fn serve_frames(
                 .as_ref()
                 .map_or(RELAY_PING_INTERVAL, |guard| guard.ping_interval),
         ),
-        Carrier::LocalClient | Carrier::Punched => None,
+        Carrier::LocalClient(_) | Carrier::Punched => None,
     };
     let mut pings = match ping_interval {
         Some(interval) => {
@@ -631,7 +667,7 @@ async fn serve_frames(
             }
             () = next_ping(&mut pings) => {
                 let ping = match carrier {
-                    Carrier::Relay | Carrier::LocalClient => Ws::Text(RELAY_PING.into()),
+                    Carrier::Relay | Carrier::LocalClient(_) => Ws::Text(RELAY_PING.into()),
                     Carrier::Direct => {
                         if let Some(guard) = direct.as_mut() {
                             guard.expect_pong();
@@ -744,6 +780,7 @@ async fn handle_frame(
     let channel = frame.channel;
     match frame.kind {
         FrameKind::Open => {
+            let admission = connection.carrier.admission(channel, &frame.payload)?;
             connection.forget(channel);
             let ctx = ChannelCtx {
                 account: connection.account.clone(),
@@ -756,7 +793,7 @@ async fn handle_frame(
                 Channel {
                     instance: next_channel_instance(),
                     noise,
-                    client: Client::Awaiting,
+                    client: Client::Awaiting(admission),
                     stream: None,
                     stream_encoder: None,
                     requests: tokio::task::JoinSet::new(),
@@ -824,11 +861,11 @@ async fn handle_channel_bytes(
         return Ok(());
     }
     match channel.client {
-        Client::Awaiting => {
+        Client::Awaiting(admission) => {
             let confirm = channel.noise.receive_initiator_confirm(raw)?;
             channel.noise.accept_initiator_confirm(&confirm)?;
             channel.client = Client::Verifying;
-            spawn_admission(id, channel.instance, &confirm, connection);
+            spawn_admission(id, channel.instance, &confirm, admission, connection);
             return Ok(());
         }
         Client::Verifying => return Err(ChannelError::Unverified { channel: id }),
@@ -848,6 +885,7 @@ fn spawn_admission(
     channel: ChannelId,
     instance: u64,
     confirm: &InitiatorConfirm,
+    admission: PeerAdmission,
     connection: &mut Connection,
 ) {
     let core = connection.core.clone();
@@ -856,7 +894,7 @@ fn spawn_admission(
     let client_key = *confirm.client_key();
     connection.admissions.spawn(async move {
         let verified = core
-            .verify_relay_peer(&machine, &secret, &client_key)
+            .verify_relay_peer(&machine, &secret, &client_key, admission)
             .await
             .map_err(|source| ChannelError::Peer { channel, source });
         Admission {
