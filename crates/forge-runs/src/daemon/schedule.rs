@@ -28,7 +28,7 @@ fn after_quiet(profile: &Profile, project: &ProjectId, at: Timestamp) -> Timesta
         .expect("invariant: each quiet period ends within a day")
 }
 
-pub(super) fn next(board: &Board, profile: &Profile, now: Timestamp) -> Option<Next> {
+pub(super) fn next(board: &Board, profile: &Profile, now: Timestamp, busy: bool) -> Option<Next> {
     let mut selected: Option<Next> = None;
     let mut consider = |project: &ProjectId, at: Timestamp, action: Action| {
         let at = after_quiet(profile, project, at.max(now));
@@ -45,7 +45,7 @@ pub(super) fn next(board: &Board, profile: &Profile, now: Timestamp) -> Option<N
             );
         }
     }
-    if !profile.paused {
+    if !profile.paused && !busy {
         for incident in &board.pending {
             consider(
                 &incident.project,

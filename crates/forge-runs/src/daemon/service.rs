@@ -121,14 +121,27 @@ impl Hub {
     }
 }
 
+type Job = std::pin::Pin<Box<dyn Future<Output = Result<(), UpdateBoardError>> + Send>>;
+
+async fn finish(job: &mut Option<Job>) {
+    let Some(running) = job.as_mut() else {
+        return std::future::pending().await;
+    };
+    if let Err(error) = running.await {
+        tracing::error!("reschedule Daemon work: {}", diagnostics::chain(&error));
+    }
+    *job = None;
+}
+
 async fn run(hub: Hub, mut feed: forge_store::Subscription) {
+    let mut job = None;
     let mut active = None;
     let mut due = None;
     let mut pending = Wake::Reload;
     while !hub.inner.shutdown.is_cancelled() {
         pending = queued(&feed, active.is_some(), pending);
         if pending != Wake::Skip {
-            due = match process(&hub, &mut active, pending).await {
+            due = match process(&hub, &mut active, pending, &mut job).await {
                 Ok(next) => next,
                 Err(error) => {
                     tracing::error!("update Daemon: {}", diagnostics::chain(&error));
@@ -140,6 +153,7 @@ async fn run(hub: Hub, mut feed: forge_store::Subscription) {
         pending = tokio::select! {
             biased;
             () = hub.inner.shutdown.cancelled() => break,
+            () = finish(&mut job) => Wake::Schedule,
             () = hub.inner.daemon.notified() => Wake::Reload,
             () = schedule::wait(hub.store().now(), due) => if active.is_some() { Wake::Schedule } else { Wake::Reload },
             message = feed.recv() => match message {
@@ -152,12 +166,16 @@ async fn run(hub: Hub, mut feed: forge_store::Subscription) {
             }
         };
     }
+    if job.is_some() {
+        finish(&mut job).await;
+    }
 }
 
 async fn process(
     hub: &Hub,
     state: &mut Option<Active>,
     pending: Wake,
+    job: &mut Option<Job>,
 ) -> Result<Option<Timestamp>, ServiceError> {
     if hub
         .generation()
@@ -205,7 +223,7 @@ async fn process(
     }
     let board = hub.store().daemon_board().await?;
     let now = hub.store().now();
-    let Some(next) = schedule::next(&board, &active.profile, now) else {
+    let Some(next) = schedule::next(&board, &active.profile, now, job.is_some()) else {
         return Ok(None);
     };
     if next.at > now {
@@ -216,7 +234,25 @@ async fn process(
     {
         return Ok(None);
     }
-    if let Err(error) = perform(hub, &board, &active.profile, &next.action).await {
+    if matches!(next.action, Action::Remind(..)) {
+        handle(hub, &board, &active.profile, next.action).await?;
+    } else {
+        let profile = active.profile.clone();
+        let hub = hub.clone();
+        *job = Some(Box::pin(async move {
+            handle(&hub, &board, &profile, next.action).await
+        }));
+    }
+    Ok(Some(now))
+}
+
+async fn handle(
+    hub: &Hub,
+    board: &Board,
+    profile: &Profile,
+    action: Action,
+) -> Result<(), UpdateBoardError> {
+    if let Err(error) = perform(hub, board, profile, &action).await {
         if matches!(
             error,
             ActionError::Briefing(briefing::BriefingError::Inference(
@@ -226,12 +262,12 @@ async fn process(
             ))
         ) {
             hub.inner.daemon.notify_one();
-            return Ok(None);
+            return Ok(());
         }
         tracing::warn!("background work postponed: {}", diagnostics::chain(&error));
-        postpone(hub, next.action, now, &error).await?;
+        postpone(hub, action, hub.store().now(), &error).await?;
     }
-    Ok(Some(now))
+    Ok(())
 }
 
 async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, ServiceError> {

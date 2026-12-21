@@ -654,3 +654,63 @@ async fn an_unapproved_retry_or_exhausted_budget_leaves_the_source_visible() {
         assert_eq!(board.cooling.len(), usize::from(retry.is_some()));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_reminder_arrives_while_the_summary_model_is_still_thinking() {
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let fixture = setup_with(Arc::new(BackgroundQuery {
+        entered: Arc::clone(&entered),
+        ready: Arc::clone(&release),
+    }))
+    .await;
+    let project = ready(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .daemon_post(
+            fixture.thread_id.clone(),
+            ItemId::new(),
+            "Ready to review".into(),
+        )
+        .await
+        .unwrap();
+    board_when(&fixture, |board| board.summary_due.is_some()).await;
+    fixture.clock.advance(310_000);
+    fixture.hub.inner.daemon.notify_one();
+    tokio::time::timeout(LIVENESS, entered.notified())
+        .await
+        .unwrap();
+    let id = ItemId::new();
+    let key = id.clone();
+    let at = store.now();
+    store
+        .update_daemon(move |board| {
+            board.watches.insert(
+                key,
+                Watch {
+                    project,
+                    purpose: "Review the release".into(),
+                    condition: Condition::Reminder { at },
+                },
+            );
+        })
+        .await
+        .unwrap();
+    let delivered = board_when(&fixture, |board| !board.watches.contains_key(&id)).await;
+    assert!(delivered.briefing.is_none());
+    assert_eq!(delivered.ledger.background, 1);
+    let message = ItemId(format!("reminder-{id}"));
+    assert_eq!(
+        store.item(&message).await.unwrap().unwrap().thread_id,
+        fixture.thread_id
+    );
+    release.notify_one();
+    let latest = board_when(&fixture, |board| {
+        board
+            .recent
+            .values()
+            .any(|entry| entry.source.item == message)
+    })
+    .await;
+    assert_eq!(latest.home()[0].source.item, message);
+}
