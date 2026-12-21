@@ -22,6 +22,7 @@ pub enum Surface {
     Transcript,
     Threads,
     SettledThreads,
+    Conversations,
     Model,
     Select,
     Tree,
@@ -93,7 +94,7 @@ pub fn kept_offset(ui: &UiApp, key: &str) -> Point {
 }
 
 impl Surface {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Select,
         Self::Model,
         Self::Tree,
@@ -104,6 +105,7 @@ impl Surface {
         Self::SettingsPage,
         Self::Threads,
         Self::SettledThreads,
+        Self::Conversations,
         Self::Transcript,
     ];
 
@@ -120,6 +122,7 @@ impl Surface {
             Self::Transcript => 8,
             Self::SettledThreads => 9,
             Self::Select => 10,
+            Self::Conversations => 11,
         }
     }
 
@@ -128,6 +131,7 @@ impl Surface {
             Self::Transcript => "conversation-transcript",
             Self::Threads => THREADS,
             Self::SettledThreads => SETTLED_THREADS,
+            Self::Conversations => "daemon-projects",
             Self::Model => MODEL_MENU,
             Self::Select => editor_ui::select::SCROLLER,
             Self::Tree => PROJECT_TREE,
@@ -171,6 +175,7 @@ impl Surface {
                 ui.scroll_collection_to(self.key(), Point::new(metrics.x, offset))
             }
             Self::Select
+            | Self::Conversations
             | Self::Model
             | Self::Tree
             | Self::SettingsPage
@@ -277,6 +282,7 @@ impl WheelGlides {
             | InputEvent::PointerCancel { .. }
             | InputEvent::Focused(false) => {
                 self.glide(Surface::Select).cancel();
+                self.glide(Surface::Conversations).cancel();
                 self.pointer = None;
                 return None;
             }
@@ -351,8 +357,8 @@ impl WheelGlides {
         let next = glide.step_down(metrics.offset, metrics.max, now);
         let active = glide.active();
         let moved = next.is_some_and(|next| surface.write(ui, metrics, next));
-        if moved && surface == Surface::Select {
-            self.refresh_select_hover(ui);
+        if moved && matches!(surface, Surface::Select | Surface::Conversations) {
+            self.refresh_hover(ui);
         }
         Advance {
             moved,
@@ -370,7 +376,7 @@ impl WheelGlides {
         self.glides.iter().any(WheelGlide::active)
     }
 
-    pub(super) fn refresh_select_hover(&self, ui: &mut UiApp) {
+    pub(super) fn refresh_hover(&self, ui: &mut UiApp) {
         let Some(pointer) = self.pointer else {
             return;
         };
@@ -378,15 +384,18 @@ impl WheelGlides {
         if pointer.buttons == 0
             && tree.pointer_position() == Some(pointer.position)
             && !tree.input_is_captured()
-            && let Some(menu) = Surface::Select.node(ui)
-            && tree
-                .visual_rect(menu)
-                .is_some_and(|rect| rect.contains(pointer.position))
-            && aqua_ui::events::hit_test(tree, pointer.position)
-                .is_some_and(|hit| tree.is_within(hit, menu))
+            && let Some(rows) = [Surface::Select, Surface::Conversations]
+                .into_iter()
+                .filter_map(|surface| surface.node(ui))
+                .find(|&node| {
+                    tree.visual_rect(node)
+                        .is_some_and(|rect| rect.contains(pointer.position))
+                        && aqua_ui::events::hit_test(tree, pointer.position)
+                            .is_some_and(|hit| tree.is_within(hit, node))
+                })
         {
             ui.handle_input(&InputEvent::PointerMove(pointer));
-            editor_ui::kit::live::settle_within(ui, menu);
+            editor_ui::kit::live::settle_within(ui, rows);
         }
     }
 }

@@ -290,6 +290,15 @@ fn repainting_a_keyed_loader_advances_it_without_touching_its_ancestors() {
 
 #[test]
 fn scrolling_a_select_tracks_the_option_under_a_stationary_pointer() {
+    scroll_past_pointer(editor_ui::select::SCROLLER);
+}
+
+#[test]
+fn a_stationary_pointer_tracks_the_new_project_for_the_sidebar_hint_after_scrolling() {
+    scroll_past_pointer("daemon-projects");
+}
+
+fn scroll_past_pointer(scroller: &'static str) {
     use aqua_core::{PointerEvent, PointerKind};
     use aqua_ui::element::{Container, Scroll};
     use editor_ui::kit::{Row, RowItem, Surface as Material};
@@ -323,7 +332,7 @@ fn scrolling_a_select_tracks_the_option_under_a_stationary_pointer() {
             .height(200.0)
             .child(rows.build())
             .build()
-            .with_key(editor_ui::select::SCROLLER)
+            .with_key(scroller)
     })
     .unwrap();
     app.build_frame().unwrap();
