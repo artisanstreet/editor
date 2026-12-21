@@ -1386,6 +1386,122 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_desktop_install_never_needs_access_to_cron_unless_ae_added_a_job() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let calls = recording(
+            &sandbox,
+            "crontab",
+            "echo 'Access to crontab denied by policy' >&2; exit 1",
+        );
+
+        let installed = sandbox.install_forge_here(Some("GNOME"));
+        assert!(installed.status.success(), "{}", said(&installed));
+        assert!(said(&installed).contains("starts when you log in to the desktop"));
+        let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+        assert!(removed.status.success(), "{}", said(&removed));
+        assert!(!calls.exists(), "neither operation needs the user's jobs");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn switching_from_cron_to_the_desktop_preserves_a_users_job_for_the_same_binary() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let user_job = format!(
+            "@reboot '{}' --log '/tmp/private.log' --listen 127.0.0.1:12345\n",
+            sandbox.installed_here().display()
+        );
+        std::fs::write(sandbox.crontab(), &user_job).expect("write the user's Forge job");
+
+        let installed = sandbox.install_forge_here(None);
+        assert!(installed.status.success(), "{}", said(&installed));
+        let table = std::fs::read_to_string(sandbox.crontab()).expect("read both jobs");
+        assert!(
+            table.contains(&user_job) && table.lines().count() == 2,
+            "{table}"
+        );
+
+        let switched = sandbox.install_forge_here(Some("GNOME"));
+        assert!(switched.status.success(), "{}", said(&switched));
+        assert_eq!(
+            std::fs::read_to_string(sandbox.crontab()).expect("read the user's job"),
+            user_job
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unsuccessful_cron_write_does_not_leave_a_job_to_remove() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let calls = recording(
+            &sandbox,
+            "crontab",
+            r#"case "$1" in
+                -l) echo '0 1 * * * /bin/backup';;
+                -) cat >/dev/null; echo 'Write denied' >&2; exit 1;;
+            esac"#,
+        );
+        let installed = sandbox.install_forge_here(None);
+        assert!(installed.status.success(), "{}", said(&installed));
+        assert!(
+            said(&installed).contains("Write denied"),
+            "{}",
+            said(&installed)
+        );
+
+        let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+        assert!(removed.status.success(), "{}", said(&removed));
+        assert_eq!(
+            std::fs::read_to_string(calls).expect("read crontab arguments"),
+            "-l\n-\n"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_existing_matching_job_is_not_claimed_on_install() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let installed = sandbox.install_forge_here(None);
+        assert!(installed.status.success(), "{}", said(&installed));
+        let job = std::fs::read_to_string(sandbox.crontab()).expect("read the startup job");
+        let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+        assert!(removed.status.success(), "{}", said(&removed));
+
+        std::fs::write(sandbox.crontab(), &job).expect("give the user a matching job");
+        let reinstalled = sandbox.install_forge_here(None);
+        assert!(reinstalled.status.success(), "{}", said(&reinstalled));
+        let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+        assert!(removed.status.success(), "{}", said(&removed));
+        assert_eq!(
+            std::fs::read_to_string(sandbox.crontab()).expect("read the preserved job"),
+            job
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_crontab_that_cannot_be_read_safely_is_never_replaced() {
+        for failure in [
+            "echo 'no crontab access is allowed' >&2; exit 1",
+            "printf '0 3 * * * /opt/\\377\\n'",
+        ] {
+            let sandbox = Sandbox::without_forge(Listen::AnyPort);
+            let calls = recording(&sandbox, "crontab", failure);
+            let installed = sandbox.install_forge_here(None);
+            assert!(installed.status.success(), "{}", said(&installed));
+            assert!(
+                said(&installed).contains("start it with `ae forge start` after a restart"),
+                "{}",
+                said(&installed)
+            );
+            assert_eq!(
+                std::fs::read_to_string(calls).expect("read crontab arguments"),
+                "-l\n"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn in_a_desktop_session_without_systemd_forge_starts_with_the_session_until_uninstalled() {
         let sandbox = Sandbox::without_forge(Listen::AnyPort);
         let entry = sandbox
