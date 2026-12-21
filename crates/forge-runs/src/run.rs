@@ -1319,7 +1319,6 @@ pub(crate) async fn prepare(
     );
     let gateway = hub
         .gateway_pass(&thread.id)
-        .await
         .map_err(|source| PrepareError::Gateway(Box::new(source)))?;
     for (name, url) in gateway.servers() {
         forge_engines::with_gateway_mcp(engine, &mut launch, name, url);

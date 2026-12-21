@@ -29,7 +29,6 @@ members = [
     "crates/forge",
     "crates/forge-content",
     "crates/forge-browser",
-    "crates/forge-computer",
     "crates/forge-desktop",
     "crates/forge-engines",
     "crates/forge-http",
@@ -77,7 +76,6 @@ editor-speech = { path = "crates/editor-speech" }
 editor-sources = { path = "crates/editor-sources" }
 editor-ui = { path = "crates/editor-ui" }
 forge-browser = { path = "crates/forge-browser" }
-forge-computer = { path = "crates/forge-computer" }
 forge-content = { path = "crates/forge-content" }
 forge-desktop = { path = "crates/forge-desktop" }
 forge-engines = { path = "crates/forge-engines" }

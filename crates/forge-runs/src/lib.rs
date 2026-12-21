@@ -43,7 +43,6 @@ pub use extensions::{
     ResolveGlobalPromptError, RetireSkillError, SaveGlobalPromptError, SetSkillEnabledError,
     SkillCatalogError, UndoSkillsError,
 };
-pub use gateway::COMPUTER_USE_KEY;
 pub use gateway::{Acting, CallEditorError, GatewayCaller, GatewayRefusal};
 pub use mcp_auth::{
     Mcp, McpAuthError, McpSignInFinishError, McpSignInStartError, McpStoreError,

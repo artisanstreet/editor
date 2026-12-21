@@ -17,11 +17,10 @@ fn a_late_acknowledgement_preserves_edits_made_while_offline() {
 }
 
 #[test]
-fn remote_preferences_cannot_turn_on_computer_control_or_forward_credentials() {
+fn remote_preferences_cannot_change_approved_settings_or_forward_credentials() {
     let remote: Preferences = serde_json::from_value(json!({
         "theme":"\"dark\"",
         "codex_enabled":"true",
-        "computer_use":"true",
         "microphone":"\"remote device\"",
         "zoom":"175",
         "mcp_auth":"{}",

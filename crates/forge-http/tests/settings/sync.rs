@@ -215,7 +215,7 @@ async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back(
     let server = serve(Arc::clone(&core)).await;
     let mut desktop = Computer::new(server.url(), 1);
     let mut mini = Computer::new(server.url(), 2);
-    desktop.set("computer_use", json!(true)).await;
+    desktop.set("suggestions", json!(false)).await;
     desktop.set("thread_retention_days", json!(7)).await;
     desktop.write_prompt("Keep it short.").await;
     add_extensions(&desktop).await;
@@ -235,7 +235,7 @@ async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back(
     desktop.sync().await;
     mini.sync().await;
 
-    assert_eq!(mini.setting("computer_use").await, Some(json!(true)));
+    assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
     assert_eq!(mini.setting("thread_retention_days").await, Some(json!(7)));
     assert_eq!(
         mini.setting("global_prompt").await,

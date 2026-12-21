@@ -484,7 +484,7 @@ async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
             fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&harness))).await;
         fixture
             .hub
-            .set_gateway("http://127.0.0.1:9/mcp/".to_owned(), false);
+            .set_gateway("http://127.0.0.1:9/mcp/".to_owned());
         let store = fixture.hub.store();
         store
             .set_setting(
