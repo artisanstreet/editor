@@ -13,6 +13,29 @@ impl RootViews {
         }
     }
 
+    pub(super) fn settle_hold(
+        &mut self,
+        conversation: &crate::conversation::controller::Conversation,
+        ui: &mut UiApp,
+        now: aqua::Instant,
+    ) {
+        use crate::conversation::adapter::ScrollDirective;
+        use crate::conversation::controller::ScrollAction;
+        if self.scroll.scroll_request == Some(ScrollAction::Hold)
+            && self.retained_rows == Some(conversation.rows_epoch())
+            && crate::conversation::scroll::apply_directive(
+                ui,
+                &mut self.scroll.smooth_scroll,
+                &ScrollDirective::HoldEnd,
+                now,
+                0.0,
+            )
+            .is_some()
+        {
+            self.scroll.scroll_request = None;
+        }
+    }
+
     fn follow_tail_early(
         &mut self,
         conversation: &mut crate::conversation::controller::Conversation,
@@ -21,6 +44,7 @@ impl RootViews {
     ) {
         use crate::conversation::adapter::{ScrollDirective, ScrollResolution, resolve_scroll};
         self.take_scroll_request(conversation);
+        self.settle_hold(conversation, ui, now);
         let Some(action) = &self.scroll.scroll_request else {
             return;
         };
@@ -34,7 +58,11 @@ impl RootViews {
                 self.scroll.scroll_request = None;
                 return;
             }
-            ScrollResolution::Ready(ScrollDirective::EaseToEnd | ScrollDirective::ToRow { .. })
+            ScrollResolution::Ready(
+                ScrollDirective::HoldEnd
+                | ScrollDirective::EaseToEnd
+                | ScrollDirective::ToRow { .. },
+            )
             | ScrollResolution::AwaitingRows => return,
         };
         if crate::conversation::scroll::apply_directive(

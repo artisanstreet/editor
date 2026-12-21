@@ -38,7 +38,9 @@ impl RootViews {
         ui: &mut UiApp,
         at: aqua_core::Point,
         delta_y: f32,
+        now: aqua::Instant,
     ) {
+        use crate::conversation::controller::ScrollAction;
         let Some(clip) = crate::shell::wheel::keyed_node(ui, "conversation-transcript")
             .and_then(|node| ui.tree().visual_rect(node))
             .filter(|clip| clip.contains(at))
@@ -64,7 +66,10 @@ impl RootViews {
             return;
         }
         self.take_scroll_request(conversation);
-        self.scroll.scroll_request = None;
+        self.settle_hold(conversation, ui, now);
+        self.scroll
+            .scroll_request
+            .take_if(|request| *request != ScrollAction::Hold);
         self.scroll.smooth_scroll.cancel();
         if !toward_end {
             if edge.is_some_and(|viewport| viewport.distance_from_end <= 0.5) {
@@ -297,7 +302,7 @@ impl RootViews {
             if Self::reduced(ui) || delta.x != 0.0 {
                 self.scroll.wheel.refresh_select_hover(ui);
             }
-            self.scroll_transcript(shell, ui, *at, delta.y);
+            self.scroll_transcript(shell, ui, *at, delta.y, ctx.now());
         }
         if let Some(dialog) = &self.dialogs.palette_dialog {
             dialog.sync(ui);

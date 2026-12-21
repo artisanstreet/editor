@@ -2,7 +2,10 @@ use super::{keyed, wide};
 use aqua::Application;
 use aqua::prelude::WindowEvent;
 use aqua_core::{InputEvent, Rect, ScrollDelta};
-use artisan_api::{Event, Item, ItemsPage};
+use artisan_api::{
+    EngineId, Event, Item, ItemKind, ItemsPage, Phase, Run, RunOutcome, RunState, Seat,
+    TextContent, Usage,
+};
 use editor_aqua::conversation::controller::Conversation;
 use editor_aqua::conversation::fold::RowKey;
 use editor_aqua::conversation::view::transcript::content_key;
@@ -15,7 +18,7 @@ use std::time::Duration;
 use test_support::clock::ManualClock;
 use test_support::editor::forge::StubForge;
 use test_support::editor::shell::{Motion, ThreadShell, headless, window_id};
-use test_support::items::{assistant_reply, item, user_message};
+use test_support::items::{assistant_reply, item, read_tool, user_message};
 use test_support::wait::{LIVENESS, wait_until};
 
 const LIST: &str = "conversation-transcript";
@@ -277,6 +280,27 @@ impl Reader {
                 .is_some_and(|item| item.seq == seq)
         });
     }
+
+    fn finish_turn(&mut self) {
+        self.forge.publish(Event::Run {
+            run: turn(RunState::Finished {
+                outcome: RunOutcome::Done,
+                error: None,
+                ended_at: 1_700_000_000_000,
+            }),
+        });
+        wait_until("the finished work to fold away", LIVENESS, || {
+            self.runtime.dispatch_wake(&mut self.app, window_id());
+            self.conversation()
+                .rows
+                .iter()
+                .all(|(row, _)| row.key() != RowKey::Item("step-80".into()))
+        });
+    }
+}
+
+fn is_summary(key: &RowKey) -> bool {
+    matches!(key, RowKey::Work(run, 0) if run.0 == "turn")
 }
 
 fn messages(first: u64) -> ItemsPage {
@@ -518,7 +542,7 @@ fn a_message_growing_above_a_glide_between_layout_passes_preserves_the_remaining
 fn scrolling_into_an_unloaded_picture_keeps_the_text_in_place_when_it_resizes() {
     let mut page = messages(1);
     let picture = &mut page.items[33];
-    picture.kind = artisan_api::ItemKind::Image {
+    picture.kind = ItemKind::Image {
         blob: artisan_api::BlobHash("picture".into()),
         caption: None,
     };
@@ -825,4 +849,120 @@ fn returning_to_recent_replies_before_history_arrives_keeps_the_visible_text() {
         before.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
     }
     before.moved_by(&reader.scroll(-133.75), -133.75);
+}
+
+fn turn_item(position: u64, kind: ItemKind) -> Item {
+    Item {
+        run_id: Some("turn".into()),
+        ..item(format!("step-{position}"), "thread", position, kind)
+    }
+}
+
+fn turn(state: RunState) -> Run {
+    Run {
+        id: "turn".into(),
+        thread_id: "thread".into(),
+        engine: EngineId::Codex,
+        model: None,
+        config: None,
+        input_cutoff: 41,
+        state,
+        usage: Usage::default(),
+        session_id: None,
+        seq: 83,
+        started_at: 1_699_999_000_000,
+        continuation: None,
+        seat: Seat::Primary,
+    }
+}
+
+fn working_turn(reply_paragraphs: usize) -> ItemsPage {
+    let mut page = messages(1);
+    page.items
+        .push(turn_item(41, user_message("Check every result.")));
+    page.items.extend((42..82).map(|position| {
+        let kind = if position % 2 == 0 {
+            ItemKind::AssistantMessage {
+                text: TextContent::Inline(format!(
+                    "Reading result {position} next. {}",
+                    "It needs a closer look. ".repeat(12)
+                )),
+                phase: Phase::Commentary,
+            }
+        } else {
+            read_tool(format!("results-{position}.csv"))
+        };
+        turn_item(position, kind)
+    }));
+    let paragraph = "The totals match what we measured before. ".repeat(6);
+    page.items.push(turn_item(
+        82,
+        assistant_reply(vec![paragraph; reply_paragraphs].join("\n\n")),
+    ));
+    page.runs = vec![turn(RunState::Running)];
+    page
+}
+
+#[test]
+fn work_folding_away_after_a_reply_keeps_the_reader_at_the_end() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        for paragraphs in [2, 12] {
+            let mut reader = Reader::open(working_turn(paragraphs), motion);
+            reader.finish_turn();
+            for _ in 0..40 {
+                let shown = reader.draw(Duration::from_millis(16));
+                assert!(
+                    (shown.maximum - shown.offset).abs() < 1.0,
+                    "{motion:?} {paragraphs} {shown:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scrolling_while_work_folds_away_moves_only_by_the_requested_distance() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        for wheel_first in [true, false] {
+            let mut reader = Reader::open(working_turn(12), motion);
+            if wheel_first {
+                reader.wheel(-117.0);
+            }
+            reader.finish_turn();
+            if !wheel_first {
+                reader.wheel(-117.0);
+            }
+            for _ in 0..3 {
+                let shown = reader.draw(Duration::from_millis(120));
+                assert!(
+                    (shown.maximum - shown.offset - 117.0).abs() < 1.0,
+                    "{motion:?} {wheel_first} {shown:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn work_folding_away_under_the_reader_shows_its_summary_and_the_reply() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(working_turn(2), motion);
+        reader.scroll(-700.0);
+        let before = reader.scroll(-700.0);
+        assert!(before.rows.iter().all(|(key, _)| !is_summary(key)));
+        reader.finish_turn();
+        for _ in 0..3 {
+            let shown = reader.draw(Duration::from_millis(120));
+            let summary = shown.rows.iter().position(|(key, _)| is_summary(key));
+            assert!(
+                summary.is_some_and(|index| shown
+                    .rows
+                    .get(index + 1)
+                    .is_some_and(|(key, _)| *key == RowKey::Item("step-82".into()))),
+                "{motion:?} {shown:?}"
+            );
+        }
+        let view = reader.conversation().view.as_ref().unwrap();
+        assert!(view.viewport.state().is_following(), "{motion:?}");
+    }
 }
