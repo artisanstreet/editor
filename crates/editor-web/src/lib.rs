@@ -97,6 +97,10 @@ pub fn router(
                 .post(gateway::send)
                 .layer(DefaultBodyLimit::max(1 << 20)),
         )
+        .route(
+            "/v1/account/profile/avatar",
+            axum::routing::post(gateway::send).layer(DefaultBodyLimit::max(384 * 1024)),
+        )
         .route("/v1/{*path}", axum::routing::any(gateway::send))
         .route("/", get(asset))
         .route("/editor_aqua.js", get(asset))

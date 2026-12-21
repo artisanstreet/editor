@@ -683,3 +683,99 @@ async fn a_local_session_can_read_and_update_its_own_fleet_preferences() {
     preview.abort();
     service.abort();
 }
+
+async fn settings_upstream(
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> Response {
+    if uri.path() == "/v1/auth/phone" {
+        assert!(
+            !headers.contains_key(header::AUTHORIZATION),
+            "phone approval uses the sign-in challenge without forwarding an unrelated session"
+        );
+        return Json(json!({"active":null})).into_response();
+    }
+    let checked = signed_in(&headers);
+    if !checked.status().is_success() {
+        return checked;
+    }
+    Json(json!({"path":uri.path(), "bytes":bytes.len()})).into_response()
+}
+
+#[tokio::test]
+async fn browser_settings_forward_changes_with_the_saved_session_and_end_it_on_disable() {
+    let core = listener().await;
+    let upstream = format!("http://{}", core.local_addr().unwrap());
+    let _core = tokio::spawn(serve(passkey_routes().fallback(settings_upstream), core));
+    let data = tempfile::tempdir().unwrap();
+    let (origin, _, server) =
+        start_preview(&upstream, &upstream, &data.path().join("sessions.json")).await;
+    let http = client();
+    let post = |path: &str| {
+        http.post(format!("{origin}/v1/{path}"))
+            .header("sec-fetch-site", "same-origin")
+            .header(header::ORIGIN, &origin)
+            .header(header::CONTENT_TYPE, "application/json")
+    };
+    let signed = post("auth/passkey/finish")
+        .body(json!({"request_id":"pkreq_ok"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let session = cookie(&signed, "artisan_editor_session=");
+    let change = |path: &str| post(path).header(header::COOKIE, &session);
+    let photo = json!({"avatar":"A".repeat(348_000)}).to_string();
+    let updated = change("account/profile/avatar")
+        .body(photo.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    let result: Value = serde_json::from_str(&updated.text().await.unwrap()).unwrap();
+    assert_eq!(result["bytes"], photo.len());
+    let other = change("account/profile/phone")
+        .body(photo)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    for path in [
+        "account/profile/name",
+        "account/profile/username",
+        "account/profile/phone",
+        "account/sign-in-methods/email",
+        "account/sign-in-methods/google/remove",
+        "account/sign-in-methods/github/remove",
+        "account/sign-in-methods/email/remove",
+        "auth/totp/enroll",
+        "auth/totp/verify",
+        "auth/totp/disable",
+        "account/deletion/request",
+        "account/deletion/cancel",
+    ] {
+        let reply = change(path).body("{}").send().await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK, "{path}");
+        let received: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+        assert_eq!(received["path"], format!("/v1/{path}"));
+        let signed_out = post(path).body("{}").send().await.unwrap();
+        assert_eq!(signed_out.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let phone = change("auth/phone").body("{}").send().await.unwrap();
+    assert_eq!(phone.status(), StatusCode::OK);
+    let machines = || {
+        http.get(format!("{origin}/v1/machines"))
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &session)
+    };
+    assert_eq!(machines().send().await.unwrap().status(), StatusCode::OK);
+    let unknown = change("account/profile/delete").send().await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let disabled = change("account/disable").body("{}").send().await.unwrap();
+    assert_eq!(disabled.status(), StatusCode::OK);
+    assert_eq!(
+        machines().send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    server.abort();
+}
