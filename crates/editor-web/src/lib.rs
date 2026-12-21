@@ -10,7 +10,7 @@ use axum::{
     Router,
     body::Body,
     extract::{DefaultBodyLimit, OriginalUri, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode, Version, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -91,15 +91,10 @@ pub fn router(
         .route("/passkey/return", get(passkeys::receive))
         .route("/passkey/return.ts", get(passkeys::relay))
         .route("/v1/route/{account}/{machine}", get(relay::route))
-        .route(
-            "/v1/config/fleet",
-            get(gateway::send)
-                .post(gateway::send)
-                .layer(DefaultBodyLimit::max(1 << 20)),
-        )
+        .route("/v1/config/fleet", get(gateway::send).post(gateway::send))
         .route(
             "/v1/account/profile/avatar",
-            axum::routing::post(gateway::send).layer(DefaultBodyLimit::max(384 * 1024)),
+            axum::routing::post(gateway::send),
         )
         .route("/v1/{*path}", axum::routing::any(gateway::send))
         .route("/", get(asset))
@@ -116,7 +111,16 @@ async fn local_host(State(preview): State<Preview>, request: Request, next: Next
     if header_value(request.headers(), header::HOST) != Some(&preview.0.authority) {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
+    let version = request.version();
     let mut response = next.run(request).await;
+    if response.status() == StatusCode::PAYLOAD_TOO_LARGE
+        && matches!(version, Version::HTTP_10 | Version::HTTP_11)
+    {
+        response.headers_mut().insert(
+            header::CONNECTION,
+            header::HeaderValue::from_static("close"),
+        );
+    }
     response.headers_mut().insert(
         header::REFERRER_POLICY,
         header::HeaderValue::from_static("no-referrer"),

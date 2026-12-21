@@ -734,12 +734,27 @@ async fn browser_settings_forward_changes_with_the_saved_session_and_end_it_on_d
     assert_eq!(updated.status(), StatusCode::OK);
     let result: Value = serde_json::from_str(&updated.text().await.unwrap()).unwrap();
     assert_eq!(result["bytes"], photo.len());
-    let other = change("account/profile/phone")
-        .body(photo)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(other.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    for (path, payload) in [
+        ("account/profile/phone", photo),
+        ("account/profile/avatar", "A".repeat(450_000)),
+        ("config/fleet", "A".repeat(1_100_000)),
+    ] {
+        let rejected = change(path).body(payload).send().await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        assert_eq!(
+            rejected.headers().get(header::CONNECTION),
+            Some(&header::HeaderValue::from_static("close")),
+            "an interrupted HTTP/1 upload cannot carry the next settings change"
+        );
+        let failure: Value = serde_json::from_str(&rejected.text().await.unwrap()).unwrap();
+        assert_eq!(failure["error"]["code"], "payload_too_large", "{path}");
+        let edit = change("account/profile/name")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(edit.status(), StatusCode::OK, "edit after rejecting {path}");
+    }
     for path in [
         "account/profile/name",
         "account/profile/username",
