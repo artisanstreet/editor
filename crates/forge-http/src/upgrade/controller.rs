@@ -305,18 +305,16 @@ pub enum BindingError {
         #[source]
         source: Box<forge_store::OpenStoreError>,
     },
-    #[error("listen on {address}")]
-    Bind {
-        address: SocketAddr,
+    #[error(transparent)]
+    Bind(#[from] artisan_paths::BindError),
+    #[error("read the address the gateway bound for {listen}")]
+    Bound {
+        listen: artisan_paths::ForgeListen,
         #[source]
         source: std::io::Error,
     },
-    #[error("make the listener on {address} non-blocking")]
-    NonBlocking {
-        address: SocketAddr,
-        #[source]
-        source: std::io::Error,
-    },
+    #[error(transparent)]
+    Record(#[from] artisan_paths::RecordError),
     #[error("create the binaries folder {}", path.display())]
     Folder {
         path: PathBuf,
@@ -417,12 +415,18 @@ async fn binding(
         forge_runs::sweep_leftovers(&config.data_dir, &store, &exclusive).await;
         drop(store);
     }
-    let address = config.listen;
-    let listener =
-        StdListener::bind(address).map_err(|source| BindingError::Bind { address, source })?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|source| BindingError::NonBlocking { address, source })?;
+    let listener = config.listen.bind()?;
+    let address = listener
+        .local_addr()
+        .map_err(|source| BindingError::Bound {
+            listen: config.listen,
+            source,
+        })?;
+    artisan_paths::Listening {
+        pid: std::process::id(),
+        address,
+    }
+    .record(&config.data_dir)?;
     let id = artisan_api::ItemId::new().to_string();
     let directory = registry.gateways().join(&id);
     std::fs::create_dir(&directory).map_err(|source| BindingError::Folder {
@@ -439,9 +443,9 @@ async fn binding(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
-    #[error("read the address the gateway bound for {address}")]
+    #[error("read the address the gateway bound for {listen}")]
     PublicAddress {
-        address: SocketAddr,
+        listen: artisan_paths::ForgeListen,
         #[source]
         source: std::io::Error,
     },
@@ -617,7 +621,7 @@ pub(super) async fn serve(
     let public = listener
         .local_addr()
         .map_err(|source| ServeError::PublicAddress {
-            address: config.listen,
+            listen: config.listen,
             source,
         })?;
     let mut backend = process::spawn_backend(

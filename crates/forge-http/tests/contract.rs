@@ -70,7 +70,7 @@ async fn contract(engine: EngineId, credential: &str) {
     say(&format!("installed {engine} {version}"));
     let server = forge_http::start(forge_http::ServeConfig {
         data_dir: data.clone(),
-        listen: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+        listen: "127.0.0.1:0".parse().expect("a valid address"),
     })
     .await
     .unwrap_or_else(|error| panic!("Forge starts: {}", diagnostics::chain(&error)));

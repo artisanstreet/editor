@@ -44,7 +44,8 @@ async fn main() -> Result<(), RunError> {
             .data()
             .map_err(RunError::ForgeData)?,
     )
-    .map_err(RunError::ForgeListen)?;
+    .map_err(RunError::ForgeListen)?
+    .expected();
     let router = editor_web::router(
         port,
         PathBuf::from(assets),

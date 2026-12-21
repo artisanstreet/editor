@@ -59,7 +59,7 @@ pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
     for _ in 0..16 {
         match start(ServeConfig {
             data_dir: dir.path().join("forge"),
-            listen: test_support::net::free_port_pair(),
+            listen: test_support::net::free_port_pair().into(),
         })
         .await
         {
@@ -1591,7 +1591,7 @@ async fn failed_late_bind_leaves_pending_inputs_and_releases_startup_owners() {
     let result = start_with_harness(
         ServeConfig {
             data_dir: data.clone(),
-            listen: occupied.local_addr().unwrap(),
+            listen: occupied.local_addr().unwrap().into(),
         },
         harness_for,
         forge_store::Environment::system(),

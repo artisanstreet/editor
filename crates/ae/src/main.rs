@@ -497,7 +497,7 @@ fn forge_service(command: &ForgeCommand, json: bool) -> Result<(), ForgeServiceE
             let pid = ui::task("Starting Forge", "Forge started", || {
                 service::start(service::Readiness::Recorded)
             })?;
-            ui::success(started(address, pid));
+            ui::success(started(service::address()?, pid));
         }
         ForgeCommand::Stop => {
             let was = ui::task("Stopping Forge", "Forge stopped", service::stop)?;
@@ -506,9 +506,8 @@ fn forge_service(command: &ForgeCommand, json: bool) -> Result<(), ForgeServiceE
             }
         }
         ForgeCommand::Restart => {
-            let address = service::address()?;
             let pid = ui::task("Restarting Forge", "Forge restarted", service::restart)?;
-            ui::success(started(address, pid));
+            ui::success(started(service::address()?, pid));
         }
     }
     Ok(())

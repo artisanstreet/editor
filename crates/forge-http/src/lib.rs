@@ -50,7 +50,7 @@ const PAIR_CODE_LIFETIME_MS: Timestamp = 10 * 60 * 1000;
 #[derive(Clone, Debug)]
 pub struct ServeConfig {
     pub data_dir: PathBuf,
-    pub listen: SocketAddr,
+    pub listen: artisan_paths::ForgeListen,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -188,12 +188,10 @@ pub enum StartError {
     Identity(Box<IdentityError>),
     #[error("configure TLS with Forge's identity")]
     Tls(#[source] Box<artisan_api::tls::TlsConfigError>),
-    #[error("listen on {address}")]
-    Bind {
-        address: SocketAddr,
-        #[source]
-        source: std::io::Error,
-    },
+    #[error(transparent)]
+    Bind(#[from] artisan_paths::BindError),
+    #[error("serve on Forge's listener")]
+    Listener(#[source] std::io::Error),
     #[error("read the address Forge listens on")]
     LocalAddr(#[source] std::io::Error),
     #[error(transparent)]
@@ -335,12 +333,9 @@ async fn start_mode(
     let drain = CancellationToken::new();
     let tasks = TaskTracker::new();
     let engines = Engines::new(&config.data_dir);
-    let bind = |source| StartError::Bind {
-        address: config.listen,
-        source,
-    };
+    let bind = || TcpListener::from_std(config.listen.bind()?).map_err(StartError::Listener);
     let (hub, control, inherited) = if let Some(registry) = &registry {
-        let listener = TcpListener::bind(config.listen).await.map_err(bind)?;
+        let listener = bind()?;
         let (generation, control) = generation::prepare(
             registry,
             listener.local_addr().map_err(StartError::LocalAddr)?,
@@ -382,7 +377,7 @@ async fn start_mode(
         reconcile_startup(&hub).await?;
         let listener = match inherited {
             Some(listener) => listener,
-            None => TcpListener::bind(config.listen).await.map_err(bind)?,
+            None => bind()?,
         };
         let address = listener.local_addr().map_err(StartError::LocalAddr)?;
         let public = public.unwrap_or(address);

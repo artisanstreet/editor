@@ -1,6 +1,6 @@
 use crate::paths::{self, LocateError};
 use crate::sys::{self, RemoveError, RunError, SpawnError, WriteError};
-use artisan_paths::{App, EnvPathError};
+use artisan_paths::{App, EnvPathError, ForgeListen};
 use std::fmt::Write as _;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,6 @@ pub(crate) enum AddressError {
     #[cfg(unix)]
     #[error("read which port the running Forge's gateway bound")]
     Gateway(#[source] forge_http::upgrade::GatewayRecordError),
-    #[cfg(unix)]
     #[error(transparent)]
     Running(#[from] Box<RunningError>),
 }
@@ -291,28 +290,32 @@ fn data() -> Result<PathBuf, LocateError> {
     paths::data(App::Forge)
 }
 
-pub(crate) fn address() -> Result<SocketAddr, AddressError> {
+fn configured() -> Result<ForgeListen, AddressError> {
     let data = data()?;
-    let configured =
-        artisan_paths::forge_listen(&data).map_err(|source| AddressError::Read { data, source })?;
-    #[cfg(unix)]
-    if configured.port() == 0 {
-        return bound_address(configured);
-    }
-    Ok(configured)
+    artisan_paths::forge_listen(&data).map_err(|source| AddressError::Read { data, source })
+}
+
+pub(crate) fn address() -> Result<SocketAddr, AddressError> {
+    let listen = configured()?;
+    let Some(pid) = running_pid().map_err(Box::new)? else {
+        return Ok(listen.expected());
+    };
+    Ok(bound_address(pid)?.unwrap_or_else(|| listen.unrecorded()))
 }
 
 #[cfg(unix)]
-fn bound_address(configured: SocketAddr) -> Result<SocketAddr, AddressError> {
-    let Some(gateway) = forge_http::upgrade::gateway(&data()?).map_err(AddressError::Gateway)?
-    else {
-        return Ok(configured);
-    };
-    Ok(if running_pid().map_err(Box::new)? == Some(gateway.pid) {
-        gateway.address
-    } else {
-        configured
-    })
+fn bound_address(pid: u32) -> Result<Option<SocketAddr>, AddressError> {
+    Ok(forge_http::upgrade::gateway(&data()?)
+        .map_err(AddressError::Gateway)?
+        .filter(|gateway| gateway.pid == pid)
+        .map(|gateway| gateway.address))
+}
+
+#[cfg(not(unix))]
+fn bound_address(pid: u32) -> Result<Option<SocketAddr>, AddressError> {
+    Ok(artisan_paths::Listening::recorded(&data()?)
+        .filter(|listening| listening.pid == pid)
+        .map(|listening| listening.address))
 }
 
 pub(crate) fn log_file() -> Result<PathBuf, LocateError> {
@@ -676,10 +679,15 @@ fn start_unlocked(readiness: Readiness) -> Result<Option<u32>, StartError> {
     if !forge.is_file() {
         return Err(StartError::NotInstalled);
     }
-    let address = address()?;
-    if address.port() != 0 && listening(address) {
-        return Err(StartError::Occupied { address });
-    }
+    let listen = configured()?;
+    let address = listen.unrecorded();
+    let readiness = match listen {
+        ForgeListen::At(address) if address.port() != 0 && listening(address) => {
+            return Err(StartError::Occupied { address });
+        }
+        ForgeListen::FirstFree { .. } if listening(address) => Readiness::Recorded,
+        ForgeListen::At(_) | ForgeListen::FirstFree { .. } => readiness,
+    };
     let data = data()?;
     std::fs::create_dir_all(&data).map_err(|source| StartError::CreateData {
         path: data.clone(),
