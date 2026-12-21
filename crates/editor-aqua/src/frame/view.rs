@@ -256,6 +256,11 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
     } else {
         wordmark(theme, &sidebar)
     };
+    let (tree, shortcuts) = if sidebar.dest.daemon && sidebar.blend < 0.0 {
+        (None, sidebar.tree)
+    } else {
+        (sidebar.tree, None)
+    };
     let form = sidebar.form;
     let mark_top = match form {
         Form::Desktop => wordmark_origin().1,
@@ -305,10 +310,11 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                 TREE_GAP
             },
             sidebar.search,
-            sidebar.tree,
+            tree,
         ))
         .children(
-            (!form.phone()).then(|| rail_view(theme, sidebar.blend, &sidebar.emit, sidebar.dest)),
+            (!form.phone())
+                .then(|| rail_view(theme, sidebar.blend, &sidebar.emit, sidebar.dest, shortcuts)),
         )
         .child(
             Container::new()
@@ -360,16 +366,22 @@ fn rail_view(
     blend: f32,
     emit: &Rc<dyn Fn(Event)>,
     dest: crate::frame::search::Destinations,
+    shortcuts: Option<Element>,
 ) -> Element {
     let shown = (-blend).max(0.0);
     let anchor = search_anchor();
-    let rail = Container::new().style(
-        Style::new()
-            .absolute_at(Some(anchor.left), Some(anchor.top), None, None)
-            .opacity(shown),
-    );
+    let bottom = shortcuts.as_ref().map(|_| anchor.bottom);
+    let rail = Container::column()
+        .width(crate::frame::search::rail_width())
+        .spaced(Space::S16)
+        .style(
+            Style::new()
+                .absolute_at(Some(anchor.left), Some(anchor.top), None, bottom)
+                .opacity(shown),
+        );
     if shown > 0.0 {
         rail.child(crate::frame::search::rail(theme, emit, dest))
+            .children(shortcuts)
             .build()
     } else {
         rail.build().exclude_from_hit_testing()

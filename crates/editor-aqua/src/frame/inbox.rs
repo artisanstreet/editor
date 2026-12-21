@@ -1,3 +1,4 @@
+use super::search::Layout;
 use crate::core::Core;
 use crate::sidebar::{
     controller::{SearchGap, Sidebar, TextSearchStatus},
@@ -11,6 +12,12 @@ use aqua::pct;
 use aqua_ui::element::Element;
 use std::rc::Rc;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Pane<'a> {
+    Rail(&'a crate::core::HostData),
+    List(view::ThreadViewport),
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one inbox view includes connection notices and both thread faces mid-flip"
@@ -20,7 +27,7 @@ pub(crate) fn view(
     titles: &super::projects::Titles,
     core: &Core,
     mut theme: ArtisanTheme,
-    viewport: view::ThreadViewport,
+    pane: Pane<'_>,
     reduced: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
@@ -31,6 +38,12 @@ pub(crate) fn view(
     if !theme.colors.mode.is_dark() {
         theme.colors.text_muted = theme.colors.text_muted.animate_to(theme.colors.text, 0.08);
     }
+    let viewport = match pane {
+        Pane::Rail(host) => {
+            return conversations(core, host, &theme, emit, Layout::Rail).with_key(view::ROOT_KEY);
+        }
+        Pane::List(viewport) => viewport,
+    };
     let offline_notes = core
         .hosts()
         .map(|(_, host)| host)
@@ -48,7 +61,7 @@ pub(crate) fn view(
         return Container::column()
             .styles([Style::new().flex_grow(1.0).min_height(pct(0.0))])
             .children(offline_notes)
-            .child(conversations(core, host, &theme, emit))
+            .child(conversations(core, host, &theme, emit, Layout::Expanded))
             .build()
             .with_key(view::ROOT_KEY);
     }
@@ -364,8 +377,11 @@ fn conversation_row(
     label: String,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
+    layout: Layout,
 ) -> Element {
-    use crate::ui::kit::{RowItem, Surface};
+    use crate::ui::kit::{RowItem, Surface, TextRole, Tooltip};
+    use aqua_ui::element::Container;
+    use aqua_ui::style::Style;
     let id = project.conversation();
     let selected = matches!(core.workspace_screen(),crate::core::Screen::Thread{host:owner, thread} if *owner==host.id && *thread==id);
     let mark = crate::ui::project_mark::Mark::of(host, project, theme.colors.mode);
@@ -376,33 +392,58 @@ fn conversation_row(
         thread: id.clone(),
     };
     let emit = Rc::clone(emit);
-    let mut item = RowItem::new(
-        format!("daemon-{}-{project}", host.id),
-        *theme,
-        crate::sidebar::geometry::TOGGLE,
-        Surface::Inset,
-        label,
-    )
-    .leading(avatar(
-        theme,
-        project,
-        &mark,
-        host.settings.daemon_profile().avatar,
-    ))
-    .selected(selected)
-    .disabled(!host.can_open_conversation(&id))
-    .on_activate(move || emit(action.clone()));
-    if let Some(thread) = available {
+    let icon = avatar(theme, project, &mark, host.settings.daemon_profile().avatar);
+    let indicator = available.and_then(|thread| {
         let state = if host.pending_worker(&id).is_some() {
             crate::sidebar::list::RowState::Waiting
         } else {
             crate::sidebar::list::row_state(host, thread)
         };
-        if let Some(indicator) = crate::sidebar::row::indicator(theme, state) {
-            item = item.trailing(indicator);
+        crate::sidebar::row::indicator(theme, state)
+    });
+    let item = RowItem::new(
+        format!("daemon-{}-{project}", host.id),
+        *theme,
+        crate::sidebar::geometry::TOGGLE,
+        Surface::Inset,
+        label.clone(),
+    )
+    .selected(selected)
+    .disabled(!host.can_open_conversation(&id))
+    .on_activate(move || emit(action.clone()));
+    match layout {
+        Layout::Expanded => {
+            let mut row = item.leading(icon);
+            if let Some(dot) = indicator {
+                row = row.trailing(dot);
+            }
+            row.build()
+        }
+        Layout::Rail => {
+            let theme = *theme;
+            item.body(
+                Container::new()
+                    .width(pct(100.0))
+                    .style(
+                        Style::new()
+                            .justify(aqua_ui::JustifyContent::CENTER)
+                            .align(aqua_ui::AlignItems::CENTER),
+                    )
+                    .child(icon)
+                    .children(indicator.map(|dot| {
+                        dot.style(Style::new().absolute_at(None, Some(0.0), Some(0.0), None))
+                    }))
+                    .build(),
+            )
+            .hint(move || {
+                Surface::Tooltip(Tooltip::Brief).build(
+                    &theme,
+                    vec![TextRole::Label.text(&theme, label.clone()).build()],
+                )
+            })
+            .build()
         }
     }
-    item.build()
 }
 
 fn conversations(
@@ -410,6 +451,7 @@ fn conversations(
     host: &crate::core::HostData,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
+    layout: Layout,
 ) -> Element {
     use crate::ui::kit::TextRole;
     use aqua_ui::element::{Container, Scroll};
@@ -418,10 +460,11 @@ fn conversations(
 
     let rows = crate::sidebar::grouping::conversations(core)
         .into_iter()
-        .map(|item| conversation_row(core, item.host, item.id, item.label, theme, emit));
+        .map(|item| conversation_row(core, item.host, item.id, item.label, theme, emit, layout));
     let grow = Style::new().flex_grow(1.0).min_height(Length::Px(0.0));
     let personal = ProjectId::scratch();
-    let pending = !host.can_open_conversation(&personal.conversation());
+    let pending =
+        matches!(layout, Layout::Expanded) && !host.can_open_conversation(&personal.conversation());
     Container::column()
         .style(grow.clone())
         .spaced(Space::S8)
@@ -432,6 +475,7 @@ fn conversations(
             host.settings.daemon_profile().name.clone(),
             theme,
             emit,
+            layout,
         ))
         .children(pending.then(|| {
             TextRole::Caption

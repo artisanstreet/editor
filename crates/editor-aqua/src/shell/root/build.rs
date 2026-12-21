@@ -422,7 +422,7 @@ impl RootViews {
                     &workspace.titles,
                     &shell.core,
                     theme,
-                    self.sidebar_views.sidebar.thread_viewport(height),
+                    self.sidebar_views.sidebar.inbox(&shell.core, height, now),
                     reduced,
                     &self.tree_emit(workspace),
                 );

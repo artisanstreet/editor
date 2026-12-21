@@ -228,7 +228,7 @@ impl SearchMotion {
 }
 
 #[derive(Clone, Copy)]
-enum Layout {
+pub(super) enum Layout {
     Expanded,
     Rail,
 }

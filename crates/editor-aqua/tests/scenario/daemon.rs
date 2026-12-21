@@ -88,6 +88,30 @@ fn a_project_can_reopen_its_chat_after_it_leaves_the_latest_threads_page() {
 }
 
 #[test]
+fn a_collapsed_sidebar_keeps_both_chats_one_click_away_and_preserves_each_draft() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("old", "Old")
+        .open(Opening::Thread("old"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Message Bev");
+    editor.press(Key::Char('b'), Modifiers::CONTROL);
+    editor.click(Role::Button, "Project");
+    editor.click(Role::TextInput, "Message");
+    editor.type_text("One project draft");
+    editor.click(Role::Button, "Bev");
+    editor.click(Role::TextInput, "Message");
+    editor.type_text("Personal notes");
+    editor.click(Role::Button, "Project");
+    let project = editor.shows("One project draft");
+    assert!(!project.contains("Personal notes"));
+    editor.press(Key::Char('b'), Modifiers::CONTROL);
+    editor.click(Role::Button, "Bev");
+    editor.shows("Personal notes");
+}
+
+#[test]
 fn the_chat_name_opens_the_right_activity_and_keeps_the_draft_when_returning() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("old", "Old")
