@@ -16,8 +16,6 @@ use tokio::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::{self, Message as Ws};
 use tokio_util::sync::CancellationToken;
-#[cfg(not(target_arch = "wasm32"))]
-use tokio_util::task::AbortOnDropHandle;
 
 use crate::ids::is_valid_id;
 use crate::{
@@ -30,11 +28,13 @@ use crate::{
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod close;
+mod fleet;
 #[cfg(target_arch = "wasm32")]
 use artisan_runtime::timeout as with_deadline;
 #[cfg(target_arch = "wasm32")]
-use browser::{SocketCause, connect_socket};
+use browser::{SocketCause, begin_socket};
 pub use close::{HELD_REDIAL, Redial, RelayClose};
+pub use fleet::Fleet;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::time::timeout as with_deadline;
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,6 +69,8 @@ pub struct OpenChannelError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenFailure {
+    #[error("open the shared Relay connection")]
+    Fleet(#[source] Arc<Self>),
     #[error("make a connection key")]
     Key(#[source] MachineKeyError),
     #[error("get a Relay ticket")]
@@ -248,6 +250,12 @@ impl From<NoiseError> for ExchangeError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SocketError {
+    #[error("the shared Relay connection failed")]
+    Fleet(#[source] Arc<Self>),
+    #[error("missing or invalid Relay route prefix")]
+    Route,
+    #[error("Relay queue is full")]
+    Full,
     #[error("decode a binary Relay frame")]
     Frame(#[source] FrameError),
     #[error("read a Relay control frame")]
@@ -281,9 +289,11 @@ pub enum SocketError {
 
 impl SocketError {
     #[must_use]
-    pub const fn relay_close(&self) -> Option<RelayClose> {
+    pub fn relay_close(&self) -> Option<RelayClose> {
         match self {
             Self::Closed(close) => Some(*close),
+            Self::Fleet(source) => source.relay_close(),
+            Self::Route | Self::Full => None,
             Self::Frame(_)
             | Self::Control(_)
             | Self::Encode(_)
@@ -301,7 +311,7 @@ impl SocketError {
 
 impl ExchangeError {
     #[must_use]
-    pub const fn relay_close(&self) -> Option<RelayClose> {
+    pub fn relay_close(&self) -> Option<RelayClose> {
         match self {
             Self::Socket(error) => error.relay_close(),
             Self::Noise(_)
@@ -323,6 +333,7 @@ impl OpenFailure {
     #[must_use]
     pub fn relay_close(&self) -> Option<RelayClose> {
         match self {
+            Self::Fleet(error) => error.relay_close(),
             Self::Socket(error) => error.relay_close(),
             Self::Handshake(error) => error.relay_close(),
             Self::Ticket(error) => RelayClose::of_ticket_refusal(error),
@@ -382,7 +393,7 @@ impl RelayCallError {
 
 impl EventStreamError {
     #[must_use]
-    pub const fn relay_close(&self) -> Option<RelayClose> {
+    pub fn relay_close(&self) -> Option<RelayClose> {
         match self {
             Self::Exchange { source, .. } => source.relay_close(),
             Self::Closed | Self::Ended { .. } | Self::Silent { .. } => None,
@@ -392,6 +403,7 @@ impl EventStreamError {
 
 #[derive(Clone, Debug)]
 pub struct RelayDialContext {
+    pub fleet: Option<Fleet>,
     pub relay_base_url: String,
     pub core: CoreSessionClient,
     pub session: SessionToken,
@@ -417,6 +429,11 @@ pub enum DialRelayError {
 
 #[derive(Clone, Debug)]
 pub enum TicketIssuer {
+    Editor {
+        core: CoreSessionClient,
+        session: SessionToken,
+        fleet: Fleet,
+    },
     Person {
         core: CoreSessionClient,
         session: SessionToken,
@@ -431,7 +448,7 @@ impl TicketIssuer {
         cnf_x_b64u: &str,
     ) -> Result<RelayTicket, NetworkError> {
         match self {
-            Self::Person { core, session } => {
+            Self::Person { core, session } | Self::Editor { core, session, .. } => {
                 core.issue_relay_ticket(session, target_machine_id, cnf_x_b64u)
                     .await
             }
@@ -973,8 +990,19 @@ impl Route {
         let channel = fresh_channel()?;
         let (socket, hop) = match self.current() {
             Carrier::Relay { base_url } => {
-                let url = ws_url(&base_url, &self.account, &self.machine)?;
-                let mut socket = connect_socket(&url, parent.child_token()).await?;
+                let base = ws_base(&base_url, &self.account, &self.machine)?;
+                let mut socket = match &self.issuer {
+                    TicketIssuer::Editor { fleet, .. } => {
+                        let url = format!("{base}/v1/fleet/{}", self.account);
+                        fleet
+                            .open(&url, &self.machine, ticket, parent.child_token())
+                            .await?
+                    }
+                    TicketIssuer::Machine(_) | TicketIssuer::Person { .. } => {
+                        let url = format!("{base}/v1/route/{}/{}", self.account, self.machine);
+                        connect_socket(&url, parent.child_token()).await?
+                    }
+                };
                 let hop = admit(
                     &mut socket,
                     &self.account,
@@ -1031,22 +1059,32 @@ async fn admit(
     ticket: &str,
     cnf_secret: &[u8; 32],
 ) -> Result<RelayHop, OpenFailure> {
-    socket
-        .send_json(&HelloFrame {
-            v: PROTOCOL_VERSION,
-            ticket: ticket.to_owned(),
-        })
+    if let Writer::Dedicated(out) = &socket.out {
+        send_json(
+            out,
+            &HelloFrame {
+                v: PROTOCOL_VERSION,
+                ticket: ticket.to_owned(),
+            },
+        )
         .map_err(OpenFailure::Socket)?;
+    }
     loop {
         match socket.recv().await.map_err(OpenFailure::Socket)? {
             Inbound::Challenge { nonce } => {
                 let sig = sign_relay_admission(cnf_secret, account, machine, &nonce);
-                socket
-                    .send_json(&AuthenticateFrame {
-                        v: PROTOCOL_VERSION,
-                        sig: URL_SAFE_NO_PAD.encode(sig),
-                    })
-                    .map_err(OpenFailure::Socket)?;
+                let sig = URL_SAFE_NO_PAD.encode(sig);
+                match &socket.out {
+                    Writer::Dedicated(out) => send_json(
+                        out,
+                        &AuthenticateFrame {
+                            v: PROTOCOL_VERSION,
+                            sig,
+                        },
+                    ),
+                    Writer::Shared(channel) => channel.authenticate(&sig),
+                }
+                .map_err(OpenFailure::Socket)?;
             }
             Inbound::Ready { hop } => return Ok(hop),
             Inbound::Frame(frame) => {
@@ -1208,39 +1246,119 @@ enum Inbound {
     Frame(Frame),
 }
 
+const INBOX: usize = 1024;
+const OUTBOX: usize = 2048;
+
 #[derive(Debug)]
-struct Socket {
-    out: mpsc::UnboundedSender<Outbound>,
-    frames: mpsc::UnboundedReceiver<Result<Inbound, SocketError>>,
-    token: CancellationToken,
-    #[cfg(not(target_arch = "wasm32"))]
-    _pump: AbortOnDropHandle<()>,
+enum Writer {
+    Dedicated(mpsc::Sender<Outbound>),
+    Shared(fleet::Channel),
 }
 
-#[cfg(target_arch = "wasm32")]
+enum Incoming {
+    Dedicated(mpsc::Sender<Result<Inbound, SocketError>>),
+    Fleet(Arc<fleet::Router>),
+}
+
+fn control(text: &str) -> Result<Option<Inbound>, SocketError> {
+    match ServerFrame::read(text).map_err(SocketError::Control)? {
+        ServerFrame::Presence { .. } => Ok(None),
+        ServerFrame::Error { code, message } => Err(SocketError::Refused { code, message }),
+        ServerFrame::Challenge { nonce } => Ok(Some(Inbound::Challenge { nonce })),
+        ServerFrame::Ready { hop, .. } => Ok(Some(Inbound::Ready { hop })),
+    }
+}
+
+impl Incoming {
+    fn text(&self, text: &str) -> Result<(), SocketError> {
+        match self {
+            Self::Dedicated(frames) => {
+                if let Some(frame) = control(text)? {
+                    enqueue(frames, Ok(frame))?;
+                }
+                Ok(())
+            }
+            Self::Fleet(router) => router.text(text),
+        }
+    }
+
+    fn binary(&self, bytes: &[u8]) -> Result<(), SocketError> {
+        match self {
+            Self::Dedicated(frames) => enqueue(
+                frames,
+                Ok(Inbound::Frame(
+                    Frame::decode(bytes).map_err(SocketError::Frame)?,
+                )),
+            ),
+            Self::Fleet(router) => router.binary(bytes),
+        }
+    }
+
+    fn end(self, error: SocketError) {
+        match self {
+            Self::Dedicated(frames) => {
+                if let Err(
+                    mpsc::error::TrySendError::Closed(Err(error))
+                    | mpsc::error::TrySendError::Full(Err(error)),
+                ) = frames.try_send(Err(error))
+                {
+                    tracing::debug!(%error, "Relay reader left or its queue was full");
+                }
+            }
+            Self::Fleet(router) => router.end(error),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Socket {
+    out: Writer,
+    frames: mpsc::Receiver<Result<Inbound, SocketError>>,
+    token: CancellationToken,
+}
+
 impl Drop for Socket {
     fn drop(&mut self) {
         self.token.cancel();
     }
 }
 
-impl Socket {
-    fn send_json<T: serde::Serialize>(&self, frame: &T) -> Result<(), SocketError> {
-        let text = serde_json::to_string(frame).map_err(SocketError::Encode)?;
-        self.out
-            .send(Outbound::Text(text))
-            .map_err(|_closed| SocketError::Ended)
-    }
+fn enqueue<T>(sender: &mpsc::Sender<T>, message: T) -> Result<(), SocketError> {
+    sender.try_send(message).map_err(|error| match error {
+        mpsc::error::TrySendError::Full(_) => SocketError::Full,
+        mpsc::error::TrySendError::Closed(_) => SocketError::Ended,
+    })
+}
 
+fn send_json<T: serde::Serialize>(
+    out: &mpsc::Sender<Outbound>,
+    frame: &T,
+) -> Result<(), SocketError> {
+    let text = serde_json::to_string(frame).map_err(SocketError::Encode)?;
+    enqueue(out, Outbound::Text(text))
+}
+
+impl Socket {
     fn send_frame(&self, frame: &Frame) -> Result<(), SocketError> {
-        self.out
-            .send(Outbound::Binary(frame.encode()))
-            .map_err(|_closed| SocketError::Ended)
+        match &self.out {
+            Writer::Dedicated(out) => enqueue(out, Outbound::Binary(frame.encode())),
+            Writer::Shared(channel) => channel.send(&frame.encode()),
+        }
     }
 
     async fn recv(&mut self) -> Result<Inbound, SocketError> {
         self.frames.recv().await.ok_or(SocketError::Ended)?
     }
+}
+
+async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, OpenFailure> {
+    let (incoming, frames) = mpsc::channel(INBOX);
+    let out = begin_socket(url, token.clone(), Incoming::Dedicated(incoming)).await?;
+    Ok(Socket {
+        out: Writer::Dedicated(out),
+        frames,
+        token,
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1257,7 +1375,11 @@ pub fn tls_connector() -> tokio_tungstenite::Connector {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, OpenFailure> {
+async fn begin_socket(
+    url: &str,
+    token: CancellationToken,
+    incoming: Incoming,
+) -> Result<mpsc::Sender<Outbound>, OpenFailure> {
     let (ws, _response) =
         tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(tls_connector()))
             .await
@@ -1265,26 +1387,17 @@ async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, O
                 url: url.to_owned(),
                 source,
             })?;
-    let (out, outgoing) = mpsc::unbounded_channel();
-    let (incoming, frames) = mpsc::unbounded_channel();
-    let pump_token = token.clone();
-    let pump = tokio::spawn(async move {
-        let outcome = pump_token
+    let (out, outgoing) = mpsc::channel(OUTBOX);
+    drop(tokio::spawn(async move {
+        let outcome = token
             .run_until_cancelled(run_pump(ws, outgoing, &incoming))
             .await;
-        pump_token.cancel();
-        if let Some(Err(error)) = outcome
-            && let Err(mpsc::error::SendError(Err(error))) = incoming.send(Err(error))
-        {
-            tracing::debug!(%error, "the Relay socket failed after its reader left");
+        token.cancel();
+        if let Some(Err(error)) = outcome {
+            incoming.end(error);
         }
-    });
-    Ok(Socket {
-        out,
-        frames,
-        token,
-        _pump: AbortOnDropHandle::new(pump),
-    })
+    }));
+    Ok(out)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1300,25 +1413,22 @@ async fn punched_socket(
             forge: path.forge,
             source,
         })?;
-    let (out, outgoing) = mpsc::unbounded_channel();
-    let (incoming, frames) = mpsc::unbounded_channel();
+    let (out, outgoing) = mpsc::channel(OUTBOX);
+    let (incoming, frames) = mpsc::channel(INBOX);
     let pump_token = token.clone();
-    let pump = tokio::spawn(async move {
+    drop(tokio::spawn(async move {
         let outcome = pump_token
             .run_until_cancelled(run_punched_pump(send, recv, outgoing, &incoming))
             .await;
         pump_token.cancel();
-        if let Some(Err(error)) = outcome
-            && let Err(mpsc::error::SendError(Err(error))) = incoming.send(Err(error))
-        {
-            tracing::debug!(%error, "the punched path failed after its reader left");
+        if let Some(Err(error)) = outcome {
+            Incoming::Dedicated(incoming).end(error);
         }
-    });
+    }));
     Ok(Socket {
-        out,
+        out: Writer::Dedicated(out),
         frames,
         token,
-        _pump: AbortOnDropHandle::new(pump),
     })
 }
 
@@ -1326,8 +1436,8 @@ async fn punched_socket(
 async fn run_punched_pump(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
-    mut outgoing: mpsc::UnboundedReceiver<Outbound>,
-    frames: &mpsc::UnboundedSender<Result<Inbound, SocketError>>,
+    mut outgoing: mpsc::Receiver<Outbound>,
+    frames: &mpsc::Sender<Result<Inbound, SocketError>>,
 ) -> Result<(), SocketError> {
     let writing = async {
         while let Some(item) = outgoing.recv().await {
@@ -1348,7 +1458,7 @@ async fn run_punched_pump(
                 return Err(SocketError::PeerClosed);
             };
             let frame = Frame::decode(&bytes).map_err(SocketError::Frame)?;
-            if frames.send(Ok(Inbound::Frame(frame))).is_err() {
+            if frames.send(Ok(Inbound::Frame(frame))).await.is_err() {
                 return Ok(());
             }
         }
@@ -1362,8 +1472,8 @@ async fn run_punched_pump(
 #[cfg(not(target_arch = "wasm32"))]
 async fn run_pump(
     ws: WsConnection,
-    mut outgoing: mpsc::UnboundedReceiver<Outbound>,
-    frames: &mpsc::UnboundedSender<Result<Inbound, SocketError>>,
+    mut outgoing: mpsc::Receiver<Outbound>,
+    frames: &Incoming,
 ) -> Result<(), SocketError> {
     let (mut sink, mut source) = ws.split();
     let mut ping_ticks = tokio::time::interval(PING_INTERVAL);
@@ -1385,25 +1495,8 @@ async fn run_pump(
             message = source.next() => {
                 match message.ok_or(SocketError::PeerClosed)?.map_err(SocketError::Read)? {
                     Ws::Text(text) if text.as_str() == RELAY_PONG => {}
-                    Ws::Text(text) => {
-                        let inbound = match ServerFrame::read(&text).map_err(SocketError::Control)? {
-                            ServerFrame::Presence { .. } => continue,
-                            ServerFrame::Error { code, message } => {
-                                return Err(SocketError::Refused { code, message });
-                            }
-                            ServerFrame::Challenge { nonce } => Inbound::Challenge { nonce },
-                            ServerFrame::Ready { hop, .. } => Inbound::Ready { hop },
-                        };
-                        if frames.send(Ok(inbound)).is_err() {
-                            return Ok(());
-                        }
-                    }
-                    Ws::Binary(bytes) => {
-                        let frame = Frame::decode(&bytes).map_err(SocketError::Frame)?;
-                        if frames.send(Ok(Inbound::Frame(frame))).is_err() {
-                            return Ok(());
-                        }
-                    }
+                    Ws::Text(text) => frames.text(&text)?,
+                    Ws::Binary(bytes) => frames.binary(&bytes)?,
                     Ws::Ping(data) => sink.send(Ws::Pong(data)).await.map_err(SocketError::Send)?,
                     Ws::Close(Some(frame)) => {
                         return Err(SocketError::Closed(RelayClose::from_code(u16::from(frame.code))));
@@ -1595,7 +1688,7 @@ fn request(method: &str, path: &str, body: Option<serde_json::Value>) -> TunnelR
     }
 }
 
-fn ws_url(relay_base: &str, account: &str, machine: &str) -> Result<String, OpenFailure> {
+fn ws_base(relay_base: &str, account: &str, machine: &str) -> Result<String, OpenFailure> {
     if !is_valid_id(account) || !is_valid_id(machine) {
         return Err(OpenFailure::Route {
             account: account.to_owned(),
@@ -1612,7 +1705,7 @@ fn ws_url(relay_base: &str, account: &str, machine: &str) -> Result<String, Open
             url: relay_base.to_owned(),
         });
     }
-    Ok(format!("{base}/v1/route/{account}/{machine}"))
+    Ok(base)
 }
 
 fn fresh_channel() -> Result<ChannelId, OpenFailure> {

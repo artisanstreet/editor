@@ -37,6 +37,7 @@ pub trait DialRelay: Send + Sync {
 
 #[derive(Debug, Clone)]
 pub struct HostedRelay {
+    fleet: Option<artisan_account::relay_client::Fleet>,
     url: String,
 }
 
@@ -48,6 +49,7 @@ impl DialRelay for HostedRelay {
         session: SessionToken,
     ) -> BoxFuture<'static, Result<ForgeClient, RelayClientError>> {
         let context = artisan_account::relay_client::RelayDialContext {
+            fleet: self.fleet.clone(),
             relay_base_url: self.url.clone(),
             core,
             session,
@@ -73,6 +75,9 @@ impl Services {
     pub(crate) fn installed() -> Self {
         #[cfg(target_arch = "wasm32")]
         let relay = RelayRoute::dial(HostedRelay {
+            fleet: crate::core::account::loopback_origin()
+                .is_none()
+                .then(artisan_account::relay_client::Fleet::default),
             url: crate::core::account::loopback_origin()
                 .unwrap_or_else(|| RELAY_URL_DEFAULT.to_owned()),
         });
@@ -80,9 +85,11 @@ impl Services {
         let relay = match std::env::var("AST_RELAY_URL") {
             Ok(url) if url.trim().is_empty() => RelayRoute::Off,
             Ok(url) => RelayRoute::dial(HostedRelay {
+                fleet: Some(artisan_account::relay_client::Fleet::default()),
                 url: url.trim().to_owned(),
             }),
             Err(_) => RelayRoute::dial(HostedRelay {
+                fleet: Some(artisan_account::relay_client::Fleet::default()),
                 url: RELAY_URL_DEFAULT.to_owned(),
             }),
         };

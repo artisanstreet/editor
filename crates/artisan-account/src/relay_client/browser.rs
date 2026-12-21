@@ -4,8 +4,7 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
 use super::{
-    Frame, Inbound, OpenFailure, Outbound, PING_INTERVAL, RELAY_PING, RELAY_PONG, RelayClose,
-    ServerFrame, Socket, SocketError,
+    OpenFailure, Outbound, PING_INTERVAL, RELAY_PING, RELAY_PONG, RelayClose, SocketError,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -123,8 +122,8 @@ impl BrowserSocket {
 
     async fn pump(
         mut self,
-        mut outgoing: mpsc::UnboundedReceiver<Outbound>,
-        frames: &mpsc::UnboundedSender<Result<Inbound, SocketError>>,
+        mut outgoing: mpsc::Receiver<Outbound>,
+        frames: &super::Incoming,
     ) -> Result<(), SocketError> {
         loop {
             let heartbeat = sleep(PING_INTERVAL);
@@ -141,22 +140,14 @@ impl BrowserSocket {
                         self.send(item)?;
                     }
                     event = self.incoming.recv() => {
-                        let frame = match event {
+                        match event {
                             Some(Incoming::Text(text)) if text == RELAY_PONG => continue,
-                            Some(Incoming::Text(text)) => match ServerFrame::read(&text).map_err(SocketError::Control)? {
-                                ServerFrame::Presence { .. } => continue,
-                                ServerFrame::Error { code, message } => return Err(SocketError::Refused { code, message }),
-                                ServerFrame::Challenge { nonce } => Inbound::Challenge { nonce },
-                                ServerFrame::Ready { hop, .. } => Inbound::Ready { hop },
-                            },
-                            Some(Incoming::Binary(bytes)) => Inbound::Frame(Frame::decode(&bytes).map_err(SocketError::Frame)?),
+                            Some(Incoming::Text(text)) => frames.text(&text)?,
+                            Some(Incoming::Binary(bytes)) => frames.binary(&bytes)?,
                             Some(Incoming::Open) => continue,
                             Some(Incoming::Error) => return Err(SocketError::Read(SocketCause::Browser)),
                             Some(Incoming::Closed { code }) => return Err(closed(code)),
                             None => return Err(SocketError::PeerClosed),
-                        };
-                        if frames.send(Ok(frame)).is_err() {
-                            return Ok(());
                         }
                     }
                 }
@@ -177,27 +168,26 @@ impl Drop for BrowserSocket {
     }
 }
 
-pub(super) async fn connect_socket(
+pub(super) async fn begin_socket(
     url: &str,
     token: CancellationToken,
-) -> Result<Socket, OpenFailure> {
+    incoming: super::Incoming,
+) -> Result<mpsc::Sender<Outbound>, OpenFailure> {
     let connect = |source| OpenFailure::Connect {
         url: url.to_owned(),
         source,
     };
     let mut socket = BrowserSocket::new(url).map_err(connect)?;
     socket.open().await.map_err(connect)?;
-    let (out, outgoing) = mpsc::unbounded_channel();
-    let (incoming, frames) = mpsc::unbounded_channel();
-    let pump_token = token.clone();
+    let (out, outgoing) = mpsc::channel(super::OUTBOX);
     drop(artisan_runtime::spawn(async move {
-        let result = pump_token
+        let result = token
             .run_until_cancelled(socket.pump(outgoing, &incoming))
             .await;
+        token.cancel();
         if let Some(Err(error)) = result {
-            publish(&incoming, Err(error));
+            incoming.end(error);
         }
-        pump_token.cancel();
     }));
-    Ok(Socket { out, frames, token })
+    Ok(out)
 }
