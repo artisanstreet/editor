@@ -1,7 +1,11 @@
+mod worker;
+
 use std::ops::Range;
 use std::rc::Rc;
 
 use artisan_api::{ContentRange, ContentRef, SourceIndexFormat, SourceIndexRange};
+
+use worker::{Queue, StartError, WorkerJob, preparation_worker};
 
 const RANGE_BYTES: u32 = 65_536;
 pub const PAGE_LEAVES: usize = artisan_api::SOURCE_INDEX_PAGE_LEAVES as usize;
@@ -10,7 +14,6 @@ const MAX_CACHED_PAGES: usize = 24;
 const IDLE_LEAVES: usize = 48;
 const MAX_PENDING_JOBS: usize = 48;
 const PREPARED_BYTES: usize = 4 * 1024 * 1024;
-const QUEUE_DEPTH: usize = 8;
 
 fn validate_page(
     reference: &ContentRef,
@@ -564,29 +567,13 @@ pub enum StoredUpdate {
     Remarked { key: String, ordinal: usize },
 }
 
-type WorkerJob = Box<dyn FnOnce(&MarkdownEngine) + Send>;
-
-fn preparation_worker() -> Result<tokio::sync::mpsc::Sender<WorkerJob>, String> {
-    let (sender, mut receiver) = tokio::sync::mpsc::channel::<WorkerJob>(QUEUE_DEPTH);
-    std::thread::Builder::new()
-        .name("artisan-markdown-stored".to_owned())
-        .spawn(move || {
-            let engine = MarkdownEngine::new();
-            while let Some(job) = receiver.blocking_recv() {
-                job(&engine);
-            }
-        })
-        .map_err(|error| format!("Couldn't start Markdown preparation: {error}"))?;
-    Ok(sender)
-}
-
 pub struct StoredOwner {
     indices: VecDeque<IndexEntry>,
     pages: VecDeque<(ScopedSourceProvider, Arc<SourceIndexRange>)>,
     leaves: VecDeque<LeafEntry>,
     generation: u64,
     capacity: Arc<Semaphore>,
-    worker: Option<Result<tokio::sync::mpsc::Sender<WorkerJob>, String>>,
+    worker: Option<Result<Queue, StartError>>,
     delivery: Delivery<Completion>,
     vocabulary: Arc<artisan_mentions::MessageVocabulary>,
     cache_target: usize,
@@ -1310,7 +1297,7 @@ impl StoredOwner {
         }
         let queue = match self.worker.get_or_insert_with(preparation_worker) {
             Ok(queue) => queue.clone(),
-            Err(error) => return refuse(entry, error),
+            Err(error) => return refuse(entry, &diagnostics::chain(error)),
         };
         let slot = match queue.try_reserve() {
             Ok(slot) => slot,
