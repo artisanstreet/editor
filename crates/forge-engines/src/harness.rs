@@ -225,6 +225,12 @@ pub enum SideQueryError {
     Unsupported { engine: EngineId },
     #[error("the side query on {engine} thread {thread} was cancelled")]
     Cancelled { engine: EngineId, thread: ThreadId },
+    #[error("Antigravity background request for thread {thread}")]
+    Antigravity {
+        thread: ThreadId,
+        #[source]
+        source: Box<crate::antigravity::SummaryError>,
+    },
     #[error("Claude side query for thread {thread}")]
     Claude {
         thread: ThreadId,
@@ -249,7 +255,7 @@ impl SideQueryError {
     #[must_use]
     pub fn exceeds_context(&self) -> bool {
         match self {
-            Self::Unsupported { .. } | Self::Cancelled { .. } => false,
+            Self::Unsupported { .. } | Self::Cancelled { .. } | Self::Antigravity { .. } => false,
             Self::Claude { source, .. } => source.exceeds_context(),
             Self::Codex { source, .. } => source.exceeds_context(),
             Self::OpenCode { source, .. } => source.exceeds_context(),
@@ -434,6 +440,14 @@ pub trait Harness: Send + Sync {
     ) -> BoxFuture<'static, Result<(), SetTitleError>> {
         drop((turn, title));
         Box::pin(async { Ok(()) })
+    }
+
+    fn maintenance(
+        &self,
+        turn: Turn,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<SideReply, SideQueryError>> {
+        self.side_query(turn, cancel)
     }
 
     fn side_query(

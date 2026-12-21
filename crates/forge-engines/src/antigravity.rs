@@ -1,4 +1,6 @@
 mod brain;
+mod summary;
+pub use summary::SummaryError;
 mod decoder;
 mod protocol;
 mod reply;
@@ -85,6 +87,14 @@ impl RunError {
 pub struct AntigravityHarness;
 
 impl Harness for AntigravityHarness {
+    fn maintenance(
+        &self,
+        turn: Turn,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'static, Result<crate::SideReply, crate::SideQueryError>> {
+        Box::pin(summary::query(turn, cancel))
+    }
+
     fn run(&self, turn: Turn, mut io: RunIo) -> BoxFuture<'static, Outcome> {
         Box::pin(async move {
             let mut decoder = Decoder::default();
