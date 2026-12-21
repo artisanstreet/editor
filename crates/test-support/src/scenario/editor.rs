@@ -563,12 +563,14 @@ impl Editor {
         loop {
             self.pump();
             let core = &self.app.shell.core;
-            if core.hosts().count() == hosts && core.hosts().all(|(_, host)| engines_checked(host))
+            if core.hosts().count() == hosts
+                && core.active_host().is_some_and(engines_checked)
+                && core.hosts().all(|(_, host)| host.is_live())
             {
                 return;
             }
             if Instant::now() >= deadline {
-                self.fail("every Forge to finish checking its engines");
+                self.fail("all Forges to connect and the active Forge to check its engines");
             }
             std::thread::park_timeout(pause);
             pause = (pause * 2).min(Duration::from_millis(10));

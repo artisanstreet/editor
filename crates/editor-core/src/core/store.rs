@@ -803,6 +803,7 @@ impl Core {
             .screen
             .host()
             .or_else(|| self.active_host().map(|host| &host.id));
+        let daemon = self.daemon_enabled();
         self.hosts.values().for_each(|host| {
             let demand = if self.account.network == Network::Offline {
                 Demand::Offline
@@ -819,6 +820,8 @@ impl Core {
                     | Screen::Usage
                     | Screen::Computers => Demand::Workspace,
                 }
+            } else if daemon {
+                Demand::Workspace
             } else if self.sidebar_visible() {
                 Demand::Sidebar
             } else {

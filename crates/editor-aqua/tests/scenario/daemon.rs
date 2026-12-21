@@ -23,7 +23,7 @@ fn returning_to_daemon_restores_the_project_draft_and_keeps_old_history_separate
         let chat = editor.shows("Message");
         assert!(!chat.contains("Original answer"));
         if pass == 0 {
-            editor.click(Role::TextInput, "Message");
+            editor.click(Role::MultilineTextInput, "Message");
             editor.type_text("A draft for this project");
         }
         editor.shows("A draft for this project");
@@ -53,7 +53,7 @@ fn discussing_a_search_result_carries_its_source_to_the_project_without_sending_
     assert!(!detail.contains("TextInput \"Message\""));
     editor.click(Role::Button, "Discuss in chat");
     editor.settle("the source to be quoted in a new project draft", |view| {
-        view.part(Role::TextInput, Some("Message"))
+        view.part(Role::MultilineTextInput, Some("Message"))
             .is_some_and(|part| part.contains("Release notes") && part.contains("thread notes"))
             && !view.shows("The typography fix.")
     });
@@ -82,7 +82,7 @@ fn a_project_can_reopen_its_chat_after_it_leaves_the_latest_threads_page() {
     editor.shows("Message Bev");
     editor.click(Role::Button, "Project");
     editor.shows("First we chose blue.");
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("Let's continue");
     editor.shows("Let's continue");
 }
@@ -98,10 +98,10 @@ fn a_collapsed_sidebar_keeps_both_chats_one_click_away_and_preserves_each_draft(
     editor.shows("Message Bev");
     editor.press(Key::Char('b'), Modifiers::CONTROL);
     editor.click(Role::Button, "Project");
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("One project draft");
     editor.click(Role::Button, "Bev");
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("Personal notes");
     editor.click(Role::Button, "Project");
     let project = editor.shows("One project draft");
@@ -121,7 +121,7 @@ fn the_chat_activity_button_opens_the_right_activity_and_keeps_the_draft_when_re
     editor.click(Role::Switch, "Daemon");
     editor.shows("Message Bev");
     editor.click(Role::Button, "Project");
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("Hold this draft");
     editor.click(Role::Button, "Activity for Project");
     editor.shows("Tell me when local tests fail");
@@ -145,10 +145,10 @@ fn a_project_reply_reaches_home_and_can_be_quoted_in_a_personal_draft_without_se
     editor.click(Role::Switch, "Daemon");
     editor.shows("Message Bev");
     editor.click(Role::Button, "Bev");
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("Keep this thought");
     editor.click(Role::Button, "Project");
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("Say hello");
     editor.click(Role::Button, "Send message");
     editor.settle("a completed reply in the project", |view| {
@@ -158,7 +158,7 @@ fn a_project_reply_reaches_home_and_can_be_quoted_in_a_personal_draft_without_se
     editor.shows("Latest updates");
     editor.click(Role::Button, "Discuss");
     editor.settle("the quoted update in the restored personal draft", |view| {
-        view.find(Role::TextInput, "Message")
+        view.find(Role::MultilineTextInput, "Message")
             .and_then(|input| input.value)
             .is_some_and(|text| {
                 text.contains("Keep this thought")
@@ -211,7 +211,7 @@ fn a_restarted_forge_reopens_saved_activity_and_the_same_chat_without_replaying_
         view.shows("Message Bev") && !view.shows("Preparing conversations…")
     });
     editor.activate(Role::Button, "Project");
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("Say hello");
     editor.click(Role::Button, "Send message");
     editor.settle("a completed reply in the project", |view| {
@@ -236,7 +236,7 @@ fn a_restarted_forge_reopens_saved_activity_and_the_same_chat_without_replaying_
     editor.settle("the original messages in the same project", |view| {
         view.shows("Hello from the replay.")
             && view.shows("Say hello")
-            && view.find(Role::TextInput, "Message").is_some()
+            && view.find(Role::MultilineTextInput, "Message").is_some()
             && view.find(Role::Dialog, "Settings").is_none()
     });
     assert_eq!(editor.engine().launches(), 1);
@@ -295,7 +295,7 @@ fn personal_activity_opens_the_project_result_on_the_computer_that_ran_it() {
     editor.activate(Role::Button, "Watch");
     editor.shows("Project · Tests");
     editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("Say hello");
     editor.click(Role::Button, "Send message");
     editor.settle("the project's result", |view| {
