@@ -297,3 +297,32 @@ fn personal_activity_opens_the_project_result_on_the_computer_that_ran_it() {
     );
     assert_eq!(editor.engine().launches(), 1);
 }
+
+#[test]
+fn turning_daemon_off_while_a_computer_is_away_sticks_when_it_reconnects() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("old", "First computer")
+        .forge("Studio")
+        .thread("other", "Studio work")
+        .open(Opening::Thread("old"));
+    editor.shows("Message");
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.settle("the assistant to finish loading", |view| {
+        view.shows("Message Bev") && !view.shows("Preparing conversations…")
+    });
+    editor.stop_forge();
+    editor.shows("Forge is unavailable");
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Studio work");
+    editor.start_forge_again();
+    editor.settle("both ordinary thread lists to return", |view| {
+        view.find_showing(Role::List, "First computer").is_some()
+            && view.find_showing(Role::List, "Studio work").is_some()
+            && view.find(Role::Button, "Bev").is_none()
+    });
+    assert_eq!(editor.engine().launches(), 0);
+}

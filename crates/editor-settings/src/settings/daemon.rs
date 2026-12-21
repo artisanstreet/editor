@@ -227,6 +227,7 @@ pub(super) fn set(
         .hosts()
         .filter(|(_, host)| {
             host.is_live()
+                || host.has_cached_workspace()
                 || core
                     .active_host()
                     .is_some_and(|active| active.id == host.id)

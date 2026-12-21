@@ -1132,6 +1132,17 @@ impl SettingsController {
         }
     }
 
+    fn resume_setting_writes(&mut self, core: &mut Core) -> bool {
+        self.setting_writes
+            .retain_instances(|id, instance| core.host_if_instance(id, instance).is_some());
+        let ready = self.setting_writes.ready(core);
+        let changed = !ready.is_empty();
+        for (client, request) in ready {
+            self.send_setting(client, request);
+        }
+        changed
+    }
+
     pub fn drain(&mut self, core: &mut Core) -> bool {
         let completions = self.completion.drain();
         let changed = super::sign_in::finish_approved_upgrade(core)
@@ -1139,8 +1150,7 @@ impl SettingsController {
             | !completions.is_empty();
         #[cfg(not(target_arch = "wasm32"))]
         let changed = self.drain_downloads(core) | self.drain_voice() | changed;
-        self.setting_writes
-            .retain_instances(|id, instance| core.host_if_instance(id, instance).is_some());
+        let changed = self.resume_setting_writes(core) | changed;
         for completion in completions {
             if !same_host_instance(
                 Some((&completion.host, completion.instance)),
