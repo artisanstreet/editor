@@ -36,6 +36,7 @@ pub struct SpawnAgent {
 pub struct ThreadMessage {
     pub text: String,
     pub images: Vec<BlobHash>,
+    pub steer: artisan_api::Steer,
 }
 
 impl ThreadMessage {
@@ -561,6 +562,43 @@ impl MessageAgentError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum MessageThreadError {
+    #[error("the message from thread {caller} to thread {thread} is empty")]
+    Empty { caller: ThreadId, thread: ThreadId },
+    #[error("thread {caller} cannot message thread {thread}")]
+    Refused {
+        caller: ThreadId,
+        thread: ThreadId,
+        #[source]
+        refused: Refused,
+    },
+    #[error("ask the user whether thread {caller} may message thread {thread}")]
+    Approval {
+        caller: ThreadId,
+        thread: ThreadId,
+        #[source]
+        source: Box<crate::ApprovalError>,
+    },
+    #[error(transparent)]
+    ReadThread(#[from] forge_store::ReadThreadError),
+    #[error(transparent)]
+    Send(Box<SendAsAgentError>),
+}
+
+impl MessageThreadError {
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Empty { .. } => ErrorClass::BadRequest,
+            Self::Refused { .. } => ErrorClass::Conflict,
+            Self::Approval { source, .. } => source.class(),
+            Self::Send(send) => send.class(),
+            Self::ReadThread(_) => ErrorClass::Internal,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum ReconfigureThreadError {
     #[error("thread {caller} cannot change the settings of thread {thread}")]
     Refused {
@@ -898,7 +936,7 @@ impl Hub {
                 images: message.images,
                 config: None,
                 draft: None,
-                steer: artisan_api::Steer::Queue,
+                steer: message.steer,
             },
             forge_store::Acceptance {
                 title: None,
@@ -1521,6 +1559,66 @@ impl Hub {
             .await
             .map_err(|error| MessageAgentError::Send(Box::new(error)))?;
         Ok(self.refresh_agent(item, &AgentChild::Here(child)).await?)
+    }
+
+    pub async fn message_thread(
+        &self,
+        caller: &ThreadId,
+        thread: &ThreadId,
+        message: ThreadMessage,
+    ) -> Result<Thread, MessageThreadError> {
+        let refused = |text: String| MessageThreadError::Refused {
+            caller: caller.clone(),
+            thread: thread.clone(),
+            refused: Refused(text),
+        };
+        if message.is_empty() {
+            return Err(MessageThreadError::Empty {
+                caller: caller.clone(),
+                thread: thread.clone(),
+            });
+        }
+        if caller == thread {
+            return Err(refused(
+                "That's this thread; a thread cannot message itself.".to_owned(),
+            ));
+        }
+        let target = self
+            .store()
+            .thread(thread)
+            .await?
+            .ok_or_else(|| refused(format!("There is no thread {thread}.")))?;
+        if message.steer == artisan_api::Steer::Interrupt {
+            let engine = self
+                .lock()
+                .get(thread)
+                .and_then(|run| run.engine)
+                .unwrap_or(target.config.engine);
+            if engine != EngineId::Claude {
+                return Err(refused(format!(
+                    "{} takes a message while it works, so it needs no interrupt; send it without interrupt.",
+                    engine.display_name()
+                )));
+            }
+        }
+        self.ask_user(
+            caller,
+            "message_thread",
+            format!(
+                "Send a message to the thread {}",
+                target.title.as_deref().unwrap_or("without a title")
+            ),
+        )
+        .await
+        .map_err(|source| MessageThreadError::Approval {
+            caller: caller.clone(),
+            thread: thread.clone(),
+            source: Box::new(source),
+        })?;
+        self.send_as_agent(caller, thread, message)
+            .await
+            .map_err(|error| MessageThreadError::Send(Box::new(error)))?;
+        Ok(self.store().thread(thread).await?.unwrap_or(target))
     }
 
     pub async fn reconfigure_thread(

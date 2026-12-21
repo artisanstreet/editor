@@ -176,7 +176,6 @@ async fn a_thread_cannot_restart_an_unrelated_conversation() {
     };
     let peer = &threads[1];
     for (name, field) in [
-        ("message_thread", "thread"),
         ("thread_send", "thread"),
         ("message_agent", "agent"),
         ("agent_message", "agent"),

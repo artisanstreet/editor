@@ -272,6 +272,22 @@ fn thread_tools() -> Vec<Tool> {
             destructive: false,
         },
         Tool {
+            name: "message_thread",
+            description: "Sends a message to an existing thread, as this thread. Asks the user first, every time. A working thread takes it while it works; an idle one starts a turn. It cannot answer a question or approval waiting on the user. For agents you spawned use message_agent.",
+            properties: || {
+                json!({
+                    "thread": { "type": "string", "description": "The thread's id or artisan:// link. A thread on another machine takes text only." },
+                    "text": { "type": "string" },
+                    "images": images_schema(),
+                    "interrupt": { "type": "boolean", "description": "Claude threads only: stop what the thread is doing and hand it the message now. Default false, which waits for its next step." },
+                })
+            },
+            required: &["thread", "text"],
+            output_schema: None,
+            read_only: false,
+            destructive: false,
+        },
+        Tool {
             name: "update_thread",
             description: "Renames, archives or unarchives a thread, settles it (marks it seen), marks it unread, or changes its harness, model and other run settings for its next turn. Left-out settings stay; a value that doesn't fit comes back as a warning. Permissions never exceed this thread's. The thread defaults to this one.",
             properties: || {
@@ -1192,6 +1208,36 @@ pub(crate) async fn call(
             format::warnings(&mut out, &warnings);
             Ok(out)
         }
+        "message_thread" => {
+            #[derive(Deserialize)]
+            struct Message {
+                thread: String,
+                text: String,
+                #[serde(default)]
+                images: Vec<String>,
+                #[serde(default)]
+                interrupt: bool,
+            }
+            let message: Message = args(arguments)?;
+            let images = crate::images::attach(hub, &message.images).await?;
+            let thread = hub
+                .message_thread(
+                    caller,
+                    &thread_id(&message.thread),
+                    ThreadMessage {
+                        text: message.text,
+                        images,
+                        steer: if message.interrupt {
+                            artisan_api::Steer::Interrupt
+                        } else {
+                            artisan_api::Steer::Queue
+                        },
+                    },
+                )
+                .await
+                .map_err(forge("message the thread"))?;
+            Ok(format!("Sent to {}", format::thread(hub, &thread)))
+        }
         "list_requests" => {
             let mut requests = Vec::new();
             for pending in store
@@ -1354,6 +1400,7 @@ pub(crate) async fn call(
                     ThreadMessage {
                         text: message.text,
                         images,
+                        steer: artisan_api::Steer::Queue,
                     },
                 )
                 .await
