@@ -284,6 +284,21 @@ fn goal_notice(message: &Value, parent: Option<String>) -> Option<EngineEvent> {
 }
 
 impl ClaudeDecoder {
+    pub(super) async fn resume(path: &std::path::Path, session: &str) -> Self {
+        let session_cost_usd = match super::cost::previous(path, session).await {
+            Ok(Some(amount)) => amount,
+            Ok(None) => 0.0,
+            Err(error) => {
+                tracing::warn!(session, error = %diagnostics::chain(&error), "using Claude's full reported cost after resume");
+                0.0
+            }
+        };
+        Self {
+            session_cost_usd,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn feed(&mut self, line: &str) -> Result<Vec<EngineEvent>, DecodeError> {
         let frame: Value = serde_json::from_str(line).map_err(DecodeError::Json)?;
         if !frame.is_object() {
@@ -1375,7 +1390,11 @@ impl ClaudeDecoder {
             Some(self.usage.cache_write.unwrap_or_default() + count("cache_creation_input_tokens"));
         self.note_cache_ttl(usage);
         if let Some(session_cost) = frame["total_cost_usd"].as_f64() {
-            let turn_cost = (session_cost - self.session_cost_usd).max(0.0);
+            let turn_cost = if session_cost < self.session_cost_usd {
+                session_cost
+            } else {
+                session_cost - self.session_cost_usd
+            };
             self.session_cost_usd = session_cost;
             self.usage.cost_usd = Some(self.usage.cost_usd.unwrap_or_default() + turn_cost);
         }
