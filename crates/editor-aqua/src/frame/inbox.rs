@@ -52,7 +52,7 @@ pub(crate) fn view(
             crate::sidebar::machines::heading_line(
                 &theme,
                 format!("sidebar-machine-offline-{}", host.id),
-                crate::sidebar::machines::offline_line(host),
+                crate::sidebar::machines::forge_notice(host),
             )
         });
     if sidebar.search.borrow().text().trim().is_empty()

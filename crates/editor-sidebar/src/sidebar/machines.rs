@@ -21,7 +21,15 @@ pub(super) fn greyed(theme: &ArtisanTheme) -> ArtisanTheme {
 
 #[must_use]
 pub fn offline_line(host: &HostData) -> String {
-    let name = &host.name;
+    describe(host, &host.name)
+}
+
+#[must_use]
+pub fn forge_notice(host: &HostData) -> String {
+    describe(host, &format!("Forge on {}", host.name))
+}
+
+fn describe(host: &HostData, name: &str) -> String {
     match host.outage() {
         Some(Outage::Unauthorized) => format!("{name} needs pairing again"),
         Some(Outage::Incompatible(_)) => format!("{name} needs an update"),
