@@ -540,55 +540,40 @@ fn scrolling_above_a_resumed_reply_reaches_the_prompt_and_can_expand_the_work() 
 }
 
 #[test]
-fn extending_a_chain_backwards_keeps_its_scroll_key_and_disclosure() {
+fn extending_a_chain_backwards_keeps_its_scroll_key() {
     use crate::conversation::viewport::{Fetch, Input};
-    for open in [false, true] {
-        let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
-        let live = run("live", RunStatus::Running, 1_000, false);
-        let page = |range: std::ops::RangeInclusive<u64>| artisan_api::ItemsPage {
-            items: range
-                .map(|position| tool_in("live", position, Status::Done))
-                .collect(),
-            runs: vec![live.clone()],
-            more: true,
-            work: Vec::new(),
-        };
-        view.apply_page(Fetch::Tail, page(41..=60));
-        let key = super::RowKey::Chain(ItemId::from("tool-41"));
-        if open {
-            view.ui
-                .make_mut()
-                .entry(ItemId::from("tool-41"))
-                .or_default()
-                .chain_open = Some(true);
-        }
-        for before in [41, 21] {
-            view.handle(&Input::TopReached);
-            view.apply_page(Fetch::Older { before }, page(before - 20..=before - 1));
-            let rows = expanded_rows(&view, Some(&live));
-            let chains: Vec<_> = rows
-                .iter()
-                .filter(|row| matches!(row, Row::Chain { .. }))
-                .collect();
-            assert_eq!(chains.len(), 1);
-            assert_eq!(chains[0].key(), key);
-            assert_eq!(
-                chains[0].anchor(),
-                Some(&ItemId::from(format!("tool-{}", before - 20)))
-            );
-            assert_eq!(chains[0].last_anchor(), Some(&ItemId::from("tool-60")));
-            assert_eq!(
-                rows.iter().any(
-                    |row| matches!(row, Row::WorkEntry { id, .. } if id.as_str() == "tool-49")
-                ),
-                open
-            );
-        }
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    let live = run("live", RunStatus::Running, 1_000, false);
+    let page = |range: std::ops::RangeInclusive<u64>| artisan_api::ItemsPage {
+        items: range
+            .map(|position| tool_in("live", position, Status::Done))
+            .collect(),
+        runs: vec![live.clone()],
+        more: true,
+        work: Vec::new(),
+    };
+    view.apply_page(Fetch::Tail, page(41..=60));
+    let key = super::RowKey::Chain(ItemId::from("tool-41"));
+    for before in [41, 21] {
+        view.handle(&Input::TopReached);
+        view.apply_page(Fetch::Older { before }, page(before - 20..=before - 1));
+        let rows = expanded_rows(&view, Some(&live));
+        let chains: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row, Row::Chain { .. }))
+            .collect();
+        assert_eq!(chains.len(), 1);
+        assert_eq!(chains[0].key(), key);
+        assert_eq!(
+            chains[0].anchor(),
+            Some(&ItemId::from(format!("tool-{}", before - 20)))
+        );
+        assert_eq!(chains[0].last_anchor(), Some(&ItemId::from("tool-60")));
     }
 }
 
 #[test]
-fn a_folded_activity_keeps_its_counts_and_restores_its_middle_in_order_on_expansion() {
+fn a_summarized_activity_keeps_its_counts_after_its_middle_is_dropped() {
     use crate::conversation::activity::chain_clause;
     use crate::conversation::viewport::{Effect, Fetch, Input, Jump};
     let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
@@ -652,34 +637,6 @@ fn a_folded_activity_keeps_its_counts_and_restores_its_middle_in_order_on_expans
     assert_eq!(first_group(&folded), group);
     assert!(!view.items.contains_key(&218));
     assert_eq!(view.jump(Jump::To(218)), [Effect::ScrollTo(218)]);
-    let super::RowKey::Chain(id) = &group.0 else {
-        unreachable!()
-    };
-    view.ui.make_mut().entry(id.clone()).or_default().chain_open = Some(true);
-    for (range, more) in [(187..=286, true), (102..=186, false)] {
-        let open = rows(&view);
-        assert_eq!(first_group(&open), group);
-        assert_eq!(open.work.len(), 1);
-        assert_eq!(open.work[0].demand == super::WorkDemand::Visible, more);
-        let first = open.work[0].first;
-        assert_eq!(first, 102);
-        assert_eq!(view.work[&first].last, *range.end());
-        assert!(view.apply_work(first, page(range, more)));
-    }
-    let restored = rows(&view);
-    assert!(restored.work.is_empty());
-    assert_eq!(first_group(&restored), group);
-    let tools: Vec<_> = restored
-        .rows
-        .iter()
-        .filter_map(|(row, _)| {
-            let Row::WorkEntry { id, .. } = row else {
-                return None;
-            };
-            view.position_of(id)
-        })
-        .collect();
-    assert_eq!(tools, (101..=287).collect::<Vec<_>>());
 }
 
 #[test]

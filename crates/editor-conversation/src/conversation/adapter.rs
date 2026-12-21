@@ -20,10 +20,6 @@ pub enum Action {
         run: RunId,
         open: bool,
     },
-    ToggleChain {
-        id: ItemId,
-        open: bool,
-    },
     ToggleItem {
         id: ItemId,
         expanded: bool,
@@ -98,9 +94,7 @@ impl ScopedAction {
             Action::OpenEngineSettings(engine) => Some(editor_core::Screen::Settings(
                 editor_core::SettingsPage::Engine(*engine),
             )),
-            Action::OpenAgent(_)
-            | Action::ToggleWork { .. }
-            | Action::ToggleChain { .. }
+            Action::ToggleWork { .. }
             | Action::ToggleItem { .. }
             | Action::Answer { .. }
             | Action::Jump(_)
@@ -138,22 +132,6 @@ impl ScopedAction {
                 conversation.toggle_work(core, &run, open, reduce_motion, now);
                 before != conversation.runs.get(&run).map(|run| run.open)
             }
-            Action::ToggleChain { id, open } => {
-                let before = conversation
-                    .view
-                    .as_ref()
-                    .and_then(|view| view.ui.get(&id))
-                    .and_then(|ui| ui.chain_open)
-                    .unwrap_or(false);
-                conversation.toggle_chain(core, &id, open, reduce_motion, now);
-                let after = conversation
-                    .view
-                    .as_ref()
-                    .and_then(|view| view.ui.get(&id))
-                    .and_then(|ui| ui.chain_open)
-                    .unwrap_or(false);
-                before != after
-            }
             Action::ToggleItem { id, expanded } => {
                 let before = conversation
                     .view
@@ -161,23 +139,6 @@ impl ScopedAction {
                     .and_then(|view| view.ui.get(&id))
                     .and_then(|ui| ui.expanded)
                     .unwrap_or(false);
-                if !reduce_motion
-                    && before != expanded
-                    && conversation
-                        .view
-                        .as_ref()
-                        .and_then(|view| view.item(&id))
-                        .and_then(super::activity::image_path)
-                        .is_some()
-                {
-                    conversation.disclosures.start_disclosure(
-                        &conversation.rows,
-                        &conversation.row_heights,
-                        RowKey::Item(id.clone()),
-                        expanded,
-                        now,
-                    );
-                }
                 conversation.toggle_item(core, &id, expanded);
                 let after = conversation
                     .view

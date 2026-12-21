@@ -4,7 +4,6 @@ mod format;
 mod images;
 pub mod machines;
 mod memory;
-mod names;
 mod remote;
 pub mod server;
 mod servers;
@@ -100,7 +99,7 @@ impl ArtisanMcp {
         if let Some(value) = awareness::call(&self.hub, caller, name, &mut arguments).await? {
             return Ok(ToolResult::structured(value)?);
         }
-        let canonical = names::canonical(name);
+        let canonical = artisan_api::canonical_tool_name(name);
         if canonical == "read_agent" && name != "agent_read" {
             let agent = arguments
                 .get("agent")
@@ -171,7 +170,7 @@ impl ToolSet for ArtisanMcp {
     }
 
     fn canonical_name<'a>(&self, name: &'a str) -> &'a str {
-        names::canonical(name)
+        artisan_api::canonical_tool_name(name)
     }
 
     async fn call_result(

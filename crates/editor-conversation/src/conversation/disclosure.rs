@@ -199,9 +199,9 @@ impl DisclosureState {
         let members: HashSet<_> = match &rows[index].0 {
             Row::Work { members, .. } => members.entries().iter().cloned().collect(),
             Row::WorkHeader(_) => HashSet::new(),
-            Row::Chain { ids, .. } => ids.iter().cloned().collect(),
-            Row::WorkEntry { id, .. } => HashSet::from([id.clone()]),
             Row::Projected { .. }
+            | Row::WorkEntry { .. }
+            | Row::Chain { .. }
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)

@@ -1,9 +1,21 @@
-use super::line;
+use super::Line;
 use artisan_api::{
     Collection, CollectionRef, ContentId, ContentRef, Item, ItemId, ItemKind, Status, ThreadId,
     ToolKind,
 };
 use std::collections::HashMap;
+
+fn line(item: &Item) -> Line {
+    let ItemKind::Tool { tool, title, .. } = &item.kind else {
+        unreachable!("only tool calls are described")
+    };
+    super::line(tool, title.as_deref(), &HashMap::new())
+}
+
+fn sentence(item: &Item) -> String {
+    let Line { verb, object, .. } = line(item);
+    format!("{verb} {object}")
+}
 
 fn stored_edit(count: u64) -> Item {
     Item {
@@ -37,7 +49,7 @@ fn stored_edit(count: u64) -> Item {
 
 #[test]
 fn an_edit_stored_apart_counts_its_files_in_singular_and_plural() {
-    let object = |count| line(&stored_edit(count), &HashMap::new()).object;
+    let object = |count| line(&stored_edit(count)).object;
     assert_eq!(object(1), "1 file");
     assert_eq!(object(3), "3 files");
 }
@@ -58,7 +70,7 @@ fn call(tool: ToolKind, title: Option<&str>) -> Item {
 }
 
 #[test]
-fn repeated_calls_across_engine_formats_count_together_and_keep_the_tool_identifier() {
+fn repeated_calls_across_engine_formats_count_together_and_read_as_words() {
     let mut items = [
         call(
             ToolKind::Mcp {
@@ -82,27 +94,100 @@ fn repeated_calls_across_engine_formats_count_together_and_keep_the_tool_identif
             },
             None,
         ),
+        call(
+            ToolKind::Other {
+                name: "mcp_artisan_list_hosts".into(),
+                input: Some(r#"{"toolSummary":"List computers"}"#.into()),
+            },
+            Some("Run mcp_artisan_list_hosts"),
+        ),
     ];
     for item in &items {
-        let row = line(item, &HashMap::new());
-        assert_eq!(row.verb, "Called");
-        assert_eq!(row.object, "Artisan › list_hosts");
+        assert_eq!(sentence(item), "Reading computers");
     }
     assert_eq!(
         super::chain_clause(items.iter().filter_map(super::category)),
-        "Made 3 tool calls"
+        "Made 4 tool calls"
     );
     for item in &mut items {
         item.status = Status::Running;
     }
     assert_eq!(
         super::doing(&[&items[0]], &HashMap::new()).as_deref(),
-        Some("Calling Artisan › list_hosts")
+        Some("Reading computers")
     );
     assert_eq!(
         super::doing(&items.iter().collect::<Vec<_>>(), &HashMap::new()).as_deref(),
-        Some("Making 3 tool calls")
+        Some("Making 4 tool calls")
     );
+}
+
+fn mcp(server: &str, tool: &str, input: Option<&str>) -> Item {
+    call(
+        ToolKind::Mcp {
+            server: server.into(),
+            tool: tool.into(),
+            input: input.map(Into::into),
+        },
+        None,
+    )
+}
+
+#[test]
+fn artisan_tools_read_as_sentences_under_current_and_older_names_while_other_servers_keep_theirs() {
+    for (server, tool, expected) in [
+        ("artisan", "list_threads", "Reading threads"),
+        ("artisan", "thread_list", "Reading threads"),
+        ("artisan", "agent_message", "Messaging agent"),
+        ("artisan", "remove_mcp_server", "Removing MCP server"),
+        ("artisan", "wait_for_agents", "Waiting for agents"),
+        ("artisan_browser", "snapshot", "Reading the page"),
+        ("artisan", "browser_snapshot", "Reading the page"),
+        ("linear", "list_threads", "Calling list_threads in Linear"),
+        ("linear", "recall", "Calling recall in Linear"),
+    ] {
+        assert_eq!(sentence(&mcp(server, tool, None)), expected);
+    }
+}
+
+#[test]
+fn memory_calls_name_their_memories_and_count_each_one_read() {
+    let items = [
+        mcp("artisan", "recall", Some("{}")),
+        mcp("artisan", "recall", Some(r#"{"names":["no-interpuncts"]}"#)),
+        call(
+            ToolKind::Other {
+                name: "call_mcp_tool".into(),
+                input: Some(
+                    r#"{"Arguments":{"names":["mac-mini","taste"]},"ServerName":"artisan","ToolName":"recall"}"#
+                        .into(),
+                ),
+            },
+            Some("MCP Tool recall"),
+        ),
+        mcp(
+            "artisan",
+            "remember",
+            Some(r#"{"name":"tool-labels","body":"b"}"#),
+        ),
+        mcp("artisan", "forget", None),
+    ];
+    assert_eq!(
+        items.iter().map(sentence).collect::<Vec<_>>(),
+        [
+            "Checking memory",
+            "Reading memory no-interpuncts",
+            "Reading memories mac-mini, taste",
+            "Making memory tool-labels",
+            "Forgetting a memory",
+        ]
+    );
+    let clause = |items: &[Item]| super::chain_clause(items.iter().filter_map(super::category));
+    assert_eq!(
+        clause(&items),
+        "Checked memory, read 3 memories, made a memory, forgot a memory"
+    );
+    assert_eq!(clause(&items[1..2]), "Read a memory");
 }
 
 #[test]
@@ -115,7 +200,7 @@ fn unqualified_calls_keep_the_tool_name_without_exposing_arguments_or_guessing_a
             },
             Some("MCP Tool recall"),
         );
-        assert_eq!(line(&item, &HashMap::new()).object, "recall");
+        assert_eq!(line(&item).object, "recall");
     }
 }
 
@@ -139,7 +224,7 @@ fn deep_paths_keep_the_parent_filename_and_range_on_both_platforms() {
             },
             None,
         );
-        assert_eq!(line(&item, &HashMap::new()).object, expected);
+        assert_eq!(line(&item).object, expected);
     }
 }
 

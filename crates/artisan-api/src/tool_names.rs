@@ -1,4 +1,5 @@
-pub(crate) fn canonical(name: &str) -> &str {
+#[must_use]
+pub fn canonical_tool_name(name: &str) -> &str {
     match name {
         "threads_search" => "search_threads",
         "threads_grep" => "grep_threads",

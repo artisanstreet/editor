@@ -1272,7 +1272,7 @@ fn a_reveal_whose_row_disappeared_does_not_hold_back_jumping_to_the_latest_messa
 }
 
 #[test]
-fn a_tool_chain_animates_and_refolds_without_waiting_for_identical_frames_to_present() {
+fn a_turns_work_animates_and_refolds_without_waiting_for_identical_frames_to_present() {
     use editor_aqua::conversation::adapter::{Action, ScopedAction};
     use editor_aqua::conversation::fold::{self, RowKey};
     use editor_aqua::conversation::stored::StoredConversation;
@@ -1280,8 +1280,11 @@ fn a_tool_chain_animates_and_refolds_without_waiting_for_identical_frames_to_pre
     use editor_aqua::core::EditorFiles;
     use editor_aqua::shell::application::{NotificationStart, ShellApplication};
     use std::time::Duration;
-    use test_support::items::read_tool;
 
+    let commentary = |text: &str| artisan_api::ItemKind::AssistantMessage {
+        text: text.into(),
+        phase: artisan_api::Phase::Commentary,
+    };
     let clock = ManualClock::starting_at(1_700_000_000_000);
     let mut opened = ThreadShell::open_at("tools", "reads", Motion::Full, clock.clock());
     let window = opened.window("reads");
@@ -1298,23 +1301,33 @@ fn a_tool_chain_animates_and_refolds_without_waiting_for_identical_frames_to_pre
     let conversation = app.shell.entry.workspace_mut().unwrap().conversation_mut();
     conversation.landing = None;
     let view = conversation.view.as_mut().unwrap();
+    let run = artisan_api::RunId::from("run");
     for (seq, id) in [(1, "first"), (2, "second")] {
-        assert!(view.apply_item(item(id, opened.thread.clone(), seq, read_tool(id)), None));
+        assert!(view.apply_item(
+            artisan_api::Item {
+                run_id: Some(run.clone()),
+                ..item(id, opened.thread.clone(), seq, commentary(id))
+            },
+            None
+        ));
     }
     let folded = fold::fold(view, None, None);
     *conversation.rows.make_mut() = fold::expanded(view, folded.rows, &folded.runs);
     let id = ItemId::from("first");
-    let action = Action::ToggleChain {
-        id: id.clone(),
-        open: true,
-    };
-    assert!(ScopedAction::new(conversation, action).unwrap().dispatch(
-        conversation,
-        &mut StoredConversation::default(),
-        &app.shell.core,
-        false,
-        app.shell.core.clock().now(),
-    ));
+    for (open, reduce_motion) in [(false, true), (true, false)] {
+        let run = run.clone();
+        assert!(
+            ScopedAction::new(conversation, Action::ToggleWork { run, open })
+                .unwrap()
+                .dispatch(
+                    conversation,
+                    &mut StoredConversation::default(),
+                    &app.shell.core,
+                    reduce_motion,
+                    app.shell.core.clock().now(),
+                )
+        );
+    }
     let ui = app.ui.ui_mut();
     let element = app.views.build(&mut app.shell, ui, &window).unwrap();
     ui.mount(|_| element).unwrap();

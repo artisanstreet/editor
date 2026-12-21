@@ -3,6 +3,7 @@ use super::{
     HeldByRow, Part, RealizeRowError, RealizedRow, RowFactory, RowSource, Staleness, authored,
     message_author, plain_block, row_settles_statically, truncate, user_bubble,
 };
+use crate::conversation::activity;
 use crate::conversation::fold::{self, ActivityChain, PlainSection, Row, RowKey, Slot};
 use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::StoredProof;
@@ -360,45 +361,16 @@ impl RowFactory {
     }
 
     fn chain_row(&self, cx: &RowContext<'_>, ids: &ActivityChain) -> Element {
-        let RowContext {
-            row,
-            owner: row_owner,
-            ..
-        } = *cx;
-        let dispatch = &self.dispatch;
-        let open = row
-            .model
-            .ui
-            .get(ids.key())
-            .and_then(|ui| ui.chain_open)
-            .unwrap_or(false);
-        let key = format!("chain-{}", ids.key());
-        work::chain(
-            ids,
-            open,
-            &self.theme,
-            |text, color| {
-                row_owner.motion.borrow_mut().phrase(
-                    &format!("{key}-clause"),
-                    text,
-                    color,
-                    &self.theme,
-                    self.phrase_frame(),
-                )
-            },
-            |open, color| {
-                row_owner.motion.borrow_mut().chevron(
-                    &key,
-                    open,
-                    row.disclosure.fraction,
-                    editor_ui::kit::IconSize::Md.px(),
-                    color,
-                    self.now,
-                    self.reduced_motion,
-                )
-            },
-            Rc::clone(dispatch),
-        )
+        let row_owner = cx.owner;
+        work::chain(ids, &self.theme, |text, color| {
+            row_owner.motion.borrow_mut().phrase(
+                &format!("chain-{}-clause", ids.key()),
+                text,
+                color,
+                &self.theme,
+                self.phrase_frame(),
+            )
+        })
     }
 
     fn work_entry_row(
@@ -414,42 +386,12 @@ impl RowFactory {
             ..
         } = *cx;
         Ok({
-            let work = &self.work;
-            let dispatch = &self.dispatch;
             let item = row
                 .model
                 .items
                 .get(id)
                 .ok_or(RealizeRowError::Unavailable(Part::Item))?;
-            let expanded = row
-                .model
-                .ui
-                .get(id)
-                .and_then(|ui| ui.expanded)
-                .unwrap_or(false);
             match &item.kind {
-                ItemKind::Agent { .. } => work::agent(
-                    item,
-                    &self.theme,
-                    |text, color| truncate(text, color, false, &self.theme),
-                    Rc::clone(dispatch),
-                ),
-                ItemKind::Tool { .. }
-                | ItemKind::Notice {
-                    kind: NoticeKind::Goal { .. },
-                    ..
-                }
-                | ItemKind::UserMessage {
-                    from_agent: Some(_),
-                    ..
-                } => work::activity_row(
-                    item,
-                    expanded,
-                    &work.names,
-                    &self.theme,
-                    |text, color, mono| truncate(text, color, mono, &self.theme),
-                    Rc::clone(dispatch),
-                ),
                 ItemKind::Plan { .. } => None,
                 ItemKind::Notice { .. } => self.notice_row(row_owner, item, &mut out.batches)?,
                 ItemKind::Question { .. } => {
@@ -457,6 +399,8 @@ impl RowFactory {
                 }
                 ItemKind::UserMessage { .. }
                 | ItemKind::AssistantMessage { .. }
+                | ItemKind::Tool { .. }
+                | ItemKind::Agent { .. }
                 | ItemKind::Image { .. }
                 | ItemKind::Compaction { .. }
                 | ItemKind::Error { .. } => {
@@ -623,39 +567,18 @@ impl RowFactory {
                 if approval.is_some() {
                     approval
                 } else {
-                    let work = &self.work;
                     match &item.kind {
-                        ItemKind::Tool { .. }
-                        | ItemKind::Notice {
-                            kind: NoticeKind::Goal { .. },
-                            ..
-                        }
-                        | ItemKind::UserMessage {
-                            from_agent: Some(_),
-                            ..
-                        } => work::activity_row(
-                            item,
-                            row.model
-                                .ui
-                                .get(id)
-                                .and_then(|ui| ui.expanded)
-                                .unwrap_or(false),
-                            &work.names,
+                        ItemKind::Tool { tool, title, .. } => Some(work::activity_row(
+                            activity::line(tool, title.as_deref(), &self.work.names),
                             &self.theme,
                             |text, color, mono| truncate(text, color, mono, &self.theme),
-                            Rc::clone(dispatch),
-                        ),
-                        ItemKind::Agent { .. } => work::agent(
-                            item,
-                            &self.theme,
-                            |text, color| truncate(text, color, false, &self.theme),
-                            Rc::clone(dispatch),
-                        ),
+                        )),
                         ItemKind::Notice { .. } => {
                             self.notice_row(row_owner, item, &mut out.batches)?
                         }
                         ItemKind::UserMessage { .. }
                         | ItemKind::AssistantMessage { .. }
+                        | ItemKind::Agent { .. }
                         | ItemKind::Question { .. }
                         | ItemKind::Plan { .. }
                         | ItemKind::Image { .. }

@@ -24,6 +24,7 @@ mod source_index;
 mod thread;
 #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
 pub mod tls;
+mod tool_names;
 mod tunnel;
 mod workflow;
 
@@ -100,6 +101,7 @@ pub use thread::{
     Continuation, Project, Run, RunAlreadyFinished, RunOutcome, RunState, RunStatus, Thread,
     TokenBucket, Usage,
 };
+pub use tool_names::canonical_tool_name;
 pub use tunnel::{
     BYTES_ENVELOPE_KEY, BodyDecodeError, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE, STREAM_EVENT_KEY,
     StreamEvent, StreamStart, TUNNEL_BODY_MAX_BYTES, TUNNEL_PLAINTEXT_BUDGET, TunnelBytes,

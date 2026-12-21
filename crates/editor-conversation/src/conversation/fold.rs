@@ -57,11 +57,11 @@ impl ActivityChain {
     fn new(view: &ThreadView, entries: &[ItemId]) -> Self {
         let key = entries
             .iter()
-            .rposition(|id| view.ui.get(id).is_some_and(|ui| ui.chain_open.is_some()))
+            .rposition(|id| view.ui.get(id).is_some_and(|ui| ui.chain_key))
             .unwrap_or(0);
         let mut categories = Vec::with_capacity(entries.len());
         for id in entries {
-            if let Some((_, prefix, _)) = view.summary_before(id) {
+            if let Some((_, prefix)) = view.summary_before(id) {
                 categories.extend_from_slice(prefix);
             }
             categories.extend(view.item(id).and_then(activity::category));
@@ -223,10 +223,7 @@ pub enum Slot {
 }
 impl Slot {
     pub(crate) const fn is_card(self) -> bool {
-        matches!(
-            self,
-            Self::Text(TextSection::ToolImage | TextSection::Report)
-        )
+        matches!(self, Self::Text(TextSection::Report))
     }
     pub(crate) const fn literal(self) -> bool {
         matches!(self, Self::Plain(_))
@@ -272,7 +269,6 @@ impl std::fmt::Display for Slot {
             Self::Text(TextSection::Proposal) => "plan-proposal",
             Self::Text(TextSection::AgentResult) => "result-view",
             Self::Text(TextSection::Report) => "report",
-            Self::Text(TextSection::ToolImage) => "tool-image",
             Self::Text(TextSection::Note) => "note",
             Self::Text(TextSection::User) => "user",
             Self::Text(TextSection::AgentTask) => "agent-task",
@@ -483,7 +479,6 @@ pub enum TextSection {
     Proposal,
     AgentResult,
     Report,
-    ToolImage,
     Note,
     User,
     AgentTask,
@@ -491,9 +486,6 @@ pub enum TextSection {
 }
 impl TextSection {
     fn inline_text(self, item: &Item) -> Option<&str> {
-        if self == Self::ToolImage {
-            return activity::image_path(item);
-        }
         if self == Self::AgentTask
             && let ItemKind::Agent {
                 prompt: None,
@@ -1564,21 +1556,7 @@ pub(crate) struct WorkBoundary {
 }
 
 impl Expansion {
-    fn with_boundaries(
-        view: &ThreadView,
-        rows: Vec<(Row, u64)>,
-        mut boundaries: Vec<(Seq, usize, WorkDemand)>,
-    ) -> Self {
-        if view.has_summaries() {
-            for (index, (row, _)) in rows.iter().enumerate() {
-                if let Row::WorkEntry { id, .. } = row
-                    && let Some((first, _, demand)) = view.summary_before(id)
-                {
-                    boundaries.push((first, index, demand));
-                }
-            }
-            boundaries.sort_unstable_by_key(|(_, index, _)| *index);
-        }
+    fn with_boundaries(rows: Vec<(Row, u64)>, boundaries: Vec<(Seq, usize, WorkDemand)>) -> Self {
         let work = boundaries
             .into_iter()
             .map(|(first, index, demand)| WorkBoundary {
@@ -1702,7 +1680,7 @@ pub(crate) fn expand(
             | Row::AgentStatus(..)) => emit(other),
         }
     }
-    Expansion::with_boundaries(view, expanded, boundaries)
+    Expansion::with_boundaries(expanded, boundaries)
 }
 
 fn expand_section(
@@ -1749,34 +1727,10 @@ fn expand_entries(
             })
             .count();
         if count > 0 {
-            let entries_in_chain = &entries[index..index + count];
-            let ids = ActivityChain::new(view, entries_in_chain);
-            let chain_open = view
-                .ui
-                .get(ids.key())
-                .and_then(|ui| ui.chain_open)
-                .unwrap_or(false);
             emit(Row::Chain {
-                ids,
+                ids: ActivityChain::new(view, &entries[index..index + count]),
                 run: run.cloned(),
             });
-            if chain_open {
-                for id in entries_in_chain.iter().cloned() {
-                    emit(Row::WorkEntry {
-                        id: id.clone(),
-                        run: run.cloned(),
-                    });
-                    let expanded = view.ui.get(&id).and_then(|ui| ui.expanded).unwrap_or(false);
-                    if expanded && view.item(&id).and_then(activity::image_path).is_some() {
-                        emit(Row::Text {
-                            id,
-                            slot: Slot::Text(TextSection::ToolImage),
-                            block: 0,
-                            run: run.cloned(),
-                        });
-                    }
-                }
-            }
             index += count;
         } else {
             let id = entries[index].clone();
@@ -2051,33 +2005,6 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
         let (row, previous) = (row.semantic(), previous.semantic());
         let (run, previous_run) = (row_turn(row, view, turns), row_turn(previous, view, turns));
         match (previous, row) {
-            (Row::Chain { .. }, Row::WorkEntry { id, .. })
-                if view
-                    .item(id)
-                    .is_some_and(|item| activity::category(item).is_some()) =>
-            {
-                0.0
-            }
-            (Row::WorkEntry { id: previous, .. }, Row::WorkEntry { id, .. })
-                if run == previous_run
-                    && view
-                        .item(previous)
-                        .is_some_and(|item| activity::category(item).is_some())
-                    && view
-                        .item(id)
-                        .is_some_and(|item| activity::category(item).is_some()) =>
-            {
-                4.0
-            }
-            (
-                Row::WorkEntry { id: previous, .. },
-                Row::Text {
-                    id,
-                    slot: Slot::Text(TextSection::ToolImage),
-                    block: 0,
-                    ..
-                },
-            ) if id == previous => 4.0,
             (_, Row::Text { block: 1.., .. }) => 0.0,
             (
                 Row::Work { .. }
