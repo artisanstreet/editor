@@ -186,6 +186,7 @@ fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
         SLIDE * (1.0 - progress),
         code_page(
             theme,
+            &props.sign_in.instruction,
             props.code,
             busy_swap,
             props.busy,
@@ -299,6 +300,7 @@ fn email_page(
 
 fn code_page(
     theme: &ArtisanTheme,
+    instruction: &str,
     editor: Element,
     key: Key,
     busy: bool,
@@ -315,7 +317,7 @@ fn code_page(
         )
         .child(
             TextRole::Caption
-                .text(theme, "Enter the 6-digit code from your authenticator app.")
+                .text(theme, instruction.to_owned())
                 .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .wrap(true)
                 .build(),

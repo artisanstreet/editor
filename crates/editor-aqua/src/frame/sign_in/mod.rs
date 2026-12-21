@@ -2,6 +2,7 @@ use web_time::Instant;
 pub mod card;
 pub mod model;
 
+use crate::core::account::Challenge;
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use model::{EmailProblem, Feedback, Link, Page, Provider};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Duration};
@@ -71,6 +72,7 @@ pub struct SignIn {
     shown: Page,
     sizes: Option<Sizes>,
     last: (Feedback, Feedback),
+    instruction: String,
     pub(crate) hovered: Option<Page>,
     events: Rc<RefCell<VecDeque<Event>>>,
 }
@@ -90,6 +92,7 @@ impl Default for SignIn {
             shown: Page::Email,
             sizes: None,
             last: (Feedback::None, Feedback::None),
+            instruction: Challenge::Authenticator.instruction(),
             hovered: None,
             events: Rc::default(),
         }
@@ -137,6 +140,7 @@ impl SignIn {
         page: Page,
         busy: bool,
         feedback: (&Feedback, &Feedback),
+        instruction: Option<String>,
         now: Instant,
         reduced: bool,
     ) -> bool {
@@ -149,6 +153,12 @@ impl SignIn {
                 *last = current.clone();
                 changed = true;
             }
+        }
+        if let Some(instruction) = instruction
+            && self.instruction != instruction
+        {
+            self.instruction = instruction;
+            changed = true;
         }
         let shown = (
             !matches!(feedback.0, Feedback::None),

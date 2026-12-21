@@ -173,7 +173,7 @@ impl Entry {
         }
         let approved = matches!(
             core.account().phase(),
-            AccountPhase::EmailApproved { approval, rejected: None } if !approval.totp_required
+            AccountPhase::EmailApproved { approval, rejected: None } if !approval.challenge.needs_code()
         );
         if approved {
             core.account_mut().finish_sign_in(None);
@@ -191,6 +191,7 @@ impl Entry {
                 model::page_of(&view),
                 model::locked(&view),
                 slots,
+                model::instruction_of(&view),
                 core.clock().now(),
                 reduced,
             )

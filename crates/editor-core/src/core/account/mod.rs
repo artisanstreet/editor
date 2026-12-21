@@ -4,6 +4,7 @@ mod local;
 use local::LocalAccount;
 pub mod management;
 pub mod passkeys;
+mod phone;
 pub(crate) mod watch;
 use artisan_account::network::settings::Outcome;
 use management::Management;
@@ -22,7 +23,8 @@ use crate::core::{
 pub use artisan_account::browser::Provider;
 use artisan_account::browser::{self, Callback, Handoff, Problem, ReceiveError};
 use artisan_account::network::{
-    AccountProfile, CoreSessionClient, MagicStatus, NetworkError, RelayQuota, SessionToken,
+    AccountProfile, CoreSessionClient, FinalizeProof, MagicStatus, NetworkError,
+    PhoneSignInResponse, RelayQuota, SecondStep, SessionToken,
 };
 pub use enrollment::LocalForge;
 use enrollment::{AeBinding, BindForgeError};
@@ -115,7 +117,83 @@ pub struct Approval {
     pub request_id: String,
     pub request_secret: String,
     pub email: String,
-    pub totp_required: bool,
+    pub challenge: Challenge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhoneWait {
+    Asking,
+    Showing {
+        label: String,
+        code: String,
+        authenticator: bool,
+    },
+    Declined,
+    Expired,
+    Unreachable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Challenge {
+    None,
+    Authenticator,
+    Phone(PhoneWait),
+}
+
+impl Challenge {
+    const fn of(step: SecondStep) -> Self {
+        match step {
+            SecondStep::None => Self::None,
+            SecondStep::Authenticator => Self::Authenticator,
+            SecondStep::Phone => Self::Phone(PhoneWait::Asking),
+        }
+    }
+
+    #[must_use]
+    pub const fn needs_code(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Authenticator | Self::Phone(_) => true,
+        }
+    }
+
+    #[must_use]
+    pub fn instruction(&self) -> String {
+        match self {
+            Self::None => "Finish signing in on this device.".to_owned(),
+            Self::Authenticator => {
+                "Enter the 6-digit code from your authenticator app, or a recovery code.".to_owned()
+            }
+            Self::Phone(PhoneWait::Asking) => {
+                "Asking your phone to approve this sign-in. You can also enter a recovery code."
+                    .to_owned()
+            }
+            Self::Phone(PhoneWait::Showing {
+                label,
+                code,
+                authenticator,
+            }) => format!(
+                "Open Artisan Passwords on {label} and approve the sign-in that shows {code}. You can also enter {}.",
+                if *authenticator {
+                    "a 6-digit code from your authenticator app, or a recovery code"
+                } else {
+                    "a recovery code, which turns off phone approval"
+                }
+            ),
+            Self::Phone(PhoneWait::Declined) => {
+                "The sign-in was declined on your phone. Start again, or enter a recovery code."
+                    .to_owned()
+            }
+            Self::Phone(PhoneWait::Expired) => {
+                "The request to your phone expired. Start again, or enter a recovery code."
+                    .to_owned()
+            }
+            Self::Phone(PhoneWait::Unreachable) => {
+                "Couldn't ask your phone yet. Trying again. You can also enter a recovery code."
+                    .to_owned()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +206,7 @@ pub enum Factor {
 pub enum SecondFactor {
     Authenticator(String),
     Recovery(String),
+    Phone(String),
 }
 
 impl SecondFactor {
@@ -144,11 +223,11 @@ impl SecondFactor {
         }
     }
 
-    #[must_use]
-    pub const fn kind(&self) -> Factor {
+    fn proof(&self) -> FinalizeProof {
         match self {
-            Self::Authenticator(_) => Factor::Authenticator,
-            Self::Recovery(_) => Factor::Recovery,
+            Self::Authenticator(code) => FinalizeProof::Authenticator(code.clone()),
+            Self::Recovery(code) => FinalizeProof::Recovery(code.clone()),
+            Self::Phone(approval) => FinalizeProof::Phone(approval.clone()),
         }
     }
 }
@@ -234,7 +313,7 @@ enum RestoreError {
 
 enum SignInStatus {
     Waiting,
-    Approved { email: String, totp_required: bool },
+    Approved { email: String, step: SecondStep },
     Expired,
 }
 
@@ -256,6 +335,11 @@ enum Message {
         String,
         String,
         Result<SignInStatus, NetworkError>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
+    Phone(
+        u64,
+        Result<PhoneSignInResponse, NetworkError>,
         tokio::sync::oneshot::Sender<()>,
     ),
     Finalized(u64, Result<SessionToken, NetworkError>),
@@ -702,7 +786,7 @@ impl Account {
                             MagicStatus::Pending => SignInStatus::Waiting,
                             MagicStatus::EmailApproved => SignInStatus::Approved {
                                 email: status.email,
-                                totp_required: status.totp_required,
+                                step: status.second_step,
                             },
                             MagicStatus::Completed | MagicStatus::Expired => SignInStatus::Expired,
                         });
@@ -808,16 +892,14 @@ impl Account {
         let generation = self.sign_generation;
         let http = self.http.clone();
         let sender = self.delivery.sender();
-        let (totp, recovery) = match &factor {
-            Some(SecondFactor::Authenticator(code)) => (Some(code.clone()), None),
-            Some(SecondFactor::Recovery(code)) => (None, Some(code.clone())),
-            None => (None, None),
-        };
+        let proof = factor
+            .as_ref()
+            .map_or(FinalizeProof::None, SecondFactor::proof);
         self.phase = AccountPhase::Finalizing { approval, factor };
         self.changed();
         self.sign_in = Some(AbortOnDropHandle::new(runtime().spawn(async move {
             let result = http
-                .magic_finalize(&id, &secret, totp.as_deref(), recovery.as_deref())
+                .magic_finalize(&id, &secret, proof)
                 .await
                 .map(|(_, token)| token);
             sender.offer(Message::Finalized(generation, result)).await;
@@ -1053,6 +1135,10 @@ impl Account {
                 self.status(id, secret, result);
                 Some(applied)
             }
+            Message::Phone(generation, result, applied) if generation == self.sign_generation => {
+                self.phone_answered(result);
+                Some(applied)
+            }
             Message::Finalized(generation, result) if generation == self.sign_generation => {
                 self.finalized(result);
                 None
@@ -1114,6 +1200,7 @@ impl Account {
             | Message::Requested(..)
             | Message::PollFailed(..)
             | Message::Status(..)
+            | Message::Phone(..)
             | Message::Finalized(..)
             | Message::BrowserFailed(..)
             | Message::PasskeyFailed(..)
@@ -1142,19 +1229,17 @@ impl Account {
             Err(error) if error.is_unreachable() => {}
             Err(error) => self.fail_sign_in(&error),
             Ok(SignInStatus::Waiting) => {}
-            Ok(SignInStatus::Approved {
-                email,
-                totp_required,
-            }) => {
+            Ok(SignInStatus::Approved { email, step }) => {
                 self.phase = AccountPhase::EmailApproved {
                     approval: Approval {
                         request_id: id,
                         request_secret: secret,
                         email,
-                        totp_required,
+                        challenge: Challenge::of(step),
                     },
                     rejected: None,
                 };
+                self.watch_phone();
                 self.changed();
             }
             Ok(SignInStatus::Expired) => {
@@ -1199,10 +1284,20 @@ impl Account {
                     },
                     NetworkError::Core { code, .. },
                 ) if code == "forbidden" => {
-                    self.phase = AccountPhase::EmailApproved {
-                        approval: approval.clone(),
-                        rejected: Some(factor.kind()),
+                    let mut approval = approval.clone();
+                    let rejected = match factor {
+                        SecondFactor::Phone(_) => {
+                            approval.challenge = Challenge::Phone(PhoneWait::Expired);
+                            None
+                        }
+                        SecondFactor::Authenticator(_) => Some(Factor::Authenticator),
+                        SecondFactor::Recovery(_) => Some(Factor::Recovery),
                     };
+                    let asking = rejected.is_some();
+                    self.phase = AccountPhase::EmailApproved { approval, rejected };
+                    if asking {
+                        self.watch_phone();
+                    }
                     self.changed();
                 }
                 _ => self.fail_sign_in(&error),

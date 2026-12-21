@@ -5,10 +5,12 @@ pub mod telemetry;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::signin::MagicStatus;
 use crate::signin::{
     DesktopRedeemRequest, MagicFinalizeRequest, MagicFinalizeResponse, MagicRequest,
-    MagicRequestResponse, MagicStatusRequest, MagicStatusResponse,
+    MagicRequestResponse, MagicStatusRequest, MagicStatusResponse, PhoneSignInRequest,
+};
+pub use crate::signin::{
+    FinalizeProof, MagicStatus, PhoneApproval, PhoneApprovalState, PhoneSignInResponse, SecondStep,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::signin::{RemoteRedeemRequest, RemoteRedeemResponse};
@@ -425,22 +427,37 @@ impl CoreSessionClient {
         &self,
         request_id: &str,
         request_secret: &str,
-        totp_code: Option<&str>,
-        recovery_code: Option<&str>,
+        proof: FinalizeProof,
     ) -> Result<(MagicFinalizeResponse, SessionToken), NetworkError> {
         let action = "finish signing in";
         let request =
             self.http
                 .post(self.url("/v1/auth/magic/finalize"))
-                .json(&MagicFinalizeRequest {
-                    request_id: request_id.to_owned(),
-                    request_secret: request_secret.to_owned(),
-                    totp_code: totp_code.map(str::to_owned),
-                    recovery_code: recovery_code.map(str::to_owned),
-                });
+                .json(&MagicFinalizeRequest::new(
+                    request_id.to_owned(),
+                    request_secret.to_owned(),
+                    proof,
+                ));
         Self::opened_session(
             Self::send(Self::authorize(request, None), action).await?,
             action,
+        )
+        .await
+    }
+
+    pub async fn phone_sign_in(
+        &self,
+        request_id: &str,
+        request_secret: &str,
+    ) -> Result<PhoneSignInResponse, NetworkError> {
+        self.post(
+            "/v1/auth/phone",
+            &PhoneSignInRequest {
+                id: request_id.to_owned(),
+                secret: request_secret.to_owned(),
+            },
+            None,
+            "check the phone approval",
         )
         .await
     }
