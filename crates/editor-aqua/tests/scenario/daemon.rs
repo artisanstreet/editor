@@ -207,8 +207,10 @@ fn a_restarted_forge_reopens_saved_activity_and_the_same_chat_without_replaying_
     editor.press(Key::Char(','), Modifiers::CONTROL);
     editor.click(Role::Button, "Experiments");
     editor.click(Role::Switch, "Daemon");
-    editor.shows("Message Bev");
-    editor.click(Role::Button, "Project");
+    editor.settle("the project conversation to be ready", |view| {
+        view.shows("Message Bev") && !view.shows("Preparing conversations…")
+    });
+    editor.activate(Role::Button, "Project");
     editor.click(Role::TextInput, "Message");
     editor.type_text("Say hello");
     editor.click(Role::Button, "Send message");
@@ -229,7 +231,7 @@ fn a_restarted_forge_reopens_saved_activity_and_the_same_chat_without_replaying_
     });
     editor.click(Role::Button, "Project");
     editor.click(Role::Button, "Activity for Project");
-    editor.shows("Finished · Claude Code");
+    editor.shows("Finished, Claude Code");
     editor.activate(Role::Button, "Open");
     editor.settle("the original messages in the same project", |view| {
         view.shows("Hello from the replay.")
@@ -302,13 +304,13 @@ fn personal_activity_opens_the_project_result_on_the_computer_that_ran_it() {
     editor.click(Role::Button, "Bev");
     editor.shows("Welcome to Studio.");
     editor.click(Role::Button, "Activity for Bev");
-    editor.shows("Finished · Claude Code");
+    editor.shows("Finished, Claude Code");
     editor.shows("Project · Tests · Forge");
     editor.activate(Role::Button, "Remove");
     editor.settle("the watch to be removed from Forge", |view| {
         view.find(Role::Button, "Remove").is_none()
             && !view.shows("Project · Tests · Forge")
-            && view.shows("Finished · Claude Code")
+            && view.shows("Finished, Claude Code")
     });
     editor.activate(Role::Button, "Open");
     editor.settle(
