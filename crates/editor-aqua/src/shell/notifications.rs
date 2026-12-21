@@ -218,7 +218,7 @@ impl Notifications {
         );
         let body = if now.waiting && !previous.waiting {
             format!("{engine} asked you a question.")
-        } else if previous.working && !now.working {
+        } else if previous.working && !now.working && !info.background_work {
             match host.run(thread).map(Run::status) {
                 Some(RunStatus::Done) => "Finished.".to_owned(),
                 Some(RunStatus::Failed) if info.parked_until.is_some() => return None,
@@ -253,7 +253,11 @@ fn wanted(host: &impl NotificationHost, thread: &ThreadId) -> bool {
 
 fn mark(host: &impl NotificationHost, thread: &ThreadId) -> Mark {
     Mark {
-        working: host.is_working(thread),
+        working: if thread.is_daemon() {
+            host.run(thread).is_some_and(|run| run.status().is_live())
+        } else {
+            host.is_working(thread)
+        },
         waiting: host.is_waiting(thread),
     }
 }

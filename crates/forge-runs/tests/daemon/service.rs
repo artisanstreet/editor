@@ -256,12 +256,8 @@ async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_b
     let fixture = setup(Arc::new(move |turn, io| {
         let tx = tx.clone();
         Box::pin(async move {
-            if turn.thread_id.is_daemon() {
-                io.emit(reply("report", "All tests pass.")).await;
-            } else {
-                tx.send(turn).unwrap();
-                io.emit(reply("repair", "Fixed and verified")).await;
-            }
+            tx.send(turn).unwrap();
+            io.emit(reply("repair", "Fixed and verified")).await;
             Outcome::done()
         })
     }))
@@ -304,9 +300,12 @@ async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_b
     assert_eq!(worker.config.permissions, Permissions::Auto);
     assert!(worker.launch.gateway_mcp.is_empty() && worker.launch.mcp_servers.is_empty());
     assert!(worker.input.text.contains("cargo test"));
-    fixture.wait_for(|items|items.iter().any(|item|matches!(&item.kind,ItemKind::AssistantMessage{text,..} if text==&"All tests pass.".into()))).await;
+    fixture.wait_for(|items|items.iter().any(|item|matches!(&item.kind,ItemKind::AssistantMessage{text,..} if text==&"Test repair\nFixed and verified".into()))).await;
     let item = store.item(&board.pending[0].id).await.unwrap().unwrap();
     assert!(matches!(item.kind, ItemKind::Agent { .. }));
+    let ledger = store.daemon_board().await.unwrap().ledger;
+    assert_eq!(ledger.background, 1);
+    assert_eq!(ledger.roles.len(), 1);
     turns.try_recv().unwrap_err();
 }
 

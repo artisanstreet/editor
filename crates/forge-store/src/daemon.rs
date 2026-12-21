@@ -23,6 +23,7 @@ operation_error!(UpdatesError(StorageError), "read updates in {thread} after inp
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
 operation_error!(ActiveError(StorageError), "read active threads of {project}", project: ProjectId);
 operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
+operation_error!(RepairReportError(WriteFailure),"record the repair result for {agent} in {thread}",agent:ItemId,thread:ThreadId);
 operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -338,6 +339,34 @@ impl Store {
         .map_err(|cause| ReminderError {
             id: id.clone(),
             project: expected.project.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn settle_repair(
+        &self,
+        update: NewItem,
+        report: String,
+    ) -> Result<(), RepairReportError> {
+        let agent = update.id.clone();
+        let thread = update.thread_id.clone();
+        let bytes = crate::encoded::len(&update.kind).saturating_add(report.len());
+        self.write_carrying(bytes, move |tx| {
+            let Some(prior) = read::item(tx, &update.id)? else {
+                return Ok(());
+            };
+            if prior.status.is_terminal() {
+                return Ok(());
+            }
+            let id = ItemId(format!("{}-report-{}", prior.id, prior.seq));
+            tx.upsert_item(update)?;
+            tx.post_daemon(prior.thread_id, id, None, report)?;
+            Ok(())
+        })
+        .await
+        .map_err(|cause| RepairReportError {
+            agent,
+            thread,
             cause: Box::new(cause),
         })
     }

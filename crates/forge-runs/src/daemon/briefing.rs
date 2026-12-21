@@ -38,7 +38,7 @@ struct Line {
     text: String,
 }
 
-pub(super) fn compact(text: &str, limit: usize) -> String {
+pub(crate) fn compact(text: &str, limit: usize) -> String {
     let mut result = String::new();
     for word in text.split_whitespace() {
         if result.len() + word.len() + 1 > limit {

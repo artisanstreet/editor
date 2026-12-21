@@ -548,6 +548,8 @@ pub enum SettleAgentError {
     Save(#[from] forge_store::UpsertItemError),
     #[error(transparent)]
     Report(#[from] forge_store::SettleAgentError),
+    #[error(transparent)]
+    Repair(#[from] forge_store::daemon::RepairReportError),
     #[error("hand agent {agent}'s report to the live run of thread {parent}")]
     Deliver {
         agent: ItemId,
@@ -1629,6 +1631,19 @@ impl Hub {
             }
             return Ok(());
         }
+        if parent.is_daemon()
+            && item.id.announcement() == Some(artisan_api::daemon::board::Announcement::Incident)
+        {
+            let update = update.unwrap_or_else(|| {
+                unreachable!(
+                    "invariant: settled repair {} changes the pending status in {parent}",
+                    item.id
+                )
+            });
+            store.settle_repair(update, repair_report(info)).await?;
+            self.agent_moved(&item.id, local_child_thread(&item.kind));
+            return Ok(());
+        }
         let (report, engine) = store
             .settle_agent(
                 update,
@@ -2170,6 +2185,17 @@ fn here(caller: &ThreadId, item: &Item, child: AgentChild) -> Result<ThreadId, A
             agent: item.id.clone(),
             machine: machine.id,
         }),
+    }
+}
+
+fn repair_report(info: &AgentInfo) -> String {
+    match info.state{
+        AgentState::Done=>info.result.as_deref().filter(|text|!text.trim().is_empty()).map_or_else(
+            ||"The test repair ended without a report. Check Activity before using the changes.".to_owned(),
+            |text|format!("Test repair\n{}",crate::daemon::compact(text,520))
+        ),
+        AgentState::Failed=>"I couldn’t finish the test repair. See Activity for details.".to_owned(),
+        AgentState::Working|AgentState::WaitingForUser|AgentState::Cancelled=>unreachable!("invariant: repair {} cannot post in state {:?}",info.agent,info.state),
     }
 }
 
