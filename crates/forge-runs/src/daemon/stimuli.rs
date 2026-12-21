@@ -1,5 +1,8 @@
 mod github;
+mod repair;
 mod repository;
+pub use repair::RepairEvidenceError;
+pub(crate) use repair::repair_report;
 
 use super::inference::{InferenceError, Query, infer};
 use crate::{Hub, SpawnAgent, SpawnAgentError};
@@ -154,7 +157,10 @@ impl Signal {
                 } else {
                     now
                 };
-                let id = ItemId::incident();
+                let id = match &trigger {
+                    Trigger::Test { source, .. } => source.item.test_incident(),
+                    Trigger::Check { .. } | Trigger::Review { .. } => ItemId::incident(),
+                };
                 board.pending.push_back(Incident {
                     id,
                     project,

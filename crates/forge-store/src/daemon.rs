@@ -14,6 +14,7 @@ operation_error!(
     PreferencesError(StorageError),
     "read Daemon model preferences"
 );
+operation_error!(RepairChecksError(StorageError), "read test commands from repair {thread}",thread:ThreadId);
 operation_error!(ReadBoardError(StorageError), "read Daemon activity");
 operation_error!(UpdateBoardError(WriteFailure), "save Daemon activity");
 operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {project}", project: ProjectId);
@@ -231,6 +232,23 @@ impl Store {
         .await
         .map_err(|cause| WorkersError {
             thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn repair_checks(&self, id: &ThreadId) -> Result<Vec<Item>, RepairChecksError> {
+        let thread = id.clone();
+        self.read(move |conn| {
+            read::many(
+                conn,
+                "daemon/repair_checks.sql",
+                include_str!("sql/daemon/repair_checks.sql"),
+                [thread.as_str()],
+            )
+        })
+        .await
+        .map_err(|cause| RepairChecksError {
+            thread: id.clone(),
             cause: Box::new(cause),
         })
     }

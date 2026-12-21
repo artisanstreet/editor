@@ -12,7 +12,8 @@ mod schedule;
 mod service;
 mod stimuli;
 
-pub(crate) use briefing::compact;
 pub(crate) use context::{ContextError, context, reusable};
 pub use route::RouteError;
 pub(crate) use route::{Recovery, Route};
+pub use stimuli::RepairEvidenceError;
+pub(crate) use stimuli::repair_report;

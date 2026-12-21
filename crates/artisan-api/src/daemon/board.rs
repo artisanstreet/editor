@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 const REMINDER: &str = "reminder-";
 const INCIDENT: &str = "incident-";
+const FAILED_TEST: &str = "incident-test-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Announcement {
@@ -21,6 +22,16 @@ impl ItemId {
     #[must_use]
     pub fn incident() -> Self {
         Self(format!("{INCIDENT}{}", Self::new()))
+    }
+
+    #[must_use]
+    pub fn test_incident(&self) -> Self {
+        Self(format!("{FAILED_TEST}{self}"))
+    }
+
+    #[must_use]
+    pub fn failed_test(&self) -> Option<Self> {
+        self.as_str().strip_prefix(FAILED_TEST).map(Self::from)
     }
 
     #[must_use]

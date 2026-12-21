@@ -39,6 +39,21 @@ async fn dormant() -> Fixture {
     setup(Arc::new(|_, _| panic!("no requests expected"))).await
 }
 
+fn test_shell(command: &str, success: bool) -> ItemKind {
+    ItemKind::Tool {
+        tool: ToolKind::Shell {
+            command: command.into(),
+            cwd: None,
+            background: false,
+            watch: false,
+        },
+        title: None,
+        output: None,
+        exit_code: Some(i32::from(!success)),
+        approval: None,
+    }
+}
+
 async fn test_result(fixture: &Fixture, command: &str, success: bool) -> Item {
     fixture
         .hub
@@ -54,18 +69,7 @@ async fn test_result(fixture: &Fixture, command: &str, success: bool) -> Item {
             } else {
                 Status::Failed
             },
-            kind: ItemKind::Tool {
-                tool: ToolKind::Shell {
-                    command: command.into(),
-                    cwd: None,
-                    background: false,
-                    watch: false,
-                },
-                title: None,
-                output: None,
-                exit_code: Some(i32::from(!success)),
-                approval: None,
-            },
+            kind: test_shell(command, success),
         })
         .await
         .unwrap()
@@ -252,22 +256,19 @@ async fn passive_respects_an_explicit_test_watch_without_a_classifier_or_worker(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_back() {
-    use artisan_api::daemon::relay::{Brief, Declined, Reply};
-    let (tx, mut turns) = mpsc::unbounded_channel();
-    let finish = Arc::new(Notify::new());
-    let hold = Arc::clone(&finish);
-    let fixture = setup(Arc::new(move |turn, io| {
-        let tx = tx.clone();
-        let hold = Arc::clone(&hold);
-        Box::pin(async move {
-            tx.send(turn).unwrap();
-            hold.notified().await;
-            io.emit(reply("repair", "Fixed and verified")).await;
-            Outcome::done()
-        })
-    }))
-    .await;
-    let project = ready(&fixture).await;
+    let report = repair_with(&[("cargo test", true)]).await;
+    assert!(report.contains("Fixed and verified"), "{report}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_cannot_claim_success_for_a_different_test_or_a_failed_rerun() {
+    let different = repair_with(&[("cargo test parser", true)]).await;
+    assert!(!different.contains("Fixed and verified"), "{different}");
+    let failed = repair_with(&[("cargo test", true), ("cargo test", false)]).await;
+    assert!(failed.contains("still fails"), "{failed}");
+}
+
+fn clean_repository(fixture: &Fixture) {
     let root = fixture.dir.path();
     let git = |args: &[&str]| {
         let result = std::process::Command::new("git")
@@ -288,6 +289,39 @@ async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_b
     git(&["init", "-q"]);
     std::fs::write(root.join(".gitignore"), "*\n").unwrap();
     git(&["commit", "--no-gpg-sign", "--allow-empty", "-m", "initial"]);
+}
+
+async fn repair_with(checks: &'static [(&'static str, bool)]) -> String {
+    use artisan_api::daemon::relay::{Brief, Declined, Reply};
+    let (tx, mut turns) = mpsc::unbounded_channel();
+    let finish = Arc::new(Notify::new());
+    let hold = Arc::clone(&finish);
+    let fixture = setup(Arc::new(move |turn, io| {
+        let tx = tx.clone();
+        let hold = Arc::clone(&hold);
+        Box::pin(async move {
+            tx.send(turn).unwrap();
+            hold.notified().await;
+            for (index, &(command, success)) in checks.iter().enumerate() {
+                io.emit(EngineEvent::Item {
+                    key: format!("check-{index}"),
+                    parent: None,
+                    status: if success {
+                        Status::Done
+                    } else {
+                        Status::Failed
+                    },
+                    kind: test_shell(command, success),
+                })
+                .await;
+            }
+            io.emit(reply("repair", "Fixed and verified")).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let project = ready(&fixture).await;
+    clean_repository(&fixture);
     let store = fixture.hub.store();
     store
         .set_setting(PROFILE.into(), json!({"initiative":"cracked"}))
@@ -324,13 +358,21 @@ async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_b
         ),
         "{simultaneous:?}"
     );
-    fixture.wait_for(|items|items.iter().any(|item|matches!(&item.kind,ItemKind::AssistantMessage{text,..} if text==&"Test repair\nFixed and verified".into()))).await;
+    let report = board_when(&fixture, |board| {
+        board.recent.values().any(|entry| {
+            entry.source.item.announcement()
+                == Some(artisan_api::daemon::board::Announcement::Incident)
+        })
+    })
+    .await;
     let item = store.item(&board.pending[0].id).await.unwrap().unwrap();
     assert!(matches!(item.kind, ItemKind::Agent { .. }));
     let ledger = store.daemon_board().await.unwrap().ledger;
     assert_eq!(ledger.background, 1);
     assert_eq!(ledger.roles.len(), 1);
     turns.try_recv().unwrap_err();
+    assert!(report.pending.is_empty());
+    report.home()[0].text.clone()
 }
 
 #[tokio::test(flavor = "multi_thread")]
