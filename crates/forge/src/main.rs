@@ -406,10 +406,6 @@ async fn serve_recorded(
     let own = std::process::id();
     let forge = forge_http::start(config).await?;
     let stop_watch = StopWatch::start(&stop_file)?;
-    std::fs::write(&pid_file, own.to_string()).map_err(|source| PlatformError::WritePid {
-        path: pid_file.clone(),
-        source,
-    })?;
     let watcher = match restart::watch(own, restart) {
         Ok(watcher) => Some(watcher),
         Err(error) => {
@@ -420,6 +416,10 @@ async fn serve_recorded(
             None
         }
     };
+    std::fs::write(&pid_file, own.to_string()).map_err(|source| PlatformError::WritePid {
+        path: pid_file.clone(),
+        source,
+    })?;
     forge.maintain_engines();
     forge
         .run_until(async {
