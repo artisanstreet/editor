@@ -1,3 +1,8 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod approval;
+#[cfg(not(target_arch = "wasm32"))]
+pub use approval::ApprovalError;
+
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use sha2::{Digest as _, Sha256};

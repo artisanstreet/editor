@@ -7,19 +7,14 @@ use crate::paths::{self, LocateError};
 use crate::ui::{self, AskError};
 use artisan_account::network::NetworkError;
 use artisan_account::{
-    AUTH_ORIGIN, AccountProfile, CoreSessionClient, MachineKeyError, MachineKeypair,
-    RemoteRedeemed, RemoteSignIn, SessionToken,
+    AUTH_ORIGIN, AccountProfile, CoreSessionClient, MachineKeyError, MachineKeypair, RemoteSignIn,
+    SessionToken, remote::ApprovalError,
 };
 use artisan_paths::App;
 use clap::Args;
 use forge_http::core::{BuildCoreClientError, CoreCallError};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
-
-const APPROVAL_POLL: Duration = Duration::from_secs(2);
-const APPROVAL_WINDOW: Duration = Duration::from_mins(10);
-const UNREACHABLE_POLLS: u32 = 20;
 
 #[derive(Args, Default)]
 pub(crate) struct LoginArgs {
@@ -66,11 +61,8 @@ pub(crate) enum LoginError {
     Link(#[from] artisan_account::remote::LinkSecretError),
     #[error("check whether the sign-in was approved")]
     Poll(#[source] Box<NetworkError>),
-    #[error(
-        "nobody approved the sign-in within {} minutes; run `ae account login` again",
-        APPROVAL_WINDOW.as_secs() / 60
-    )]
-    Unapproved,
+    #[error("nobody approved the sign-in within {} minutes; run `ae account login` again", RemoteSignIn::APPROVAL_WINDOW.as_secs() / 60)]
+    Unapproved(#[source] tokio::time::error::Elapsed),
     #[error("the approval ran out before this computer collected it; run `ae account login` again")]
     Lapsed(#[source] Box<NetworkError>),
     #[error("load the account")]
@@ -94,55 +86,13 @@ pub(crate) enum LoginError {
     Confirm(#[from] ConfirmError),
 }
 
-#[derive(Debug)]
-enum Waiting {
-    Again { unreachable: u32 },
-    Approved(SessionToken),
-    Failed(LoginError),
-}
-
-fn after_poll(
-    answer: Result<RemoteRedeemed, NetworkError>,
-    unreachable: u32,
-    waited: Duration,
-) -> Waiting {
-    match answer {
-        Ok(RemoteRedeemed::SignedIn(session)) => Waiting::Approved(session),
-        Ok(RemoteRedeemed::Pending) if waited >= APPROVAL_WINDOW => {
-            Waiting::Failed(LoginError::Unapproved)
+impl From<ApprovalError> for LoginError {
+    fn from(error: ApprovalError) -> Self {
+        match error {
+            ApprovalError::Check(error) => Self::Poll(error),
+            ApprovalError::Lapsed(error) => Self::Lapsed(error),
+            ApprovalError::TimedOut(error) => Self::Unapproved(error),
         }
-        Ok(RemoteRedeemed::Pending) => Waiting::Again { unreachable: 0 },
-        Err(error) if error.core_code() == Some("unauthorized") => {
-            Waiting::Failed(LoginError::Lapsed(Box::new(error)))
-        }
-        Err(error) if error.is_unreachable() && unreachable < UNREACHABLE_POLLS => {
-            tracing::debug!(
-                error = %diagnostics::chain(&error),
-                "couldn't check the sign-in; trying again"
-            );
-            Waiting::Again {
-                unreachable: unreachable + 1,
-            }
-        }
-        Err(error) => Waiting::Failed(LoginError::Poll(Box::new(error))),
-    }
-}
-
-fn wait_for_approval(
-    runtime: &Runtime,
-    http: &CoreSessionClient,
-    sign_in: &RemoteSignIn,
-) -> Result<SessionToken, LoginError> {
-    let started = Instant::now();
-    let mut unreachable = 0;
-    loop {
-        let answer = runtime.block_on(http.remote_redeem(sign_in.verifier()));
-        match after_poll(answer, unreachable, started.elapsed()) {
-            Waiting::Approved(session) => return Ok(session),
-            Waiting::Failed(error) => return Err(error),
-            Waiting::Again { unreachable: next } => unreachable = next,
-        }
-        std::thread::sleep(APPROVAL_POLL);
     }
 }
 
@@ -306,14 +256,14 @@ pub(crate) fn login(core: Option<&str>, args: &LoginArgs) -> Result<(), LoginErr
         crate::platform::open_browser(&link);
     }
     let progress = ui::Progress::spinner("Waiting for you to approve");
-    let session = match wait_for_approval(&runtime, &http, &sign_in) {
+    let session = match runtime.block_on(sign_in.wait_for_approval(&http)) {
         Ok(session) => {
             progress.done("Approved");
             session
         }
         Err(error) => {
             progress.fail("Couldn't sign in");
-            return Err(error);
+            return Err(error.into());
         }
     };
     let settled = settle(core, &runtime, &http, &session, label, args.yes);
@@ -362,7 +312,3 @@ fn offer() -> Result<(), LoginError> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/account/login/unit.rs"]
-mod tests;
