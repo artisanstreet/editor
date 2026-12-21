@@ -398,6 +398,7 @@ pub struct HostData {
     pub desktop: artisan_api::desktop::Support,
     checkpoint: snapshot::Checkpoint,
     activity: Option<artisan_api::Activity>,
+    pub platform: artisan_api::platform::Platform,
     rollback_notice: RollbackNotice,
     forge_update: ForgeUpdate,
     pub projects: BTreeMap<ProjectId, Project>,
@@ -519,6 +520,7 @@ impl HostData {
             desktop: artisan_api::desktop::Support::Unreported,
             checkpoint: snapshot::Checkpoint::Empty,
             activity: None,
+            platform: artisan_api::platform::Platform::Unreported,
             rollback_notice: RollbackNotice::Hidden,
             forge_update: ForgeUpdate::Idle,
             projects: BTreeMap::new(),
@@ -1273,6 +1275,7 @@ impl HostData {
     fn install_metadata(&mut self, state: artisan_api::State) {
         self.forge_version = Some(state.forge_version);
         self.desktop = state.desktop;
+        self.platform = state.platform;
         self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
         self.settings.replace(state.settings, state.head);
         self.invalidate_prompt();

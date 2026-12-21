@@ -6,6 +6,7 @@ fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
         head: 77,
         forge_version: "prefetch".into(),
         desktop: artisan_api::desktop::Support::Unreported,
+        platform: artisan_api::platform::Platform::Unreported,
         protocol: artisan_api::PROTOCOL_VERSION,
         projects: Vec::new(),
         threads: Vec::new(),

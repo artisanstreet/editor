@@ -976,6 +976,7 @@ async fn state(
             account: Some(account()),
             head: snapshot.head,
             forge_version: app.forge_version.clone(),
+            platform: artisan_api::platform::Platform::current(),
             desktop: forge_desktop::support()
                 .await
                 .advertised(wire.desktop_approval),

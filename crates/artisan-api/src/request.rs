@@ -10,6 +10,8 @@ pub struct State {
     pub forge_version: String,
     #[serde(default)]
     pub desktop: crate::desktop::Support,
+    #[serde(default)]
+    pub platform: crate::platform::Platform,
     pub protocol: u32,
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
