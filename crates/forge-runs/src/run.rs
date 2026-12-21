@@ -749,7 +749,14 @@ async fn execute(
         return Err(PrepareError::EngineDisabled { engine }.into());
     }
     let handoff = if let Some(route) = route {
-        Some(crate::daemon::context(hub, thread, route, pending, launch.resume().is_none()).await?)
+        crate::daemon::context(
+            hub,
+            thread,
+            route,
+            pending,
+            launch.resume().and(previous.as_ref()),
+        )
+        .await?
     } else if launch.resume().is_none() {
         let pending_ids = pending.iter().map(|item| item.id.clone()).collect();
         let switch = previous

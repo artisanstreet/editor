@@ -5,12 +5,20 @@ use artisan_api::daemon::{
     BOARD, ENABLED, PROFILE, Profile,
     board::{Board, Condition, Watch},
 };
-use artisan_api::{Item, ItemId, ItemKind, Phase, ProjectId, RunId, Seq, Status, Thread, ThreadId};
+use artisan_api::{
+    EngineConfig, EngineId, Item, ItemId, ItemKind, Phase, ProjectId, RunId, Seq, Status, Thread,
+    ThreadId,
+};
 
+operation_error!(
+    PreferencesError(StorageError),
+    "read Daemon model preferences"
+);
 operation_error!(ReadBoardError(StorageError), "read Daemon activity");
 operation_error!(UpdateBoardError(WriteFailure), "save Daemon activity");
 operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {project}", project: ProjectId);
 operation_error!(ChangesError(StorageError), "read Daemon events from {after} through {through}", after: Seq, through: Seq);
+operation_error!(WorkersError(StorageError), "read active workers in {thread}", thread: ThreadId);
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
 operation_error!(ActiveError(StorageError), "read active threads of {project}", project: ProjectId);
 operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
@@ -20,14 +28,79 @@ fn read_board(conn: &rusqlite::Connection) -> Result<Board, StorageError> {
     read::setting(conn, BOARD)?.map_or_else(|| Ok(Board::default()), read::from_value)
 }
 
+#[derive(Debug)]
+pub struct Preferences {
+    pub profile: Profile,
+    pub revision: Seq,
+    pub default_model: Option<EngineConfig>,
+    pub engines: Vec<EngineId>,
+}
+
+fn preferences(conn: &rusqlite::Connection) -> Result<Preferences, StorageError> {
+    let keys = EngineId::ALL.map(EngineId::enabled_setting);
+    let requested = [
+        keys.as_slice(),
+        &[ENABLED, PROFILE, "default_engine_config"],
+    ]
+    .concat();
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/daemon/preferences.sql"))
+        .at("daemon/preferences.sql")?;
+    let mut rows = statement
+        .query([read::to_body(&requested)?])
+        .at("daemon/preferences.sql")?;
+    let mut settings = std::collections::BTreeMap::new();
+    while let Some(row) = rows.next().at("daemon/preferences.sql")? {
+        let key: String = row.get(0).at("daemon/preferences.sql")?;
+        let body: String = row.get(1).at("daemon/preferences.sql")?;
+        let seq: Seq = row.get(2).at("daemon/preferences.sql")?;
+        settings.insert(key, (seq, body));
+    }
+    let revision = [ENABLED, PROFILE]
+        .iter()
+        .filter_map(|&key| settings.get(key).map(|(seq, _)| *seq))
+        .max()
+        .unwrap_or(0);
+    let profile = settings
+        .get(PROFILE)
+        .map_or_else(|| Ok(Profile::default()), |(_, body)| read::from_body(body))?;
+    let default_model = settings
+        .get("default_engine_config")
+        .map(|(_, body)| read::from_body(body))
+        .transpose()?;
+    let mut engines = Vec::new();
+    for engine in EngineId::ALL {
+        let key = engine.enabled_setting();
+        let value = settings
+            .get(key)
+            .map(|(_, body)| read::from_body(body))
+            .transpose()?;
+        if artisan_api::switch_decl(key).switch(value.as_ref()).on() {
+            engines.push(engine);
+        }
+    }
+    Ok(Preferences {
+        profile,
+        revision,
+        default_model,
+        engines,
+    })
+}
+
 impl Store {
+    pub async fn daemon_preferences(&self) -> Result<Preferences, PreferencesError> {
+        self.read(preferences)
+            .await
+            .map_err(|cause| PreferencesError {
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn daemon_start(&self) -> Result<Seq, ReadBoardError> {
         self.read(|conn| {
-            conn.query_row(
-                include_str!("sql/daemon/start.sql"),
-                [ENABLED],
-                |row| row.get(0),
-            )
+            conn.query_row(include_str!("sql/daemon/start.sql"), [ENABLED], |row| {
+                row.get(0)
+            })
             .at("daemon/start.sql")
         })
         .await
@@ -78,6 +151,23 @@ impl Store {
         .map_err(|cause| ChangesError {
             after,
             through,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_workers(&self, thread: &ThreadId) -> Result<Vec<Item>, WorkersError> {
+        let id = thread.clone();
+        self.read(move |conn| {
+            read::many(
+                conn,
+                "daemon/working.sql",
+                include_str!("sql/daemon/working.sql"),
+                [id.as_str()],
+            )
+        })
+        .await
+        .map_err(|cause| WorkersError {
+            thread: thread.clone(),
             cause: Box::new(cause),
         })
     }

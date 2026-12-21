@@ -4,8 +4,7 @@ use artisan_api::daemon::{
     Availability, Catalog, DAY, InvalidProfile, PROFILE, Profile, Role, Selection,
 };
 use artisan_api::{
-    EngineConfig, EngineId, EngineStatus, Item, ItemKind, ProjectId, Seq, Thread, ThreadId,
-    Timestamp,
+    EngineConfig, EngineStatus, Item, ItemKind, ProjectId, Seq, Thread, ThreadId, Timestamp,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +13,8 @@ pub enum RouteError {
     Settings(#[from] forge_store::ReadSettingError),
     #[error(transparent)]
     Profile(#[from] InvalidProfile),
+    #[error(transparent)]
+    Preferences(#[from] forge_store::daemon::PreferencesError),
     #[error("read the default model")]
     Default(#[source] serde_json::Error),
     #[error(transparent)]
@@ -34,6 +35,7 @@ pub(crate) struct Route {
     pub profile: Profile,
     pub role: Role,
     pub reset: Seq,
+    pub revision: Seq,
 }
 
 struct Request {
@@ -45,6 +47,7 @@ struct Request {
     engines: Vec<EngineStatus>,
     default: Option<EngineConfig>,
     profile: Profile,
+    revision: Seq,
 }
 
 impl Request {
@@ -101,6 +104,7 @@ impl Request {
             profile: self.profile,
             role,
             reset,
+            revision: self.revision,
         })
     }
 }
@@ -128,16 +132,13 @@ impl Hub {
         images: bool,
         automatic: bool,
     ) -> Result<Request, RouteError> {
-        let profile = self.daemon_profile().await?;
-        let default = self.default_config().await?;
-        let mut engines = Vec::new();
-        for engine in EngineId::ALL {
-            let key = engine.enabled_setting();
-            let enabled = self.store().setting(key).await?;
-            if artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
-                engines.push((self.inner.catalog)(self.engines(), engine));
-            }
-        }
+        let preferences = self.store().daemon_preferences().await?;
+        preferences.profile.validate()?;
+        let engines = preferences
+            .engines
+            .into_iter()
+            .map(|engine| (self.inner.catalog)(self.engines(), engine))
+            .collect();
         Ok(Request {
             project: project.clone(),
             role,
@@ -145,8 +146,9 @@ impl Hub {
             images,
             automatic,
             engines,
-            default,
-            profile,
+            default: preferences.default_model,
+            profile: preferences.profile,
+            revision: preferences.revision,
         })
     }
 

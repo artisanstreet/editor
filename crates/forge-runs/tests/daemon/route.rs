@@ -71,7 +71,7 @@ async fn ask(fixture: &Fixture, text: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_model_change_keeps_the_conversation_and_refreshes_the_voice_on_every_turn() {
+async fn the_voice_changes_in_place_without_resending_unchanged_instructions_on_warm_turns() {
     let (sent, mut received) = mpsc::unbounded_channel();
     let fixture = setup(Arc::new(move |turn, io| {
         let sent = sent.clone();
@@ -96,6 +96,10 @@ async fn a_model_change_keeps_the_conversation_and_refreshes_the_voice_on_every_
     assert_eq!(session.as_deref(), Some("session"));
     assert!(text.contains("Reply in Norwegian"));
     assert!(!text.contains("You picked vermilion."));
+    ask(&fixture, "Is it the same color?").await;
+    let (_, session, text) = received.try_recv().unwrap();
+    assert_eq!(session.as_deref(), Some("session"));
+    assert_eq!(text, "Is it the same color?");
     for engine in [EngineId::Codex, EngineId::Antigravity, EngineId::OpenCode] {
         store.set_setting(PROFILE.into(),json!({"personality":"Keep it brief","roles":{"project":{"preferred":{"engine":engine,"model":"ollama/local"}}}})).await.unwrap();
         ask(&fixture, "Which color?").await;
@@ -220,6 +224,16 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
         })
         .await;
     fixture.settled().await;
+    let history = fixture
+        .hub
+        .store()
+        .daemon_recent(&fixture.thread_id, i64::MAX.unsigned_abs(), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        history.iter().filter_map(Item::preview).collect::<Vec<_>>(),
+        vec!["Fixed. Both checks passed.", "Please fix the color"]
+    );
     let items = fixture.items().await;
     assert_eq!(
         items

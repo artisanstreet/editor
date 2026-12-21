@@ -18,7 +18,7 @@ pub(crate) enum ContextError {
     #[error(transparent)]
     Resolve(#[from] forge_store::ResolveTextError),
     #[error(transparent)]
-    Workers(#[from] forge_store::WorkingAgentsError),
+    Workers(#[from] forge_store::daemon::WorkersError),
 }
 
 pub(crate) fn reusable(previous: &Run, run: &Run, reset: Seq, now: Timestamp) -> bool {
@@ -140,10 +140,16 @@ pub(crate) async fn context(
     thread: &Thread,
     route: &Route,
     pending: &[Item],
-    fresh: bool,
-) -> Result<String, ContextError> {
-    let mut text = instructions(route, thread);
-    if fresh {
+    resumed: Option<&Run>,
+) -> Result<Option<String>, ContextError> {
+    let mut text = if resumed.is_some_and(|previous| {
+        previous.status() == artisan_api::RunStatus::Done && previous.input_cutoff > route.revision
+    }) {
+        String::new()
+    } else {
+        instructions(route, thread)
+    };
+    if resumed.is_none() {
         if thread.is_daemon()
             && let Some(checkpoint) = hub.store().checkpoint(&thread.project_id).await?
             && checkpoint.source.seq > route.reset
@@ -167,14 +173,7 @@ pub(crate) async fn context(
         }
     }
     if thread.is_daemon() {
-        for agent in hub
-            .store()
-            .working_agents()
-            .await?
-            .iter()
-            .filter(|agent| agent.thread_id == thread.id)
-            .take(8)
-        {
+        for agent in hub.store().daemon_workers(&thread.id).await? {
             let title = agent
                 .agent_label()
                 .unwrap_or_else(|| "In progress".to_owned());
@@ -182,6 +181,9 @@ pub(crate) async fn context(
                 .expect("invariant: a String accepts text");
         }
     }
+    if text.is_empty() {
+        return Ok(None);
+    }
     text.push_str("\n\nCurrent turn follows.");
-    Ok(text)
+    Ok(Some(text))
 }
