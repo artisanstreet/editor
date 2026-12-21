@@ -488,6 +488,8 @@ pub struct InspectorAgent {
     pub config: Option<EngineConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<crate::SenderMachine>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
 }

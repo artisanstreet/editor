@@ -11,6 +11,7 @@ use web_time::Instant;
 #[derive(Debug, Clone)]
 pub enum Action {
     OpenAgent(ItemId),
+    OpenAgentThread(artisan_api::ThreadId),
     OpenThread {
         host: editor_core::HostId,
         thread: artisan_api::ThreadId,
@@ -44,6 +45,7 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub struct ActionScope {
     scope: String,
+    host: editor_core::HostId,
     instance: editor_core::HostInstance,
 }
 
@@ -51,6 +53,7 @@ impl ActionScope {
     pub fn new(conversation: &Conversation) -> Option<Self> {
         Some(Self {
             scope: conversation.selection_scope()?,
+            host: conversation.open.as_ref()?.0.clone(),
             instance: conversation.host_instance()?,
         })
     }
@@ -58,6 +61,7 @@ impl ActionScope {
     pub fn bind(&self, action: Action) -> ScopedAction {
         ScopedAction {
             scope: self.scope.clone(),
+            host: self.host.clone(),
             instance: self.instance,
             action,
         }
@@ -67,6 +71,7 @@ impl ActionScope {
 #[derive(Debug)]
 pub struct ScopedAction {
     scope: String,
+    host: editor_core::HostId,
     instance: editor_core::HostInstance,
     action: Action,
 }
@@ -81,6 +86,10 @@ impl ScopedAction {
         match &self.action {
             Action::OpenThread { host, thread } => Some(editor_core::Screen::Thread {
                 host: host.clone(),
+                thread: thread.clone(),
+            }),
+            Action::OpenAgentThread(thread) => Some(editor_core::Screen::Thread {
+                host: self.host.clone(),
                 thread: thread.clone(),
             }),
             Action::OpenMcpSettings => Some(editor_core::Screen::Settings(
@@ -115,9 +124,10 @@ impl ScopedAction {
             return false;
         }
         match self.action {
-            Action::OpenThread { .. } | Action::OpenMcpSettings | Action::OpenEngineSettings(_) => {
-                false
-            }
+            Action::OpenThread { .. }
+            | Action::OpenAgentThread(_)
+            | Action::OpenMcpSettings
+            | Action::OpenEngineSettings(_) => false,
             Action::OpenAgent(id) => {
                 let before = conversation.agent.clone();
                 conversation.open_agent(core, Some(id));
