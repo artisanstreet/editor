@@ -53,6 +53,24 @@ MAC_ASSETS = ("crates/editor-assets/app/macos/artisan-editor.icns", "crates/edit
 SEAL = "Contents/_CodeSignature/CodeResources"
 CARRIED = "Contents/Resources/carried-programs"
 CARRIED_MARK = b"artisan-carried1"
+FFMPEG = "ffmpeg-9.1.tar.xz"
+DAV1D = "dav1d-1.5.5.tar.xz"
+VIDEO_SOURCES = {
+    FFMPEG: ("https://ffmpeg.org/releases/", "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"),
+    DAV1D: ("https://download.videolan.org/pub/videolan/dav1d/1.5.5/", "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e"),
+}
+VIDEO_CONFIGURATION = (
+    "--disable-autodetect", "--disable-everything", "--disable-doc", "--disable-debug", "--disable-network",
+    "--disable-devices", "--disable-ffplay", "--disable-avdevice", "--disable-shared", "--enable-static",
+    "--disable-symver", "--enable-small", "--enable-ffmpeg", "--enable-ffprobe", "--enable-protocol=fd,pipe",
+    "--enable-demuxer=mov,matroska,avi,ogg", "--enable-libdav1d", "--pkg-config=pkg-config", "--pkg-config-flags=--static",
+    "--enable-parser=h263,h264,hevc,vp8,vp9,mpeg4video,mpegvideo,av1,mjpeg,mpegaudio,aac,opus,vorbis",
+    "--enable-decoder=h263,h264,hevc,mpeg4,vp8,vp9,libdav1d,theora,prores,mjpeg,mpeg1video,mpeg2video,"
+    "msmpeg4v3,dvvideo,rawvideo,aac,mp3,opus,vorbis,alac,flac,pcm_s16le,pcm_s24le,pcm_f32le",
+    "--enable-encoder=rawvideo", "--enable-muxer=rawvideo,matroska",
+    "--enable-filter=scale,trim,tpad,format,transpose,hflip,vflip,rotate,null,aresample,atrim",
+    "--enable-bsf=aac_adtstoasc,vp9_superframe,extract_extradata",
+)
 
 
 def filename(app, system, arch):
@@ -203,6 +221,55 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def video_source(directory, name):
+    path = directory / name
+    if digest(path) != VIDEO_SOURCES[name][1]:
+        raise ValueError(f"video source checksum mismatch for {name}")
+    return path
+
+
+def build_decoder(sources, output, system):
+    sources.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        for name, (base, _) in VIDEO_SOURCES.items():
+            if not (sources / name).is_file():
+                run("curl", "--fail", "--show-error", "--silent", "--location", "--proto", "=https", "--retry", "3",
+                    "--max-time", "180", "--output", str(sources / name), base + name)
+            with tarfile.open(video_source(sources, name), "r:xz") as archive:
+                archive.extractall(root, filter="data")
+        dav1d = root / DAV1D.removesuffix(".tar.xz")
+        ffmpeg = root / FFMPEG.removesuffix(".tar.xz")
+        prefix = root / "static"
+        cross = []
+        options = []
+        suffix = ""
+        if system == "windows":
+            cross = ["--cross-file", str(dav1d / "package/crossfiles/x86_64-w64-mingw32.meson")]
+            options = ["--target-os=mingw32", "--arch=x86_64", "--cross-prefix=x86_64-w64-mingw32-", "--extra-ldflags=-static"]
+            suffix = ".exe"
+        jobs = str(min(os.cpu_count() or 1, 8))
+        run("meson", "setup", "build", "--buildtype=release", "--default-library=static", "--wrap-mode=nodownload",
+            "--prefix", str(prefix), "--libdir=lib", "-Denable_tools=false", "-Denable_tests=false", "-Denable_docs=false",
+            *cross, cwd=dav1d)
+        run("ninja", "-C", "build", "-j", jobs, "install", cwd=dav1d)
+        build_env = os.environ | {"PKG_CONFIG_LIBDIR": str(prefix / "lib/pkgconfig"), "PKG_CONFIG_PATH": ""}
+        config = run("./configure", *VIDEO_CONFIGURATION, *options, cwd=ffmpeg, env=build_env)
+        if "License: LGPL version 2.1 or later" not in config.splitlines():
+            raise ValueError("unexpected FFmpeg licence configuration")
+        tools = [name + suffix for name in ("ffmpeg", "ffprobe")]
+        run("make", "-j", jobs, *tools, cwd=ffmpeg, env=build_env)
+        for tool in tools:
+            program = output / tool
+            shutil.copy2(ffmpeg / tool, program)
+            if system == "macos":
+                run("codesign", "--force", "--sign", "-", "--timestamp=none", str(program))
+                run("codesign", "--verify", "--strict", str(program))
+            if system != "windows":
+                run(str(program.resolve()), "-version")
+
+
 def info_plist(version):
     return plistlib.dumps({
         "CFBundleDevelopmentRegion": "en",
@@ -338,6 +405,14 @@ def assemble(root, source, output, version, sha, anchor):
         entries.append(entry)
     if not EXPECTED <= seen:
         raise ValueError("release is missing platform artifacts")
+    video = []
+    for name, (_, checksum) in VIDEO_SOURCES.items():
+        matches = list(source.rglob(name))
+        if len(matches) != 1:
+            raise ValueError(f"expected one video source archive for {name}")
+        shutil.copyfile(video_source(matches[0].parent, name), output / name)
+        video.append({"file": name, "sha256": checksum})
+    video_sources = json.dumps(video, separators=(",", ":"))
     images = list(source.rglob(DISK_IMAGE))
     if len(images) != 1:
         raise ValueError("expected one macOS disk image")
@@ -347,7 +422,7 @@ def assemble(root, source, output, version, sha, anchor):
     bills = [bill(root, output, crate, version) for crate in SBOMS]
     lines = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in entries)
     sboms = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in bills)
-    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","macos_installer":{installer_image},"linux_installer":{linux},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
+    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","video_sources":{video_sources},"macos_installer":{installer_image},"linux_installer":{linux},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
     installer = (root / "scripts/install.sh").read_text(encoding="utf-8")
     if LATEST not in installer:
         raise ValueError("install.sh does not name the release feed")
@@ -380,6 +455,7 @@ def assets(output):
     manifest_data = json.loads((output / "release.json").read_text(encoding="utf-8"))
     labelled = [(entry["file"], label(entry["app"], entry["os"], entry["arch"])) for entry in manifest_data["artifacts"]]
     labelled.insert(0, (LINUX_INSTALLER, "Artisan Editor and installation instructions for Linux (x86_64)"))
+    labelled += [(entry["file"], f"Video decoder source ({entry['file']})") for entry in manifest_data["video_sources"]]
     labelled.insert(0, (DISK_IMAGE, "Artisan Editor for macOS (Apple Silicon)"))
     labelled += [(entry["file"], f"Software bill of materials for {SBOMS[entry['sbom']]} (CycloneDX)") for entry in manifest_data["sboms"]]
     return [f"{output / name}#{text}" for name, text in labelled + list(SUPPORT.items())]
@@ -397,6 +473,11 @@ def validate(output, sha=None):
         seen.add(identity)
     if not EXPECTED <= seen:
         raise ValueError("signed release is incomplete")
+    expected_sources = [{"file": name, "sha256": checksum} for name, (_, checksum) in VIDEO_SOURCES.items()]
+    if manifest_data.get("video_sources") != expected_sources:
+        raise ValueError("signed video sources do not match the decoder build")
+    for name in VIDEO_SOURCES:
+        video_source(output, name)
     if manifest_data.get("macos_installer") != {"file": DISK_IMAGE, "sha256": digest(output / DISK_IMAGE)}:
         raise ValueError("macOS disk image changed before signing")
     if manifest_data.get("linux_installer") != {"file": LINUX_INSTALLER, "sha256": digest(output / LINUX_INSTALLER)}:
@@ -453,6 +534,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     key = commands.add_parser("key")
     key.add_argument("--value", default=os.environ.get("ARTISAN_RELEASE_PUBLIC_KEY_HEX", ""))
+    decoder = commands.add_parser("decoder")
+    decoder.add_argument("--sources", required=True, type=Path)
+    decoder.add_argument("--output", required=True, type=Path)
+    decoder.add_argument("--os", choices=SYSTEMS, required=True)
     planning = commands.add_parser("plan")
     planning.add_argument("--repository", required=True)
     bundling = commands.add_parser("bundle")
@@ -494,6 +579,8 @@ def main():
         print(public_key(args.value))
     elif args.command == "plan":
         print(plan(root, args.repository))
+    elif args.command == "decoder":
+        build_decoder(args.sources, args.output, args.os)
     elif args.command == "bundle":
         bundle(root, Path(args.binaries), Path(args.ae), Path(args.output), args.version)
     elif args.command == "attach":

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn phone_recordings_fit_the_player_in_display_orientation() {
     let data = br#"{"streams":[{"codec_type":"audio","duration":"2.5"},{"codec_type":"video","width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}],"format":{"duration":"2.875"}}"#;
-    let clip = metadata(data, NamedTempFile::new().unwrap()).unwrap();
+    let clip = metadata(data, Input::new(NamedTempFile::new().unwrap()).unwrap()).unwrap();
     assert_eq!((clip.width, clip.height), (720, 1280));
     assert_eq!(clip.duration, Some(Duration::from_millis(2875)));
 }
@@ -18,7 +18,10 @@ fn invalid_streams_never_reach_frame_allocation_or_seeking() {
     ] {
         assert!(
             matches!(
-                metadata(data.as_bytes(), NamedTempFile::new().unwrap()),
+                metadata(
+                    data.as_bytes(),
+                    Input::new(NamedTempFile::new().unwrap()).unwrap()
+                ),
                 Err(Error::Invalid | Error::Duration(_))
             ),
             "invalid video metadata was accepted"
@@ -28,7 +31,7 @@ fn invalid_streams_never_reach_frame_allocation_or_seeking() {
 
 fn pixel_clip() -> Arc<Clip> {
     Arc::new(Clip {
-        file: NamedTempFile::new().unwrap(),
+        input: Input::new(NamedTempFile::new().unwrap()).unwrap(),
         audio: None,
         width: 1,
         height: 1,
@@ -67,7 +70,7 @@ async fn a_seek_past_the_last_picture_keeps_that_picture_until_the_end() {
     assert!(status.success());
     let end = Duration::from_millis(1_250);
     let clip = Arc::new(Clip {
-        file,
+        input: Input::new(file).unwrap(),
         audio: None,
         width: 16,
         height: 16,

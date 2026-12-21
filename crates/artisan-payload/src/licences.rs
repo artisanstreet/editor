@@ -42,6 +42,8 @@ fn section<'a>(label: &str, text: &'a str) -> Section<'a> {
         "crates/editor-assets/licenses/tabler-MIT.txt" => named("Tabler Icons"),
         "vendor/mermaid-rs-renderer/LICENSE" => named("mermaid-rs-renderer"),
         "notices/fff-MIT.txt" => named("fff"),
+        "notices/ffmpeg-LGPL-2.1.txt" => named("FFmpeg"),
+        "notices/dav1d-BSD.txt" => named("dav1d"),
         "notices/aws-lc-LICENSE.txt" => named("AWS-LC (upstream)"),
         _ if file.ends_with("NOTES.md")
             || file.ends_with("README.md")
