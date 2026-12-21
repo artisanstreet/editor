@@ -112,7 +112,7 @@ fn a_collapsed_sidebar_keeps_both_chats_one_click_away_and_preserves_each_draft(
 }
 
 #[test]
-fn the_chat_name_opens_the_right_activity_and_keeps_the_draft_when_returning() {
+fn the_chat_activity_button_opens_the_right_activity_and_keeps_the_draft_when_returning() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("old", "Old")
         .open(Opening::Thread("old"));

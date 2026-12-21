@@ -484,6 +484,10 @@ impl<V: SectionViews> ShellApplication<V> {
             }
         }
         self.schedule_workspace_clocks(ctx, id);
+        if self.shell.grooving != self.companion.grooving {
+            self.shell.grooving = self.companion.grooving;
+            causes.note(Cause::WorkspaceActions, true);
+        }
         if let Some(workspace) = self.shell.entry.workspace() {
             causes.note(
                 Cause::WorkspaceActions,

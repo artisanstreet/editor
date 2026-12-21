@@ -18,6 +18,10 @@ use artisan_api::{
 use editor_assets::AssetId;
 use std::rc::Rc;
 
+mod assistant;
+pub mod links;
+pub(crate) use assistant::{assistant, compact_activity};
+
 const SURFACE: Surface = Surface::Inset;
 const WIDTH: f32 = 320.0;
 const DOT: f32 = 6.0;

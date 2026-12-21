@@ -25,7 +25,6 @@ fn layout_in(width: f32, title: &'static str, outline: Option<f32>) -> Placed {
     let mut app = UiApp::new(fonts, SharedRuns::new());
     app.mount(move |_| {
         let tab = Tab {
-            daemon: None,
             id: ThreadId::new(),
             project: ProjectId::new(),
             trail: Vec::new(),

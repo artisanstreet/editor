@@ -370,23 +370,15 @@ impl RootViews {
                 let open = workspace.sidebar.open.clone();
                 let tabs = open
                     .as_ref()
+                    .filter(|_| !shell.core.daemon_enabled())
                     .and_then(|id| {
                         let thread = host.threads.get(id)?;
                         let project = host.projects.get(&thread.project_id)?;
                         let mut title = crate::frame::projects::title_of(thread.title.as_deref());
                         workspace.titles.reveal(id, &mut title, now, reduced);
-                        let daemon =
-                            (shell.core.daemon_enabled() && thread.is_daemon()).then(|| {
-                                let profile = host.settings.daemon_profile();
-                                (profile.avatar, profile.appearance)
-                            });
-                        if daemon.is_some() && project.id.is_scratch() {
-                            title.clone_from(&host.settings.daemon_profile().name);
-                        }
                         Some(crate::frame::strip::Tab {
                             id: id.clone(),
                             project: project.id.clone(),
-                            daemon,
                             trail: workspace
                                 .conversation
                                 .open
@@ -435,17 +427,11 @@ impl RootViews {
                     reduced,
                     &self.sidebar_views.sidebar.emit(),
                 );
-                let portrait = crate::frame::strip::portrait(
-                    &theme,
-                    &tabs,
-                    &self.sidebar_views.sidebar.emit(),
-                    window.zoom,
-                );
-                (tree, strip, portrait)
+                (tree, strip)
             });
-        let (tree, tabs, portrait) = match navigation {
-            Some((tree, strip, portrait)) => (Some(tree), strip, portrait),
-            None => (None, Vec::new(), None),
+        let (tree, tabs) = match navigation {
+            Some((tree, strip)) => (Some(tree), strip),
+            None => (None, Vec::new()),
         };
         let form = self.sidebar_views.sidebar.form();
         let untitled = tabs.is_empty() && self.sidebar_views.sidebar.has_control_bar();
@@ -462,6 +448,17 @@ impl RootViews {
             workspace.side_panel,
         ) {
             (false, _) => None,
+            (true, crate::shell::workspace::SidePanel::Overview) if dest.daemon => {
+                crate::frame::overview::assistant(
+                    &theme,
+                    &shell.core,
+                    (workspace.inspector.inspector(), &workspace.conversation),
+                    &workspace.sidebar_emit(false),
+                    &self.sidebar_views.sidebar.emit(),
+                    panel_height,
+                    shell.grooving,
+                )
+            }
             (true, crate::shell::workspace::SidePanel::Overview) => crate::frame::overview::card(
                 &theme,
                 &crate::frame::overview::Overview::of(
@@ -498,14 +495,23 @@ impl RootViews {
         );
         let body = {
             {
-                let titlebar = (!untitled).then(|| {
+                let compact = if dest.daemon && overview.is_none() {
+                    crate::frame::overview::compact_activity(
+                        &theme,
+                        &shell.core,
+                        self.sidebar_views.sidebar.emit(),
+                    )
+                } else {
+                    None
+                };
+                let titlebar = (!untitled || compact.is_some()).then(|| {
                     shell
                         .titlebar
-                        .workspace(&theme, window, strip, None, None, dest.daemon)
+                        .workspace(&theme, window, strip, compact, None, dest.daemon)
                 });
                 crate::frame::view::body(
                     &theme,
-                    (titlebar, portrait),
+                    titlebar,
                     self.sidebar_model(&theme, search, tree, account.as_ref(), dest, now),
                     overlay,
                     vec![

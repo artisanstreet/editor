@@ -13,6 +13,7 @@ use std::{
 pub(super) struct Companion {
     studio: Studio,
     mode: Mode,
+    pub(super) grooving: bool,
     working: Option<ThreadId>,
     since: f64,
     preview: Option<f64>,
@@ -234,6 +235,7 @@ impl Companion {
         {
             self.preview = None;
         }
+        self.grooving = groove.is_some() && mode == Mode::Idle;
         let frame = if let Some(start) = self.preview {
             let t = (now - start) as f32;
             Self::dance(t * 124. / 60., smooth(t * 4.) * smooth((6. - t) * 4.), 0.35)

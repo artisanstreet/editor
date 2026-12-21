@@ -62,7 +62,7 @@ pub(crate) struct Sidebar {
 )]
 pub(crate) fn body(
     theme: &ArtisanTheme,
-    (titlebar, portrait): (Option<Element>, Option<Element>),
+    titlebar: Option<Element>,
     sidebar: Sidebar,
     overlay: Element,
     content: Vec<Element>,
@@ -86,7 +86,6 @@ pub(crate) fn body(
         Some(_) => (PHONE_PADDING, PHONE_PADDING),
         None => (0.0, SHEET_PADDING),
     };
-    let top = sidebar.sheet_lead;
     let header = (sidebar.sheet_lead > 0.0).then(|| {
         Container::new()
             .height(sidebar.sheet_lead)
@@ -113,16 +112,6 @@ pub(crate) fn body(
                         .build()
                         .with_key(PAGE_SHEET),
                 )
-                .children(portrait.map(|portrait| {
-                    Container::column()
-                        .style(
-                            Style::new()
-                                .absolute_at(Some(0.), Some(top), Some(0.), None)
-                                .align(AlignItems::CENTER),
-                        )
-                        .child(portrait)
-                        .build()
-                }))
                 .child(edge)
                 .build()
                 .with_key(PAGE),

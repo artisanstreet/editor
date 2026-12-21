@@ -39,3 +39,6 @@ mod avatar;
 mod inbox;
 #[path = "frame/overview.rs"]
 mod overview;
+
+#[path = "frame/overview/links.rs"]
+mod overview_links;

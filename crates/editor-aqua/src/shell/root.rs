@@ -185,7 +185,8 @@ impl ResizeKey {
 }
 
 fn overview_shown(screen: &Screen, card_width: f32, daemon: bool) -> bool {
-    !daemon && matches!(screen, Screen::Thread { .. }) && crate::frame::overview::fits(card_width)
+    matches!(screen, Screen::Thread { thread, .. } if !daemon || thread.is_daemon())
+        && crate::frame::overview::fits(card_width)
 }
 
 impl RootViews {
