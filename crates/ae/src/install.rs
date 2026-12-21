@@ -875,15 +875,25 @@ struct Plan {
 }
 
 impl Plan {
-    fn settle(editor_place: &EditorPlace, forge: &ForgePlace) -> Result<Self, InstalledError> {
+    fn settle(
+        editor_place: &EditorPlace,
+        forge: &ForgePlace,
+        release: &Release,
+    ) -> Result<Self, InstalledError> {
         let editor = match editor_place {
             EditorPlace::Here => EditorTarget::Here,
             EditorPlace::Windows => EditorTarget::Windows,
             EditorPlace::Keep => {
-                if installed(App::Editor)?.is_present() {
-                    EditorTarget::Here
-                } else {
-                    EditorTarget::Nowhere
+                match (
+                    installed(App::Editor)?.is_present(),
+                    release.has(App::Editor, os()),
+                ) {
+                    (true, true) => EditorTarget::Here,
+                    (true, false) => {
+                        ui::info("This installer doesn't carry the Editor; yours stays as it is.");
+                        EditorTarget::Nowhere
+                    }
+                    (false, _) => EditorTarget::Nowhere,
                 }
             }
             EditorPlace::Skip => EditorTarget::Nowhere,
@@ -1301,7 +1311,7 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
         None if args.apply => return Err(ui::needs_flag("where Forge goes", "--forge").into()),
         None => choose_forge(&release, &version)?,
     };
-    let plan = Plan::settle(&editor, &forge)?;
+    let plan = Plan::settle(&editor, &forge, &release)?;
     plan.check(&release, &version)?;
 
     if !args.apply {

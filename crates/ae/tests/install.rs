@@ -1050,6 +1050,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_installer_without_the_editor_keeps_the_installed_one() {
+        let sandbox = Sandbox::new();
+        let editor = App::Editor
+            .dir_under(&artisan_install(sandbox.root.path()))
+            .join(App::Editor.binary_name());
+        script(&editor, "#!/bin/sh\necho the installed editor\n");
+        let before = std::fs::read(&editor).expect("the Editor is installed");
+
+        let applied = sandbox.ae(&["install", "--apply", "--editor", "keep", "--forge", "none"]);
+
+        assert!(applied.status.success(), "{}", said(&applied));
+        assert!(artisans_ae(&sandbox).is_file(), "ae itself is installed");
+        assert_eq!(
+            std::fs::read(&editor).expect("the Editor is still installed"),
+            before
+        );
+    }
+
     fn artisans_ae(sandbox: &Sandbox) -> PathBuf {
         App::Ae
             .dir_under(&artisan_install(sandbox.root.path()))
