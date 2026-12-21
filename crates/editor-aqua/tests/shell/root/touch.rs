@@ -175,6 +175,7 @@ fn holding_a_finger_on_a_thread_row_opens_its_menu() {
         mut resources,
         ..
     } = opened;
+    shell.core.set_sidebar_visible(true);
     shell
         .entry
         .workspace_mut()

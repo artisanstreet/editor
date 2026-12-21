@@ -151,7 +151,9 @@ fn text_width(element: Element, needle: &str, viewport_width: f32) -> f32 {
         .find_map(|id| {
             let node = app.tree().get(id)?;
             match &node.kind {
-                aqua_ui::tree::NodeKind::Text(text) if text.text() == needle => {
+                aqua_ui::tree::NodeKind::Text(text)
+                    if text.text().replace('\u{200b}', "") == needle =>
+                {
                     Some(app.tree().rect(id)?.w)
                 }
                 aqua_ui::tree::NodeKind::Text(_)

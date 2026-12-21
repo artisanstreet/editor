@@ -768,9 +768,9 @@ fn host_list_changes_only_when_a_host_crosses_the_live_boundary() {
     admitted(&core, 1);
     core.drain_with(|_, _| {});
     forge.close_streams();
-    admitted(&core, 3);
+    admitted(&core, 4);
     let mut counts = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let mut count = 0;
         core.drain_with(|_, event| {
             if matches!(event, CoreEvent::HostsChanged) {
@@ -779,7 +779,7 @@ fn host_list_changes_only_when_a_host_crosses_the_live_boundary() {
         });
         counts.push(count);
     }
-    assert_eq!(counts, [1, 0, 1]);
+    assert_eq!(counts, [1, 0, 0, 1]);
 }
 
 #[test]

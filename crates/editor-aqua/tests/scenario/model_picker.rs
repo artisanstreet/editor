@@ -34,7 +34,7 @@ fn the_model_picker_says_why_no_engine_can_run_and_offers_the_fix() {
     editor.settle(
         "the project to use the assistant's model settings",
         |view| {
-            view.find(Role::TextInput, "Message").is_some()
+            view.find(Role::MultilineTextInput, "Message").is_some()
                 && view.find(Role::ComboBox, "No model").is_none()
         },
     );

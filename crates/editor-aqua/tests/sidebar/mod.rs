@@ -332,6 +332,7 @@ fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
         host.threads.insert(work.id.clone(), work);
     }
     host.projects.insert(project.id.clone(), project);
+    shell.core.set_sidebar_visible(true);
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.handle_event(&shell.core, &CoreEvent::ScreenChanged, false);
     workspace.finish_events(&mut shell.core, ui);

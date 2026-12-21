@@ -808,7 +808,10 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
         .expect("a visible paragraph remains selectable above the idle cache target");
     let large = render(&presenter, &owner).unwrap();
     assert_eq!(
-        large.selection_batch.sources()[0].text.len(),
+        large.selection_batch.sources()[0]
+            .text
+            .replace('\u{200b}', "")
+            .len(),
         PREPARED_BYTES / 2 + 1
     );
     owner.release("row");
