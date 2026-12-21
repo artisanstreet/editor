@@ -139,3 +139,53 @@ async fn memories_follow_the_callers_project_across_harnesses() {
         "- terse (global, feedback): Short replies\n"
     );
 }
+
+#[tokio::test]
+async fn corrections_have_a_source_and_forgetting_erases_search_and_history() {
+    let fixture = Fixture::new().await;
+    for (who, decision) in [(0, "Indigo"), (1, "Vermilion")] {
+        fixture.ok(who,"remember",json!({"name":"palette","kind":"project","description":"Accent","body":decision,"inferred":who == 0})).await;
+    }
+    let found = fixture
+        .ok(0, "search_memories", json!({"query":"vermILion"}))
+        .await;
+    assert!(found.contains("Vermilion"));
+    assert!(found.contains(fixture.threads[1].as_str()));
+    assert!(
+        !fixture
+            .ok(0, "search_memories", json!({"query":"Indigo"}))
+            .await
+            .contains("palette")
+    );
+    let history = fixture
+        .ok(0, "memory_history", json!({"name":"palette"}))
+        .await;
+    assert!(history.contains("superseded · inferred"));
+    assert!(history.contains(fixture.threads[0].as_str()));
+    assert!(history.find("Vermilion").unwrap() < history.find("Indigo").unwrap());
+    assert!(
+        !fixture
+            .ok(2, "memory_history", json!({"name":"palette"}))
+            .await
+            .contains("Indigo")
+    );
+    assert!(
+        !fixture
+            .ok(2, "search_memories", json!({"query":"palette"}))
+            .await
+            .contains("Vermilion")
+    );
+    fixture.ok(1, "forget", json!({"name":"palette"})).await;
+    assert!(
+        !fixture
+            .ok(0, "memory_history", json!({"name":"palette"}))
+            .await
+            .contains("Indigo")
+    );
+    assert!(
+        !fixture
+            .ok(0, "search_memories", json!({"query":"palette"}))
+            .await
+            .contains("Vermilion")
+    );
+}

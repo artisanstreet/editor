@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, VecDeque};
 #[serde(default)]
 pub struct Board {
     pub cursor: Seq,
+    pub reset: Seq,
+    pub project_reset: BTreeMap<ProjectId, Seq>,
     pub recent: BTreeMap<ProjectId, Entry>,
     pub briefing: Option<Briefing>,
     pub summary_due: Option<Timestamp>,
@@ -109,6 +111,33 @@ pub struct Activity {
 }
 
 impl Board {
+    #[must_use]
+    pub fn reset_after(&self, project: &ProjectId) -> Seq {
+        self.project_reset
+            .get(project)
+            .copied()
+            .unwrap_or(0)
+            .max(self.reset)
+    }
+
+    pub fn invalidate(&mut self, project: Option<&ProjectId>, through: Seq) {
+        let keep = |id: &ProjectId| project.is_some_and(|project| project != id);
+        if let Some(project) = project {
+            self.project_reset.insert(project.clone(), through);
+        } else {
+            self.reset = through;
+            self.project_reset.clear();
+        }
+        self.memory_due.retain(|id, _| keep(id));
+        self.recent.retain(|id, _| keep(id));
+        if let Some(briefing) = &mut self.briefing {
+            briefing.entries.retain(|entry| keep(&entry.project));
+        }
+        if self.recent.is_empty() {
+            self.summary_due = None;
+        }
+    }
+
     pub fn record(&mut self, event: Activity) {
         self.activity.push_front(event);
         self.activity.truncate(64);
@@ -116,10 +145,11 @@ impl Board {
 
     pub fn update(&mut self, entry: Entry, now: Timestamp) {
         let project = entry.project.clone();
-        if self
-            .recent
-            .get(&project)
-            .is_some_and(|old| old.source.seq >= entry.source.seq)
+        if entry.source.seq <= self.reset_after(&project)
+            || self
+                .recent
+                .get(&project)
+                .is_some_and(|old| old.source.seq >= entry.source.seq)
         {
             return;
         }

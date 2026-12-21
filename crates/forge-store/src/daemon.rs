@@ -170,3 +170,84 @@ impl Tx<'_> {
         Ok(item)
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Checkpoint {
+    pub source: artisan_api::daemon::board::Source,
+    pub text: String,
+    pub written: artisan_api::Timestamp,
+}
+
+operation_error!(ReadCheckpointError(StorageError), "read checkpoint for {project}", project: ProjectId);
+operation_error!(SaveCheckpointError(StorageError), "replace checkpoint for {project}", project: ProjectId);
+
+impl Store {
+    pub async fn checkpoint(
+        &self,
+        id: &ProjectId,
+    ) -> Result<Option<Checkpoint>, ReadCheckpointError> {
+        let project = id.clone();
+        self.read(move |conn| {
+            read::one(
+                conn,
+                "daemon/checkpoint.sql",
+                include_str!("sql/daemon/checkpoint.sql"),
+                [project.as_str()],
+            )
+        })
+        .await
+        .map_err(|cause| ReadCheckpointError {
+            project: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn save_checkpoint(
+        &self,
+        id: &ProjectId,
+        checkpoint: Checkpoint,
+    ) -> Result<bool, SaveCheckpointError> {
+        let project = id.clone();
+        self.write(move |tx| {
+            let board = read_board(tx)?;
+            if board
+                .recent
+                .get(&project)
+                .is_none_or(|item| item.source != checkpoint.source)
+                || board.reset_after(&project) >= checkpoint.source.seq
+            {
+                return Ok(false);
+            }
+            let rows = tx
+                .prepare_cached(include_str!("sql/daemon/replace.sql"))
+                .at("daemon/replace.sql")?
+                .execute(rusqlite::params![
+                    project.as_str(),
+                    checkpoint.source.seq,
+                    read::to_body(&checkpoint)?
+                ])
+                .at("daemon/replace.sql")?;
+            Ok(rows > 0)
+        })
+        .await
+        .map_err(|cause| SaveCheckpointError {
+            project: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+}
+
+impl Tx<'_> {
+    pub(crate) fn invalidate_context(&mut self, project: Option<&str>) -> Result<(), WriteFailure> {
+        self.prepare_cached(include_str!("sql/daemon/invalidate.sql"))
+            .at("daemon/invalidate.sql")?
+            .execute([project])
+            .at("daemon/invalidate.sql")?;
+        if let Some(value) = read::setting(self, BOARD)? {
+            let mut board: Board = read::from_value(value)?;
+            board.invalidate(project.map(ProjectId::from).as_ref(), read::max_seq(self)?);
+            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+        }
+        Ok(())
+    }
+}

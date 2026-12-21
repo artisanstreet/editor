@@ -80,6 +80,10 @@ pub enum ForgeError {
     #[error(transparent)]
     Forget(#[from] forge_store::memories::ForgetError),
     #[error(transparent)]
+    MemorySearch(#[from] forge_store::memories::SearchError),
+    #[error(transparent)]
+    MemoryHistory(#[from] forge_store::memories::HistoryError),
+    #[error(transparent)]
     MemoryIndex(#[from] forge_store::memories::MemoryIndexError),
     #[error(transparent)]
     ReadMemory(#[from] forge_store::memories::ReadMemoryError),
@@ -125,6 +129,8 @@ impl ForgeError {
             | Self::FileActivity(_)
             | Self::Remember(_)
             | Self::Forget(_)
+            | Self::MemorySearch(_)
+            | Self::MemoryHistory(_)
             | Self::MemoryIndex(_)
             | Self::ReadMemory(_)
             | Self::TrackRemoteAgent(_)

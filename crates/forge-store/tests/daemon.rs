@@ -124,3 +124,62 @@ async fn disabling_daemon_preserves_its_history_during_inactive_cleanup() {
     assert_eq!(removed[0].id, ordinary);
     assert!(store.thread(&chat).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn forgetting_a_source_rejects_a_late_checkpoint_and_removes_the_briefing_entry() {
+    use artisan_api::daemon::board::{Entry, Source};
+    use forge_store::memories::{MemoryKind, MemoryScope, NewMemory};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    let scope = MemoryScope::Project(project.clone());
+    let memory = NewMemory::new(
+        scope.clone(),
+        "launch",
+        MemoryKind::Project,
+        "Launch",
+        "Launch on Tuesday",
+    )
+    .unwrap();
+    let name = memory.entry().name.clone();
+    store.remember(memory).await.unwrap();
+    let message = store
+        .daemon_post(
+            project.conversation(),
+            ItemId::new(),
+            "Launch on Tuesday".into(),
+        )
+        .await
+        .unwrap();
+    let source = Source {
+        thread: message.thread_id,
+        item: message.id,
+        seq: message.seq,
+    };
+    let now = store.now();
+    let entry = Entry {
+        project: project.clone(),
+        at: now,
+        source: source.clone(),
+        text: "Launch on Tuesday".into(),
+    };
+    store
+        .update_daemon(move |board| board.update(entry, now))
+        .await
+        .unwrap();
+    let checkpoint = forge_store::daemon::Checkpoint {
+        source,
+        text: "Launch on Tuesday".into(),
+        written: now,
+    };
+    assert!(
+        store
+            .save_checkpoint(&project, checkpoint.clone())
+            .await
+            .unwrap()
+    );
+    assert!(store.forget(&scope, &name).await.unwrap());
+    assert!(store.daemon_board().await.unwrap().home().is_empty());
+    assert!(store.checkpoint(&project).await.unwrap().is_none());
+    assert!(!store.save_checkpoint(&project, checkpoint).await.unwrap());
+}
