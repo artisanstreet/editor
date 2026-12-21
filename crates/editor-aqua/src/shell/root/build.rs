@@ -296,9 +296,6 @@ impl RootViews {
             })
             .flatten();
         let warning = titlebar_scope.as_ref().and_then(|scope| {
-            if !shell.core.settings().preferences().cache_warnings.on() {
-                return None;
-            }
             let host = shell.core.host_if_instance(&scope.host, scope.instance)?;
             if scope.agent.is_some() || host.thread_unavailable(&scope.thread).is_some() {
                 return None;
@@ -309,16 +306,24 @@ impl RootViews {
                 thread: scope.thread.clone(),
                 run: run.id.clone(),
             };
-            if self.cache_dismissals.hides(&warned) {
-                return None;
-            }
-            crate::shell::cache_banner::warning(
-                &theme,
-                run,
-                shell.core.clock().timestamp(),
-                warned,
-                &self.cache_dismiss_requests,
-            )
+            let cache = if shell.core.settings().preferences().cache_warnings.on()
+                && !self.cache_dismissals.hides(&warned)
+            {
+                crate::shell::cache_banner::warning(
+                    &theme,
+                    run,
+                    shell.core.clock().timestamp(),
+                    warned.clone(),
+                    &self.cache_dismiss_requests,
+                )
+            } else {
+                None
+            };
+            let due = host
+                .threads
+                .get(&scope.thread)
+                .and_then(|thread| thread.parked_until);
+            self.restart.view(&theme, warned, due, cache)
         });
         self.context_reading = titlebar_scope.and_then(|scope| {
             let host = shell.core.host_if_instance(&scope.host, scope.instance)?;

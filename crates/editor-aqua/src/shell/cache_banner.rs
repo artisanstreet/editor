@@ -169,42 +169,14 @@ pub(super) fn warning(
         return None;
     };
     let dismissed = Rc::clone(dismissed);
-    let dismiss = IconButton::new(
+    let heading = heading(
+        theme,
+        "Token cache has expired",
+        AssetId::TABLER_ALERT_CIRCLE,
+        theme.colors.amber.text,
         DISMISS_KEY,
-        *theme,
-        AssetId::TABLER_X,
-        "Dismiss",
-        if theme.form.phone() {
-            IconButtonSize::Md
-        } else {
-            IconButtonSize::Sm
-        },
-        Finish::Plain,
-    )
-    .muted()
-    .on_activate(move |_| dismissed.borrow_mut().push(warned.clone()))
-    .build();
-    let heading = Container::row()
-        .spaced(Space::S8)
-        .style(Style::new().align(AlignItems::CENTER))
-        .child(IconSize::Lg.glyph(
-            AssetId::TABLER_ALERT_CIRCLE,
-            theme.colors.amber.text.to_reference_paint(),
-        ))
-        .child(
-            TextRole::Title
-                .text(theme, "Token cache has expired")
-                .wrap(true)
-                .build()
-                .style(
-                    Style::new()
-                        .flex_grow(1.0)
-                        .flex_shrink(1.0)
-                        .min_width(Length::Px(0.0)),
-                ),
-        )
-        .child(dismiss)
-        .build();
+        move || dismissed.borrow_mut().push(warned.clone()),
+    );
     let message = phrase_text(theme, TextRole::Label, &[
         Phrase::Muted("Artisan Editor determined that this chat is no longer cached. Your next message may cost ".into()),
         Phrase::Strong(token_count(context_tokens)),
@@ -222,4 +194,43 @@ pub(super) fn warning(
             .with_key(BANNER_KEY)
             .aria_live(LiveRegion::Polite),
     )
+}
+
+pub(super) fn heading(
+    theme: &ArtisanTheme,
+    title: &'static str,
+    icon: AssetId,
+    color: crate::ui::theme::Oklch,
+    key: &'static str,
+    close: impl Fn() + 'static,
+) -> Element {
+    let dismiss = IconButton::new(
+        key,
+        *theme,
+        AssetId::TABLER_X,
+        "Dismiss",
+        if theme.form.phone() {
+            IconButtonSize::Md
+        } else {
+            IconButtonSize::Sm
+        },
+        Finish::Plain,
+    )
+    .muted()
+    .on_activate(move |_| close())
+    .build();
+    Container::row()
+        .spaced(Space::S8)
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(IconSize::Lg.glyph(icon, color.to_reference_paint()))
+        .child(
+            TextRole::Title.text(theme, title).wrap(true).build().style(
+                Style::new()
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .min_width(Length::Px(0.0)),
+            ),
+        )
+        .child(dismiss)
+        .build()
 }
