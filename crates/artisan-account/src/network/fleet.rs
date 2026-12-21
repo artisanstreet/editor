@@ -1,3 +1,5 @@
+pub mod outbox;
+
 use super::{CoreMachineClient, CoreSessionClient, NetworkError, SessionToken};
 use artisan_api::{EngineConfig, EngineId, SettingOwner};
 use serde::{Deserialize, Serialize};
@@ -21,13 +23,13 @@ pub const EXTRA: [&str; 5] = [
 #[serde(transparent)]
 pub struct Preferences(BTreeMap<String, String>);
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Fleet {
     pub revision: u64,
     pub preferences: Preferences,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Update {
     pub initialize: bool,
     pub preferences: Preferences,
@@ -211,6 +213,27 @@ fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
     valid.then_some(SettingOwner::Forge)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum FleetError {
+    #[error("Core refused the fleet settings as invalid")]
+    Refused(#[source] NetworkError),
+    #[error("Core did not accept this session for fleet settings")]
+    Unauthorized(#[source] NetworkError),
+    #[error("fleet settings did not reach Core")]
+    Unavailable(#[source] NetworkError),
+}
+
+impl From<NetworkError> for FleetError {
+    fn from(error: NetworkError) -> Self {
+        match error.status() {
+            Some(401 | 403) => Self::Unauthorized(error),
+            Some(408 | 429) => Self::Unavailable(error),
+            Some(400..=499) => Self::Refused(error),
+            Some(_) | None => Self::Unavailable(error),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum FleetSync<'a> {
     Read,
@@ -222,14 +245,15 @@ impl CoreSessionClient {
         &self,
         session: &SessionToken,
         sync: FleetSync<'_>,
-    ) -> Result<Fleet, NetworkError> {
-        match sync {
+    ) -> Result<Fleet, FleetError> {
+        let answer = match sync {
             FleetSync::Read => self.get(PATH, Some(session), "read fleet settings").await,
             FleetSync::Write(change) => {
                 self.post(PATH, change, Some(session), "save fleet settings")
                     .await
             }
-        }
+        };
+        answer.map_err(FleetError::from)
     }
 }
 
