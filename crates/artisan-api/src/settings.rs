@@ -15,6 +15,7 @@ pub enum SettingKind {
     Bool,
     SystemSwitch,
     ModelCustomizations,
+    Daemon,
     Choice { values: &'static [Option<u32>] },
     Options { values: &'static [&'static str] },
     Text { hint: &'static str },
@@ -46,6 +47,12 @@ pub enum SettingValueError {
     NotAnOption {
         key: &'static str,
         values: &'static [&'static str],
+    },
+    #[error("{key} takes an assistant profile")]
+    Daemon {
+        key: &'static str,
+        #[source]
+        source: crate::daemon::InvalidProfile,
     },
     #[error("{key} takes a model customization set")]
     ModelCustomizations {
@@ -125,6 +132,9 @@ impl SettingDecl {
             SettingKind::SubagentLimit => serde_json::from_value::<SubagentLimit>(value.clone())
                 .map(drop)
                 .map_err(|source| SettingValueError::InvalidSubagentLimit { key, source }),
+            SettingKind::Daemon => crate::daemon::Profile::read(Some(value))
+                .map(drop)
+                .map_err(|source| SettingValueError::Daemon { key, source }),
             SettingKind::ModelCustomizations => crate::model_customizations(value)
                 .map(|_| ())
                 .map_err(|source| SettingValueError::ModelCustomizations { key, source }),
@@ -255,6 +265,24 @@ const fn engine_setting(engine: crate::EngineId) -> SettingDecl {
 }
 
 pub const SETTINGS: &[SettingDecl] = &[
+    SettingDecl {
+        key: crate::daemon::ENABLED,
+        owner: SettingOwner::Forge,
+        kind: SettingKind::Bool,
+        default: "false",
+        label: "Daemon",
+        description: "One assistant, one conversation per project and a briefing on Home. Your existing threads stay available.",
+        needs_approval: true,
+    },
+    SettingDecl {
+        key: crate::daemon::PROFILE,
+        owner: SettingOwner::Forge,
+        kind: SettingKind::Daemon,
+        default: "{}",
+        label: "Assistant",
+        description: "Configure the shared voice, initiative, models and usage limits in Daemon settings.",
+        needs_approval: true,
+    },
     engine_setting(crate::EngineId::Claude),
     engine_setting(crate::EngineId::Codex),
     engine_setting(crate::EngineId::OpenCode),
@@ -624,6 +652,7 @@ pub fn choice_values(key: &str) -> &'static [Option<u32>] {
             SettingKind::Bool
             | SettingKind::SubagentLimit
             | SettingKind::SystemSwitch
+            | SettingKind::Daemon
             | SettingKind::ModelCustomizations
             | SettingKind::Options { .. }
             | SettingKind::Text { .. },

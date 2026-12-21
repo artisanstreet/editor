@@ -2,6 +2,7 @@ mod agent_names;
 mod browser;
 mod clock;
 mod content;
+pub mod daemon;
 pub mod desktop;
 mod engine;
 mod event;

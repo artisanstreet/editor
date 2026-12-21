@@ -371,6 +371,7 @@ impl Rejected {
             }
             Self::SettingValue(
                 error @ (Value::NotBool { key }
+                | Value::Daemon { key, .. }
                 | Value::NotSystemSwitch { key }
                 | Value::NotText { key, .. }
                 | Value::InvalidSubagentLimit { key, .. }
@@ -1558,7 +1559,9 @@ async fn set_setting(
         decl.owner == artisan_api::SettingOwner::Forge
             && matches!(
                 decl.kind,
-                artisan_api::SettingKind::Bool | artisan_api::SettingKind::SubagentLimit
+                artisan_api::SettingKind::Bool
+                    | artisan_api::SettingKind::SubagentLimit
+                    | artisan_api::SettingKind::Daemon
             )
     }) {
         switch.check(&value).map_err(Rejected::from)?;
