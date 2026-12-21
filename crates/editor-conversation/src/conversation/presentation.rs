@@ -27,6 +27,7 @@ fn prepare_body(
     source: &str,
     slot: Slot,
     vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
+    images: usize,
 ) -> Result<PreparationProof, editor_ui::markdown::presenter::PresenterError> {
     match slot {
         Slot::Text(super::fold::TextSection::ToolImage) => {
@@ -38,7 +39,7 @@ fn prepare_body(
             presenter.prepare(engine, &format!("![](<{path}>)"))
         }
         Slot::Text(super::fold::TextSection::User) => {
-            presenter.prepare_message(engine, source, vocabulary)
+            presenter.prepare_message(engine, source, vocabulary, images)
         }
         Slot::Prose
         | Slot::Plain(_)
@@ -57,20 +58,28 @@ fn same_text(known: &str, text: &str) -> bool {
 pub enum BodyText<'a> {
     Streaming(&'a Rc<str>),
     Borrowed(&'a str),
+    Sent { text: &'a str, images: usize },
 }
 
 impl BodyText<'_> {
     pub(crate) fn as_str(&self) -> &str {
         match self {
             Self::Streaming(text) => text,
-            Self::Borrowed(text) => text,
+            Self::Borrowed(text) | Self::Sent { text, .. } => text,
         }
     }
 
     fn shared(&self) -> Rc<str> {
         match self {
             Self::Streaming(text) => Rc::clone(text),
-            Self::Borrowed(text) => Rc::from(*text),
+            Self::Borrowed(text) | Self::Sent { text, .. } => Rc::from(*text),
+        }
+    }
+
+    fn images(&self) -> usize {
+        match self {
+            Self::Streaming(_) | Self::Borrowed(_) => 0,
+            Self::Sent { images, .. } => *images,
         }
     }
 }
@@ -263,6 +272,24 @@ struct MarkdownBody {
     mention_epoch: Option<u64>,
 }
 
+impl MarkdownBody {
+    fn empty(id: &str) -> Self {
+        Self {
+            presenter: MarkdownPresenter::default(),
+            id: id.to_owned(),
+            source: Rc::from(""),
+            ids: Vec::new(),
+            rendered: None,
+            revision: 0,
+            projected: HashMap::new(),
+            batch: None,
+            prepared_item_seq: None,
+            preparation: None,
+            mention_epoch: None,
+        }
+    }
+}
+
 pub struct MarkdownOwners {
     scope: Option<PresentationScope>,
     selection: SelectionOwners,
@@ -292,6 +319,20 @@ pub struct MarkdownRender<'a> {
     pub on_color: Rc<dyn Fn(editor_ui::rich::actions::ShowCopyMenu)>,
     pub reference_scope: Option<editor_ui::rich::actions::ResourceScope>,
     pub heatmap: &'a HeatmapServices,
+    pub images: &'a [Option<aqua_core::ImageRef>],
+}
+
+impl MarkdownRender<'_> {
+    fn context(&self) -> BodyContext<'_> {
+        BodyContext {
+            theme: self.theme,
+            tone: self.tone,
+            on_link: Some(&self.on_link),
+            on_color: Some(&self.on_color),
+            scope: self.reference_scope.as_ref(),
+            images: self.images,
+        }
+    }
 }
 
 impl std::fmt::Debug for MarkdownRender<'_> {
@@ -403,10 +444,6 @@ impl MarkdownOwners {
             })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one cached Markdown body render: scope check, preparation, retained element and selection batch"
-    )]
     pub fn render(
         &mut self,
         app: &mut UiApp,
@@ -421,19 +458,7 @@ impl MarkdownOwners {
         let body = self
             .bodies
             .entry(request.key.clone())
-            .or_insert_with(|| MarkdownBody {
-                presenter: MarkdownPresenter::default(),
-                id: request.id.to_owned(),
-                source: Rc::from(""),
-                ids: Vec::new(),
-                rendered: None,
-                revision: 0,
-                projected: HashMap::new(),
-                batch: None,
-                prepared_item_seq: None,
-                preparation: None,
-                mention_epoch: None,
-            });
+            .or_insert_with(|| MarkdownBody::empty(request.id));
         if body.id != request.id {
             body.presenter.release(&body.id);
             if let Some(batch) = body.batch.take() {
@@ -461,6 +486,7 @@ impl MarkdownOwners {
                 request.source,
                 request.key.slot,
                 &self.applied,
+                request.images.len(),
             )
             .map_err(|source| BodyError::Present {
                 key: request.key.clone(),
@@ -481,13 +507,7 @@ impl MarkdownOwners {
             .presenter
             .render(
                 request.id,
-                BodyContext {
-                    theme: request.theme,
-                    tone: request.tone,
-                    on_link: Some(&request.on_link),
-                    on_color: Some(&request.on_color),
-                    scope: request.reference_scope.as_ref(),
-                },
+                request.context(),
                 SelectionPlace {
                     document: self.selection.document(),
                     order: request.order,
@@ -541,19 +561,10 @@ impl MarkdownOwners {
             move |source| BodyError::Present { key, source }
         };
         let replaced = BodyError::StaleBody { key: key.clone() };
-        let body = self.bodies.entry(key).or_insert_with(|| MarkdownBody {
-            presenter: MarkdownPresenter::default(),
-            id: id.to_owned(),
-            source: Rc::from(""),
-            ids: Vec::new(),
-            rendered: None,
-            revision: 0,
-            projected: HashMap::new(),
-            batch: None,
-            prepared_item_seq: None,
-            preparation: None,
-            mention_epoch: None,
-        });
+        let body = self
+            .bodies
+            .entry(key)
+            .or_insert_with(|| MarkdownBody::empty(id));
         if body.id != id {
             return Err(replaced);
         }
@@ -584,6 +595,7 @@ impl MarkdownOwners {
                         &body.source,
                         slot,
                         &self.applied,
+                        source.images(),
                     )
                 }
                 .map_err(failed)?,
@@ -631,13 +643,7 @@ impl MarkdownOwners {
             .render_projected_with_code(
                 row,
                 request.id,
-                BodyContext {
-                    theme: request.theme,
-                    tone: request.tone,
-                    on_link: Some(&request.on_link),
-                    on_color: Some(&request.on_color),
-                    scope: request.reference_scope.as_ref(),
-                },
+                request.context(),
                 SelectionPlace {
                     document: self.selection.document(),
                     order: request.order,

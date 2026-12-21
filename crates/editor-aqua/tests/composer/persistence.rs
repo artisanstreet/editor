@@ -2444,7 +2444,14 @@ fn an_image_pasted_after_a_send_fails_but_before_the_composer_catches_up_stays()
         let mut composer = owner.controller.borrow_mut();
         composer.sync(&core);
 
-        assert_eq!(composer.editor.borrow().text(), "send me");
+        let text = composer.editor.borrow().text().to_owned();
+        let pasted = text.strip_prefix("send me").expect("the failed message");
+        assert!(
+            pasted
+                .chars()
+                .eq(editor_aqua::composer::image_marks::marked(&text)),
+            "the pasted image is marked where the caret was"
+        );
         assert_eq!(
             composer
                 .attachments

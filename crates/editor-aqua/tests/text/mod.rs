@@ -807,7 +807,9 @@ fn token_runs_keep_text_and_preserve_sigil_cell_and_glyph() {
         range: 3..10,
         color: Some(theme.colors.mention_skill),
         font_weight: Some(aqua_text::FontWeight::MEDIUM),
-        glyph: Some(editor_assets::AssetId::TABLER_FILE_SPARK),
+        glyph: Some(editor_aqua::ui::text::TokenGlyph::Icon(
+            editor_assets::AssetId::TABLER_FILE_SPARK,
+        )),
     };
     let compiled = compile_tokens(
         "hi @person!",
@@ -932,7 +934,9 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
                 range: 0..5,
                 color: Some(theme.colors.mention_connector),
                 font_weight: Some(FontWeight::MEDIUM),
-                glyph: Some(editor_assets::AssetId::TABLER_FILE_SPARK),
+                glyph: Some(editor_aqua::ui::text::TokenGlyph::Icon(
+                    editor_assets::AssetId::TABLER_FILE_SPARK,
+                )),
             }]
         } else {
             Vec::new()

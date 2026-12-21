@@ -428,8 +428,9 @@ impl Mentions {
     pub fn tokenizer(
         &self,
         theme: &editor_ui::theme::ArtisanTheme,
+        thumbnails: Thumbnails,
     ) -> editor_ui::text::editor::StyledTokenizer {
-        use editor_ui::text::editor::StyledToken;
+        use editor_ui::text::editor::{StyledToken, TokenGlyph};
         let strong = editor_ui::kit::TextRole::LabelStrong.spec().weight;
         let skills = artisan_mentions::MentionNames::new(
             &self
@@ -468,7 +469,7 @@ impl Mentions {
                 for mention in names.mentions(text, sigil) {
                     tokens.push(StyledToken {
                         range: mention.range,
-                        glyph: Some(glyph),
+                        glyph: Some(TokenGlyph::Icon(glyph)),
                         color: Some(color),
                         font_weight: Some(strong),
                     });
@@ -477,7 +478,9 @@ impl Mentions {
             for mention in threads.mentions(text) {
                 tokens.push(StyledToken {
                     range: mention.range,
-                    glyph: Some(editor_assets::AssetId::TABLER_MESSAGE_CIRCLE),
+                    glyph: Some(TokenGlyph::Icon(
+                        editor_assets::AssetId::TABLER_MESSAGE_CIRCLE,
+                    )),
                     color: Some(colors.mention_connector),
                     font_weight: Some(strong),
                 });
@@ -490,11 +493,12 @@ impl Mentions {
                 };
                 tokens.push(StyledToken {
                     range,
-                    glyph: Some(glyph),
+                    glyph: Some(TokenGlyph::Icon(glyph)),
                     color: Some(colors.mention_command),
                     font_weight: Some(strong),
                 });
             }
+            tokens.extend(image_tokens(text, &thumbnails.borrow(), colors.text_muted));
             tokens.sort_by_key(|token| (token.range.start, std::cmp::Reverse(token.range.end)));
             let mut end = 0;
             tokens.retain(|token| {
@@ -507,6 +511,41 @@ impl Mentions {
             tokens
         })
     }
+}
+
+pub type Thumbnails = std::rc::Rc<std::cell::RefCell<Vec<Thumbnail>>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thumbnail {
+    pub mark: char,
+    pub image: Option<aqua_core::ImageRef>,
+}
+
+#[must_use]
+pub fn image_tokens(
+    text: &str,
+    thumbnails: &[Thumbnail],
+    pending: editor_ui::theme::Oklch,
+) -> Vec<editor_ui::text::editor::StyledToken> {
+    use editor_ui::text::editor::{StyledToken, TokenGlyph};
+    text.char_indices()
+        .filter(|(_, character)| super::image_marks::is_mark(*character))
+        .map(|(start, mark)| StyledToken {
+            range: start..start + mark.len_utf8(),
+            color: Some(pending),
+            font_weight: None,
+            glyph: Some(
+                thumbnails
+                    .iter()
+                    .find(|thumbnail| thumbnail.mark == mark)
+                    .and_then(|thumbnail| thumbnail.image.clone())
+                    .map_or(
+                        TokenGlyph::Icon(editor_assets::AssetId::TABLER_PHOTO),
+                        TokenGlyph::Image,
+                    ),
+            ),
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

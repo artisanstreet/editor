@@ -95,8 +95,17 @@ impl MarkdownIndex {
         engine: &MarkdownEngine,
         memo: &mut dyn super::FenceTokenMemo,
         vocabulary: &artisan_mentions::MessageVocabulary,
+        images: usize,
     ) -> Result<MessageLeaf, MarkdownIndexError> {
-        normalize_message_record(&self.record(leaf)?, 0, source, engine, memo, vocabulary)
+        normalize_message_record(
+            &self.record(leaf)?,
+            0,
+            source,
+            engine,
+            memo,
+            vocabulary,
+            images,
+        )
     }
 
     pub(crate) fn leaf_mentions(
@@ -104,8 +113,9 @@ impl MarkdownIndex {
         leaf: usize,
         source: &str,
         vocabulary: &artisan_mentions::MessageVocabulary,
+        images: usize,
     ) -> Result<Vec<artisan_mentions::MessageMention>, MarkdownIndexError> {
-        super::mentions::record_mentions(&self.record(leaf)?, 0, source, vocabulary)
+        super::mentions::record_mentions(&self.record(leaf)?, 0, source, vocabulary, images)
     }
 }
 
@@ -121,10 +131,11 @@ pub(crate) fn normalize_message_record(
     engine: &MarkdownEngine,
     memo: &mut dyn super::FenceTokenMemo,
     vocabulary: &artisan_mentions::MessageVocabulary,
+    images: usize,
 ) -> Result<MessageLeaf, MarkdownIndexError> {
     let exact = record.exact_source(start, source)?;
     let events = BalancedEvents::replay(record, start, source)?;
-    let mentions = super::mentions::resolve(&events, exact, vocabulary);
+    let mentions = super::mentions::resolve(&events, exact, vocabulary, images);
     let builder = DocumentBuilder {
         mentions: mentions.clone(),
         ..DocumentBuilder::default()

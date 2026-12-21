@@ -629,13 +629,11 @@ fn an_image_pasted_while_the_last_message_is_sending_joins_the_next_one() {
             .read(DraftSession::sending)
     );
     assert_eq!(composer.primary(forge.host()), (Primary::Sending, true));
-    assert!(
-        composer
-            .session
-            .as_ref()
-            .unwrap()
-            .read(|draft| draft.sending_text() == Some("hello"))
-    );
+    assert!(composer.session.as_ref().unwrap().read(|draft| {
+        draft
+            .sending_draft()
+            .is_some_and(|sent| sent.text == "hello")
+    }));
     composer.add_image(
         Source::Bytes(test_support::editor::forge::png(7)),
         "Pasted image".into(),
@@ -687,11 +685,15 @@ fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
     {
         let mut composer = owner.controller.borrow_mut();
         composer.config = Some(chat_thread().config);
+        composer.editor.borrow_mut().set_text("look at this please");
+        composer
+            .editor
+            .borrow_mut()
+            .set_selection("look at this".len().."look at this".len(), false);
         composer.add_image(
             Source::Bytes(test_support::editor::forge::png(9)),
             "Pasted image".into(),
         );
-        composer.editor.borrow_mut().set_text("look at this");
     }
 
     owner.dispatch_with_change(&mut forge.core, ComposerAction::Send, None);
@@ -706,7 +708,7 @@ fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
             composer.send_state == super::SendState::AwaitingAttachments,
             "the message waits for its image"
         );
-        assert_eq!(composer.editor.borrow().text(), "look at this");
+        assert!(composer.editor.borrow().text().ends_with(" please"));
     }
     let assets = aqua::images::ImageAssets::default();
     let upload = test_support::wait::wait_for(
@@ -738,8 +740,81 @@ fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
                 .map(|post| post.json::<SendMessage>())
         },
     );
-    assert_eq!(sent.text, "look at this");
+    assert_eq!(sent.text, "look at this [Image 1] please");
     assert_eq!(sent.images, vec![BlobHash("c".repeat(64))]);
+}
+
+fn shown_images(composer: &super::Composer) -> Vec<artisan_api::BlobHash> {
+    composer
+        .attachments
+        .as_ref()
+        .and_then(crate::composer::attachment::Attachments::ready_hashes)
+        .expect("every image is ready")
+}
+
+#[test]
+fn deleting_an_images_mark_takes_the_image_out_until_the_deletion_is_undone() {
+    use artisan_api::BlobHash;
+    let mut setup = thread_composer();
+    let composer = &mut setup.composer;
+    let images = ["a", "b"].map(|name| BlobHash(name.repeat(64)));
+    composer.restore_body(super::DraftBody {
+        text: "Make [Image 2] look like [Image 1]".to_owned(),
+        images: images.to_vec(),
+        ..super::DraftBody::default()
+    });
+    assert_eq!(shown_images(composer), images);
+
+    composer.editor.borrow_mut().delete_toward(false, false);
+    composer.edited();
+    assert_eq!(shown_images(composer), [images[1].clone()]);
+    assert_eq!(composer.draft_body().text, "Make [Image 1] look like ");
+
+    assert!(composer.editor.borrow_mut().undo());
+    composer.edited();
+    assert_eq!(shown_images(composer), images);
+    assert_eq!(
+        composer.draft_body().text,
+        "Make [Image 2] look like [Image 1]"
+    );
+}
+
+#[test]
+fn removing_an_attachment_removes_its_mark_and_leaves_the_caret_in_place() {
+    use artisan_api::BlobHash;
+    let mut setup = thread_composer();
+    let composer = &mut setup.composer;
+    composer.restore_body(super::DraftBody {
+        text: "[Image 1] before [Image 2] after".to_owned(),
+        images: vec![BlobHash("a".repeat(64)), BlobHash("b".repeat(64))],
+        ..super::DraftBody::default()
+    });
+    let key = composer.attachments.as_ref().unwrap().items[0].key;
+    composer.remove_image(key);
+    assert_eq!(shown_images(composer), [BlobHash("b".repeat(64))]);
+    assert_eq!(composer.draft_body().text, " before [Image 1] after");
+    let editor = composer.editor.borrow();
+    assert_eq!(editor.caret(), Some(editor.text().len()));
+}
+
+#[test]
+fn a_returned_message_renumbers_its_images_after_the_ones_already_drafted() {
+    use artisan_api::BlobHash;
+    let mut setup = thread_composer();
+    let composer = &mut setup.composer;
+    let draft = |text: &str, name: &str| super::DraftBody {
+        text: text.to_owned(),
+        images: vec![BlobHash(name.repeat(64))],
+        ..super::DraftBody::default()
+    };
+    composer.restore_body(draft("Keep [Image 1]", "a"));
+    composer.merge_cancelled_draft(draft("Drop [Image 1]", "b"));
+    let body = composer.draft_body();
+    assert_eq!(body.text, "Keep [Image 1]\n\nDrop [Image 2]");
+    assert_eq!(
+        body.images,
+        [BlobHash("a".repeat(64)), BlobHash("b".repeat(64))]
+    );
 }
 
 fn picked_notes() -> crate::composer::file_upload::PickedFile {

@@ -75,7 +75,12 @@ impl RowFactory {
         let source = live_source
             .as_ref()
             .map(BodyText::Streaming)
-            .or_else(|| saved.map(BodyText::Borrowed))
+            .or_else(|| {
+                saved.map(|text| match super::blobs::sent_images(item).len() {
+                    0 => BodyText::Borrowed(text),
+                    images => BodyText::Sent { text, images },
+                })
+            })
             .ok_or(RealizeRowError::Unavailable(Part::LiveSource))?;
         self.begin_prose_reveal(reveal, item, running && !sealed);
         let body = ProseBody {
@@ -384,6 +389,7 @@ impl RowFactory {
         )?;
         let order = fold::selection_order(self.scope.agent.is_some(), item.position, slot);
         let id = item.id.to_string();
+        let images = self.inline_images(item);
         let services = HeatmapServices::new(self.theme);
         let projected_span = editor_core::diagnostics::rebuild_stats::span("f_md_project");
         let prepared = owners.prepare_projected_row_with_geometry(
@@ -404,6 +410,7 @@ impl RowFactory {
                     thread: self.scope.thread.clone(),
                 }),
                 heatmap: &services,
+                images: &images,
             },
             block,
             Some(&code),

@@ -298,6 +298,7 @@ impl ProjectedDocument {
                     engine,
                     memo,
                     marks.vocabulary(),
+                    marks.images(),
                 )?;
                 marks.mark_command(ordinal, &mut leaf.content);
                 (Some(leaf.content), leaf.mentions)
@@ -361,9 +362,14 @@ impl ProjectedDocument {
         &self,
         source: &str,
         vocabulary: &artisan_mentions::MessageVocabulary,
+        images: usize,
     ) -> Result<bool, MarkdownIndexError> {
         for (ordinal, leaf) in self.leaves.iter().enumerate() {
-            if self.index.leaf_mentions(ordinal, source, vocabulary)? != leaf.mentions {
+            if self
+                .index
+                .leaf_mentions(ordinal, source, vocabulary, images)?
+                != leaf.mentions
+            {
                 return Ok(true);
             }
         }

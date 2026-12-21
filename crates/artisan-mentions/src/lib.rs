@@ -223,6 +223,7 @@ impl ThreadTitles {
 pub enum MentionKind {
     Skill,
     Thread,
+    Image(usize),
 }
 
 impl MentionKind {
@@ -231,6 +232,7 @@ impl MentionKind {
         match self {
             Self::Skill => '$',
             Self::Thread => '@',
+            Self::Image(_) => '[',
         }
     }
 }
@@ -282,6 +284,31 @@ impl MessageVocabulary {
             })
             .collect()
     }
+}
+
+const IMAGE_MARK_START: &str = "[Image ";
+
+#[must_use]
+pub fn image_mark(index: usize) -> String {
+    format!("{IMAGE_MARK_START}{}]", index + 1)
+}
+
+#[must_use]
+pub fn image_marks(text: &str, images: usize) -> Vec<MessageMention> {
+    let marks: Vec<_> = (0..images).map(image_mark).collect();
+    text.match_indices(IMAGE_MARK_START)
+        .filter_map(|(start, _)| {
+            let (_, rest) = text.split_at(start);
+            let (index, mark) = marks
+                .iter()
+                .enumerate()
+                .find(|(_, mark)| rest.starts_with(mark.as_str()))?;
+            Some(MessageMention {
+                kind: MentionKind::Image(index),
+                range: start..start + mark.len(),
+            })
+        })
+        .collect()
 }
 
 #[must_use]

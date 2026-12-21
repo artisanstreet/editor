@@ -27,6 +27,7 @@ fn answer(source: &str, on_link: impl Fn(LinkAction) + 'static) -> aqua::UiApp {
                 on_link: Some(&on_link),
                 on_color: Some(&on_color),
                 scope: None,
+                images: &[],
             },
             SelectionPlace {
                 document: SelectionDocumentId(1),

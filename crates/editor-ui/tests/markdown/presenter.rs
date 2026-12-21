@@ -30,6 +30,7 @@ fn rendered_rows(source: &str) -> Vec<Result<(), String>> {
                         on_link: None,
                         on_color: None,
                         scope: None,
+                        images: &[],
                     },
                     SelectionPlace {
                         document: SelectionDocumentId(1),
@@ -165,6 +166,7 @@ fn a_reply_prepared_delta_by_delta_matches_one_prepared_whole() {
                 on_link: None,
                 on_color: None,
                 scope: None,
+                images: &[],
             },
             SelectionPlace {
                 document: SelectionDocumentId(1),
@@ -191,6 +193,7 @@ fn visible_text(presenter: &MarkdownPresenter) -> String {
                 on_link: None,
                 on_color: None,
                 scope: None,
+                images: &[],
             },
             SelectionPlace {
                 document: SelectionDocumentId(1),

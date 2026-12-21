@@ -476,19 +476,20 @@ impl ComposerOwner {
                         draft_error(theme, ComposerFailure::Notice { message }, &self.dispatch)
                     })
             });
-        let pending_text = controller
-            .session
-            .as_ref()
-            .and_then(|session| session.read(|state| state.sending_text().map(str::to_owned)));
+        let pending_message = controller.sending();
         let pending_editor = self.pending_editor.state();
         let mut pending = pending_editor.borrow_mut();
-        let shown = pending_text.as_deref().unwrap_or("");
+        let (shown, thumbnails) = pending_message.clone().unwrap_or_default();
         if pending.text() != shown {
-            pending.set_text(shown);
+            pending.set_text(&shown);
         }
+        let muted = theme.colors.text_muted;
+        pending.set_styled_tokenizer(Some(Rc::new(move |text| {
+            super::super::mentions::image_tokens(text, &thumbnails, muted)
+        })));
         drop(pending);
         let edges = self.prompt_edges(theme);
-        let prompt = match pending_text {
+        let prompt = match pending_message {
             Some(_) => self.pending_editor.prompt_with_scroll_key(
                 "composer-pending-prompt",
                 theme,

@@ -60,6 +60,7 @@ fn rendered_lists_expose_items_nesting_and_task_state() {
                 on_link: None,
                 on_color: None,
                 scope: None,
+                images: &[],
             },
             SelectionPlace {
                 document: SelectionDocumentId(1),
@@ -109,6 +110,7 @@ fn streamed_list_rows_expose_items_and_task_state() {
                         on_link: None,
                         on_color: None,
                         scope: None,
+                        images: &[],
                     },
                     SelectionPlace {
                         document: SelectionDocumentId(1),

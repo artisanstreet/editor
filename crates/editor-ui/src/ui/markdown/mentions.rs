@@ -9,11 +9,13 @@ use std::sync::Arc;
 pub struct MessageMarks {
     command: Option<String>,
     vocabulary: Arc<MessageVocabulary>,
+    images: usize,
 }
 
 impl PartialEq for MessageMarks {
     fn eq(&self, other: &Self) -> bool {
         self.command == other.command
+            && self.images == other.images
             && (Arc::ptr_eq(&self.vocabulary, &other.vocabulary)
                 || self.vocabulary == other.vocabulary)
     }
@@ -21,12 +23,13 @@ impl PartialEq for MessageMarks {
 
 impl MessageMarks {
     #[must_use]
-    pub(crate) fn new(source: &str, vocabulary: &Arc<MessageVocabulary>) -> Self {
+    pub(crate) fn new(source: &str, vocabulary: &Arc<MessageVocabulary>, images: usize) -> Self {
         Self {
             command: artisan_mentions::leading_command(source)
                 .and_then(|range| source.get(range))
                 .map(str::to_owned),
             vocabulary: Arc::clone(vocabulary),
+            images,
         }
     }
 
@@ -36,6 +39,10 @@ impl MessageMarks {
 
     pub(super) fn vocabulary(&self) -> &MessageVocabulary {
         &self.vocabulary
+    }
+
+    pub(super) const fn images(&self) -> usize {
+        self.images
     }
 
     pub(super) fn adopt(&mut self, vocabulary: &Arc<MessageVocabulary>) {
@@ -100,8 +107,8 @@ impl BalancedEvents {
     }
 }
 
-fn may_mention(leaf: &str) -> bool {
-    leaf.contains(['$', '@'])
+fn may_mention(leaf: &str, images: usize) -> bool {
+    leaf.contains(['$', '@']) || (images > 0 && leaf.contains('['))
 }
 
 pub(crate) fn record_mentions(
@@ -109,15 +116,17 @@ pub(crate) fn record_mentions(
     start: usize,
     source: &str,
     vocabulary: &MessageVocabulary,
+    images: usize,
 ) -> Result<Vec<MessageMention>, super::MarkdownIndexError> {
     let exact = record.exact_source(start, source)?;
-    if !may_mention(exact) {
+    if !may_mention(exact, images) {
         return Ok(Vec::new());
     }
     Ok(resolve(
         &BalancedEvents::replay(record, start, source)?,
         exact,
         vocabulary,
+        images,
     ))
 }
 
@@ -125,8 +134,9 @@ pub(super) fn resolve(
     events: &BalancedEvents,
     leaf: &str,
     vocabulary: &MessageVocabulary,
+    images: usize,
 ) -> Vec<MessageMention> {
-    if !may_mention(leaf) {
+    if !may_mention(leaf, images) {
         return Vec::new();
     }
     let mut found = Vec::new();
@@ -137,6 +147,7 @@ pub(super) fn resolve(
             vocabulary
                 .candidates(text)
                 .into_iter()
+                .chain(artisan_mentions::image_marks(text, images))
                 .filter(|mention| !any_intersecting(&links, &mention.range))
                 .map(|mention| MessageMention {
                     kind: mention.kind,

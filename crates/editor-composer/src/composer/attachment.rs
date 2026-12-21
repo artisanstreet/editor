@@ -177,6 +177,7 @@ pub struct Attachment {
     source: Option<(u64, usize)>,
     origin: Option<Arc<Source>>,
     task: Option<editor_core::runtime::AbortHandle>,
+    in_text: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -226,9 +227,19 @@ pub(crate) async fn upload_image(
         .map_err(UploadImageError::Put)
 }
 
+static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_key() -> u64 {
+    NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 const WAIT_BEFORE_SHIMMER: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Attachment {
+    pub(crate) fn mark(&self) -> char {
+        super::image_marks::mark(self.key)
+    }
+
     pub(crate) const fn preparing(&self) -> bool {
         matches!(self.state, State::Encoding | State::Uploading)
     }
@@ -321,9 +332,10 @@ enum Completion {
 #[derive(Debug)]
 pub struct Attachments {
     pub items: Vec<Attachment>,
+    erased: Vec<Attachment>,
+    replaced: Vec<(char, char)>,
     pub(crate) shake: Option<(u64, Instant)>,
     pub(crate) notice: Option<editor_core::Problem>,
-    next: u64,
     client: ForgeClient,
     conversions: Arc<tokio::sync::Semaphore>,
     previews: Arc<tokio::sync::Semaphore>,
@@ -334,9 +346,10 @@ impl Attachments {
     pub fn new(client: ForgeClient) -> Self {
         Self {
             items: Vec::new(),
+            erased: Vec::new(),
+            replaced: Vec::new(),
             shake: None,
             notice: None,
-            next: 0,
             client,
             conversions: Arc::new(tokio::sync::Semaphore::new(2)),
             previews: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -363,8 +376,7 @@ impl Attachments {
             return false;
         }
         let source = Arc::new(source);
-        let key = self.next;
-        self.next += 1;
+        let key = next_key();
         self.items.push(Attachment {
             key,
             name,
@@ -378,6 +390,7 @@ impl Attachments {
             source: None,
             origin: Some(Arc::clone(&source)),
             task: None,
+            in_text: false,
         });
         let sender = self.delivery.sender();
         let conversions = Arc::clone(&self.conversions);
@@ -403,15 +416,14 @@ impl Attachments {
         count <= MAX_MESSAGE_IMAGES.saturating_sub(self.items.len())
     }
 
-    pub(crate) fn restore(&mut self, hash: BlobHash) {
+    pub(crate) fn restore(&mut self, hash: BlobHash) -> Option<char> {
         if !self.has_room_for(1) {
             self.notice = Some(editor_core::Problem::new(format!(
                 "This draft has more than {MAX_MESSAGE_IMAGES} images, the most a message can contain."
             )));
-            return;
+            return None;
         }
-        let key = self.next;
-        self.next += 1;
+        let key = next_key();
         self.items.push(Attachment {
             key,
             name: "Image".into(),
@@ -425,8 +437,10 @@ impl Attachments {
             source: None,
             origin: None,
             task: None,
+            in_text: false,
         });
         self.load_preview(key, hash);
+        Some(super::image_marks::mark(key))
     }
     fn load_preview(&mut self, key: u64, hash: BlobHash) {
         let client = self.client.clone();
@@ -464,10 +478,45 @@ impl Attachments {
     }
     pub(crate) fn remove(&mut self, key: u64) {
         self.items.retain(|item| item.key != key);
+        self.erased.retain(|item| item.key != key);
     }
     pub(crate) fn clear(&mut self) {
         self.items.clear();
+        self.erased.clear();
+        self.replaced.clear();
     }
+
+    pub(crate) fn follow_text(&mut self, marks: &std::collections::HashSet<char>) {
+        let (kept, erased): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items)
+            .into_iter()
+            .partition(|item| !item.in_text || marks.contains(&item.mark()));
+        let (returned, still_erased): (Vec<_>, Vec<_>) = std::mem::take(&mut self.erased)
+            .into_iter()
+            .partition(|item| marks.contains(&item.mark()));
+        self.items = kept;
+        self.erased = still_erased;
+        for item in returned {
+            if self.has_room_for(1) {
+                self.items.push(item);
+            } else {
+                self.erased.push(item);
+            }
+        }
+        self.erased.extend(erased);
+        self.items.sort_by_key(|item| item.key);
+        for item in &mut self.items {
+            item.in_text = item.in_text || marks.contains(&item.mark());
+        }
+    }
+
+    pub(crate) fn take_replaced(&mut self) -> Vec<(char, char)> {
+        std::mem::take(&mut self.replaced)
+    }
+
+    pub(crate) fn marks(&self) -> Vec<char> {
+        self.items.iter().map(Attachment::mark).collect()
+    }
+
     pub(crate) fn contains(&self, hash: &BlobHash) -> bool {
         self.items
             .iter()
@@ -501,8 +550,7 @@ impl Attachments {
     }
 
     pub(crate) fn add_failed(&mut self, name: String, reason: String) -> u64 {
-        let key = self.next;
-        self.next += 1;
+        let key = next_key();
         tracing::warn!(key, %name, %reason, "an image pasted before leaving the draft can't be added");
         self.items.push(Attachment {
             key,
@@ -517,6 +565,7 @@ impl Attachments {
             source: None,
             origin: None,
             task: None,
+            in_text: false,
         });
         key
     }
@@ -533,14 +582,14 @@ impl Attachments {
                 | Completion::Uploaded(key, _)
                 | Completion::Restored(key, _) => *key,
             };
-            if !self.items.iter().any(|item| item.key == key) {
+            if find_item(&mut self.items, &mut self.erased, key).is_none() {
                 continue;
             }
             changed = true;
             match completion {
                 Completion::Read(key, result) => match result {
                     Err(error) => {
-                        if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
+                        if let Some(item) = find_item(&mut self.items, &mut self.erased, key) {
                             item.shown = true;
                             fail(item, &error);
                         }
@@ -553,11 +602,14 @@ impl Attachments {
                         let mut hasher = std::hash::DefaultHasher::new();
                         bytes.hash(&mut hasher);
                         let source = (hasher.finish(), bytes.len());
-                        self.items.retain(|item| {
-                            item.key == key
-                                || item.source != Some(source)
-                                || !matches!(item.state, State::Failed(_))
+                        let mark = super::image_marks::mark(key);
+                        let superseded = self.items.extract_if(.., |item| {
+                            item.key != key
+                                && item.source == Some(source)
+                                && matches!(item.state, State::Failed(_))
                         });
+                        self.replaced
+                            .extend(superseded.map(|item| (item.mark(), mark)));
                         if let Some(existing) = self
                             .items
                             .iter()
@@ -565,10 +617,12 @@ impl Attachments {
                             .map(|item| item.key)
                         {
                             self.remove(key);
+                            self.replaced
+                                .push((mark, super::image_marks::mark(existing)));
                             self.shake = Some((existing, Instant::now()));
                             continue;
                         }
-                        let Some(item) = self.items.iter_mut().find(|item| item.key == key) else {
+                        let Some(item) = find_item(&mut self.items, &mut self.erased, key) else {
                             continue;
                         };
                         item.source = Some(source);
@@ -604,7 +658,7 @@ impl Attachments {
                     }
                 },
                 Completion::Converted(key, result) => {
-                    if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
+                    if let Some(item) = find_item(&mut self.items, &mut self.erased, key) {
                         match result {
                             Ok(bytes) => {
                                 match assets.decode_preview(bytes.clone()) {
@@ -634,7 +688,7 @@ impl Attachments {
                     }
                 }
                 Completion::Uploaded(key, result) => {
-                    if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
+                    if let Some(item) = find_item(&mut self.items, &mut self.erased, key) {
                         match result {
                             Ok(hash) => {
                                 item.origin = None;
@@ -647,7 +701,7 @@ impl Attachments {
                     }
                 }
                 Completion::Restored(key, result) => {
-                    if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
+                    if let Some(item) = find_item(&mut self.items, &mut self.erased, key) {
                         match result {
                             Ok((bytes, permit)) => {
                                 match assets.decode_preview_with_guard(bytes, permit) {
@@ -663,7 +717,7 @@ impl Attachments {
                 }
             }
         }
-        for item in &mut self.items {
+        for item in self.items.iter_mut().chain(&mut self.erased) {
             if let Some(preview) = &item.pending_preview {
                 match preview.status() {
                     ImageStatus::Ready { .. } => {
@@ -692,6 +746,14 @@ impl Attachments {
         }
         changed
     }
+}
+
+fn find_item<'a>(
+    items: &'a mut [Attachment],
+    erased: &'a mut [Attachment],
+    key: u64,
+) -> Option<&'a mut Attachment> {
+    items.iter_mut().chain(erased).find(|item| item.key == key)
 }
 
 fn abandon_preview(item: &mut Attachment, reason: String) {

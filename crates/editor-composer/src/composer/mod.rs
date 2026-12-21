@@ -9,6 +9,7 @@ pub mod engine_light;
 pub mod file_upload;
 pub mod goal_strip;
 pub mod hosts;
+pub mod image_marks;
 pub mod mentions;
 pub mod model_hover;
 pub mod model_line;

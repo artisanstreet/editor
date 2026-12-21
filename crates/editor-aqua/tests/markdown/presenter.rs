@@ -351,13 +351,10 @@ fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
         presenter
             .render_projected(
                 row,
-                BodyContext {
-                    theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(
+                    ArtisanTheme::for_mode(ThemeMode::Dark),
+                    BodyTone::Foreground,
+                ),
                 SelectionPlace {
                     document: SelectionDocumentId(1),
                     order: &[7],
@@ -418,13 +415,10 @@ fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
     let replacement = presenter
         .render_projected(
             0,
-            BodyContext {
-                theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-            },
+            BodyContext::plain(
+                ArtisanTheme::for_mode(ThemeMode::Dark),
+                BodyTone::Foreground,
+            ),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[7],
@@ -458,13 +452,7 @@ fn projected_ready_rich_row_uses_retained_dispatch_and_complete_text_sources() {
         .render_projected_with_code(
             1,
             "item",
-            BodyContext {
-                theme,
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-            },
+            BodyContext::plain(theme, BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[7],
@@ -516,13 +504,7 @@ fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
         .render_projected_with_code(
             1,
             "item",
-            BodyContext {
-                theme,
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-            },
+            BodyContext::plain(theme, BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[7],
@@ -626,13 +608,10 @@ fn projected_reveal_metadata_tracks_keyed_cells_and_streaming_tail() {
         presenter
             .render_projected(
                 row,
-                BodyContext {
-                    theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(
+                    ArtisanTheme::for_mode(ThemeMode::Dark),
+                    BodyTone::Foreground,
+                ),
                 SelectionPlace {
                     document: SelectionDocumentId(9),
                     order: &[3],
@@ -691,13 +670,7 @@ fn only_unrenderable_mermaid_offers_source_copy_and_text_selection() {
             .render_projected_with_code(
                 row,
                 "item",
-                BodyContext {
-                    theme,
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(theme, BodyTone::Foreground),
                 SelectionPlace {
                     document: SelectionDocumentId(1),
                     order: &[7],
@@ -743,13 +716,7 @@ fn streaming_rich_fence_renders_its_placeholder_and_invalid_one_keeps_its_code()
             .render_projected_with_code(
                 row,
                 "item",
-                BodyContext {
-                    theme,
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(theme, BodyTone::Foreground),
                 SelectionPlace {
                     document: SelectionDocumentId(1),
                     order: &[7],
@@ -800,13 +767,10 @@ fn block_quotes_set_each_level_further_in_than_the_prose_around_them() {
         let drawn = presenter
             .render_projected(
                 row,
-                BodyContext {
-                    theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(
+                    ArtisanTheme::for_mode(ThemeMode::Dark),
+                    BodyTone::Foreground,
+                ),
                 SelectionPlace {
                     document: SelectionDocumentId(1),
                     order: &[7],

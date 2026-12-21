@@ -119,6 +119,7 @@ fn rendered_tables_keep_rows_and_column_headers() {
                 on_link: None,
                 on_color: None,
                 scope: None,
+                images: &[],
             },
             SelectionPlace {
                 document: SelectionDocumentId(1),
@@ -159,6 +160,7 @@ fn streamed_table_rows_keep_rows_and_column_headers() {
                         on_link: None,
                         on_color: None,
                         scope: None,
+                        images: &[],
                     },
                     SelectionPlace {
                         document: SelectionDocumentId(1),

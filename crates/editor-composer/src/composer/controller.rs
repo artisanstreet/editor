@@ -3,6 +3,7 @@ use super::{
     draft_body::{DraftBody, DraftPath, SavedFile},
     draft_session::{DraftSession, LostKey, Submission, Unrecovered},
     file_upload::FileUploads,
+    image_marks,
     mentions::Mentions,
     model_switch::{Compaction, SwitchChoice, SwitchPrompt},
     persistence::{DraftLease, DraftSessions, SessionEvent},
@@ -186,6 +187,8 @@ pub struct Composer {
     restore_revision: Option<u64>,
     shown_epoch: u64,
     lost_chips: Vec<(u64, LostKey)>,
+    sending_images: Vec<Option<aqua_core::ImageRef>>,
+    thumbnails: super::mentions::Thumbnails,
 }
 
 impl std::fmt::Debug for Composer {
@@ -255,6 +258,8 @@ impl Composer {
             restore_revision: Some(0),
             shown_epoch,
             lost_chips: Vec::new(),
+            sending_images: Vec::new(),
+            thumbnails: super::mentions::Thumbnails::default(),
         }
     }
 
@@ -316,6 +321,7 @@ impl Composer {
             .as_ref()
             .map_or(0, |session| session.read(DraftSession::epoch));
         self.lost_chips.clear();
+        self.sending_images.clear();
         self.session = session;
     }
 
@@ -859,10 +865,157 @@ impl Composer {
                 session.dismiss_lost(lost);
             }
         }
-        if let Some(attachments) = &mut self.attachments {
+        let mark = image_marks::mark(key);
+        if image_marks::marked(&self.message_text()).contains(&mark) {
+            self.replace_marks(&[(mark, None)]);
+        } else if let Some(attachments) = &mut self.attachments {
             attachments.remove(key);
-            self.edited();
         }
+        self.edited();
+    }
+
+    fn message_text(&self) -> String {
+        self.questionnaire
+            .aside_text()
+            .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned)
+    }
+
+    fn replace_marks(&mut self, replacements: &[(char, Option<char>)]) {
+        let replacement = |found: char| {
+            replacements
+                .iter()
+                .find(|(mark, _)| *mark == found)
+                .map(|(_, replacement)| *replacement)
+        };
+        if let Some(aside) = self.questionnaire.aside_text() {
+            let text: String = aside
+                .chars()
+                .filter_map(|character| replacement(character).unwrap_or(Some(character)))
+                .collect();
+            self.questionnaire.restore_aside_text(&text);
+            return;
+        }
+        let mut editor = self.editor.borrow_mut();
+        let found: Vec<_> = editor
+            .text()
+            .char_indices()
+            .filter_map(|(at, character)| {
+                replacement(character)
+                    .map(|replacement| (at..at + character.len_utf8(), replacement))
+            })
+            .collect();
+        let selection = editor.selection();
+        let reversed = editor.selection_reversed();
+        let settled = |at: usize| {
+            at - found
+                .iter()
+                .filter(|(range, replacement)| replacement.is_none() && range.end <= at)
+                .map(|(range, _)| range.len())
+                .sum::<usize>()
+        };
+        for (range, replacement) in found.iter().rev() {
+            editor.replace(
+                range.clone(),
+                &replacement.map_or_else(String::new, String::from),
+            );
+        }
+        if !found.is_empty() {
+            editor.set_selection(settled(selection.start)..settled(selection.end), reversed);
+        }
+    }
+
+    fn follow_marks(&mut self) {
+        let Some(attachments) = &mut self.attachments else {
+            return;
+        };
+        let replaced: Vec<_> = attachments
+            .take_replaced()
+            .into_iter()
+            .map(|(mark, replacement)| (mark, Some(replacement)))
+            .collect();
+        if !replaced.is_empty() {
+            self.replace_marks(&replaced);
+        }
+        let marks = image_marks::marked(&self.message_text());
+        let Some(attachments) = &mut self.attachments else {
+            return;
+        };
+        attachments.follow_text(&marks);
+        let known = attachments.marks();
+        let unknown: Vec<_> = marks
+            .into_iter()
+            .filter(|mark| !known.contains(mark))
+            .map(|mark| (mark, None))
+            .collect();
+        if !unknown.is_empty() {
+            self.replace_marks(&unknown);
+        }
+        self.refresh_thumbnails();
+    }
+
+    fn mark_latest_image(&mut self) {
+        let Some(mark) = self
+            .attachments
+            .as_ref()
+            .and_then(|attachments| attachments.items.last())
+            .map(super::attachment::Attachment::mark)
+        else {
+            return;
+        };
+        if let Some(aside) = self.questionnaire.aside_text() {
+            let text = format!("{aside}{mark}");
+            self.questionnaire.restore_aside_text(&text);
+        } else {
+            let mut editor = self.editor.borrow_mut();
+            let selection = editor.selection();
+            editor.replace(selection, &mark.to_string());
+        }
+    }
+
+    pub(crate) fn live_thumbnails(&self) -> super::mentions::Thumbnails {
+        Rc::clone(&self.thumbnails)
+    }
+
+    fn refresh_thumbnails(&self) {
+        let shown = self.thumbnails();
+        if *self.thumbnails.borrow() != shown {
+            self.thumbnails.replace(shown);
+            self.editor.borrow_mut().retokenize();
+        }
+    }
+
+    fn thumbnails(&self) -> Vec<super::mentions::Thumbnail> {
+        self.attachments.as_ref().map_or_default(|attachments| {
+            attachments
+                .items
+                .iter()
+                .map(|item| super::mentions::Thumbnail {
+                    mark: item.mark(),
+                    image: item.preview.clone().map(Into::into),
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn sending(&self) -> Option<(String, Vec<super::mentions::Thumbnail>)> {
+        let (text, images) = self.session.as_ref()?.read(|state| {
+            state
+                .sending_draft()
+                .map(|draft| (draft.text.clone(), draft.images.len()))
+        })?;
+        let marks: Vec<_> = (0..images)
+            .map(|index| image_marks::mark(index as u64))
+            .collect();
+        let shown: Vec<_> = marks.iter().copied().map(Some).collect();
+        let thumbnails = marks
+            .into_iter()
+            .enumerate()
+            .map(|(index, mark)| super::mentions::Thumbnail {
+                mark,
+                image: self.sending_images.get(index).cloned().flatten(),
+            })
+            .collect();
+        Some((image_marks::drawn(&text, &shown), thumbnails))
     }
 
     pub fn remove_file(&mut self, key: u64) {
@@ -889,6 +1042,7 @@ impl Composer {
             .as_mut()
             .is_some_and(|attachments| attachments.add(source, name))
         {
+            self.mark_latest_image();
             self.edited();
         }
     }
@@ -906,6 +1060,7 @@ impl Composer {
             .as_mut()
             .is_some_and(|attachments| attachments.drain(assets))
         {
+            self.follow_marks();
             self.save();
             return true;
         }
@@ -914,6 +1069,7 @@ impl Composer {
 
     pub fn edited(&mut self) {
         self.send_state = SendState::Idle;
+        self.follow_marks();
         self.save_edit();
     }
 
@@ -1093,31 +1249,37 @@ impl Composer {
             self.parked.push(draft);
             return;
         }
-        if !draft.text.is_empty() {
-            let existing = self
-                .questionnaire
-                .aside_text()
-                .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned);
-            if !existing.is_empty()
-                && draft.text.len() + 2 > MAX_MESSAGE_TEXT_BYTES.saturating_sub(existing.len())
-            {
-                self.parked.push(draft);
-                return;
-            }
+        let existing = self.message_text();
+        if !draft.text.is_empty()
+            && !existing.is_empty()
+            && draft.text.len() + 2 > MAX_MESSAGE_TEXT_BYTES.saturating_sub(existing.len())
+        {
+            self.parked.push(draft);
+            return;
+        }
+        let text = self.restore_images(&draft.text, draft.images);
+        if !text.is_empty() {
             let combined = if existing.is_empty() {
-                draft.text
+                text
             } else {
-                format!("{existing}\n\n{}", draft.text)
+                format!("{existing}\n\n{text}")
             };
             if !self.questionnaire.restore_aside_text(&combined) {
                 self.editor.borrow_mut().set_text(&combined);
             }
         }
-        if let Some(attachments) = &mut self.attachments {
-            for hash in draft.images {
-                attachments.restore(hash);
-            }
-        }
+        self.follow_marks();
+    }
+
+    fn restore_images(&mut self, message: &str, images: Vec<BlobHash>) -> String {
+        let Some(attachments) = &mut self.attachments else {
+            return message.to_owned();
+        };
+        let marks: Vec<_> = images
+            .into_iter()
+            .map(|hash| attachments.restore(hash))
+            .collect();
+        image_marks::drawn(message, &marks)
     }
 
     #[must_use]
@@ -1131,17 +1293,17 @@ impl Composer {
     }
 
     fn draft_body(&self) -> DraftBody {
-        DraftBody {
-            text: self
-                .questionnaire
-                .aside_text()
-                .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned),
-            images: self.attachments.as_ref().map_or_default(|a| {
-                a.items
+        let (marks, images): (Vec<_>, Vec<_>) =
+            self.attachments.as_ref().map_or_default(|attachments| {
+                attachments
+                    .items
                     .iter()
-                    .filter_map(|item| item.state.hash().cloned())
-                    .collect()
-            }),
+                    .filter_map(|item| Some((item.mark(), item.state.hash()?.clone())))
+                    .unzip()
+            });
+        DraftBody {
+            text: image_marks::written(&self.message_text(), &marks),
+            images,
             files: self
                 .files
                 .iter()
@@ -1365,16 +1527,13 @@ impl Composer {
 
     fn restore_body(&mut self, body: DraftBody) {
         self.parked = body.follow_ups;
-        if !self.questionnaire.restore_aside_text(&body.text) {
-            self.editor.borrow_mut().set_text(&body.text);
+        let text = self.restore_images(&body.text, body.images);
+        if !self.questionnaire.restore_aside_text(&text) {
+            self.editor.borrow_mut().set_text(&text);
         }
+        self.follow_marks();
         self.config = body.config;
         self.project = body.project;
-        if let Some(attachments) = &mut self.attachments {
-            for hash in body.images {
-                attachments.restore(hash);
-            }
-        }
         self.files = body
             .files
             .into_iter()
@@ -1667,9 +1826,16 @@ impl Composer {
                 )
             }
         };
+        let marks = self.attachments.as_ref().map_or_default(Attachments::marks);
+        let written = image_marks::written(self.editor.borrow().text().trim(), &marks);
+        let text = if image_marks::only_lists_images(&written, images.len()) {
+            ""
+        } else {
+            &written
+        };
         let message = SendMessage {
             id: ItemId::new(),
-            text: file_links(self.editor.borrow().text().trim(), &self.files),
+            text: file_links(text, &self.files),
             images,
             config: (settling || thread_config.as_ref() != Some(&config)).then_some(config),
             draft: None,
@@ -1690,6 +1856,11 @@ impl Composer {
             Some(receipt),
         )?;
         let sent = local_send(&accepted, attempt);
+        self.sending_images = self
+            .thumbnails()
+            .into_iter()
+            .map(|thumbnail| thumbnail.image)
+            .collect();
         self.clear_input();
         Ok(sent)
     }
