@@ -487,7 +487,6 @@ impl Board {
         let scoped = options
             .and_then(|options| options.roles.get(&role))
             .and_then(|assignment| assignment.daily_limit);
-        let project_limit = options.and_then(|rules| rules.daily_limit);
         let background = role.background();
         if selection.metered && !ledger.permits_metered(profile, now) {
             return Err(Availability::Metered);
@@ -497,11 +496,6 @@ impl Board {
             || scoped.is_some_and(|limit| {
                 ledger.totals(Some(project), role).requests >= u32::from(limit)
             })
-            || background
-                && (ledger.background >= u32::from(profile.background_limit)
-                    || project_limit.is_some_and(|limit| {
-                        ledger.projects.get(project).copied().unwrap_or(0) >= u32::from(limit)
-                    }))
         {
             return Err(Availability::DailyLimit);
         }

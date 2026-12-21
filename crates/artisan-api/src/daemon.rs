@@ -306,7 +306,12 @@ pub struct ProjectOptions {
     pub notifications: Option<bool>,
     pub concurrency: Option<u8>,
     pub quiet: Option<ProjectHours>,
-    pub daily_limit: Option<u16>,
+    #[serde(
+        rename = "daily_limit",
+        skip_serializing,
+        deserialize_with = "discard_limit"
+    )]
+    pub legacy_limit: (),
     pub roles: BTreeMap<Role, Assignment>,
 }
 
@@ -322,12 +327,21 @@ pub struct Profile {
     pub paused: bool,
     pub quiet: Option<QuietHours>,
     pub reserve: u8,
-    pub background_limit: u16,
+    #[serde(
+        rename = "background_limit",
+        skip_serializing,
+        deserialize_with = "discard_limit"
+    )]
+    pub legacy_limit: (),
     pub metered_limit: u16,
     pub metered_cents: u32,
     pub concurrency: u8,
     pub roles: BTreeMap<Role, Assignment>,
     pub projects: BTreeMap<ProjectId, ProjectOptions>,
+}
+
+fn discard_limit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    Option::<u16>::deserialize(input).map(drop)
 }
 
 impl Default for Profile {
@@ -342,7 +356,7 @@ impl Default for Profile {
             paused: false,
             quiet: None,
             reserve: 25,
-            background_limit: 12,
+            legacy_limit: (),
             metered_limit: 0,
             metered_cents: 0,
             concurrency: 2,

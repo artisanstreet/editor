@@ -32,8 +32,6 @@ pub enum Field {
     Project,
     Instructions,
     Limit,
-    ProjectLimit,
-    Background,
     Metered,
     Budget,
     Reserve,
@@ -311,12 +309,6 @@ fn set_text(
             }
         }
         Field::Limit => assignment(profile, scope, role).daily_limit = optional()?,
-        Field::ProjectLimit => {
-            if let Some(id) = scope {
-                profile.projects.entry(id.clone()).or_default().daily_limit = optional()?;
-            }
-        }
-        Field::Background => profile.background_limit = amount()?,
         Field::Metered => profile.metered_limit = amount()?,
         Field::Budget => profile
             .set_metered_budget(&value)

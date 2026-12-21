@@ -263,6 +263,48 @@ fn project_quiet_hours_can_override_or_disable_a_shared_schedule_and_resume_inhe
 }
 
 #[test]
+fn saved_background_caps_cannot_block_new_stimuli_or_workers() {
+    use artisan_api::daemon::board::Board;
+
+    let profile = Profile::read(Some(&json!({
+        "name":"Pearl",
+        "background_limit": 12,
+        "projects":{"editor":{"daily_limit":1,"instructions":"Check the build."}}
+    })))
+    .unwrap();
+    let saved = serde_json::to_value(&profile).unwrap();
+    assert_eq!(saved["name"], "Pearl");
+    assert_eq!(
+        saved["projects"]["editor"]["instructions"],
+        "Check the build."
+    );
+    assert!(saved.get("background_limit").is_none());
+    assert!(saved["projects"]["editor"].get("daily_limit").is_none());
+
+    let status = engine(EngineId::Claude, 0);
+    let selection = catalog(&status)
+        .select(&pick(EngineId::Claude, "first"))
+        .unwrap();
+    let project = ProjectId::from("editor");
+    let mut board = Board::default();
+    for _ in 0..7 {
+        for role in [Role::Stimuli, Role::Drone] {
+            board
+                .reserve(
+                    &profile,
+                    &project,
+                    role,
+                    HOUR,
+                    &artisan_api::RunId::new(),
+                    &selection,
+                )
+                .unwrap();
+        }
+    }
+    assert_eq!(board.ledger.background, 14);
+}
+
+#[test]
 fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_together() {
     use artisan_api::daemon::{
         DAY,

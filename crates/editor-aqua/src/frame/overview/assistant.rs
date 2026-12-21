@@ -13,10 +13,7 @@ use aqua_ui::{
     element::{Container, Element, Scroll},
     style::{Length, Style},
 };
-use artisan_api::{
-    ProjectId, StepStatus, TextContent,
-    daemon::{Avatar, DAY},
-};
+use artisan_api::{ProjectId, StepStatus, TextContent, daemon::Avatar};
 use editor_assets::AssetId;
 use std::rc::Rc;
 
@@ -93,9 +90,6 @@ pub(crate) fn assistant(
         activity_label(owner, chat),
         move || activity(Event::Navigate(Command::Open(id.clone()))),
     ));
-    if profile.background_limit > 0 {
-        rows = rows.child(budget(theme, owner, core.clock().timestamp(), navigate));
-    }
     let mut cards = Container::column()
         .spaced(Space::S8)
         .child(SURFACE.build(theme, vec![rows.build()]));
@@ -411,54 +405,4 @@ fn activity_row(theme: &ArtisanTheme, label: String, activate: impl Fn() + 'stat
     .on_activate(activate)
     .build()
     .aria_label(label)
-}
-
-fn budget(
-    theme: &ArtisanTheme,
-    owner: &crate::core::HostData,
-    now: artisan_api::Timestamp,
-    navigate: &Rc<dyn Fn(Event)>,
-) -> Element {
-    let ledger = &owner.settings.daemon_board().ledger;
-    let used = if ledger.day == now.div_euclid(DAY) {
-        ledger.background
-    } else {
-        0
-    };
-    let limit = owner.settings.daemon_profile().background_limit;
-    let percent = (100. * f64::from(used) / f64::from(limit)).min(100.);
-    let hint = format!("{used} of {limit} background requests used today.");
-    let palette = *theme;
-    let usage = Rc::clone(navigate);
-    RowItem::new(
-        "daemon-budget",
-        *theme,
-        Row::ListItem(crate::ui::kit::Density::Regular),
-        SURFACE,
-        hint.clone(),
-    )
-    .leading(IconSize::Md.glyph(
-        AssetId::TABLER_ARROWS_HORIZONTAL,
-        theme.colors.text_muted.to_reference_paint(),
-    ))
-    .trailing(
-        TextRole::Caption
-            .text(theme, format!("{used}/{limit}"))
-            .hsl_color(theme.colors.text_muted.to_reference_text_color())
-            .build(),
-    )
-    .body(crate::ui::progress::bar(
-        theme,
-        percent,
-        crate::ui::progress::HEIGHT,
-    ))
-    .hint(move || {
-        super::hint_card(
-            &palette,
-            "Background usage",
-            &[super::Phrase::Muted(hint.clone())],
-        )
-    })
-    .on_activate(move || usage(Event::Navigate(Command::Usage)))
-    .build()
 }

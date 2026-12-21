@@ -396,16 +396,6 @@ pub(in crate::settings) fn assistant(
         ));
         rows.extend(quiet(&panel, profile.quiet));
     } else {
-        rows.push(
-            panel.edit(
-                Field::ProjectLimit,
-                "Daily background limit",
-                "Leave blank to use the shared budget.",
-                &options
-                    .and_then(|rules| rules.daily_limit)
-                    .map_or_else(String::new, |limit| limit.to_string()),
-            ),
-        );
         rows.extend(quiet(&panel, profile.quiet_hours(&project)));
         if options.is_some_and(|options| options.quiet.is_some()) {
             rows.push(row(

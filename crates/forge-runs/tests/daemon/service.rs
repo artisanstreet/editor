@@ -750,8 +750,8 @@ async fn rejected_summary(
     ready(&fixture).await;
     let store = fixture.hub.store();
     store.set_setting(PROFILE.into(),json!({
-        "background_limit":limit,
         "roles":{"summary":{
+            "daily_limit":limit,
             "preferred":{"engine":"codex","model":"ollama/local"},
             "fallbacks":[{"engine":"codex","model":"second"},{"engine":"claude","model":"ollama/local"}]
         }}
@@ -798,7 +798,7 @@ async fn a_briefing_uses_an_approved_backup_once_and_skips_models_on_the_rejecte
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unapproved_retry_or_exhausted_budget_leaves_the_source_visible() {
+async fn an_unapproved_retry_or_exhausted_role_limit_leaves_the_source_visible() {
     for (retry, limit) in [(None, 4), (Some(forge_engines::Retry::Overloaded), 1)] {
         let (board, calls) = rejected_summary(retry, limit).await;
         assert_eq!(calls, [EngineId::Codex]);

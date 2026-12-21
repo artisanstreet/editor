@@ -221,7 +221,6 @@ fn usage(panel: &Panel<'_>, now: Timestamp) -> Group {
     let board = panel.host.settings.daemon_board();
     let profile = panel.host.settings.daemon_profile();
     let current = board.ledger.day == now.div_euclid(DAY);
-    let background = if current { board.ledger.background } else { 0 };
     let metered = if current { board.ledger.metered } else { 0 };
     let spent = if current {
         board.ledger.spent
@@ -247,12 +246,6 @@ fn usage(panel: &Panel<'_>, now: Timestamp) -> Group {
                 "Conversation reserve",
                 "Percent of reported allowance protected from background work.",
                 &profile.reserve.to_string(),
-            ),
-            panel.edit(
-                Field::Background,
-                "Background requests per day",
-                &format!("{background} used today. Includes workers, checks, memory and Home."),
-                &profile.background_limit.to_string(),
             ),
             panel.edit(
                 Field::Metered,

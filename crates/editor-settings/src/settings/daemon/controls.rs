@@ -35,8 +35,6 @@ impl Field {
             Self::Pearl
             | Self::Name
             | Self::Limit
-            | Self::ProjectLimit
-            | Self::Background
             | Self::Metered
             | Self::Budget
             | Self::Reserve => Mode::SingleLine,
@@ -50,8 +48,6 @@ impl Field {
             Self::Project => "project",
             Self::Instructions => "instructions",
             Self::Limit => "role-limit",
-            Self::ProjectLimit => "project-limit",
-            Self::Background => "background",
             Self::Metered => "metered",
             Self::Budget => "budget",
             Self::Reserve => "reserve",
