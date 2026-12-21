@@ -268,11 +268,31 @@ fn usage(panel: &Panel<'_>, now: Timestamp) -> Group {
     let current = board.ledger.day == now.div_euclid(DAY);
     let background = if current { board.ledger.background } else { 0 };
     let metered = if current { board.ledger.metered } else { 0 };
-    Group::rows("Usage on this computer",vec![
-        panel.edit(Field::Reserve,"Conversation reserve","Percent of reported allowance protected from background work.",&profile.reserve.to_string()),
-        panel.edit(Field::Background,"Background requests per day",&format!("{background} used today. Includes workers, checks, memory and Home."),&profile.background_limit.to_string()),
-        panel.edit(Field::Metered,"Metered requests per day",&format!("{metered} used today. Zero blocks paid API routes. This limits requests, not cost."),&profile.metered_limit.to_string()),
-    ])
+    Group::rows(
+        "Usage on this computer",
+        vec![
+            panel.edit(
+                Field::Reserve,
+                "Conversation reserve",
+                "Percent of reported allowance protected from background work.",
+                &profile.reserve.to_string(),
+            ),
+            panel.edit(
+                Field::Background,
+                "Background requests per day",
+                &format!("{background} used today. Includes workers, checks, memory and Home."),
+                &profile.background_limit.to_string(),
+            ),
+            panel.edit(
+                Field::Metered,
+                "Metered requests per day",
+                &format!(
+                    "{metered} used today. Zero blocks paid API routes. Costs vary by request."
+                ),
+                &profile.metered_limit.to_string(),
+            ),
+        ],
+    )
 }
 
 pub(in crate::settings) fn models(
@@ -345,6 +365,18 @@ pub(in crate::settings) fn models(
                 .map_or_else(String::new, |n| n.to_string()),
         ),
     );
+    if ledger.day == now.div_euclid(DAY)
+        && let Some(tokens) = ledger.usage.get(&role)
+    {
+        let input = editor_ui::locale::integer(tokens.input);
+        let cached = editor_ui::locale::integer(tokens.cached);
+        let output = editor_ui::locale::integer(tokens.output);
+        rows.push(row(
+            "Reported tokens today",
+            format!("{input} input · {cached} cached · {output} output"),
+            None,
+        ));
+    }
     rows.push(panel.edit(
         Field::Instructions,
         "Role instructions",

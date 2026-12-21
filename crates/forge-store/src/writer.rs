@@ -801,6 +801,9 @@ impl Tx<'_> {
                 }
                 .into());
             }
+            if old.is_live() && !run.is_live() {
+                self.record_daemon_usage(&run)?;
+            }
             run.seq = old.seq;
             if run == old {
                 return Ok(old);

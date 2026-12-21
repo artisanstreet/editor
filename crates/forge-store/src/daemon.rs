@@ -3,7 +3,7 @@ use crate::writer::{Tx, WriteFailure};
 use crate::{NewItem, Store, read};
 use artisan_api::daemon::{
     BOARD, ENABLED, PROFILE, Profile,
-    board::{Board, Condition, Watch},
+    board::{Board, Condition, Tokens, Watch},
 };
 use artisan_api::{
     EngineConfig, EngineId, Item, ItemId, ItemKind, Phase, ProjectId, RunId, Seq, Status, Thread,
@@ -314,6 +314,26 @@ pub(crate) fn acknowledgement(run: &RunId) -> ItemId {
 }
 
 impl Tx<'_> {
+    pub(crate) fn record_daemon_usage(
+        &mut self,
+        run: &artisan_api::Run,
+    ) -> Result<(), WriteFailure> {
+        let usage = Tokens {
+            input: run.usage.input,
+            cached: run.usage.cache_read,
+            output: run.usage.output,
+        };
+        if usage != Tokens::default()
+            && let Some(thread) = read::thread(self, &run.thread_id)?
+            && let Some(role) = thread.daemon_role()
+        {
+            let mut board = read_board(self)?;
+            board.ledger.record_usage(role, run.started_at, usage);
+            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn answered_daemon(&mut self, input: &Item) -> Result<(), WriteFailure> {
         let thread = read::thread(self, &input.thread_id)?
             .expect("invariant: a new input belongs to an existing thread");

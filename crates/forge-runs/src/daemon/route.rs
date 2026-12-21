@@ -196,11 +196,7 @@ impl Hub {
         thread: &Thread,
         pending: &[Item],
     ) -> Result<Option<Route>, RouteError> {
-        let role = if thread.is_daemon() {
-            thread.project_id.role()
-        } else if thread.is_drone() {
-            Role::Drone
-        } else {
+        let Some(role) = thread.daemon_role() else {
             return Ok(None);
         };
         let images = pending.iter().any(

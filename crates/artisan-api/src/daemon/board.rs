@@ -117,7 +117,7 @@ pub struct Ledger {
     pub projects: BTreeMap<ProjectId, u32>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     pub input: u64,
     pub cached: u64,
@@ -131,6 +131,17 @@ pub struct Activity {
     pub role: Role,
     pub detail: String,
     pub thread: Option<ThreadId>,
+}
+
+impl Ledger {
+    pub fn record_usage(&mut self, role: Role, started_at: Timestamp, usage: Tokens) {
+        if self.day == started_at.div_euclid(DAY) && usage != Tokens::default() {
+            let total = self.usage.entry(role).or_default();
+            total.input = total.input.saturating_add(usage.input);
+            total.cached = total.cached.saturating_add(usage.cached);
+            total.output = total.output.saturating_add(usage.output);
+        }
+    }
 }
 
 impl Board {

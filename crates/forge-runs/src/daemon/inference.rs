@@ -1,6 +1,6 @@
 use super::RouteError;
 use crate::Hub;
-use artisan_api::daemon::{DAY, ENABLED, PROFILE, Role};
+use artisan_api::daemon::{ENABLED, PROFILE, Role, board::Tokens};
 use artisan_api::{EngineId, Event, ItemId, ItemKind, ProjectId, ThreadId};
 use forge_engines::{Engines, Launch, SideQueryError, SideReply, Turn, UserInput};
 use std::time::Duration;
@@ -138,7 +138,6 @@ pub(super) async fn infer(
         trace_dir: None,
     };
     let reply = execute(hub, query, feed, turn).await?;
-    record(hub, role, &reply).await?;
     if !hub.enabled(ENABLED).await
         || route.profile != hub.daemon_profile().await?
         || route.profile.quiet(project, hub.store().now())
@@ -192,6 +191,7 @@ async fn execute(
     let (role, ref project) = operation.target();
     let engine = turn.engine;
     let cancel = hub.inner.shutdown.child_token();
+    let started_at = hub.store().now();
     let mut query = (hub.inner.harness_for)(engine).maintenance(turn, cancel.clone());
     let changed = || InferenceError::Superseded {
         project: project.clone(),
@@ -200,12 +200,16 @@ async fn execute(
         biased;
         ()=hub.inner.shutdown.cancelled()=>changed(),
         ()=superseded(feed,operation)=>changed(),
-        result = &mut query => return result.map_err(|source| InferenceError::Provider {
-            project: project.clone(),
-            engine,
-            role,
-            source: Box::new(source),
-        }),
+        result = &mut query => {
+            let reply=result.map_err(|source| InferenceError::Provider {
+                project: project.clone(),
+                engine,
+                role,
+                source: Box::new(source),
+            })?;
+            record(hub,role,started_at,&reply).await?;
+            return Ok(reply)
+        },
         ()=tokio::time::sleep(Duration::from_secs(90))=>InferenceError::TimedOut {project:project.clone(),engine,role},
     };
     cancel.cancel();
@@ -213,7 +217,7 @@ async fn execute(
         Ok(Err(error)) => {
             tracing::debug!(%engine,%project,"background cleanup: {}",diagnostics::chain(&error));
         }
-        Ok(Ok(reply)) => record(hub, role, &reply).await?,
+        Ok(Ok(reply)) => record(hub, role, started_at, &reply).await?,
         Err(timeout) => tracing::warn!(%engine,%project,%timeout,"background cleanup timed out"),
     }
     Err(error)
@@ -222,18 +226,21 @@ async fn execute(
 async fn record(
     hub: &Hub,
     role: Role,
+    started_at: artisan_api::Timestamp,
     reply: &SideReply,
 ) -> Result<(), forge_store::daemon::UpdateBoardError> {
-    let day = hub.store().now().div_euclid(DAY);
     let usage = reply.usage;
     hub.store()
         .update_daemon(move |board| {
-            if day == board.ledger.day {
-                let tokens = board.ledger.usage.entry(role).or_default();
-                tokens.input = tokens.input.saturating_add(usage.input);
-                tokens.cached = tokens.cached.saturating_add(usage.cached_input);
-                tokens.output = tokens.output.saturating_add(usage.output);
-            }
+            board.ledger.record_usage(
+                role,
+                started_at,
+                Tokens {
+                    input: usage.input,
+                    cached: usage.cached_input,
+                    output: usage.output,
+                },
+            );
         })
         .await
 }

@@ -177,6 +177,15 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
         let sent = sent.clone();
         let wait = Arc::clone(&wait);
         Box::pin(async move {
+            for output in [1, 6] {
+                io.emit(EngineEvent::Usage(artisan_api::Usage {
+                    input: if turn.thread_id.is_daemon() { 150 } else { 91 },
+                    cache_read: 24,
+                    output,
+                    ..artisan_api::Usage::default()
+                }))
+                .await;
+            }
             if turn.input.text.ends_with("Please fix the color") {
                 sent.send(()).unwrap();
                 wait.notified().await;
@@ -224,6 +233,14 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
         })
         .await;
     fixture.settled().await;
+    let ledger = fixture.hub.store().daemon_board().await.unwrap().ledger;
+    let project = &ledger.usage[&Role::Project];
+    let worker = &ledger.usage[&Role::Drone];
+    assert_eq!(
+        (project.input, project.cached, project.output),
+        (300, 48, 12)
+    );
+    assert_eq!((worker.input, worker.cached, worker.output), (91, 24, 6));
     let history = fixture
         .hub
         .store()

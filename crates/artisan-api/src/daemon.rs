@@ -41,6 +41,15 @@ impl ThreadId {
 
 impl crate::Thread {
     #[must_use]
+    pub fn daemon_role(&self) -> Option<Role> {
+        if self.is_daemon() {
+            Some(self.project_id.role())
+        } else {
+            self.is_drone().then_some(Role::Drone)
+        }
+    }
+
+    #[must_use]
     pub fn is_automatic_repair(&self) -> bool {
         self.is_drone()
             && self
