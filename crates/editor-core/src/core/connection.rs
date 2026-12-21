@@ -305,7 +305,7 @@ pub(super) fn follow(
     retry: Arc<Notify>,
     observed: watch::Receiver<Option<ThreadId>>,
     demand: watch::Receiver<Subscription>,
-    since: Option<Seq>,
+    cursor: Cursor,
 ) -> AbortOnDropHandle<()> {
     let span = tracing::info_span!("host_events", %host);
     AbortOnDropHandle::new(runtime().spawn(tracing::Instrument::instrument(
@@ -316,7 +316,7 @@ pub(super) fn follow(
             observed,
             demand,
             Deadlines::FORGE,
-            Cursor::restored(since),
+            cursor,
         ),
         span,
     )))
@@ -568,9 +568,19 @@ enum Coverage {
     Workspace,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct BackgroundStarts(Arc<tokio::sync::Semaphore>);
+
+impl Default for BackgroundStarts {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::Semaphore::new(3)))
+    }
+}
+
 #[derive(Debug, Default)]
-struct Cursor {
-    scope: Demand,
+pub(super) struct Cursor {
+    requested: Demand,
+    background: BackgroundStarts,
     snapshot: Option<Coverage>,
     legacy: bool,
     stream: Option<artisan_account::relay_client::RelayEventStream>,
@@ -581,8 +591,9 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn restored(since: Option<Seq>) -> Self {
+    pub(super) fn restored(since: Option<Seq>, background: BackgroundStarts) -> Self {
         Self {
+            background,
             snapshot: since.map(|_| Coverage::Sidebar),
             since,
             ..Self::default()
@@ -590,16 +601,35 @@ impl Cursor {
     }
 
     fn needs_metadata(&self) -> bool {
-        self.scope.active() && self.snapshot == Some(Coverage::Sidebar)
+        self.scope().active() && self.snapshot == Some(Coverage::Sidebar)
+    }
+
+    fn scope(&self) -> Demand {
+        if self.legacy && !self.requested.active() {
+            Demand::Workspace
+        } else {
+            self.requested
+        }
+    }
+
+    async fn start(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if self.requested.active()
+            || (self.stream.is_some()
+                && (self.since.is_some() || self.requested == Demand::Activity))
+        {
+            return None;
+        }
+        Some(
+            Arc::clone(&self.background.0)
+                .acquire_owned()
+                .await
+                .expect("invariant: the background connection queue is never closed"),
+        )
     }
 
     fn select(&mut self, requested: Demand) {
-        self.scope = if self.legacy && !requested.active() {
-            Demand::Workspace
-        } else {
-            requested
-        };
-        if self.scope == Demand::Sidebar && self.since.is_some() {
+        self.requested = requested;
+        if self.scope() == Demand::Sidebar && self.since.is_some() {
             self.snapshot = Some(Coverage::Sidebar);
         }
     }
@@ -610,7 +640,7 @@ impl Cursor {
             .append_pair("since", &head.to_string())
             .append_pair("summary", "true")
             .append_pair("deltas", "true");
-        match self.scope {
+        match self.scope() {
             Demand::Paused | Demand::Offline => {
                 unreachable!("invariant: a paused Forge never opens a stream")
             }
@@ -622,7 +652,7 @@ impl Cursor {
             }
             Demand::Workspace | Demand::Conversation | Demand::Desktop => {
                 query.append_pair("browsers", "true");
-                if self.scope == Demand::Conversation
+                if self.scope() == Demand::Conversation
                     && let Some(thread) = observed
                 {
                     query.append_pair("thread", &thread.to_string());
@@ -639,8 +669,9 @@ impl Cursor {
     }
 
     fn needs_fallback(&mut self, supports_views: bool) -> bool {
+        let fallback = !supports_views && !self.scope().active();
         self.legacy = !supports_views;
-        self.legacy && !self.scope.active()
+        fallback
     }
 
     fn note_revisions(&mut self, event: &Event) {
@@ -689,7 +720,7 @@ async fn load_snapshot(
     cursor: &mut Cursor,
     updates: &impl UpdateSink,
 ) -> Result<Option<Seq>, SessionError> {
-    if cursor.scope == Demand::Activity {
+    if cursor.scope() == Demand::Activity {
         return Ok(Some(Seq::MAX));
     }
     let (state, coverage, resume) = match cursor.since {
@@ -701,7 +732,7 @@ async fn load_snapshot(
             (state, Coverage::Workspace, resumed.then_some(since))
         }
         Some(head) => return Ok(Some(head)),
-        None if cursor.scope == Demand::Sidebar => (
+        None if cursor.scope() == Demand::Sidebar => (
             client.sidebar_state().await.map_err(SessionError::State)?,
             Coverage::Sidebar,
             None,
@@ -751,15 +782,12 @@ async fn session(
     budget: &Arc<tokio::sync::Semaphore>,
     deadlines: Deadlines,
 ) -> Result<End, SessionError> {
+    if client.is_relay() {
+        return relay_session(client, cursor, updates, retry, observed, budget, deadlines).await;
+    }
     let Some(head) = load_snapshot(client, cursor, updates).await? else {
         return Ok(End::Dropped);
     };
-    if client.is_relay() {
-        return relay_session(
-            client, &head, cursor, updates, retry, observed, budget, deadlines,
-        )
-        .await;
-    }
     let response = open_events(client, head, cursor, observed, deadlines).await?;
     if cursor.needs_fallback(response.headers().contains_key("x-artisan-event-views")) {
         return Ok(End::Reset);
@@ -775,7 +803,7 @@ async fn session(
         let event = tokio::select! {
             event = stream.next() => event,
             () = retry.notified() => return Ok(End::Observation),
-            _ = observed.changed(), if cursor.scope == Demand::Conversation => return Ok(End::Observation),
+            _ = observed.changed(), if cursor.scope() == Demand::Conversation => return Ok(End::Observation),
         };
         let Some(event) = event else {
             return Ok(End::Closed);
@@ -928,18 +956,13 @@ async fn admit(
             permit.expect("invariant: the event budget semaphore is never closed")
         }
         () = retry.notified() => return Ok(None),
-        _ = observed.changed(), if cursor.scope == Demand::Conversation => return Ok(None),
+        _ = observed.changed(), if cursor.scope() == Demand::Conversation => return Ok(None),
     };
     Ok(Some(Admitted::Event(Box::new(envelope), permit)))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "session, cursor, channels, and budget travel together; boxing them would churn the hot reconnect path"
-)]
 async fn relay_session(
     client: &ForgeClient,
-    head: &Seq,
     cursor: &mut Cursor,
     updates: &impl UpdateSink,
     retry: &Notify,
@@ -947,15 +970,20 @@ async fn relay_session(
     budget: &Arc<tokio::sync::Semaphore>,
     deadlines: Deadlines,
 ) -> Result<End, SessionError> {
+    let opening = cursor.start().await;
+    let Some(head) = load_snapshot(client, cursor, updates).await? else {
+        return Ok(End::Dropped);
+    };
     let relay = client
         .relay()
         .expect("invariant: a relay session runs only for a Relay client");
     let observation = observed.borrow_and_update().clone();
-    let path = cursor.events_path(*head, observation.as_ref());
+    let path = cursor.events_path(head, observation.as_ref());
     let stream = relay
         .subscribe_reusing(&path, cursor.stream.take())
         .await
         .map_err(SessionError::Subscribe)?;
+    drop(opening);
     if cursor.needs_fallback(stream.supports_views()) {
         return Ok(End::Reset);
     }
@@ -972,7 +1000,7 @@ async fn relay_session(
             () = retry.notified() => {
                 return Ok(End::Observation);
             },
-            _ = observed.changed(), if cursor.scope == Demand::Conversation => {
+            _ = observed.changed(), if cursor.scope() == Demand::Conversation => {
                 return Ok(End::Observation);
             },
         };

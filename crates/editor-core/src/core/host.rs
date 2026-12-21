@@ -502,7 +502,7 @@ impl HostData {
             Arc::clone(&retry),
             observation,
             requested,
-            snapshot.cursor(),
+            connection::Cursor::restored(snapshot.cursor(), services.background.clone()),
         );
         let pending_events = HostEffects::new(id.clone(), effects);
         let settings = HostSettings::new(id.clone());
