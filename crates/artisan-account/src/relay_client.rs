@@ -1354,9 +1354,6 @@ fn decode_tunnel_bytes(response: &TunnelResponse) -> Result<Vec<u8>, TunnelBytes
             .decode(bytes.b64u)
             .map_err(TunnelBytesError::Base64);
     }
-    if let Some(text) = response.body.as_str() {
-        return Ok(text.as_bytes().to_vec());
-    }
     serde_json::to_vec(&response.body).map_err(TunnelBytesError::Json)
 }
 
