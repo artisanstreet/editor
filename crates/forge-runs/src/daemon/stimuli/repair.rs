@@ -20,6 +20,83 @@ enum Verification {
     Missing,
 }
 
+fn selector(word: &str) -> bool {
+    if word.starts_with('-') {
+        matches!(
+            word,
+            "--" | "-q"
+                | "-v"
+                | "-vv"
+                | "--quiet"
+                | "-p"
+                | "--package"
+                | "--locked"
+                | "--offline"
+                | "--workspace"
+                | "--all"
+                | "--features"
+                | "--all-features"
+                | "--no-default-features"
+                | "--tests"
+                | "--lib"
+                | "--test"
+                | "--bin"
+                | "--doc"
+                | "--exact"
+                | "--nocapture"
+                | "--no-fail-fast"
+                | "--test-threads"
+                | "--runInBand"
+                | "-run"
+                | "--run"
+                | "-k"
+                | "-x"
+        )
+    } else {
+        !word.starts_with('/') && !word.contains("..") && !word.contains(":/") && word.len() <= 128
+    }
+}
+
+pub(super) async fn target(
+    store: &Store,
+    project: &artisan_api::Project,
+    source: &artisan_api::daemon::board::Source,
+) -> Result<Option<String>, super::RespondError> {
+    let Some(item) = store
+        .item(&source.item)
+        .await?
+        .filter(|item| (&item.thread_id, item.seq) == (&source.thread, source.seq))
+    else {
+        return Ok(None);
+    };
+    let ItemKind::Tool {
+        tool: ToolKind::Shell { command, cwd, .. },
+        ..
+    } = &item.kind
+    else {
+        return Ok(None);
+    };
+    let raw = store.resolve_text(command).await?;
+    let Some(family) = test_command(&raw) else {
+        return Ok(None);
+    };
+    let words = raw.split_ascii_whitespace().collect::<Vec<_>>();
+    if !words
+        .iter()
+        .skip(family.split_ascii_whitespace().count())
+        .all(|word| selector(word))
+    {
+        return Ok(None);
+    }
+    let Some(directory) = super::repository::directory(project, cwd.as_deref()).await? else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "Working directory relative to the project: {directory}. Test command: `{}`.",
+        words.join(" ")
+    )))
+}
+
 async fn signature(
     store: &Store,
     item: &Item,

@@ -256,15 +256,19 @@ async fn passive_respects_an_explicit_test_watch_without_a_classifier_or_worker(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_back() {
-    let report = repair_with(&[("cargo test", true)]).await;
+    let report = repair_with(
+        "cargo test --locked -p editor-core",
+        &[("cargo test --locked -p editor-core", true)],
+    )
+    .await;
     assert!(report.contains("Fixed and verified"), "{report}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_cannot_claim_success_for_a_different_test_or_a_failed_rerun() {
-    let different = repair_with(&[("cargo test parser", true)]).await;
+    let different = repair_with("cargo test", &[("cargo test parser", true)]).await;
     assert!(!different.contains("Fixed and verified"), "{different}");
-    let failed = repair_with(&[("cargo test", true), ("cargo test", false)]).await;
+    let failed = repair_with("cargo test", &[("cargo test", true), ("cargo test", false)]).await;
     assert!(failed.contains("still fails"), "{failed}");
 }
 
@@ -291,7 +295,7 @@ fn clean_repository(fixture: &Fixture) {
     git(&["commit", "--no-gpg-sign", "--allow-empty", "-m", "initial"]);
 }
 
-async fn repair_with(checks: &'static [(&'static str, bool)]) -> String {
+async fn repair_with(failure: &str, checks: &'static [(&'static str, bool)]) -> String {
     use artisan_api::daemon::relay::{Brief, Declined, Reply};
     let (tx, mut turns) = mpsc::unbounded_channel();
     let finish = Arc::new(Notify::new());
@@ -327,7 +331,7 @@ async fn repair_with(checks: &'static [(&'static str, bool)]) -> String {
         .set_setting(PROFILE.into(), json!({"initiative":"cracked"}))
         .await
         .unwrap();
-    test_result(&fixture, "cargo test", false).await;
+    test_result(&fixture, failure, false).await;
     let board = board_when(&fixture, |board| !board.pending.is_empty()).await;
     fixture.clock.advance(60_000);
     fixture.hub.inner.daemon.notify_one();
@@ -338,7 +342,7 @@ async fn repair_with(checks: &'static [(&'static str, bool)]) -> String {
         .unwrap();
     assert_eq!(worker.config.permissions, Permissions::Auto);
     assert!(worker.launch.gateway_mcp.is_empty() && worker.launch.mcp_servers.is_empty());
-    assert!(worker.input.text.contains("cargo test"));
+    assert!(worker.input.text.contains(failure));
     let simultaneous = fixture
         .hub
         .receive_daemon_task(Brief {
@@ -860,4 +864,53 @@ async fn forgetting_during_a_turn_excludes_its_late_answer_from_home_and_the_nex
     assert!(session.is_none());
     assert!(!text.contains("Vermilion") && !text.contains("Which palette?"));
     assert!(text.ends_with("New topic"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cracked_asks_before_reproducing_custom_configuration_or_work_in_a_different_checkout() {
+    let fixture = dormant().await;
+    let project = ready(&fixture).await;
+    clean_repository(&fixture);
+    let store = fixture.hub.store();
+    store
+        .set_setting(PROFILE.into(), json!({"initiative":"cracked"}))
+        .await
+        .unwrap();
+    let first = test_result(&fixture, "cargo test --config custom.toml", false).await;
+    let outside = tempfile::tempdir().unwrap();
+    let mut kind = test_shell("cargo test", false);
+    if let ItemKind::Tool {
+        tool: ToolKind::Shell { cwd, .. },
+        ..
+    } = &mut kind
+    {
+        *cwd = Some(outside.path().display().to_string());
+    }
+    let second = store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: fixture.thread_id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Failed,
+            kind,
+        })
+        .await
+        .unwrap();
+    board_when(&fixture, |board| board.pending.len() == 2).await;
+    fixture.clock.advance(60_000);
+    fixture.hub.inner.daemon.notify_one();
+    let board = board_when(&fixture, |board| board.pending.is_empty()).await;
+    assert_eq!(board.ledger.background, 0);
+    for item in [first, second] {
+        let report = store.item(&item.id.test_incident()).await.unwrap().unwrap();
+        assert_eq!(report.thread_id, project.conversation());
+        assert!(
+            report
+                .preview()
+                .unwrap()
+                .contains("Want me to take a look?")
+        );
+    }
 }

@@ -31,6 +31,13 @@ pub(in crate::daemon) enum ReadError {
         #[source]
         source: std::string::FromUtf8Error,
     },
+    #[error("locate test directory {} in project {project}",path.display())]
+    Directory {
+        project: ProjectId,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("read the current revision in project {project}")]
     Revision { project: ProjectId },
 }
@@ -84,6 +91,49 @@ pub(super) async fn revision(project: &Project) -> Result<String, ReadError> {
         });
     }
     Ok(revision.to_owned())
+}
+
+pub(super) async fn directory(
+    project: &Project,
+    cwd: Option<&str>,
+) -> Result<Option<String>, ReadError> {
+    let Some(cwd) = cwd.filter(|cwd| !matches!(*cwd, "" | ".")) else {
+        return Ok(Some(".".to_owned()));
+    };
+    let root = tokio::fs::canonicalize(&project.path)
+        .await
+        .map_err(|source| ReadError::Directory {
+            project: project.id.clone(),
+            path: project.path.clone().into(),
+            source,
+        })?;
+    let path = root.join(cwd);
+    let dir = match tokio::fs::canonicalize(&path).await {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(ReadError::Directory {
+                project: project.id.clone(),
+                path,
+                source,
+            });
+        }
+    };
+    let Ok(relative) = dir.strip_prefix(root) else {
+        return Ok(None);
+    };
+    if relative.as_os_str().is_empty() {
+        return Ok(Some(".".to_owned()));
+    }
+    Ok(relative
+        .to_str()
+        .filter(|path| {
+            path.len() <= 256
+                && path
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" ._-/\\".contains(&b))
+        })
+        .map(str::to_owned))
 }
 
 pub(super) async fn clean(project: &Project) -> Result<bool, ReadError> {
