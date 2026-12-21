@@ -84,7 +84,7 @@ artisan-folders = { workspace = true, features = ["desktop"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Document", "Element", "File", "HtmlCanvasElement", "Location", "MessageEvent", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
+web-sys = { version = "0.3", features = ["ClipboardEvent", "DataTransfer", "Document", "Element", "File", "FileList", "HtmlCanvasElement", "Location", "MessageEvent", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "file_chooser"] }
@@ -111,7 +111,11 @@ windows-registry = "0.6"
 [target.'cfg(windows)'.dev-dependencies]
 aqua-ime-tsf = { workspace = true, features = ["double"] }
 
-[dev-dependencies]
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+web-sys = { version = "0.3", features = ["ClipboardEventInit", "DataTransferItem", "DataTransferItemList"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aqua-a11y-uia = { workspace = true }
 axum.workspace = true
 aqua-media = { workspace = true }
@@ -130,6 +134,10 @@ harness = false
 [build-dependencies]
 artisan-payload.workspace = true
 embed-resource = "=3.0.11"
+
+[[test]]
+name = "browser"
+path = "tests/shell/application/listener.rs"
 
 [[test]]
 name = "integration"

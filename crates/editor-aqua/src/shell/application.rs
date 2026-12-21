@@ -23,6 +23,8 @@ mod browser_startup;
 #[cfg(test)]
 #[path = "../../tests/shell/application/browser_startup.rs"]
 mod browser_startup_tests;
+#[cfg(target_arch = "wasm32")]
+mod listener;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
@@ -563,7 +565,6 @@ impl<V: SectionViews> ShellApplication<V> {
         views: V,
         canvas: web_sys::HtmlCanvasElement,
     ) -> Self {
-        use wasm_bindgen::JsCast as _;
         let history = match browser_history::BrowserHistory::install() {
             Ok((history, opening)) => {
                 if let Some(screen) = opening {
@@ -583,11 +584,11 @@ impl<V: SectionViews> ShellApplication<V> {
             Ok(input) => app.browser_input = Some(input),
             Err(error) => web_sys::console::warn_1(&error),
         }
-        let mut targets = vec![canvas.unchecked_ref()];
-        if let Some(input) = &app.browser_input {
-            targets.push(input.clipboard_target());
-        }
-        match browser_paste::BrowserPaste::install(&targets) {
+        let proxy = app
+            .browser_input
+            .as_ref()
+            .map(browser_input::BrowserInput::clipboard_target);
+        match browser_paste::BrowserPaste::install(&canvas, proxy) {
             Ok(paste) => app.browser_paste = Some(paste),
             Err(error) => web_sys::console::warn_1(&error),
         }

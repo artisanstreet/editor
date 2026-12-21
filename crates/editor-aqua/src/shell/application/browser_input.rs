@@ -1,3 +1,5 @@
+pub(in crate::shell) use super::listener::Listener;
+use super::listener::Phase;
 use aqua::{
     AppCtx, UiApp,
     mailbox::{Mailbox, SendError, Sender},
@@ -5,7 +7,7 @@ use aqua::{
 use aqua_core::{ImeEvent, InputEvent, NodeId};
 use aqua_ui::tree::NodeKind;
 use std::{cell::Cell, num::NonZeroUsize, rc::Rc};
-use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use web_sys::{
     Event, EventTarget, HtmlCanvasElement, HtmlElement, KeyboardEvent, MouseEvent, js_sys,
 };
@@ -48,61 +50,6 @@ extern "C" {
 
     #[wasm_bindgen(constructor, catch, js_class = "KeyboardEvent")]
     fn new(name: &str, original: &JsValue) -> Result<ForwardedKey, JsValue>;
-}
-
-#[derive(Clone, Copy)]
-enum Phase {
-    Capture,
-    Bubble,
-}
-
-pub(in crate::shell) struct Listener {
-    target: EventTarget,
-    name: &'static str,
-    phase: Phase,
-    callback: Closure<dyn FnMut(Event)>,
-}
-
-impl Listener {
-    pub(in crate::shell) fn install(
-        target: &EventTarget,
-        name: &'static str,
-        callback: impl FnMut(Event) + 'static,
-    ) -> Result<Self, JsValue> {
-        Self::install_in(Phase::Bubble, target, name, callback)
-    }
-
-    fn install_in(
-        phase: Phase,
-        target: &EventTarget,
-        name: &'static str,
-        callback: impl FnMut(Event) + 'static,
-    ) -> Result<Self, JsValue> {
-        let callback = Closure::new(callback);
-        target.add_event_listener_with_callback_and_bool(
-            name,
-            callback.as_ref().unchecked_ref(),
-            matches!(phase, Phase::Capture),
-        )?;
-        Ok(Self {
-            target: target.clone(),
-            name,
-            phase,
-            callback,
-        })
-    }
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        if let Err(error) = self.target.remove_event_listener_with_callback_and_bool(
-            self.name,
-            self.callback.as_ref().unchecked_ref(),
-            matches!(self.phase, Phase::Capture),
-        ) {
-            web_sys::console::warn_1(&error);
-        }
-    }
 }
 
 struct Proxy(TextArea);

@@ -5,7 +5,7 @@ pub(super) use browser::BrowserPaste;
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use super::super::browser_input::Listener;
+    use super::super::listener::Listener;
     use super::decode;
     use aqua::mailbox::{Mailbox, SendError, Sender};
     use aqua::prelude::NodeId;
@@ -14,7 +14,7 @@ mod browser {
     use tokio::sync::mpsc;
     use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
     use wasm_bindgen_futures::{JsFuture, spawn_local};
-    use web_sys::{Event, EventTarget, js_sys};
+    use web_sys::{Event, EventTarget, HtmlCanvasElement, js_sys};
 
     #[wasm_bindgen]
     extern "C" {
@@ -207,38 +207,42 @@ mod browser {
     }
 
     impl BrowserPaste {
-        pub(crate) fn install(targets: &[&EventTarget]) -> Result<Self, JsValue> {
+        pub(crate) fn install(
+            canvas: &HtmlCanvasElement,
+            proxy: Option<&EventTarget>,
+        ) -> Result<Self, JsValue> {
             let snapshot = Rc::new(RefCell::new(Snapshot::default()));
             let ready = Mailbox::new(
                 NonZeroUsize::new(16).expect("invariant: nonzero clipboard queue capacity"),
             );
             let (requests, receiver) = mpsc::channel(16);
             let mut listeners = Vec::new();
-            for target in targets {
+            listeners.push(Listener::paste(canvas, proxy, {
                 let snapshot = Rc::clone(&snapshot);
                 let requests = requests.clone();
-                listeners.push(Listener::install(target, "paste", move |event| {
-                    let data = event.unchecked_ref::<PasteEvent>().data();
-                    let (Some(node), Some(data)) = (snapshot.borrow().focus, data) else {
-                        return;
+                move |data| {
+                    let Some(node) = snapshot.borrow().focus else {
+                        return false;
                     };
-                    let carried = Carried::of(&data);
+                    let carried = Carried::of(data.unchecked_ref());
                     if carried.is_empty() {
-                        return;
+                        return false;
                     }
                     match requests.try_send(Request::Paste {
                         target: node,
                         carried,
                     }) {
-                        Ok(()) => event.prevent_default(),
+                        Ok(()) => true,
                         Err(mpsc::error::TrySendError::Full(_)) => {
                             tracing::warn!("browser paste request queue is full");
+                            false
                         }
-                        Err(mpsc::error::TrySendError::Closed(_)) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => false,
                     }
-                })?);
-            }
-            for target in targets {
+                }
+            })?);
+            let canvas = canvas.unchecked_ref::<EventTarget>();
+            for target in std::iter::once(canvas).chain(proxy) {
                 for name in ["copy", "cut"] {
                     let snapshot = Rc::clone(&snapshot);
                     let requests = requests.clone();
@@ -268,36 +272,34 @@ mod browser {
                     })?);
                 }
             }
-            if let Some(canvas) = targets.first() {
-                listeners.push(Listener::install(canvas, "dragover", move |event| {
-                    let Some(transfer) = event.unchecked_ref::<DropEvent>().transfer() else {
-                        return;
-                    };
-                    if carries_content(&transfer) {
-                        event.prevent_default();
-                        transfer.set_drop_effect("copy");
-                    }
-                })?);
-                listeners.push(Listener::install(canvas, "drop", move |event| {
+            listeners.push(Listener::install(canvas, "dragover", move |event| {
+                let Some(transfer) = event.unchecked_ref::<DropEvent>().transfer() else {
+                    return;
+                };
+                if carries_content(&transfer) {
                     event.prevent_default();
-                    let Some(transfer) = event.unchecked_ref::<DropEvent>().transfer() else {
-                        return;
-                    };
-                    let mut carried = Carried::of(&transfer);
-                    if !carried.images.is_empty() {
-                        carried.text = None;
+                    transfer.set_drop_effect("copy");
+                }
+            })?);
+            listeners.push(Listener::install(canvas, "drop", move |event| {
+                event.prevent_default();
+                let Some(transfer) = event.unchecked_ref::<DropEvent>().transfer() else {
+                    return;
+                };
+                let mut carried = Carried::of(&transfer);
+                if !carried.images.is_empty() {
+                    carried.text = None;
+                }
+                if carried.is_empty() {
+                    return;
+                }
+                match requests.try_send(Request::Drop(carried)) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        tracing::warn!("browser drop request queue is full");
                     }
-                    if carried.is_empty() {
-                        return;
-                    }
-                    match requests.try_send(Request::Drop(carried)) {
-                        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            tracing::warn!("browser drop request queue is full");
-                        }
-                    }
-                })?);
-            }
+                }
+            })?);
             spawn_local(read_in_order(receiver, ready.sender()));
             Ok(Self {
                 _listeners: listeners,
