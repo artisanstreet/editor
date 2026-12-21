@@ -1,5 +1,5 @@
 pub use crate::core::account::Provider;
-use crate::core::account::{AccountPhase, Challenge, Factor};
+use crate::core::account::{AccountPhase, Challenge, Factor, SessionEnd};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EmailProblem {
@@ -17,15 +17,25 @@ pub enum Step {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum View {
     Restoring,
-    Form { problem: Option<EmailProblem> },
+    Form {
+        problem: Option<EmailProblem>,
+        ended: Option<SessionEnd>,
+    },
     Sending,
-    Browser { provider: Provider },
+    Browser {
+        provider: Provider,
+    },
     Passkey,
     Waiting,
     Approved,
-    SecondFactor { step: Step, challenge: Challenge },
+    SecondFactor {
+        step: Step,
+        challenge: Challenge,
+    },
     Finishing,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,7 +56,10 @@ pub use editor_core::AccountLink as Link;
 #[must_use]
 pub fn view_of(phase: &AccountPhase, problem: Option<EmailProblem>) -> View {
     match phase {
-        AccountPhase::SignedOut => View::Form { problem },
+        AccountPhase::SignedOut { ended } => View::Form {
+            problem,
+            ended: *ended,
+        },
         AccountPhase::Restoring | AccountPhase::Authenticated { .. } => View::Restoring,
         AccountPhase::Requesting => View::Sending,
         AccountPhase::Browser { provider } => View::Browser {
@@ -128,9 +141,11 @@ pub fn feedback_of(view: &View) -> Feedback {
     match view {
         View::Form {
             problem: Some(EmailProblem::Missing),
+            ..
         } => Feedback::Error("Enter your email address and we'll send you a sign-in link.".into()),
         View::Form {
             problem: Some(EmailProblem::Malformed),
+            ..
         } => Feedback::Error(
             "That doesn't look like an email address. Check for typos and try again.".into(),
         ),
@@ -156,7 +171,14 @@ pub fn feedback_of(view: &View) -> Feedback {
             "That recovery code didn't work. Each one only works once, so try another.".into(),
         ),
         View::Failed { message } => Feedback::Error(message.clone()),
-        View::Form { problem: None }
+        View::Form {
+            problem: None,
+            ended: Some(ended),
+        } => Feedback::Error(ended.message().to_owned()),
+        View::Form {
+            problem: None,
+            ended: None,
+        }
         | View::Restoring
         | View::Sending
         | View::Passkey

@@ -236,7 +236,7 @@ impl Entry {
         };
         use aqua_core::TextPurpose;
         let phase = if self.setup.previewing() {
-            &AccountPhase::SignedOut
+            &AccountPhase::SignedOut { ended: None }
         } else {
             core.account().phase()
         };
@@ -476,7 +476,7 @@ fn clear_account_problem(core: &mut Core) {
         AccountPhase::EmailApproved {
             rejected: Some(_), ..
         } => core.account_mut().clear_rejection(),
-        AccountPhase::SignedOut
+        AccountPhase::SignedOut { .. }
         | AccountPhase::Restoring
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }

@@ -2,6 +2,7 @@ mod enrollment;
 mod fleet;
 mod local;
 use local::LocalAccount;
+pub mod failure;
 pub mod management;
 pub mod passkeys;
 mod phone;
@@ -78,9 +79,35 @@ use crate::core::runtime::AbortOnDropHandle;
 
 pub type AccountMachine = artisan_account::network::MachineEntry;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    Expired,
+    AccountGone,
+}
+
+impl SessionEnd {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Expired => "You were signed out. Sign in again.",
+            Self::AccountGone => "This account is no longer available.",
+        }
+    }
+
+    pub(super) fn of(error: &NetworkError) -> Option<Self> {
+        match error.core_code() {
+            Some("unauthorized") => Some(Self::Expired),
+            Some("gone") => Some(Self::AccountGone),
+            Some(_) | None => None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum AccountPhase {
-    SignedOut,
+    SignedOut {
+        ended: Option<SessionEnd>,
+    },
     Restoring,
     Requesting,
     Browser {
@@ -343,7 +370,7 @@ enum Message {
     Finalized(u64, Result<SessionToken, NetworkError>),
     BrowserFailed(u64, Provider, BrowserFailure),
     PasskeyFailed(u64, PasskeySignInError),
-    PasskeyAdded(u64, Result<(), AddPasskeyError>),
+    PasskeyAdded(u64, failure::Attempt, Result<(), AddPasskeyError>),
     Synced(
         u64,
         Result<AccountProfile, NetworkError>,
@@ -352,7 +379,7 @@ enum Message {
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
     Request(u64, Result<(), NetworkError>, bool),
-    Managed(u64, Result<Outcome, NetworkError>),
+    Managed(u64, failure::Attempt, Result<Outcome, NetworkError>),
     MachinesChanged(u64),
 }
 
@@ -512,8 +539,8 @@ impl Account {
             #[cfg(not(target_arch = "wasm32"))]
             (None, Some(_), None) => AccountPhase::Restoring,
             #[cfg(target_arch = "wasm32")]
-            (None, Some(_), None) => AccountPhase::SignedOut,
-            (None, None, _) => AccountPhase::SignedOut,
+            (None, Some(_), None) => AccountPhase::SignedOut { ended: None },
+            (None, None, _) => AccountPhase::SignedOut { ended: None },
         };
         #[cfg(target_arch = "wasm32")]
         let phase = redirect_problem().map_or(phase, |message| AccountPhase::Error { message });
@@ -574,7 +601,7 @@ impl Account {
     pub fn profile(&self) -> Option<&AccountProfile> {
         match &self.phase {
             AccountPhase::Authenticated { profile, .. } => Some(profile),
-            AccountPhase::SignedOut
+            AccountPhase::SignedOut { .. }
             | AccountPhase::Restoring
             | AccountPhase::Requesting
             | AccountPhase::Browser { .. }
@@ -685,7 +712,7 @@ impl Account {
         self.last_error = Some(problem);
         self.changed();
     }
-    fn clear_session(&mut self) {
+    fn clear_session(&mut self, ended: Option<SessionEnd>) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_some()
             && let Err(error) = self.services.vault.delete(&self.files.dir, &self.base_url)
@@ -704,7 +731,7 @@ impl Account {
             };
         }
         self.binding = None;
-        self.phase = AccountPhase::SignedOut;
+        self.phase = AccountPhase::SignedOut { ended };
         self.reset_fleet();
         self.stop_watching_machines();
         self.relay_quota = None;
@@ -729,9 +756,11 @@ impl Account {
         self.changed();
     }
     fn fail_sign_in(&mut self, error: &NetworkError) {
-        self.phase = AccountPhase::Error {
-            message: plain_failure(error),
-        };
+        self.reject_sign_in(failure::sign_in_failure(error).to_owned());
+    }
+    fn reject_sign_in(&mut self, message: String) {
+        self.sign_in = None;
+        self.phase = AccountPhase::Error { message };
         self.changed();
     }
     pub fn request_link(&mut self, email: &str, device_name: String) {
@@ -913,7 +942,7 @@ impl Account {
     pub fn dismiss_error(&mut self) {
         self.sign_in = None;
         self.sign_generation += 1;
-        self.phase = AccountPhase::SignedOut;
+        self.phase = AccountPhase::SignedOut { ended: None };
         self.changed();
     }
     pub fn refresh(&mut self) {
@@ -942,7 +971,7 @@ impl Account {
                     },
                     Err(_) => None,
                 };
-                let retry = matches!(&result, Err(error) if !is_session_invalid(error));
+                let retry = matches!(&result, Err(error) if SessionEnd::of(error).is_none());
                 let (applied, acknowledged) = tokio::sync::oneshot::channel();
                 if sender
                     .send(Message::Synced(generation, result, quota, applied))
@@ -974,7 +1003,7 @@ impl Account {
                 }
             });
         }
-        self.clear_session();
+        self.clear_session(None);
     }
     pub fn sign_out_everywhere(&mut self) {
         self.request_action(None);
@@ -1120,11 +1149,7 @@ impl Account {
             }
             Message::PollFailed(generation, error) if generation == self.sign_generation => {
                 tracing::warn!(generation, %error, "couldn't schedule sign-in polling");
-                self.sign_in = None;
-                self.phase = AccountPhase::Error {
-                    message: "Couldn't check your sign-in. Request a new link.".to_owned(),
-                };
-                self.changed();
+                self.reject_sign_in("Couldn't check your sign-in. Request a new link.".to_owned());
                 None
             }
             Message::Status(generation, id, secret, result, applied)
@@ -1144,21 +1169,17 @@ impl Account {
             Message::BrowserFailed(generation, provider, failure)
                 if generation == self.sign_generation =>
             {
-                self.sign_in = None;
-                self.phase = AccountPhase::Error {
-                    message: failure.message(provider),
-                };
-                self.changed();
+                self.reject_sign_in(failure.message(provider));
                 None
             }
             Message::PasskeyFailed(generation, error) if generation == self.sign_generation => {
                 self.passkey_failed(&error);
                 None
             }
-            Message::PasskeyAdded(generation, result)
+            Message::PasskeyAdded(generation, attempt, result)
                 if generation == self.management.generation =>
             {
-                self.passkey_added(result);
+                self.passkey_added(attempt, result);
                 None
             }
             Message::Synced(generation, result, quota, applied)
@@ -1186,8 +1207,10 @@ impl Account {
                 self.request_finished(result, remove);
                 None
             }
-            Message::Managed(generation, result) if generation == self.management.generation => {
-                self.managed(result);
+            Message::Managed(generation, attempt, result)
+                if generation == self.management.generation =>
+            {
+                self.managed(attempt, result);
                 None
             }
             Message::MachinesChanged(generation) => {
@@ -1242,7 +1265,7 @@ impl Account {
             }
             Ok(SignInStatus::Expired) => {
                 self.phase = AccountPhase::Error {
-                    message: "That sign-in request expired. Request a new link.".to_owned(),
+                    message: "That sign-in request expired. Start again.".to_owned(),
                 };
                 self.changed();
             }
@@ -1329,7 +1352,9 @@ impl Account {
                 self.events.account(AccountEvent::Synced);
                 self.changed();
             }
-            Err(error) if is_session_invalid(&error) => self.clear_session(),
+            Err(error) if let Some(ended) = SessionEnd::of(&error) => {
+                self.clear_session(Some(ended));
+            }
             Err(error) => {
                 tracing::warn!(?error, "Core unreachable; keeping the saved session");
                 if let AccountPhase::Authenticated { verified, .. } = &mut self.phase {
@@ -1356,8 +1381,10 @@ impl Account {
         self.request = None;
         match result {
             Ok(()) if remove => self.refresh(),
-            Ok(()) => self.clear_session(),
-            Err(error) if is_session_invalid(&error) => self.clear_session(),
+            Ok(()) => self.clear_session(None),
+            Err(error) if let Some(ended) = SessionEnd::of(&error) => {
+                self.clear_session(Some(ended));
+            }
             Err(source) if remove => self.report(
                 "Couldn't remove this Forge from your account.",
                 &AccountRequestError::RemoveForge(source),
@@ -1398,26 +1425,10 @@ impl BrowserFailure {
     }
 }
 
-fn is_session_invalid(error: &NetworkError) -> bool {
-    matches!(error, NetworkError::Core { code, .. } if matches!(code.as_str(), "unauthorized" | "gone"))
-}
-fn plain_failure(error: &NetworkError) -> String {
-    match error.core_code() {
-        Some("bad_request") => "Core could not use that request. Check the email address.",
-        Some("unauthorized") => "That sign-in link is invalid or already used.",
-        Some("forbidden") => "The email link is not approved yet, or the second factor is missing.",
-        Some("gone") => "That sign-in request expired. Request a new link.",
-        Some("rate_limited") => "Too many attempts. Wait a while and try again.",
-        Some(_) => "Core could not do that right now. Try again in a bit.",
-        None => "Could not reach Core. Check the connection and try again.",
-    }
-    .to_owned()
-}
-
 impl std::fmt::Debug for AccountPhase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
-            Self::SignedOut => "SignedOut",
+            Self::SignedOut { .. } => "SignedOut",
             Self::Restoring => "Restoring",
             Self::Requesting => "Requesting",
             Self::Browser { .. } => "Browser",

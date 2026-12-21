@@ -3,7 +3,7 @@
 mod desktop;
 use artisan_account::network::{
     passkeys::{Assertion, Bytes, CreationChallenge, Registration, SignInChallenge},
-    settings::Change,
+    settings::{Change, Method},
 };
 use axum::{
     Router,
@@ -269,7 +269,10 @@ fn dismissing_the_prompt_returns_to_the_sign_in_form_without_an_error() {
         core.drain();
         !matches!(core.account().phase(), AccountPhase::Passkey)
     });
-    assert!(matches!(core.account().phase(), AccountPhase::SignedOut));
+    assert!(matches!(
+        core.account().phase(),
+        AccountPhase::SignedOut { ended: None }
+    ));
 }
 
 #[test]
@@ -304,4 +307,87 @@ fn an_unknown_passkey_says_how_to_sign_in_instead() {
         core.account().phase(),
         AccountPhase::Error { message } if message.contains("Sign in another way")
     ));
+}
+
+fn refused(status: StatusCode, code: &'static str) -> impl IntoResponse {
+    (
+        status,
+        json!({"error": {"code": code, "message": "no", "request_id": "r"}}).to_string(),
+    )
+}
+
+fn signed_in(server: &StubServer, directory: &std::path::Path) -> Core {
+    let mut core = open(server.url(), Prompt::default(), directory);
+    core.account_mut().sign_in_with_passkey();
+    wait_until("the passkey signs the account in", LIVENESS, || {
+        core.drain();
+        core.account().profile().is_some()
+    });
+    core
+}
+
+#[test]
+fn an_expired_passkey_request_and_a_deletion_nobody_scheduled_keep_the_session() {
+    let gone = || async { refused(StatusCode::GONE, "gone") };
+    let server = runtime().block_on(StubServer::serve(
+        sign_in_server()
+            .route("/v1/account/passkeys/options", post(gone))
+            .route("/v1/account/deletion/cancel", post(gone)),
+    ));
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = signed_in(&server, directory.path());
+    let shown = |core: &mut Core| {
+        wait_until("the refusal shows", LIVENESS, || {
+            core.drain();
+            core.account().management().problem().is_some() || core.account().profile().is_none()
+        });
+        assert!(
+            core.account().profile().is_some(),
+            "the account stays signed in"
+        );
+        core.account()
+            .management()
+            .problem()
+            .map(|problem| problem.headline().to_owned())
+    };
+    core.account_mut().add_passkey("Phone".to_owned(), None);
+    let passkey = shown(&mut core);
+    core.account_mut().manage(Change::CancelDeletion);
+    let deletion = shown(&mut core);
+    assert_ne!(passkey, deletion, "each refusal has its own message");
+}
+
+#[test]
+fn the_same_refusal_reads_differently_for_each_change() {
+    let conflict = || async { refused(StatusCode::CONFLICT, "conflict") };
+    let forbidden = || async { refused(StatusCode::FORBIDDEN, "forbidden") };
+    let server = runtime().block_on(StubServer::serve(
+        sign_in_server()
+            .route("/v1/account/profile/username", post(conflict))
+            .route("/v1/account/sign-in-methods/email/remove", post(conflict))
+            .route("/v1/account/deletion/request", post(forbidden)),
+    ));
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = signed_in(&server, directory.path());
+    let mut headline = |change| {
+        core.account_mut().manage(change);
+        wait_until("the refusal shows", LIVENESS, || {
+            core.drain();
+            core.account().management().problem().is_some()
+        });
+        core.account()
+            .management()
+            .problem()
+            .expect("a refused change shows why")
+            .headline()
+            .to_owned()
+    };
+    let username = headline(Change::Username("sander".to_owned()));
+    let unlink = headline(Change::Unlink(Method::Email, None));
+    let wrong_code = headline(Change::Delete(Some("012345".to_owned())));
+    let no_code = headline(Change::Delete(None));
+    assert!(username.contains("username"), "{username}");
+    assert!(unlink.contains("sign in"), "{unlink}");
+    assert!(wrong_code.contains("code"), "{wrong_code}");
+    assert!(!no_code.contains("code"), "{no_code}");
 }

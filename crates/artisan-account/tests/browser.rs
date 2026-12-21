@@ -59,6 +59,12 @@ fn only_callbacks_carrying_our_state_are_answers() {
         ),
         Arrival::Callback(Callback::Problem(Problem::EmailTaken))
     );
+    for (slug, problem) in [("lost", Problem::Lost), ("expired", Problem::Expired)] {
+        assert_eq!(
+            arrival(&format!("/callback?state={state}&error={slug}"), &state),
+            Arrival::Callback(Callback::Problem(problem))
+        );
+    }
     assert_eq!(
         arrival(&format!("/callback?state={state}&error=whatever"), &state),
         Arrival::Callback(Callback::Problem(Problem::Unfinished))

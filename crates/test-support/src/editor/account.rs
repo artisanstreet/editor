@@ -184,13 +184,18 @@ async fn me(headers: HeaderMap) -> Response {
     match session {
         None => StatusCode::UNAUTHORIZED.into_response(),
         Some((profile, SyncReply::Answer)) => axum::Json(profile).into_response(),
-        Some((_, SyncReply::Fail(status))) => (
-            status,
-            axum::Json(
-                serde_json::json!({"error": {"code": "internal", "message": "stub failure"}}),
-            ),
-        )
-            .into_response(),
+        Some((_, SyncReply::Fail(status))) => {
+            let code = match status {
+                StatusCode::UNAUTHORIZED => "unauthorized",
+                StatusCode::GONE => "gone",
+                _ => "internal",
+            };
+            (
+                status,
+                axum::Json(serde_json::json!({"error": {"code": code, "message": "stub failure", "request_id": "stub"}})),
+            )
+                .into_response()
+        }
         Some((_, SyncReply::Hold(held))) => {
             let (request, answer) =
                 HeldRequest::hold(axum::http::Method::GET, "/v1/me".to_owned(), Bytes::new());

@@ -93,7 +93,53 @@ pub enum NetworkError {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    BadRequest,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Conflict,
+    Gone,
+    PayloadTooLarge,
+    RateLimited,
+    QuotaExceeded,
+    Unavailable,
+    Internal,
+    Unknown,
+}
+
+impl Refusal {
+    #[must_use]
+    pub fn of(code: &str) -> Self {
+        match code {
+            "bad_request" => Self::BadRequest,
+            "unauthorized" => Self::Unauthorized,
+            "forbidden" => Self::Forbidden,
+            "not_found" => Self::NotFound,
+            "conflict" => Self::Conflict,
+            "gone" => Self::Gone,
+            "payload_too_large" => Self::PayloadTooLarge,
+            "rate_limited" => Self::RateLimited,
+            "quota_exceeded" => Self::QuotaExceeded,
+            "unavailable" => Self::Unavailable,
+            "internal" => Self::Internal,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 impl NetworkError {
+    #[must_use]
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.core_code().map(Refusal::of)
+    }
+
+    #[must_use]
+    pub const fn no_connection(&self) -> bool {
+        matches!(self, Self::Transport { .. })
+    }
+
     #[must_use]
     pub const fn is_unreachable(&self) -> bool {
         !matches!(self, Self::Core { .. })
