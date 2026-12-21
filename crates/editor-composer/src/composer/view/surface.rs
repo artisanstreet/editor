@@ -392,6 +392,7 @@ impl ComposerOwner {
             theme,
             config.as_ref(),
             model,
+            host.settings.model_customizations(),
             fallback,
             Some(Rc::clone(&self.dispatch)),
             match &controller.target {

@@ -598,7 +598,10 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     )));
     let selected = &options[2].apply;
     assert_eq!(selected.speed.as_deref(), Some("ultrafast"));
-    assert_eq!(super::model_details(selected, Some(&model)), ["Superfast"]);
+    assert_eq!(
+        super::model_details(selected, Some(&model), &[]),
+        ["Superfast"]
+    );
     let reopened = picker.axis_options(Axis::Speed, selected, Some(&model));
     assert!(reopened[2].selected);
     assert!(!reopened[0].selected);
@@ -623,8 +626,125 @@ fn model_trigger_shows_context_and_default_or_fixed_effort() {
         ..artisan_api::EngineConfig::new(artisan_api::EngineId::Antigravity)
     };
     assert_eq!(
-        super::model_details(&config, Some(&model)),
+        super::model_details(&config, Some(&model), &[]),
         ["128K", "Medium"]
+    );
+}
+
+#[test]
+fn the_closed_picker_keeps_scoped_labels_and_effective_defaults_when_a_model_is_selected() {
+    use crate::composer::picker::{Axis, PickerState};
+    use artisan_api::{CustomizationScope, EngineConfig, EngineId, Model, ModelCustomization};
+
+    let model = Model {
+        id: "review".into(),
+        efforts: vec!["medium".into(), "high".into()],
+        default_effort: Some("high".into()),
+        context_window: Some(262_144),
+        speeds: speed_tiers(),
+        ..Model::default()
+    };
+    let config = EngineConfig {
+        model: Some(model.id.clone()),
+        speed: Some("ultrafast".into()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    let scoped = |axis: Axis, id: &str, label: &str| ModelCustomization {
+        name: label.into(),
+        scope: CustomizationScope {
+            harness: Some(config.engine),
+            model: Some(model.id.clone()),
+        },
+        axis,
+        native_id: id.into(),
+        label: Some(label.into()),
+        semantic: None,
+        hidden: None,
+    };
+    let mut picker = PickerState::default();
+    picker.customizations = vec![
+        scoped(Axis::Context, "262144", "Full"),
+        scoped(Axis::Thinking, "high", "Detailed"),
+        scoped(Axis::Speed, "ultrafast", "Sprint"),
+        ModelCustomization {
+            scope: CustomizationScope::default(),
+            ..scoped(Axis::Thinking, "high", "Thorough")
+        },
+    ];
+    let details = |selected| super::model_details(selected, Some(&model), &picker.customizations);
+    let selected = |axis| {
+        picker
+            .axis_options(axis, &config, Some(&model))
+            .into_iter()
+            .find(|choice| choice.selected)
+            .unwrap()
+    };
+    let options = [Axis::Context, Axis::Thinking, Axis::Speed].map(selected);
+    assert_eq!(options[1].apply.effort.as_deref(), Some("high"));
+    assert_eq!(options[2].apply.speed.as_deref(), Some("ultrafast"));
+    assert_eq!(
+        details(&config),
+        options.each_ref().map(|option| option.label.as_str())
+    );
+    assert_eq!(details(&options[1].apply), ["Full", "Detailed", "Sprint"]);
+    let other = Model {
+        id: "draft".into(),
+        ..model.clone()
+    };
+    let draft = EngineConfig {
+        model: Some(other.id.clone()),
+        ..config
+    };
+    assert_eq!(
+        super::model_details(&draft, Some(&other), &picker.customizations),
+        ["256K", "Thorough", "Superfast"]
+    );
+}
+
+#[test]
+fn regrouping_a_default_variant_keeps_its_binding_and_does_not_change_the_fallback() {
+    use crate::composer::picker::{Axis, PickerState};
+    use artisan_api::{
+        ChoiceSemantic, CustomizationScope, EngineConfig, EngineId, Model, ModelCustomization,
+        ThinkingLevel, Variant,
+    };
+
+    let model = Model {
+        id: "solver".into(),
+        variants: vec![Variant {
+            id: "analysis".into(),
+            label: "Analyze".into(),
+        }],
+        default_variant: Some("analysis".into()),
+        ..Model::default()
+    };
+    let config = EngineConfig {
+        model: Some(model.id.clone()),
+        ..EngineConfig::new(EngineId::OpenCode)
+    };
+    let mut picker = PickerState::default();
+    picker.customizations.push(ModelCustomization {
+        name: "Solve".into(),
+        scope: CustomizationScope::default(),
+        axis: Axis::Variant,
+        native_id: "analysis".into(),
+        label: None,
+        semantic: Some(ChoiceSemantic::Intensity(ThinkingLevel::High)),
+        hidden: None,
+    });
+    let selected = picker
+        .axis_options(Axis::Thinking, &config, Some(&model))
+        .into_iter()
+        .find(|choice| choice.selected)
+        .unwrap();
+    assert_eq!(selected.apply.variant.as_deref(), Some("analysis"));
+    assert_eq!(
+        super::model_details(&config, Some(&model), &picker.customizations),
+        [selected.label]
+    );
+    assert_eq!(
+        super::model_details(&selected.apply, Some(&model), &[]),
+        ["Analyze"]
     );
 }
 

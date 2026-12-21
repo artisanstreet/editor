@@ -5,6 +5,7 @@ use aqua_ui::{
     element::{Container, Element, Scroll},
     style::{Length, Style},
 };
+use artisan_api::{ConfigBinding, ModelSpecification, OptionOrigin};
 use editor_assets::AssetId;
 use editor_ui::{
     kit::{
@@ -243,6 +244,7 @@ pub(crate) fn model_trigger(
     theme: &ArtisanTheme,
     config: Option<&artisan_api::EngineConfig>,
     model: Option<&artisan_api::Model>,
+    customizations: &[artisan_api::ModelCustomization],
     fallback: &str,
     dispatch: Option<Dispatch>,
     detailed: bool,
@@ -260,7 +262,7 @@ pub(crate) fn model_trigger(
     );
     let details = config
         .filter(|_| detailed)
-        .map_or_default(|config| model_details(config, model));
+        .map_or_default(|config| model_details(config, model, customizations));
     let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name);
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
@@ -284,16 +286,43 @@ pub(crate) fn model_trigger(
         .build()
 }
 
+fn customized_label(
+    spec: Option<&ModelSpecification>,
+    binding: impl FnOnce() -> ConfigBinding,
+) -> Option<String> {
+    let spec = spec?;
+    let binding = binding();
+    spec.controls
+        .iter()
+        .flat_map(|control| &control.choices)
+        .find(|choice| {
+            matches!(choice.origin, OptionOrigin::Customization(_)) && choice.binding == binding
+        })
+        .map(|choice| choice.label.clone())
+}
+
 fn model_details(
     config: &artisan_api::EngineConfig,
     model: Option<&artisan_api::Model>,
+    customizations: &[artisan_api::ModelCustomization],
 ) -> Vec<String> {
+    let spec = model
+        .filter(|_| !customizations.is_empty())
+        .map(|model| model.specification(config.engine, customizations));
+    let spec = spec.as_ref();
     let context = model
         .and_then(|model| config.context_window_override().or(model.context_window))
-        .map(artisan_api::token_label);
-    let compaction = config
-        .compaction_window_override()
-        .map(|compaction| format!("{} compact", artisan_api::token_label(compaction)));
+        .map(|tokens| {
+            customized_label(spec, || {
+                ConfigBinding::Context(config.context_window_override())
+            })
+            .unwrap_or_else(|| artisan_api::token_label(tokens))
+        });
+    let compaction = config.compaction_window_override().map(|tokens| {
+        let label = customized_label(spec, || ConfigBinding::Compaction(Some(tokens)))
+            .unwrap_or_else(|| artisan_api::token_label(tokens));
+        format!("{label} compact")
+    });
     let effort = config
         .effort
         .as_ref()
@@ -306,7 +335,10 @@ fn model_details(
             })
         })
         .filter(|_| config.engine != artisan_api::EngineId::OpenCode)
-        .map(|effort| config.engine.effort_label(effort));
+        .map(|effort| {
+            customized_label(spec, || ConfigBinding::Effort(Some(effort.clone())))
+                .unwrap_or_else(|| config.engine.effort_label(effort))
+        });
     let variant = model
         .and_then(|model| {
             model
@@ -314,8 +346,11 @@ fn model_details(
                 .and_then(|id| model.variants.iter().find(|variant| variant.id == id))
         })
         .map(|variant| {
-            artisan_api::ThinkingLevel::from_native(&variant.id)
-                .map_or_else(|| variant.label.clone(), |level| level.label().into())
+            customized_label(spec, || ConfigBinding::Variant(Some(variant.id.clone())))
+                .unwrap_or_else(|| {
+                    artisan_api::ThinkingLevel::from_native(&variant.id)
+                        .map_or_else(|| variant.label.clone(), |level| level.label().into())
+                })
         });
     let speed = model
         .and_then(|model| {
@@ -327,8 +362,12 @@ fn model_details(
             })
         })
         .map(|speed| {
-            artisan_api::SpeedLevel::from_native(&speed.id)
-                .map_or_else(|| speed.label.clone(), |level| level.label().into())
+            customized_label(spec, || ConfigBinding::Speed(Some(speed.id.clone()))).unwrap_or_else(
+                || {
+                    artisan_api::SpeedLevel::from_native(&speed.id)
+                        .map_or_else(|| speed.label.clone(), |level| level.label().into())
+                },
+            )
         });
     [context, compaction, effort, variant, speed]
         .into_iter()
