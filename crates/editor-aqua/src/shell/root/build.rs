@@ -226,10 +226,9 @@ impl RootViews {
                         measurement: Rc::clone(&self.composer_measurement),
                         above: None,
                     },
-                    self.navigation_views
-                        .composer_glide
-                        .launched()
-                        .then_some(card_width),
+                    (crate::ui::chat_bubble::daemon_enabled()
+                        || self.navigation_views.composer_glide.launched())
+                    .then_some(card_width),
                     clearance,
                 )?
             }
@@ -415,12 +414,22 @@ impl RootViews {
                     reduced,
                     &self.tree_emit(workspace),
                 );
-                let strip = crate::frame::strip::strip(
-                    &theme,
-                    &tabs,
-                    reduced,
-                    &self.sidebar_views.sidebar.emit(),
-                );
+                let strip = if crate::ui::chat_bubble::daemon_enabled()
+                    && let Screen::NewThread {
+                        project: Some(id), ..
+                    } = &screen
+                {
+                    crate::frame::strip::draft(&theme, host, id)
+                        .into_iter()
+                        .collect()
+                } else {
+                    crate::frame::strip::strip(
+                        &theme,
+                        &tabs,
+                        reduced,
+                        &self.sidebar_views.sidebar.emit(),
+                    )
+                };
                 (tree, strip)
             });
         let (tree, tabs) = match navigation {
@@ -512,16 +521,6 @@ impl RootViews {
                     reduced,
                 )
             }
-        };
-        #[cfg(feature = "capture")]
-        let body = match crate::capture::daemon::Preview::selected(&shell.core) {
-            Some(preview) => preview.render(
-                &theme,
-                self.sidebar_model(&theme, None, None, account.as_ref(), now),
-                shell.titlebar.workspace(&theme, window, Vec::new(), None, None),
-                workspace.conversation.items(),
-            ),
-            None => body,
         };
         let body = view::under_cover(
             body,

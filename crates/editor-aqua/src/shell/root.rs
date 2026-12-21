@@ -185,7 +185,9 @@ impl ResizeKey {
 }
 
 fn overview_shown(screen: &Screen, card_width: f32) -> bool {
-    matches!(screen, Screen::Thread { .. }) && crate::frame::overview::fits(card_width)
+    !crate::ui::chat_bubble::daemon_enabled()
+        && matches!(screen, Screen::Thread { .. })
+        && crate::frame::overview::fits(card_width)
 }
 
 impl RootViews {

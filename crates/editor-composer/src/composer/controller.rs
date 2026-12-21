@@ -1391,6 +1391,7 @@ impl Composer {
                 "Type your answer, then press Enter"
             }
             (_, true, Some(_)) => "Pick an answer above, or type your own",
+            (_, false, _) if editor_ui::chat_bubble::daemon_enabled() => "Send a message",
             (ComposerTarget::NewThread { .. }, false, _) => "What should we work on?",
             (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
                 "Interrupt and steer"

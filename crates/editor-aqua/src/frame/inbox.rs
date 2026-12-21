@@ -42,6 +42,17 @@ pub(crate) fn view(
                 crate::sidebar::machines::offline_line(host),
             )
         });
+    if crate::ui::chat_bubble::daemon_enabled()
+        && sidebar.search.borrow().text().trim().is_empty()
+        && let Some(host) = sidebar.host_data(core)
+    {
+        return Container::column()
+            .styles([Style::new().flex_grow(1.0).min_height(pct(0.0))])
+            .children(offline_notes)
+            .child(conversations(host, sidebar, &theme, emit))
+            .build()
+            .with_key(view::ROOT_KEY);
+    }
     let now = core.clock().now();
     let turn = if reduced {
         crate::sidebar::faces::Turn::Rest(sidebar.thread_turn.origin())
@@ -323,4 +334,93 @@ pub fn history_height(
         .min(available)
         .min(history)
         * fraction.clamp(0.0, 1.0)
+}
+
+pub(super) const ASSISTANT: &str = "Bev";
+
+pub(super) fn avatar(
+    theme: &ArtisanTheme,
+    project: &artisan_api::ProjectId,
+    mark: &crate::ui::project_mark::Mark,
+) -> Element {
+    if project.is_scratch() {
+        crate::ui::kit::IconSize::Md.glyph(
+            editor_assets::AssetId::TABLER_BOT_ID,
+            theme.colors.link.to_reference_paint(),
+        )
+    } else {
+        mark.view(theme.colors.text)
+    }
+}
+
+fn conversations(
+    host: &crate::core::HostData,
+    sidebar: &Sidebar,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    use crate::ui::kit::{RowItem, Surface};
+    use aqua_ui::element::{Container, Scroll};
+    use aqua_ui::style::{Length, Style};
+    use artisan_api::ProjectId;
+
+    let current = sidebar.open.as_ref().and_then(|id| host.threads.get(id));
+    let row = |id: &ProjectId, label: String| {
+        let selected = current.is_some_and(|t| &t.project_id == id);
+        let thread = current.filter(|_| selected).or_else(|| {
+            host.threads
+                .values()
+                .filter(|t| &t.project_id == id && !t.archived && t.parent_thread_id.is_none())
+                .max_by_key(|t| t.activity_seq)
+        });
+        let action = match thread {
+            Some(t) => ViewAction::OpenThread {
+                host: host.id.clone(),
+                instance: host.instance(),
+                thread: t.id.clone(),
+            },
+            None => ViewAction::NewThread(Some(id.clone())),
+        };
+        let mark = crate::ui::project_mark::Mark::of(host, id, theme.colors.mode);
+        let emit = Rc::clone(emit);
+        RowItem::new(
+            format!("daemon-{id}"),
+            *theme,
+            crate::sidebar::geometry::TOGGLE,
+            Surface::Inset,
+            label,
+        )
+        .leading(avatar(theme, id, &mark))
+        .selected(selected)
+        .on_activate(move || emit(action.clone()))
+        .build()
+    };
+    let mut projects: Vec<_> = host
+        .projects
+        .values()
+        .filter(|p| !p.removed && !p.id.is_scratch())
+        .collect();
+    projects.sort_by_key(|p| std::cmp::Reverse(p.seq));
+    let rows = projects.into_iter().map(|p| {
+        let name = host
+            .repository(&p.id)
+            .and_then(|r| r.web_url.as_deref())
+            .map_or_else(|| p.name.clone(), crate::sidebar::list::qualified_label);
+        row(&p.id, name)
+    });
+    let grow = Style::new().flex_grow(1.0).min_height(Length::Px(0.0));
+    Container::column()
+        .style(grow.clone())
+        .spaced(Space::S8)
+        .child(row(&ProjectId::scratch(), ASSISTANT.to_owned()))
+        .child(
+            Scroll::new()
+                .layout("column")
+                .preserve_offset(true)
+                .style(grow)
+                .child(Container::column().spaced(Space::S4).children(rows).build())
+                .build()
+                .with_key("daemon-projects"),
+        )
+        .build()
 }

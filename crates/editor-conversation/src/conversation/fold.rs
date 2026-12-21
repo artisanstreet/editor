@@ -2078,6 +2078,16 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
             ) if id == previous => 4.0,
             (_, Row::Text { block: 1.., .. }) => 0.0,
             (
+                Row::Text {
+                    slot: Slot::Prose | Slot::Text(TextSection::User),
+                    ..
+                },
+                Row::Text {
+                    slot: Slot::Prose | Slot::Text(TextSection::User),
+                    ..
+                },
+            ) if editor_ui::chat_bubble::daemon_enabled() => 12.0,
+            (
                 Row::Work { .. }
                 | Row::WorkHeader(_)
                 | Row::WorkEntry { .. }

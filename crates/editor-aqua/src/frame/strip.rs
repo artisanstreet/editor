@@ -77,14 +77,20 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
         theme.colors.text_muted
     };
     let id = tab.id.clone();
-    let label = tab
-        .location
-        .iter()
-        .map(String::as_str)
-        .chain([tab.title.as_str()])
-        .chain(tab.trail.iter().map(|(_, name)| name.as_str()))
-        .collect::<Vec<_>>()
-        .join(" / ");
+    let daemon = crate::ui::chat_bubble::daemon_enabled() && tab.trail.is_empty();
+    let label = if daemon {
+        tab.location
+            .clone()
+            .unwrap_or_else(|| super::inbox::ASSISTANT.to_owned())
+    } else {
+        tab.location
+            .iter()
+            .map(String::as_str)
+            .chain([tab.title.as_str()])
+            .chain(tab.trail.iter().map(|(_, name)| name.as_str()))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
     let content = Container::row()
         .spaced(Space::S6)
         .style(
@@ -96,18 +102,27 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                 .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
                 .align(AlignItems::CENTER),
         )
+        .children(daemon.then(|| super::inbox::avatar(theme, &tab.project, &tab.mark)))
+        .children(daemon.then(|| {
+            words(
+                TextRole::LabelStrong.text(theme, label.clone()),
+                color,
+                false,
+            )
+        }))
         .children(
             tab.location
                 .as_ref()
+                .filter(|_| !daemon)
                 .map(|location_label| location(theme, tab, location_label, Rc::clone(&emit))),
         )
         .children(
             tab.location
                 .as_ref()
-                .filter(|_| theme.form != Form::Narrow)
+                .filter(|_| !daemon && theme.form != Form::Narrow)
                 .map(|_| separator(theme)),
         )
-        .child(thread(theme, tab, reduced, Rc::clone(&emit)))
+        .children((!daemon).then(|| thread(theme, tab, reduced, Rc::clone(&emit))))
         .children(agents(theme, tab, &emit))
         .children(
             tab.outline
@@ -346,4 +361,36 @@ fn outline(theme: &ArtisanTheme, progress: f32, emit: Rc<dyn Fn(Event)>) -> Elem
         .style(Style::new().flex_shrink(0.0))
         .child(hit)
         .build()
+}
+
+pub(crate) fn draft(
+    theme: &ArtisanTheme,
+    host: &crate::core::HostData,
+    id: &ProjectId,
+) -> Option<Element> {
+    let label = if id.is_scratch() {
+        super::inbox::ASSISTANT.to_owned()
+    } else {
+        host.projects.get(id)?.name.clone()
+    };
+    let mark = Mark::of(host, id, theme.colors.mode);
+    Some(
+        Container::row()
+            .height(height(theme))
+            .style(
+                Style::new()
+                    .align(AlignItems::CENTER)
+                    .max_width(Length::Px(MAX_WIDTH)),
+            )
+            .padded(Space::S8)
+            .spaced(Space::S6)
+            .child(super::inbox::avatar(theme, id, &mark))
+            .child(words(
+                TextRole::LabelStrong.text(theme, label),
+                theme.colors.text,
+                false,
+            ))
+            .build()
+            .debug_selector(crate::frame::seam::ACTIVE),
+    )
 }

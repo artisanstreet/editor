@@ -231,6 +231,9 @@ fn destinations(
         (Glyph::Bars, "Usage", Command::Usage),
     ]
     .into_iter()
+    .filter(|(_, _, command)| {
+        !crate::ui::chat_bubble::daemon_enabled() || !matches!(command, Command::New)
+    })
     .filter(move |(_, _, command)| !local || !matches!(command, Command::Computers))
     .map(move |(glyph, label, command)| {
         let key = match (layout, glyph) {
