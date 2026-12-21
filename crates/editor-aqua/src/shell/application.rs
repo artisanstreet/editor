@@ -753,6 +753,13 @@ impl<V: SectionViews> ShellApplication<V> {
                         failed = true;
                     }
                 }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                crate::shell::workspace::SettingsPlatformEffect::BrowserSignIn(url) => {
+                    if let Err(error) = crate::shell::open_url(&url) {
+                        self.shell.core.account_mut().browser_launch_failed(&error);
+                        failed = true;
+                    }
+                }
                 #[cfg(target_arch = "wasm32")]
                 crate::shell::workspace::SettingsPlatformEffect::BrowserSignIn(url) => {
                     if let Err(error) = crate::shell::navigate_to_sign_in(&url) {

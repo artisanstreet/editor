@@ -6,6 +6,7 @@ use super::{
 };
 use aqua_core::TextPurpose;
 use aqua_ui::element::{Container, Element};
+use editor_core::account::BrowserSignIn;
 use editor_core::account::Provider;
 use editor_core::{AccountLink, AccountPhase, Core};
 use editor_ui::{
@@ -129,6 +130,20 @@ fn sign_in(
                         ))
                         .build(),
                 );
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            if !busy {
+                body = body.child(
+                    ui::actions()
+                        .child(action(
+                            "sign-in-browser",
+                            "Continue in browser",
+                            ButtonTone::Neutral,
+                            false,
+                            ViewAction::AccountBrowser(BrowserSignIn::ExistingSession),
+                        ))
+                        .build(),
+                );
+            }
             if let AccountPhase::Error { message } = core.account().phase() {
                 body = body.child(
                     ui::problem(
@@ -140,6 +155,15 @@ fn sign_in(
                     .build(),
                 );
             }
+        }
+        AccountPhase::DeviceApproval { code } => {
+            body = body
+                .child(text(
+                    theme,
+                    format!("Approve in your browser only if the code is {code}."),
+                    false,
+                ))
+                .child(ui::actions().child(start()).build());
         }
         AccountPhase::Restoring => {
             body = body.child(text(theme, "This device's sign-in was saved by an earlier Editor. Checking it with the account service…", true))
@@ -307,7 +331,7 @@ fn upgrade(
                     &format!("Continue with {}", provider.name()),
                     ButtonTone::Neutral,
                     false,
-                    ViewAction::AccountProvider(provider),
+                    ViewAction::AccountBrowser(BrowserSignIn::Provider(provider)),
                     Rc::clone(emit),
                 )
             }))

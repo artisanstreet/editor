@@ -42,6 +42,7 @@ pub(crate) fn entry_gate(phase: &AccountPhase) -> EntryGate {
         AccountPhase::SignedOut { .. }
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
+        | AccountPhase::DeviceApproval { .. }
         | AccountPhase::Passkey
         | AccountPhase::Pending { .. }
         | AccountPhase::EmailApproved { .. }

@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod approval;
 mod enrollment;
 mod fleet;
 mod local;
@@ -103,6 +105,13 @@ impl SessionEnd {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserSignIn {
+    Provider(Provider),
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    ExistingSession,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum AccountPhase {
     SignedOut {
@@ -112,6 +121,9 @@ pub enum AccountPhase {
     Requesting,
     Browser {
         provider: Provider,
+    },
+    DeviceApproval {
+        code: String,
     },
     Passkey,
     Pending {
@@ -368,7 +380,7 @@ enum Message {
         tokio::sync::oneshot::Sender<()>,
     ),
     Finalized(u64, Result<SessionToken, NetworkError>),
-    BrowserFailed(u64, Provider, BrowserFailure),
+    BrowserFailed(u64, BrowserFailure),
     PasskeyFailed(u64, PasskeySignInError),
     PasskeyAdded(u64, failure::Attempt, Result<(), AddPasskeyError>),
     Synced(
@@ -605,6 +617,7 @@ impl Account {
             | AccountPhase::Restoring
             | AccountPhase::Requesting
             | AccountPhase::Browser { .. }
+            | AccountPhase::DeviceApproval { .. }
             | AccountPhase::Passkey
             | AccountPhase::Pending { .. }
             | AccountPhase::EmailApproved { .. }
@@ -840,8 +853,20 @@ impl Account {
         })));
     }
 
+    pub fn begin_browser_sign_in(
+        &mut self,
+        method: BrowserSignIn,
+        auth_origin: &str,
+    ) -> Option<String> {
+        match method {
+            BrowserSignIn::Provider(provider) => self.sign_in_with(provider, auth_origin),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            BrowserSignIn::ExistingSession => self.sign_in_from_browser(auth_origin),
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
+    fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
         let started = Handoff::generate()
             .map_err(StartBrowserSignInError::Handoff)
             .and_then(|handoff| {
@@ -883,10 +908,10 @@ impl Account {
                         .map(|(_, token)| token),
                 ),
                 Ok(Callback::Problem(problem)) => {
-                    Message::BrowserFailed(generation, provider, BrowserFailure::Problem(problem))
+                    Message::BrowserFailed(generation, BrowserFailure::Problem(provider, problem))
                 }
                 Err(error) => {
-                    Message::BrowserFailed(generation, provider, BrowserFailure::Receive(error))
+                    Message::BrowserFailed(generation, BrowserFailure::Receive(provider, error))
                 }
             };
             sender.offer(message).await;
@@ -895,7 +920,7 @@ impl Account {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
+    fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
         let provider = match provider {
             Provider::Google => "google",
             Provider::GitHub => "github",
@@ -1166,10 +1191,8 @@ impl Account {
                 self.finalized(result);
                 None
             }
-            Message::BrowserFailed(generation, provider, failure)
-                if generation == self.sign_generation =>
-            {
-                self.reject_sign_in(failure.message(provider));
+            Message::BrowserFailed(generation, failure) if generation == self.sign_generation => {
+                self.reject_sign_in(failure.message());
                 None
             }
             Message::PasskeyFailed(generation, error) if generation == self.sign_generation => {
@@ -1399,22 +1422,26 @@ impl Account {
 
 #[derive(Debug)]
 enum BrowserFailure {
-    Problem(Problem),
-    Receive(ReceiveError),
+    Problem(Provider, Problem),
+    Receive(Provider, ReceiveError),
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    Approval(artisan_account::remote::ApprovalError),
 }
 
 impl BrowserFailure {
-    fn message(&self, provider: Provider) -> String {
+    fn message(&self) -> String {
         match self {
-            Self::Problem(problem) => problem.message(provider),
-            Self::Receive(error) => {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Self::Approval(error) => approval::message(error),
+            Self::Problem(provider, problem) => problem.message(*provider),
+            Self::Receive(provider, error) => {
                 tracing::warn!(
                     provider = provider.name(),
                     "browser sign-in failed: {}",
                     ::diagnostics::chain(error)
                 );
                 match error {
-                    ReceiveError::TimedOut { .. } => Problem::Unfinished.message(provider),
+                    ReceiveError::TimedOut { .. } => Problem::Unfinished.message(*provider),
                     ReceiveError::Listen(_) | ReceiveError::Accept(_) => format!(
                         "Couldn't receive the {} sign-in from your browser. Press the button to try again.",
                         provider.name()
@@ -1432,6 +1459,7 @@ impl std::fmt::Debug for AccountPhase {
             Self::Restoring => "Restoring",
             Self::Requesting => "Requesting",
             Self::Browser { .. } => "Browser",
+            Self::DeviceApproval { .. } => "DeviceApproval",
             Self::Passkey => "Passkey",
             Self::Pending { .. } => "Pending",
             Self::EmailApproved { .. } => "EmailApproved",

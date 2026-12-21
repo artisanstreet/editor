@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use editor_core::{
-    Ae, Clock, Core, EditorFiles, RelayRoute, Services, Wsl,
+    Core,
     account::{
         AccountPhase,
         passkeys::{PasskeyPrompt, PromptError, PromptPasskeys},
@@ -22,7 +22,7 @@ use editor_core::{
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::AtomicBool, atomic::Ordering};
 use test_support::{
-    editor::{account::ScriptedAe, wsl::RecordedWsl},
+    editor::core::signed_out_core,
     http::StubServer,
     wait::{LIVENESS, wait_until},
 };
@@ -77,25 +77,7 @@ impl PromptPasskeys for Prompt {
 }
 
 fn open(core_url: &str, prompt: Prompt, dir: &std::path::Path) -> Core {
-    Core::with_services(
-        EditorFiles {
-            dir: dir.to_owned(),
-        },
-        Services::new(
-            core_url,
-            Ae::new(ScriptedAe::new(|args| {
-                Err(editor_core::AeError::Failed {
-                    command: args.join(" "),
-                    detail: "no ae".to_owned(),
-                })
-            })),
-            RelayRoute::Off,
-            Clock::system(),
-            Wsl::new(RecordedWsl),
-        )
-        .with_passkeys(PasskeyPrompt::available(prompt)),
-    )
-    .expect("open the editor core")
+    signed_out_core(core_url, PasskeyPrompt::available(prompt), dir)
 }
 
 fn sign_in_server() -> Router {

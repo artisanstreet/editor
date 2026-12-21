@@ -1,7 +1,6 @@
 pub mod setup;
 use crate::core::{AccountPhase, Core, CoreEvent, EntryGate, Screen};
 
-use crate::core::AUTH_ORIGIN;
 use crate::shell::workspace::{NotificationEffects, Workspace};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
@@ -116,13 +115,13 @@ impl Entry {
                     core.account_mut()
                         .finish_sign_in(SecondFactor::parse(&typed));
                 }
-                Event::Provider(provider) if !model::locked(&view) => {
+                Event::Browser(method) if !model::locked(&view) => {
                     self.sign_in.problem = None;
-                    if let Some(url) = core.account_mut().sign_in_with(provider, AUTH_ORIGIN) {
-                        effects.push(crate::shell::workspace::SettingsPlatformEffect::sign_in(
-                            url,
-                        ));
-                    }
+                    effects.extend(
+                        crate::shell::workspace::SettingsPlatformEffect::browser_sign_in(
+                            core, method,
+                        ),
+                    );
                 }
                 Event::Passkey if !model::locked(&view) => {
                     self.sign_in.problem = None;
@@ -153,7 +152,7 @@ impl Entry {
                 }
                 Event::SubmitEmail
                 | Event::SubmitCode
-                | Event::Provider(_)
+                | Event::Browser(_)
                 | Event::Passkey
                 | Event::Cancel => {}
             }
@@ -480,6 +479,7 @@ fn clear_account_problem(core: &mut Core) {
         | AccountPhase::Restoring
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
+        | AccountPhase::DeviceApproval { .. }
         | AccountPhase::Passkey
         | AccountPhase::Pending { .. }
         | AccountPhase::EmailApproved { .. }

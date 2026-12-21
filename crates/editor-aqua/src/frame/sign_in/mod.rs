@@ -2,9 +2,9 @@ use web_time::Instant;
 pub mod card;
 pub mod model;
 
-use crate::core::account::Challenge;
+use crate::core::account::{BrowserSignIn, Challenge};
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
-use model::{EmailProblem, Feedback, Link, Page, Provider};
+use model::{EmailProblem, Feedback, Link, Page};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Duration};
 
 pub(crate) const EMAIL_PAGE: &str = "artisan-sign-in-page-email";
@@ -34,7 +34,7 @@ pub enum Event {
     SubmitEmail,
     SubmitCode,
     Edited,
-    Provider(Provider),
+    Browser(BrowserSignIn),
     Passkey,
     Open(Link),
     Hover(Page, bool),

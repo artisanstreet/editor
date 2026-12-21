@@ -25,6 +25,9 @@ pub enum View {
     Browser {
         provider: Provider,
     },
+    DeviceApproval {
+        code: String,
+    },
     Passkey,
     Waiting,
     Approved,
@@ -65,6 +68,7 @@ pub fn view_of(phase: &AccountPhase, problem: Option<EmailProblem>) -> View {
         AccountPhase::Browser { provider } => View::Browser {
             provider: *provider,
         },
+        AccountPhase::DeviceApproval { code } => View::DeviceApproval { code: code.clone() },
         AccountPhase::Passkey => View::Passkey,
         AccountPhase::Pending { .. } => View::Waiting,
         AccountPhase::EmailApproved { approval, rejected } => {
@@ -100,6 +104,7 @@ pub const fn page_of(view: &View) -> Page {
         | View::Form { .. }
         | View::Sending
         | View::Browser { .. }
+        | View::DeviceApproval { .. }
         | View::Passkey
         | View::Waiting
         | View::Approved
@@ -115,6 +120,7 @@ pub const fn locked(view: &View) -> bool {
         View::SecondFactor { step, .. } => matches!(step, Step::Verifying),
         View::Restoring
         | View::Sending
+        | View::DeviceApproval { .. }
         | View::Passkey
         | View::Waiting
         | View::Approved
@@ -128,6 +134,7 @@ pub const fn cancellable(view: &View) -> bool {
         view,
         View::Sending
             | View::Browser { .. }
+            | View::DeviceApproval { .. }
             | View::Passkey
             | View::Waiting
             | View::Approved
@@ -181,6 +188,7 @@ pub fn feedback_of(view: &View) -> Feedback {
         }
         | View::Restoring
         | View::Sending
+        | View::DeviceApproval { .. }
         | View::Passkey
         | View::SecondFactor { .. }
         | View::Finishing => Feedback::None,
@@ -195,6 +203,7 @@ pub fn instruction_of(view: &View) -> Option<String> {
         | View::Form { .. }
         | View::Sending
         | View::Browser { .. }
+        | View::DeviceApproval { .. }
         | View::Passkey
         | View::Waiting
         | View::Approved

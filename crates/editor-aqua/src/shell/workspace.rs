@@ -14,7 +14,6 @@ pub struct NotificationEffects {
 #[derive(Debug)]
 pub enum SettingsPlatformEffect {
     OpenUrl(String),
-    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     BrowserSignIn(String),
     ExportDiagnostics,
     CopyText(String),
@@ -23,20 +22,13 @@ pub enum SettingsPlatformEffect {
 }
 
 impl SettingsPlatformEffect {
-    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
-    pub(crate) const fn sign_in(url: String) -> Self {
-        Self::BrowserSignIn(url)
-    }
-
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-    pub(crate) const fn sign_in(url: String) -> Self {
-        Self::OpenUrl(url)
-    }
-
-    fn provider_sign_in(core: &mut Core, provider: crate::core::account::Provider) -> Option<Self> {
+    pub(crate) fn browser_sign_in(
+        core: &mut Core,
+        method: crate::core::account::BrowserSignIn,
+    ) -> Option<Self> {
         core.account_mut()
-            .sign_in_with(provider, crate::core::AUTH_ORIGIN)
-            .map(Self::sign_in)
+            .begin_browser_sign_in(method, crate::core::AUTH_ORIGIN)
+            .map(Self::BrowserSignIn)
     }
 
     #[expect(
@@ -47,7 +39,7 @@ impl SettingsPlatformEffect {
         use crate::settings::view::ViewAction;
         match action {
             ViewAction::OpenUrl(url) => Some(Self::OpenUrl(url.clone())),
-            ViewAction::AccountProvider(provider) => Self::provider_sign_in(core, *provider),
+            ViewAction::AccountBrowser(method) => Self::browser_sign_in(core, *method),
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
             #[cfg(target_os = "ios")]
