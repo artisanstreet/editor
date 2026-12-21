@@ -1,5 +1,6 @@
 use artisan_mentions::{MentionKind, image_mark, image_marks};
-use std::collections::HashSet;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 const FIRST: u32 = 0x0010_E000;
 const COUNT: u64 = 0x1FFE;
@@ -22,13 +23,56 @@ pub fn marked(text: &str) -> HashSet<char> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Position {
+    pub(crate) byte: usize,
+    order: usize,
+}
+
+pub(crate) fn pending(text: &str, marks: &[char]) -> HashMap<char, Vec<Position>> {
+    let mut positions = HashMap::<char, Vec<Position>>::new();
+    write_marks(text, marks, |mark, position| {
+        positions.entry(mark).or_default().push(position);
+    });
+    positions
+}
+
 #[must_use]
 pub fn written(text: &str, marks: &[char]) -> String {
+    write_marks(text, marks, |_, _| {})
+}
+
+fn separate_before(before: char) -> bool {
+    before.is_alphanumeric() || before == '!'
+}
+
+fn separate_after(after: char) -> bool {
+    after.is_alphanumeric() || matches!(after, '(' | '[')
+}
+
+pub(crate) fn insert(message: &mut String, at: usize, index: usize) -> usize {
+    let (before, after) = message.split_at(at);
+    let mut token = image_mark(index);
+    if before
+        .chars()
+        .next_back()
+        .is_some_and(|c| separate_before(c) || c == ']')
+    {
+        token.insert(0, ' ');
+    }
+    if after.chars().next().is_some_and(separate_after) {
+        token.push(' ');
+    }
+    message.insert_str(at, &token);
+    token.len()
+}
+
+fn write_marks(text: &str, marks: &[char], mut missing: impl FnMut(char, Position)) -> String {
     let mut message = String::with_capacity(text.len());
     let mut after_mark = false;
-    for character in text.chars() {
+    for (order, character) in text.char_indices() {
         if !is_mark(character) {
-            if after_mark && (character.is_alphanumeric() || matches!(character, '(' | '[')) {
+            if after_mark && separate_after(character) {
                 message.push(' ');
             }
             message.push(character);
@@ -36,14 +80,16 @@ pub fn written(text: &str, marks: &[char]) -> String {
             continue;
         }
         let Some(index) = marks.iter().position(|mark| *mark == character) else {
+            missing(
+                character,
+                Position {
+                    byte: message.len(),
+                    order,
+                },
+            );
             continue;
         };
-        if after_mark
-            || message
-                .chars()
-                .next_back()
-                .is_some_and(|before| before.is_alphanumeric() || before == '!')
-        {
+        if after_mark || message.chars().next_back().is_some_and(separate_before) {
             message.push(' ');
         }
         message.push_str(&image_mark(index));
@@ -77,6 +123,32 @@ pub fn drawn(message: &str, marks: &[Option<char>]) -> String {
             .expect("invariant: an image mark ends on a char boundary"),
     );
     text
+}
+
+pub(crate) fn additions(current: &str, restored: &str, adopted: &[char]) -> Vec<(usize, String)> {
+    let mut existing = current.char_indices().peekable();
+    let mut added = Vec::<(usize, String)>::new();
+    for character in restored.chars() {
+        while existing
+            .peek()
+            .is_some_and(|(_, mark)| is_mark(*mark) && !restored.contains(*mark))
+        {
+            existing.next();
+        }
+        if existing.next_if(|(_, old)| *old == character).is_some() {
+            continue;
+        }
+        if character != ' ' && !adopted.contains(&character) {
+            return Vec::new();
+        }
+        let at = existing.peek().map_or(current.len(), |(byte, _)| *byte);
+        match added.last_mut() {
+            Some((previous, text)) if *previous == at => text.push(character),
+            Some(_) | None => added.push((at, character.to_string())),
+        }
+    }
+    added.retain(|(_, text)| text.contains(is_mark));
+    added
 }
 
 #[must_use]

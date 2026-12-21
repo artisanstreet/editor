@@ -379,6 +379,74 @@ fn choosing_the_other_clients_draft_shows_it_and_keeps_a_message_on_its_way() {
 }
 
 #[test]
+fn out_of_order_uploads_keep_adjacent_marks_and_reuse_the_same_image() {
+    let first = image_marks::mark(11);
+    let second = image_marks::mark(12);
+    let ready = image_marks::mark(13);
+    let text = format!("Ａ{first}{second}b then {ready} and {first}.");
+    let mut draft = typed(&image_marks::written(&text, &[ready]));
+    let original = BlobHash("c".repeat(64));
+    draft.images.push(original.clone());
+    let mut state = loaded(1, &draft);
+    let mut sites = image_marks::pending(&text, &[ready]);
+    for mark in [first, second] {
+        let mut upload = PendingUpload::kept(vec![1, 2, 3]);
+        upload.positions = sites.remove(&mark).unwrap();
+        state.adopt(upload);
+    }
+    let uploads = state.next_uploads();
+    let [(a, _), (b, _)] = uploads.as_slice() else {
+        panic!("expected both pasted images to start uploading");
+    };
+    let new = BlobHash("b".repeat(64));
+    assert_eq!(
+        state.adopted(*b, Ok(new.clone())).map(|image| image.hash),
+        Some(new.clone())
+    );
+    let mut edited = state.body().clone();
+    edited.text.push_str(" More");
+    type_in(&mut state, edited);
+    assert_eq!(
+        state
+            .adopted(*a, Ok(original.clone()))
+            .map(|image| image.hash),
+        Some(original.clone())
+    );
+    let (_, saved) = write(&mut state);
+    assert_eq!(saved.images, vec![original, new]);
+    assert_eq!(
+        saved.text,
+        "Ａ [Image 1] [Image 2] b then [Image 1] and [Image 1]. More"
+    );
+}
+
+#[test]
+fn replacing_text_around_a_pending_image_does_not_put_it_into_the_new_words() {
+    let mark = image_marks::mark(42);
+    let mut upload = PendingUpload::kept(vec![4, 5]);
+    upload.positions = image_marks::pending(&format!("Remove this{mark} paragraph"), &[])
+        .remove(&mark)
+        .unwrap();
+    let mut state = loaded(1, &typed("Remove this paragraph"));
+    state.adopt(upload);
+    let uploads = state.next_uploads();
+    let [(key, _)] = uploads.as_slice() else {
+        panic!("expected the pasted image to start uploading");
+    };
+    type_in(&mut state, typed("New 🏔"));
+    let hash = BlobHash("a".repeat(64));
+    assert_eq!(
+        state
+            .adopted(*key, Ok(hash.clone()))
+            .map(|image| image.hash),
+        Some(hash.clone())
+    );
+    let (_, saved) = write(&mut state);
+    assert_eq!(saved.images, vec![hash]);
+    assert_eq!(saved.text, "New 🏔");
+}
+
+#[test]
 fn choosing_the_other_clients_draft_drops_images_still_uploading_for_mine() {
     let mut state = in_conflict();
     state.adopt(PendingUpload::kept(vec![1, 2, 3]));

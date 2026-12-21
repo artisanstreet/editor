@@ -182,6 +182,7 @@ pub struct Attachment {
 
 #[derive(Clone, Debug)]
 pub struct PendingUpload {
+    pub(crate) positions: Vec<super::image_marks::Position>,
     origin: Arc<Source>,
     name: String,
 }
@@ -191,6 +192,7 @@ impl PendingUpload {
 
     pub(crate) fn kept(bytes: Vec<u8>) -> Self {
         Self {
+            positions: Vec::new(),
             origin: Arc::new(Source::Bytes(bytes)),
             name: Self::KEPT_NAME.to_owned(),
         }
@@ -198,6 +200,7 @@ impl PendingUpload {
 
     pub(crate) fn held(source: Source, name: String) -> Self {
         Self {
+            positions: Vec::new(),
             origin: Arc::new(source),
             name,
         }
@@ -517,10 +520,11 @@ impl Attachments {
         self.items.iter().map(Attachment::mark).collect()
     }
 
-    pub(crate) fn contains(&self, hash: &BlobHash) -> bool {
+    pub(crate) fn mark_for(&self, hash: &BlobHash) -> Option<char> {
         self.items
             .iter()
-            .any(|item| item.state.hash() == Some(hash))
+            .find(|item| item.state.hash() == Some(hash))
+            .map(Attachment::mark)
     }
     pub(crate) fn waiting_deadline(&self, now: Instant) -> Option<Instant> {
         self.items
@@ -537,11 +541,26 @@ impl Attachments {
     }
 
     pub fn take_unfinished(&mut self) -> Vec<PendingUpload> {
+        self.take_unfinished_in("")
+    }
+
+    pub(crate) fn take_unfinished_in(&mut self, text: &str) -> Vec<PendingUpload> {
+        if !self.uploading() {
+            return Vec::new();
+        }
+        let ready: Vec<_> = self
+            .items
+            .iter()
+            .filter(|item| item.state.hash().is_some())
+            .map(Attachment::mark)
+            .collect();
+        let mut pending = super::image_marks::pending(text, &ready);
         self.items
             .iter_mut()
             .filter(|item| matches!(item.state, State::Encoding | State::Uploading))
             .filter_map(|item| {
                 item.origin.take().map(|origin| PendingUpload {
+                    positions: std::mem::take(pending.entry(item.mark()).or_default()),
                     origin,
                     name: item.name.clone(),
                 })
