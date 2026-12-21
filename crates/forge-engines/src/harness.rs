@@ -416,6 +416,7 @@ pub struct SideReply {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SideUsage {
+    pub cost: Option<artisan_api::daemon::board::Usd>,
     pub input: u64,
     pub cached_input: u64,
     pub output: u64,

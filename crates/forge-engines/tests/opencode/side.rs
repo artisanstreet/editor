@@ -11,6 +11,7 @@ fn only_the_forks_compaction_is_accepted_and_usage_includes_cache() {
     assert_eq!(
         result.usage,
         SideUsage {
+            cost: None,
             input: 140,
             cached_input: 100,
             output: 25

@@ -16,7 +16,7 @@ pub enum Availability {
     SignedOut { engine: EngineId },
     #[error("This message needs a model with image support.")]
     Images,
-    #[error("This model requires metered usage. Check the daily limit in Settings → Models.")]
+    #[error("Paid API calls are paused. Check the budget and last charge in Settings → Models.")]
     Metered,
     #[error("The remaining allowance is reserved for conversation.")]
     Reserved,
@@ -120,9 +120,7 @@ impl<'a> Catalog<'a> {
             now,
             reserve: if background { profile.reserve } else { 0 },
             images,
-            metered: profile.metered_limit > 0
-                && (board.ledger.day != now.div_euclid(super::DAY)
-                    || board.ledger.metered < u32::from(profile.metered_limit)),
+            metered: board.ledger.permits_metered(profile, now),
         }
     }
 

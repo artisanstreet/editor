@@ -611,7 +611,7 @@ impl HostData {
             self.settings.daemon_board(),
             self.settings.daemon_profile(),
             now,
-            role.maintenance() || role == artisan_api::daemon::Role::Drone,
+            role.background(),
             false,
         )
     }

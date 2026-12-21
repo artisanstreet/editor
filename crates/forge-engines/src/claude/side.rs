@@ -240,6 +240,9 @@ fn reply_of(frame: &Value) -> Result<SideReply, SideQueryError> {
                 .to_owned()
         },
         usage: SideUsage {
+            cost: frame["total_cost_usd"]
+                .as_f64()
+                .and_then(artisan_api::daemon::board::Usd::reported),
             input: tokens("input_tokens") + tokens("cache_creation_input_tokens") + cached,
             cached_input: cached,
             output: tokens("output_tokens"),

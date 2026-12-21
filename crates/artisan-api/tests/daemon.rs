@@ -263,7 +263,14 @@ fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_toge
     let forge = ProjectId::from("forge");
     let mut board = Board::default();
     let spend = |board: &mut Board, project: &ProjectId, when| {
-        board.reserve(&profile, project, Role::Drone, when, true, &selection)
+        board.reserve(
+            &profile,
+            project,
+            Role::Drone,
+            when,
+            &artisan_api::RunId::new(),
+            &selection,
+        )
     };
     spend(&mut board, &forge, HOUR).unwrap();
     spend(&mut board, &editor, HOUR).unwrap();
@@ -373,4 +380,72 @@ fn model_specific_usage_is_evaluated_and_reported_against_the_same_window() {
         catalog.select(&opus).unwrap().limit.unwrap().resets_at,
         Some(200)
     );
+}
+
+#[test]
+fn a_metered_call_holds_the_budget_until_its_own_cost_arrives() {
+    use artisan_api::RunId;
+    use artisan_api::daemon::{
+        DAY,
+        board::{Board, Receipt, Usd},
+    };
+
+    let mut board = Board::default();
+    let project = ProjectId::from("editor");
+    let paid = engine(EngineId::OpenCode, 0);
+    let pick_paid = pick(EngineId::OpenCode, "first");
+    let mut profile = Profile {
+        metered_limit: 3,
+        ..Profile::default()
+    };
+    let available = |board: &Board, profile: &Profile, now| {
+        Catalog::for_request(vec![&paid], board, profile, now, false, false).select(&pick_paid)
+    };
+    assert_eq!(available(&board, &profile, 1), Err(Availability::Metered));
+    profile.set_metered_budget("0,10").unwrap();
+    let approved = available(&board, &profile, 1).unwrap();
+    let first = RunId::new();
+    let second = RunId::new();
+    board
+        .reserve(&profile, &project, Role::Personal, 1, &first, &approved)
+        .unwrap();
+    assert_eq!(available(&board, &profile, 1), Err(Availability::Metered));
+    assert_eq!(
+        board.reserve(&profile, &project, Role::Drone, 1, &second, &approved),
+        Err(Availability::Metered)
+    );
+    board.ledger.settle_charge(&second, Usd::reported(0.01));
+    assert_eq!(available(&board, &profile, 1), Err(Availability::Metered));
+    board.ledger.settle_charge(&first, Usd::reported(0.085));
+    assert_eq!(board.ledger.spent.to_string(), "0.085");
+    let next = available(&board, &profile, 1).unwrap();
+    board
+        .reserve(&profile, &project, Role::Drone, 1, &second, &next)
+        .unwrap();
+    board.ledger.settle_charge(&first, Usd::reported(0.085));
+    board.ledger.settle_charge(&second, Usd::reported(0.015));
+    assert_eq!(board.ledger.spent.to_string(), "0.10");
+    assert_eq!(available(&board, &profile, 1), Err(Availability::Metered));
+    let new_day = available(&board, &profile, DAY).unwrap();
+    let third = RunId::new();
+    board
+        .reserve(&profile, &project, Role::Summary, DAY, &third, &new_day)
+        .unwrap();
+    board.ledger.settle_charge(&third, None);
+    assert_eq!(board.ledger.receipt, Receipt::Unreported);
+    assert_eq!(available(&board, &profile, DAY), Err(Availability::Metered));
+    available(&board, &profile, 2 * DAY).unwrap();
+}
+
+#[test]
+fn a_malformed_dollar_budget_never_increases_paid_access() {
+    let mut profile = Profile::default();
+    for (amount, cents) in [("5", 500), (" $1.4 ", 140), ("0,05", 5), ("0.00", 0)] {
+        profile.set_metered_budget(amount).unwrap();
+        assert_eq!(profile.metered_cents, cents);
+    }
+    for amount in ["", ".", "-1", "0.009", "5,000", "1e2", "2.4.0", "400000000"] {
+        assert!(profile.set_metered_budget(amount).is_err());
+        assert_eq!(profile.metered_cents, 0);
+    }
 }

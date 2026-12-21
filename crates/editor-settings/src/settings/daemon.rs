@@ -34,6 +34,7 @@ pub enum Field {
     ProjectLimit,
     Background,
     Metered,
+    Budget,
     Reserve,
 }
 
@@ -288,6 +289,9 @@ fn set_text(
         }
         Field::Background => profile.background_limit = amount()?,
         Field::Metered => profile.metered_limit = amount()?,
+        Field::Budget => profile
+            .set_metered_budget(&value)
+            .map_err(|error| error.to_string())?,
         Field::Reserve => {
             profile.reserve = u8::try_from(amount()?)
                 .map_err(|source| format!("Choose a percentage between 0 and 100. ({source})"))?;

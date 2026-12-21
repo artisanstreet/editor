@@ -1,5 +1,5 @@
 use super::{Availability, Choice, DAY, Profile, Role, Selection};
-use crate::{EngineId, ItemId, ProjectId, Seq, ThreadId, Timestamp};
+use crate::{EngineId, ItemId, ProjectId, RunId, Seq, ThreadId, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -175,6 +175,10 @@ pub struct Ledger {
     pub day: i64,
     pub background: u32,
     pub metered: u32,
+    #[serde(default)]
+    pub spent: Usd,
+    #[serde(default)]
+    pub receipt: Receipt,
     pub roles: BTreeMap<Role, u32>,
     pub usage: BTreeMap<Role, Tokens>,
     pub projects: BTreeMap<ProjectId, u32>,
@@ -224,7 +228,69 @@ impl Tokens {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Receipt {
+    #[default]
+    Ready,
+    Pending {
+        run: RunId,
+    },
+    Unreported,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Usd(u64);
+
+impl Usd {
+    #[must_use]
+    pub const fn cents(cents: u32) -> Self {
+        Self(cents as u64 * 10_000)
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a finite nonnegative charge rounds up to microdollars and saturates on overflow"
+    )]
+    #[must_use]
+    pub fn reported(dollars: f64) -> Option<Self> {
+        (dollars.is_finite() && dollars >= 0.0).then(|| Self((dollars * 1_000_000.0).ceil() as u64))
+    }
+}
+
+impl std::fmt::Display for Usd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let fraction = format!("{:06}", self.0 % 1_000_000);
+        let digits = fraction.trim_end_matches('0').len().max(2);
+        write!(f, "{}.{fraction:.digits$}", self.0 / 1_000_000)
+    }
+}
+
 impl Ledger {
+    #[must_use]
+    pub fn permits_metered(&self, profile: &Profile, now: Timestamp) -> bool {
+        profile.metered_limit > 0
+            && profile.metered_cents > 0
+            && (self.day != now.div_euclid(DAY)
+                || (self.metered < u32::from(profile.metered_limit)
+                    && self.spent.0 < Usd::cents(profile.metered_cents).0
+                    && self.receipt == Receipt::Ready))
+    }
+
+    pub fn settle_charge(&mut self, id: &RunId, charge: Option<Usd>) {
+        if matches!(&self.receipt, Receipt::Pending { run } if run == id) {
+            self.receipt = match charge {
+                Some(cost) => {
+                    self.spent.0 = self.spent.0.saturating_add(cost.0);
+                    Receipt::Ready
+                }
+                None => Receipt::Unreported,
+            };
+        }
+    }
+
     #[must_use]
     pub fn totals(&self, project: Option<&ProjectId>, role: Role) -> RoleUsage {
         match project {
@@ -399,7 +465,7 @@ impl Board {
         project: &ProjectId,
         role: Role,
         now: Timestamp,
-        background: bool,
+        run: &RunId,
         selection: &Selection,
     ) -> Result<(), Availability> {
         if role.maintenance() && profile.paused {
@@ -422,7 +488,8 @@ impl Board {
             .and_then(|options| options.roles.get(&role))
             .and_then(|assignment| assignment.daily_limit);
         let project_limit = options.and_then(|rules| rules.daily_limit);
-        if selection.metered && ledger.metered >= u32::from(profile.metered_limit) {
+        let background = role.background();
+        if selection.metered && !ledger.permits_metered(profile, now) {
             return Err(Availability::Metered);
         }
         if role_limit
@@ -440,7 +507,10 @@ impl Board {
         }
         *ledger.roles.entry(role).or_default() += 1;
         ledger.for_role(project, role).requests += 1;
-        ledger.metered += u32::from(selection.metered);
+        if selection.metered {
+            ledger.metered += 1;
+            ledger.receipt = Receipt::Pending { run: run.clone() };
+        }
         if background {
             ledger.background += 1;
             *ledger.projects.entry(project.clone()).or_default() += 1;

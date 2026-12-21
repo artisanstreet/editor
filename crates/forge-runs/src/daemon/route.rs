@@ -4,7 +4,7 @@ use artisan_api::daemon::{
     Availability, Catalog, InvalidProfile, PROFILE, Profile, Role, Selection,
 };
 use artisan_api::{
-    EngineConfig, EngineStatus, Item, ItemKind, ProjectId, Seq, Thread, ThreadId, Timestamp,
+    EngineConfig, EngineStatus, Item, ItemKind, ProjectId, RunId, Seq, Thread, ThreadId, Timestamp,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +31,7 @@ pub enum RouteError {
 }
 
 pub(crate) struct Route {
+    pub run: RunId,
     pub selection: Selection,
     pub profile: Profile,
     pub role: Role,
@@ -53,7 +54,7 @@ struct Request {
 impl Request {
     fn select(&self, board: &Board) -> Result<Selection, Availability> {
         let profile = &self.profile;
-        let background = self.automatic || self.role.maintenance() || self.role == Role::Drone;
+        let background = self.role.background();
         if (self.automatic || self.role.maintenance())
             && (profile.paused || profile.quiet(&self.project, self.now))
         {
@@ -73,17 +74,24 @@ impl Request {
         )
     }
 
-    fn admit(self, board: &mut Board, thread: Option<ThreadId>) -> Result<Route, Availability> {
+    fn admit(
+        self,
+        board: &mut Board,
+        owner: Option<(ThreadId, RunId)>,
+    ) -> Result<Route, Availability> {
         let selection = self.select(board)?;
         let reset = board.reset_after(&self.project);
         let role = self.role;
-        let background = self.automatic || role.maintenance() || role == Role::Drone;
+        let (thread, run) = match owner {
+            Some((thread, run)) => (Some(thread), run),
+            None => (None, RunId::new()),
+        };
         board.reserve(
             &self.profile,
             &self.project,
             role,
             self.now,
-            background,
+            &run,
             &selection,
         )?;
         if let Some(reason) = selection.fallback {
@@ -99,6 +107,7 @@ impl Request {
             });
         }
         Ok(Route {
+            run,
             selection,
             profile: self.profile,
             role,
@@ -204,7 +213,7 @@ impl Hub {
         &self,
         project: &ProjectId,
         role: Role,
-        thread: Option<ThreadId>,
+        owner: Option<(ThreadId, RunId)>,
         images: bool,
         automatic: bool,
     ) -> Result<Route, RouteError> {
@@ -212,7 +221,7 @@ impl Hub {
             .daemon_request(project, role, images, automatic)
             .await?;
         self.store()
-            .update_daemon(move |board| request.admit(board, thread))
+            .update_daemon(move |board| request.admit(board, owner))
             .await?
             .map_err(|source| RouteError::Blocked {
                 project: project.clone(),
@@ -224,6 +233,7 @@ impl Hub {
     pub(crate) async fn conversation_route(
         &self,
         thread: &Thread,
+        run: &RunId,
         pending: &[Item],
     ) -> Result<Option<Route>, RouteError> {
         let Some(role) = thread.daemon_role() else {
@@ -247,7 +257,7 @@ impl Hub {
         self.role_route(
             &thread.project_id,
             role,
-            Some(thread.id.clone()),
+            Some((thread.id.clone(), run.clone())),
             images,
             automatic,
         )

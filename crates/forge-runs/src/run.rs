@@ -333,7 +333,7 @@ pub(crate) async fn drive(
         .ok_or_else(|| DriveError::ThreadGone {
             thread: thread_id.clone(),
         })?;
-    let route = match hub.conversation_route(&thread, &pending).await {
+    let route = match hub.conversation_route(&thread, &run_id, &pending).await {
         Ok(route) => route,
         Err(error) => {
             let run = unstarted(&thread, run_id, observed.cutoff, continuation, store.now());

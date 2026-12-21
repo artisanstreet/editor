@@ -661,6 +661,7 @@ impl Harness for BriefingProvider {
                 EngineId::Claude => Ok(forge_engines::SideReply {
                     text: r#"[{"source":0,"text":"Ready for review."}]"#.into(),
                     usage: forge_engines::SideUsage {
+                        cost: None,
                         input: 160,
                         cached_input: 131,
                         output: 12,

@@ -137,6 +137,11 @@ impl Role {
     }
 
     #[must_use]
+    pub const fn background(self) -> bool {
+        self.maintenance() || matches!(self, Self::Drone)
+    }
+
+    #[must_use]
     pub const fn maintenance(self) -> bool {
         matches!(self, Self::Stimuli | Self::Memory | Self::Summary)
     }
@@ -224,6 +229,7 @@ pub struct Profile {
     pub reserve: u8,
     pub background_limit: u16,
     pub metered_limit: u16,
+    pub metered_cents: u32,
     pub concurrency: u8,
     pub roles: BTreeMap<Role, Assignment>,
     pub projects: BTreeMap<ProjectId, ProjectOptions>,
@@ -242,6 +248,7 @@ impl Default for Profile {
             reserve: 25,
             background_limit: 12,
             metered_limit: 0,
+            metered_cents: 0,
             concurrency: 2,
             roles: BTreeMap::new(),
             projects: BTreeMap::new(),
@@ -259,6 +266,10 @@ pub enum InvalidProfile {
     Instructions,
     #[error("Choose a reserve of 0 to 100 percent and 1 to 8 parallel tasks.")]
     Limits,
+    #[error("Enter a dollar amount with at most two decimal places, such as 1.50.")]
+    Budget,
+    #[error("This amount is too large.")]
+    Amount(#[source] std::num::ParseIntError),
     #[error("Quiet hours must be different hours between 0 and 23.")]
     Hours,
     #[error("Select a model and up to four distinct alternatives for {role:?}.")]
@@ -270,6 +281,25 @@ pub enum InvalidProfile {
 }
 
 impl Profile {
+    pub fn set_metered_budget(&mut self, value: &str) -> Result<(), InvalidProfile> {
+        let input = value.trim();
+        let amount = input.strip_prefix('$').unwrap_or(input);
+        let (units, fraction) = amount.split_once(['.', ',']).unwrap_or((amount, ""));
+        if units.is_empty()
+            || fraction.len() > 2
+            || !units
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|byte| byte.is_ascii_digit())
+        {
+            return Err(InvalidProfile::Budget);
+        }
+        self.metered_cents = format!("{units}{fraction:0<2}")
+            .parse()
+            .map_err(InvalidProfile::Amount)?;
+        Ok(())
+    }
+
     pub fn read(value: Option<&serde_json::Value>) -> Result<Self, InvalidProfile> {
         let Some(value) = value else {
             return Ok(Self::default());

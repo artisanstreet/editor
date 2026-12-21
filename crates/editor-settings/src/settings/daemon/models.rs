@@ -4,6 +4,7 @@ use super::{
     SettingsController,
 };
 use crate::settings::ui;
+use artisan_api::daemon::board::{Receipt, Usd};
 use artisan_api::daemon::{Catalog, DAY};
 use artisan_api::{EngineId, Model, Timestamp};
 use editor_ui::{local_time, select::SelectEntry, theme::ArtisanTheme};
@@ -222,6 +223,22 @@ fn usage(panel: &Panel<'_>, now: Timestamp) -> Group {
     let current = board.ledger.day == now.div_euclid(DAY);
     let background = if current { board.ledger.background } else { 0 };
     let metered = if current { board.ledger.metered } else { 0 };
+    let spent = if current {
+        board.ledger.spent
+    } else {
+        Usd::default()
+    };
+    let status = match &board.ledger.receipt {
+        Receipt::Pending { .. } if current => {
+            "Waiting for the last charge. Further paid calls are on hold."
+        }
+        Receipt::Unreported if current => {
+            "Cost unavailable. Paid calls are paused until midnight UTC."
+        }
+        Receipt::Ready | Receipt::Pending { .. } | Receipt::Unreported => {
+            "Checked before each paid call. The last call can go over budget."
+        }
+    };
     Group::rows(
         "Usage on this computer",
         vec![
@@ -241,9 +258,15 @@ fn usage(panel: &Panel<'_>, now: Timestamp) -> Group {
                 Field::Metered,
                 "Metered requests per day",
                 &format!(
-                    "{metered} used today. Zero blocks paid API routes. Costs vary by request."
+                    "{metered} used today. Set both paid limits above zero to allow paid API calls."
                 ),
                 &profile.metered_limit.to_string(),
+            ),
+            panel.edit(
+                Field::Budget,
+                "Daily paid API budget (USD)",
+                &format!("${spent} reported today. {status}"),
+                &Usd::cents(profile.metered_cents).to_string(),
             ),
         ],
     )

@@ -110,6 +110,12 @@ pub(super) async fn infer(
             Ok(text) => return Ok(text),
             Err(error) => error,
         };
+        if route.selection.metered {
+            let run = route.run.clone();
+            hub.store()
+                .update_daemon(move |board| board.ledger.settle_charge(&run, None))
+                .await?;
+        }
         let InferenceError::Provider { ref source, .. } = error else {
             return Err(error);
         };
@@ -196,7 +202,7 @@ async fn attempt(
         launch,
         trace_dir: None,
     };
-    let reply = execute(hub, query, feed, turn).await?;
+    let reply = execute(hub, query, feed, turn, route.run.clone()).await?;
     if !hub.enabled(ENABLED).await
         || route.profile != hub.daemon_profile().await?
         || route.profile.quiet(project, hub.store().now())
@@ -246,11 +252,13 @@ async fn execute(
     operation: Query<'_>,
     feed: &mut forge_store::Subscription,
     turn: Turn,
+    run: artisan_api::RunId,
 ) -> Result<SideReply, InferenceError> {
     let (role, ref project) = operation.target();
     let engine = turn.engine;
     let cancel = hub.inner.shutdown.child_token();
     let call = Invocation {
+        run,
         project: project.clone(),
         role,
         engine,
@@ -289,6 +297,7 @@ async fn execute(
 }
 
 struct Invocation {
+    run: artisan_api::RunId,
     project: ProjectId,
     role: Role,
     engine: EngineId,
@@ -303,6 +312,7 @@ impl Invocation {
         outcome: RunOutcome,
     ) -> Result<(), forge_store::daemon::UpdateBoardError> {
         let at = hub.store().now();
+        let cost = reply.usage.cost;
         let usage = Tokens {
             input: reply.usage.input,
             cached: reply.usage.cached_input,
@@ -310,6 +320,7 @@ impl Invocation {
         };
         hub.store()
             .update_daemon(move |board| {
+                board.ledger.settle_charge(&self.run, cost);
                 board
                     .ledger
                     .record_usage(&self.project, self.role, self.started_at, usage);

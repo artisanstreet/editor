@@ -37,6 +37,7 @@ impl Field {
             | Self::ProjectLimit
             | Self::Background
             | Self::Metered
+            | Self::Budget
             | Self::Reserve => Mode::SingleLine,
         }
     }
@@ -50,6 +51,7 @@ impl Field {
             Self::ProjectLimit => "project-limit",
             Self::Background => "background",
             Self::Metered => "metered",
+            Self::Budget => "budget",
             Self::Reserve => "reserve",
         }
     }

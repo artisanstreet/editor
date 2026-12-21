@@ -780,3 +780,49 @@ async fn a_cancelled_task_rejects_a_delayed_success_report_inside_the_write_tran
         Status::Cancelled
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paid_turn_exhausting_its_budget_hands_the_next_message_to_an_approved_local_model() {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let fixture = setup(Arc::new(move |turn, io| {
+        let sent = sent.clone();
+        Box::pin(async move {
+            sent.send((turn.config.model, turn.session_id, turn.input.text))
+                .unwrap();
+            io.emit(EngineEvent::Usage(artisan_api::Usage {
+                cost_usd: Some(0.25),
+                ..artisan_api::Usage::default()
+            }))
+            .await;
+            io.emit(reply(&turn.input.id.to_string(), "The release is ready."))
+                .await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let store = fixture.hub.store();
+    store
+        .set_setting(
+            PROFILE.into(),
+            json!({
+                "metered_cents":25,
+                "metered_limit":10,
+                "roles":{"project":{
+                    "preferred":{"engine":EngineId::OpenCode,"model":"second"},
+                    "fallbacks":[{"engine":EngineId::OpenCode,"model":"ollama/local"}]
+                }}
+            }),
+        )
+        .await
+        .unwrap();
+    ask(&fixture, "Check the release").await;
+    assert_eq!(received.try_recv().unwrap().0.as_deref(), Some("second"));
+    ask(&fixture, "What should we do next?").await;
+    let (model, session, text) = received.try_recv().unwrap();
+    assert_eq!(model.as_deref(), Some("ollama/local"));
+    assert!(session.is_none());
+    assert!(text.contains("The release is ready."));
+    let ledger = store.daemon_board().await.unwrap().ledger;
+    assert_eq!(ledger.metered, 1);
+    assert_eq!(ledger.spent.to_string(), "0.25");
+}

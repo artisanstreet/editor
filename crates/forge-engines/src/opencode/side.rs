@@ -139,7 +139,7 @@ async fn query(
                                 text.inline().unwrap_or_default().clone_into(&mut reply.text);
                             }
                             EngineEvent::Usage(usage) => {
-                                reply.usage = SideUsage { input: usage.input + usage.cache_read + usage.cache_write.unwrap_or(0), cached_input: usage.cache_read, output: usage.output + usage.reasoning };
+                                reply.usage = SideUsage { cost: usage.cost_usd.and_then(artisan_api::daemon::board::Usd::reported), input: usage.input + usage.cache_read + usage.cache_write.unwrap_or(0), cached_input: usage.cache_read, output: usage.output + usage.reasoning };
                             }
                             EngineEvent::Session { .. }
                         | EngineEvent::SessionGone
@@ -208,6 +208,9 @@ fn compact_event(data: &str, session: &str) -> Result<Option<SideReply>, SideQue
             Ok(Some(SideReply {
                 text: body["text"].as_str().unwrap_or_default().to_owned(),
                 usage: SideUsage {
+                    cost: body["cost"]
+                        .as_f64()
+                        .and_then(artisan_api::daemon::board::Usd::reported),
                     input: count("input") + cached + written,
                     cached_input: cached,
                     output: count("output") + count("reasoning"),

@@ -91,6 +91,7 @@ async fn generate(turn: &Turn, connection: &mut Connection) -> Result<SideReply,
         )
         .await?;
     let mut text = String::new();
+    let mut cost = None;
     loop {
         match connection.frame().await? {
             Frame::Response { id, result } if id == prompt => {
@@ -102,16 +103,33 @@ async fn generate(turn: &Turn, connection: &mut Connection) -> Result<SideReply,
                 if answer.stop_reason != StopReason::EndTurn || text.trim().is_empty() {
                     return Err(SummaryError::Interrupted);
                 }
-                let usage = answer
-                    .usage
-                    .map_or_else(SideUsage::default, |usage| SideUsage {
+                let usage = answer.usage.map_or_else(
+                    || SideUsage {
+                        cost,
+                        ..SideUsage::default()
+                    },
+                    |usage| SideUsage {
+                        cost,
                         input: usage.input,
                         cached_input: usage.cached_read.unwrap_or(0),
                         output: usage.output,
-                    });
+                    },
+                );
                 return Ok(SideReply { text, usage });
             }
-            Frame::Update { update } => append(&mut text, *update)?,
+            Frame::Update { update } => {
+                if let Change::UsageUpdate {
+                    cost: Some(value), ..
+                } = &*update
+                    && value
+                        .currency
+                        .as_deref()
+                        .is_none_or(|s| s.eq_ignore_ascii_case("usd"))
+                {
+                    cost = artisan_api::daemon::board::Usd::reported(value.amount);
+                }
+                append(&mut text, *update)?;
+            }
             Frame::Permission { id, .. } => {
                 connection.reply(id, protocol::dismissed()).await?;
                 return Err(SummaryError::Interaction);

@@ -462,6 +462,12 @@ impl Tx<'_> {
                 );
             };
             let mut board = read_board(self)?;
+            board.ledger.settle_charge(
+                &run.id,
+                run.usage
+                    .cost_usd
+                    .and_then(artisan_api::daemon::board::Usd::reported),
+            );
             board
                 .ledger
                 .record_usage(&thread.project_id, role, run.started_at, usage);
