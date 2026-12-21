@@ -87,7 +87,8 @@ pub use secret::Secret;
 pub use settings::{
     EditorCall, EditorReply, EngineBehaviour, SETTINGS, SHOW_ALL_MODELS_KEY, SUBAGENT_LIMIT_KEY,
     SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingValueError, SubagentLimit, Switch,
-    THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl, switch_decl,
+    THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl, superseded_setting,
+    switch_decl,
 };
 pub use source_index::{
     SOURCE_INDEX_PAGE_LEAVES, SOURCE_INDEX_VERSION, SourceIndexFormat, SourceIndexHeader,
