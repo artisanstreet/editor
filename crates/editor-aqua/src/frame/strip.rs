@@ -75,6 +75,14 @@ fn tab_color(theme: &ArtisanTheme, tab: &Tab) -> Oklch {
     }
 }
 
+fn tab_action(label: String, daemon: bool) -> (Role, String) {
+    if daemon {
+        (Role::Button, format!("Activity for {label}"))
+    } else {
+        (Role::Group, label)
+    }
+}
+
 fn tab_label(tab: &Tab, daemon: bool) -> String {
     if daemon {
         tab.location.clone().unwrap_or_else(|| tab.title.clone())
@@ -158,11 +166,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     )
     .body(content)
     .build();
-    let (role, label) = if daemon {
-        (Role::Button, format!("Activity for {label}"))
-    } else {
-        (Role::Group, label)
-    };
+    let (role, label) = tab_action(label, daemon);
     let area = HitArea::new(format!("artisan-tab-{}", tab.id), theme, role, label)
         .child(
             Container::column()
