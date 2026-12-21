@@ -390,7 +390,7 @@ fn conversation_row(
         host.settings.daemon_profile().avatar,
     ))
     .selected(selected)
-    .disabled(available.is_none())
+    .disabled(!host.can_open_conversation(&id))
     .on_activate(move || emit(action.clone()));
     if let Some(thread) = available {
         let state = if host.pending_worker(&id).is_some() {
@@ -421,7 +421,7 @@ fn conversations(
         .map(|item| conversation_row(core, item.host, item.id, item.label, theme, emit));
     let grow = Style::new().flex_grow(1.0).min_height(Length::Px(0.0));
     let personal = ProjectId::scratch();
-    let pending = !host.threads.contains_key(&personal.conversation());
+    let pending = !host.can_open_conversation(&personal.conversation());
     Container::column()
         .style(grow.clone())
         .spaced(Space::S8)

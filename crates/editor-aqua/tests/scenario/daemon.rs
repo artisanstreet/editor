@@ -58,3 +58,31 @@ fn discussing_a_search_result_carries_its_source_to_the_project_without_sending_
             && !view.shows("The typography fix.")
     });
 }
+
+#[test]
+fn a_project_can_reopen_its_chat_after_it_leaves_the_latest_threads_page() {
+    let mut scenario = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("daemon-project", "Project")
+        .exchange(
+            "daemon-project",
+            "What was the first choice?",
+            "First we chose blue.",
+        );
+    for index in 0..311 {
+        let id = format!("history-{index}");
+        scenario = scenario
+            .thread(&id, &format!("Archived idea {index}"))
+            .exchange(&id, "A later question", "A later answer");
+    }
+    let mut editor = scenario.open(Opening::Thread("history-310"));
+    editor.shows("A later answer");
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Message Bev");
+    editor.click(Role::Button, "Project");
+    editor.shows("First we chose blue.");
+    editor.click(Role::TextInput, "Message");
+    editor.type_text("Let's continue");
+    editor.shows("Let's continue");
+}

@@ -593,6 +593,11 @@ impl HostData {
             .get(thread)
             .is_some_and(|items| !items.is_empty())
     }
+    pub fn can_open_conversation(&self, chat: &ThreadId) -> bool {
+        self.threads.contains_key(chat)
+            || self.is_live() && self.settings.daemon_board().activation != 0
+    }
+
     pub fn pending_worker(&self, conversation: &ThreadId) -> Option<&Thread> {
         self.waiting
             .iter()

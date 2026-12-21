@@ -801,9 +801,14 @@ impl Core {
                 Screen::NewThread {
                     host,
                     project: Some(project),
-                } if self
-                    .host(&host)
-                    .is_some_and(|data| data.threads.contains_key(&project.conversation())) =>
+                } if self.host(&host).is_some_and(|data| {
+                    data.switch(super::HostSwitch::Daemon)
+                        && data
+                            .projects
+                            .get(&project)
+                            .is_some_and(|item| !item.removed)
+                        && data.can_open_conversation(&project.conversation())
+                }) =>
                 {
                     Screen::Thread {
                         host,

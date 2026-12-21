@@ -65,7 +65,7 @@ fn label(host: &HostData, project: &ProjectId) -> String {
 
 fn update(host: &HostData, entry: &Entry, theme: &ArtisanTheme, emit: &Emit) -> Element {
     let id = entry.project.conversation();
-    let unavailable = !host.threads.contains_key(&id);
+    let unavailable = !host.can_open_conversation(&id);
     let navigate = open(host, id);
     let details = Rc::clone(emit);
     let key = format!("daemon-home-{}-{}", host.id, entry.project);
@@ -179,7 +179,7 @@ pub(super) fn history(
     let instance = host.instance();
     let title = thread.title.as_deref().unwrap_or("Conversation");
     let topic = format!("{title} (thread {})", thread.id);
-    let ready = host.threads.contains_key(&id);
+    let ready = host.can_open_conversation(&id);
     let chat = ui::button(
         theme,
         "daemon-discuss",
@@ -280,7 +280,7 @@ fn actions(
     let name = &host.settings.daemon_profile().name;
     let key = host.id.clone();
     let instance = host.instance();
-    let ready = host.threads.contains_key(&personal);
+    let ready = host.can_open_conversation(&personal);
     let ask = if text.is_empty() {
         format!("Message {name}")
     } else {
