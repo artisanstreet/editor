@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daemon · Avatar studio</title>
+<style>
+:root{color-scheme:dark;--soft:#999a9e;--line:#303134;--tint:#ea427e;--accent:#9fc7ff}
+*{box-sizing:border-box}
+body{margin:0;background:#0c0c0d;color:#f2f2f3;font:15px/1.35 "Inter","Segoe UI",system-ui,sans-serif;letter-spacing:-.025em}
+button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
+button,select,label{cursor:pointer}
+button,select,.pick{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 14px;height:39px;white-space:nowrap;font-weight:550;background:linear-gradient(#29292b,#202021);border:1px solid #414144;box-shadow:inset 0 1px #ffffff09,0 2px 4px #0003;border-radius:10px}
+button:disabled{opacity:.32;cursor:default}
+button:enabled:hover,select:hover,.pick:hover{filter:brightness(1.22);border-color:#606064}
+button:active:enabled{transform:translateY(1px)}
+:focus-visible,.pick:focus-within{outline:2px solid var(--accent);outline-offset:3px}
+svg{width:19px;height:19px;flex:none;vertical-align:middle}
+header,.row,.bar,nav,.tools,.brand,.chooser{display:flex;align-items:center}
+header{height:78px;border-bottom:1px solid #292929;justify-content:space-between;padding:0 clamp(16px,3vw,52px);gap:12px}
+.brand{font-weight:600;font-size:18px;gap:14px;letter-spacing:-.045em}
+.brand svg{height:43px;width:28px;margin-right:6px}
+.brand span{color:#adadb1;font-weight:450}
+.brand i{color:#545456;font-weight:400;font-style:normal}
+.tools{gap:6px}
+.icon{padding:0;width:36px;height:36px;border:1px solid transparent;background:none;box-shadow:none;color:#c5c5c9;border-radius:9px}
+.icon:enabled:hover{background:#222}
+.primary{background:linear-gradient(#e6f1ff47 0%,transparent 7%,transparent 94%,#0003),radial-gradient(ellipse 130% 140% at 50% 125%,oklch(88.24% .0368 248.24),oklch(67.65% .0862 251.28) 25%,oklch(46.95% .1143 260.44) 58%,oklch(33.9% .1106 266.41) 92%);color:white;border-color:#637ba9;box-shadow:0 2px 4px #0006,inset 0 0 0 1px #ffffff14;text-shadow:0 1px 3px #162750;margin-left:10px}
+main{max-width:1260px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr) 406px;gap:22px;padding:24px 30px;min-height:calc(100svh - 78px)}
+.stage,aside{border:1px solid var(--line);border-radius:23px;background:#151516;overflow:hidden}
+.stage{display:flex;flex-direction:column;position:relative;isolation:isolate;background:radial-gradient(ellipse at 50% 44%,#222226,#111113 78%);min-height:580px}
+.stage:before{position:absolute;content:"";inset:0;z-index:-1;background:radial-gradient(circle,#ffffff18 .85px,transparent 1.1px) center / 18px 18px;mask-image:linear-gradient(transparent,#000 24%,#000 77%,transparent)}
+.stage.light{background:radial-gradient(#fff,#e0e1e5);color:#25262b}
+.stage.light:before{filter:invert(1)}
+.stage.check{background:repeating-conic-gradient(#1f2024 0 25%,#292a30 0 50%) 50% / 26px 26px}
+.stage.check:before{display:none}
+.bar{justify-content:space-between;padding:22px 26px;font-weight:550}
+.view{display:flex;gap:11px;align-items:center}
+.view button,.swatch{border:0;border-radius:50%;width:21px;height:21px;padding:0;background:var(--paint);box-shadow:inset 0 0 0 1px #ffffff38,0 1px 3px #0004}
+.view button[aria-pressed=true],.swatch[aria-pressed=true]{outline:2px solid currentColor;outline-offset:3px}
+.viewport{position:relative;flex:1;min-height:350px}
+#art{position:absolute;width:100%;height:100%;object-fit:contain;cursor:crosshair;touch-action:none;user-select:none}
+.viewport:before{position:absolute;content:"";left:29%;right:29%;bottom:2%;height:6%;background:radial-gradient(ellipse closest-side,#0009,transparent);filter:blur(5px)}
+.stageBottom{padding:18px 26px 24px;text-align:center}
+#shuffle{height:44px;padding:0 22px;border-radius:13px;font-size:16px;color:#f8f8fa}
+.hint{font-size:13px;line-height:1.5;color:#99999e;margin:13px 0 0}
+.light .hint{color:#65666c}
+aside{padding:22px;align-self:center;box-shadow:0 10px 38px #0002}
+nav{padding:4px;background:#0d0d0e;border:1px solid #29292a;border-radius:13px;gap:4px}
+nav button{border-radius:9px;flex:1;background:transparent;border-color:transparent;box-shadow:none;color:#aaa;height:36px;padding:0 5px}
+nav button[aria-pressed=true]{background:#313134;color:white;border-color:#424246;box-shadow:0 1px 4px #0007}
+.row{justify-content:space-between;gap:8px;min-height:38px;margin:14px 0 9px;font-weight:550}
+.row small{font-size:14px;color:var(--soft);margin-left:auto;font-weight:400}
+.lock{width:28px;height:28px;color:#999}
+.lock svg{width:16px;height:16px}
+.lock[aria-pressed=true]{color:var(--accent);background:#243049}
+.grid{display:grid;gap:9px;grid-template-columns:repeat(4,1fr)}
+.tile{border-radius:15px;background:#222224;border:1px solid #2d2d30;box-shadow:inset 0 1px #ffffff04;aspect-ratio:1;width:100%;height:auto;padding:0}
+.tile canvas{width:91%;height:auto;pointer-events:none}
+.tile[aria-pressed=true],.finish[aria-pressed=true]{outline:2px solid #dfe6f0;outline-offset:-2px;background:#303033}
+section+section{margin-top:20px;border-top:1px solid var(--line)}
+.chooser{justify-content:space-between;gap:6px;padding:3px 2px}
+.swatch{width:29px;max-width:8.6%;height:auto;aspect-ratio:1}
+.pick{position:relative;width:29px;aspect-ratio:1;height:auto;border-radius:50%;padding:0;background:conic-gradient(#ff7373,#ffe46a,#37d799,#429bfc,#9c74ff,#ff7373);border:0;overflow:hidden}
+.pick svg{background:#151515;border-radius:20px;padding:3px;width:21px;height:21px}
+.pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.finish{flex-direction:column;gap:4px;height:85px;border-radius:13px;padding:6px 0;font-size:13px;font-weight:500;background:#222224;border-color:#303033}
+.finish canvas{height:44px;width:44px}
+.adjust{display:flex;align-items:center;gap:14px;margin-top:19px;color:#bdbdc3;font-size:14px}
+input[type=range]{margin:0;min-width:30px;flex:1;accent-color:#adcaff;height:16px;cursor:pointer}
+output{font-variant-numeric:tabular-nums;text-align:right;min-width:38px}
+#detail{min-height:266px}
+#detail .labelled{grid-template-columns:repeat(3,1fr)}
+.labelled .tile{aspect-ratio:auto;font-size:13px;flex-direction:column;gap:0;padding:4px 0 9px}
+.labelled .tile canvas{width:59px}
+#colorText{font-size:13px;letter-spacing:.04em;color:#bcbcc1;background:transparent;border:0;text-align:right;width:84px;padding:4px;margin-left:auto}
+#colorText:invalid{color:#ff9292}
+#empty{color:#929299;font-size:14px}
+#notice{position:fixed;left:50%;bottom:24px;translate:-50% 0;background:#29292b;border:1px solid #555;padding:12px 18px;border-radius:14px;box-shadow:0 8px 22px #0006;z-index:5}
+#size{font-size:14px;padding:0 6px 0 10px;color:#ddd;background:#19191b}
+#size option{background:#222}
+@media(min-width:901px){.viewport{max-height:580px}.stage{justify-content:space-between;max-height:860px;align-self:center;height:100%}}
+@media(max-height:870px) and (min-width:901px){main{padding:12px 28px;max-width:1180px;grid-template-columns:minmax(0,1fr) 368px}header{height:65px}main{min-height:calc(100svh - 65px)}aside{padding:16px 19px}section+section{margin-top:13px}.row{margin:7px 0;min-height:32px}.finish{height:75px}#detail{min-height:239px}.adjust{margin-top:11px}.labelled .tile canvas{width:54px}}
+@media(max-width:900px){header{height:62px}.brand span,.brand i{display:none}main{max-width:610px;grid-template-columns:1fr;padding:14px;gap:14px}.stage{min-height:0}.bar{padding:13px 18px}.viewport{flex:none;height:clamp(220px,34svh,350px);min-height:0}.stageBottom{padding:10px 16px 16px}.hint{display:none}#shuffle{height:36px;font-size:14px}aside{padding:16px}#detail{min-height:0}.grid{gap:8px}.bar{font-size:14px}.brand{gap:6px;font-size:16px}.brand svg{width:20px;height:34px}.row{margin-top:7px}.tools{gap:1px}.tools .icon{width:30px}.primary{padding:0 10px;margin-left:6px}#size{font-size:12px;padding-left:2px}}
+@media(max-width:520px){.primary span{display:none}.primary{width:40px}header{padding:0 14px}.bar{padding:12px 18px}.pick{width:8.6%}.chooser{gap:4px}.view button{width:17px;height:17px}.stage,aside{border-radius:18px}.tile{border-radius:12px}.finish{font-size:12px}.labelled .tile canvas{width:68px}}
+</style>
+<header>
+<div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136.675 225.15" fill="currentColor"><path d="M20.15 46.325 38.675 0H39.775L64.65 63.75Q66.475 68.325 68.775 70.1Q71.075 71.875 75.3 72.05V72.85Q68.75 72.65 61.638 72.65Q54.525 72.65 48.225 72.85V72.05Q51.075 71.85 52.825 71.238Q54.575 70.625 55.15 68.875Q55.725 67.125 54.425 63.75L48.35 48.25Q47.725 46.625 46.575 45.838Q45.425 45.05 43.675 45.05H25.8Q24.325 45.05 23.288 45.438Q22.25 45.825 21.513 46.7Q20.775 47.575 20.175 49.15L18.75 53.125Q16.05 60.4 15.925 64.5Q15.8 68.6 17.988 70.275Q20.175 71.95 24.85 72.05V72.85Q17.2 72.65 12.9 72.65Q8.6 72.65 2 72.85V72.05Q4.725 71.85 7.312 69.625Q9.9 67.4 13.062 61.838Q16.225 56.275 20.15 46.325ZM44.925 39.15 34.775 12.425 24.35 38.625Q23.325 41.15 24.288 42.6Q25.25 44.05 27.9 44.05H41.775Q44.05 44.05 44.912 42.738Q45.775 41.425 44.925 39.15ZM79.825 55.75V19.85Q79.825 12.575 79.088 9.238Q78.35 5.9 76.637 4.763Q74.925 3.625 71 3.475V2.675Q74.925 2.85 82.725 2.85H102.8Q116.425 2.85 122.125 7.113Q127.825 11.375 127.825 18.35Q127.825 23.925 124.5 28.25Q121.175 32.575 115.325 34.963Q109.475 37.35 102.15 37.35H93.5Q91.475 37.35 90.387 38.463Q89.3 39.575 89.3 41.55V55.75Q89.3 63.025 90.037 66.363Q90.775 69.7 92.488 70.838Q94.2 71.975 98.125 72.125V72.925Q94.2 72.75 86.4 72.75H82.725Q74.925 72.75 71 72.925V72.125Q74.925 71.975 76.637 70.838Q78.35 69.7 79.088 66.363Q79.825 63.025 79.825 55.75ZM114.95 65.1 101.475 36.95 105.65 36.975 111.125 35.125 125.4 64.65Q126.725 67.45 128.363 69.013Q130 70.575 131.938 71.225Q133.875 71.875 136.675 72.05V72.85Q131.025 72.725 122.913 72.725Q114.8 72.725 107.95 72.85V72.05Q112.525 71.825 114.363 71.288Q116.2 70.75 116.275 69.4Q116.35 68.05 114.95 65.1ZM117.8 19.175V18.75Q117.8 10.975 112.675 7.363Q107.55 3.75 97.85 3.75Q93.85 3.75 91.987 4.3Q90.125 4.85 89.7 5.663Q89.275 6.475 89.3 7.775Q89.3 7.875 89.3 8.05V32.15Q89.3 34.15 90.4 35.25Q91.5 36.35 93.5 36.35H101.125Q107.225 36.35 110.925 33.688Q114.625 31.025 116.175 27.2Q117.725 23.375 117.8 19.175ZM25.175 131.25V84.95Q25.175 81.725 23.5 80.438Q21.825 79.15 18.675 79.15Q13.45 79.15 10.513 80.563Q7.575 81.975 5.475 86.575Q3.375 91.175 2.15 100.6H1.35L2.6 77.95Q12.4 78.35 29.95 78.35Q47.4 78.35 57.2 77.95L58.45 98.35H57.65Q56.425 90.05 54.325 85.9Q52.225 81.75 49.25 80.45Q46.275 79.15 41.125 79.15Q37.925 79.15 36.275 80.425Q34.625 81.7 34.625 84.95V131.25Q34.625 138.525 35.362 141.863Q36.1 145.2 37.812 146.338Q39.525 147.475 43.45 147.625V148.425Q39.525 148.25 31.725 148.25H28.075Q20.275 148.25 16.35 148.425V147.625Q20.275 147.475 21.988 146.338Q23.7 145.2 24.438 141.863Q25.175 138.525 25.175 131.25ZM66.375 131.25V95.45Q66.375 88.175 65.638 84.838Q64.9 81.5 63.188 80.363Q61.475 79.225 57.55 79.075V78.275Q61.475 78.45 69.275 78.45H72.95Q80.75 78.45 84.675 78.275V79.075Q80.75 79.225 79.037 80.363Q77.325 81.5 76.588 84.838Q75.85 88.175 75.85 95.45V131.25Q75.85 138.525 76.588 141.863Q77.325 145.2 79.037 146.338Q80.75 147.475 84.675 147.625V148.425Q80.75 148.25 72.95 148.25H69.275Q61.475 148.25 57.55 148.425V147.625Q61.475 147.475 63.188 146.338Q64.9 145.2 65.638 141.863Q66.375 138.525 66.375 131.25ZM97.475 145.675Q95.85 144.975 94.25 144.45Q92.65 143.925 91.575 143.925Q89.825 143.925 88.975 144.788Q88.125 145.65 87.375 148.45H86.575Q87.025 144.425 87.038 139.125Q87.05 133.825 86.55 127.85Q86.35 124.875 86.15 122.9H86.95Q87.8 130.175 91.613 135.963Q95.425 141.75 100.913 144.95Q106.4 148.15 112.225 148.15Q116.75 148.15 120.588 146.25Q124.425 144.35 126.713 141.075Q129 137.8 129 133.825Q129 128.9 125.913 125.388Q122.825 121.875 116.3 118.625Q115.675 118.325 115.05 118.025L105.525 113.525L105 113.275Q99.55 110.7 96.038 108.225Q92.525 105.75 90.4 102.15Q88.275 98.55 88.275 93.4Q88.275 87.425 91.45 83.7Q94.625 79.975 99.263 78.363Q103.9 76.75 108.475 76.75Q112.2 76.75 115.025 77.363Q117.85 77.975 121.55 79.15Q123.025 79.625 124.375 79.988Q125.725 80.35 126.725 80.35Q129.25 80.35 130.3 78.6Q131.35 76.85 131.55 74.65H132.35Q132.25 74.95 132.25 75.65Q131.45 81.25 131.35 86.913Q131.25 92.575 131.85 98.8H131.05Q130.225 93.2 127.138 88.363Q124.05 83.525 119.213 80.638Q114.375 77.75 108.75 77.75Q104.4 77.75 101.288 79.45Q98.175 81.15 96.513 83.9Q94.85 86.65 94.85 89.75Q94.85 94.825 99.188 98.55Q103.525 102.275 110 105.175L119.5 109.525Q119.9 109.65 120.175 109.8Q125.15 112.125 128.438 114.788Q131.725 117.45 133.663 121.075Q135.6 124.7 135.6 129.55Q135.6 135.1 132.438 139.588Q129.275 144.075 124 146.613Q118.725 149.15 112.575 149.15Q108.15 149.15 104.775 148.238Q101.4 147.325 97.475 145.675ZM18.15 196.825 36.675 150.5H37.775L62.65 214.25Q64.475 218.825 66.775 220.6Q69.075 222.375 73.3 222.55V223.35Q66.75 223.15 59.638 223.15Q52.525 223.15 46.225 223.35V222.55Q49.075 222.35 50.825 221.738Q52.575 221.125 53.15 219.375Q53.725 217.625 52.425 214.25L46.35 198.75Q45.725 197.125 44.575 196.338Q43.425 195.55 41.675 195.55H23.8Q22.325 195.55 21.288 195.938Q20.25 196.325 19.513 197.2Q18.775 198.075 18.175 199.65L16.75 203.625Q14.05 210.9 13.925 215Q13.8 219.1 15.988 220.775Q18.175 222.45 22.85 222.55V223.35Q15.2 223.15 10.9 223.15Q6.6 223.15 0 223.35V222.55Q2.725 222.35 5.312 220.125Q7.9 217.9 11.062 212.338Q14.225 206.775 18.15 196.825ZM42.925 189.65 32.775 162.925 22.35 189.125Q21.325 191.65 22.288 193.1Q23.25 194.55 25.9 194.55H39.775Q42.05 194.55 42.912 193.238Q43.775 191.925 42.925 189.65ZM75.4 153.35H87.05L125.5 208.575L125.4 225.15ZM77.825 173.05V170.35Q77.825 163.075 77.088 159.738Q76.35 156.4 74.637 155.263Q72.925 154.125 69 153.975V153.175Q72.925 153.35 80.725 153.35H78.825V172.95Q78.825 196.85 79.738 206.6Q80.65 216.35 83.412 219.4Q86.175 222.45 92.975 222.55V223.35Q88.375 223.25 83.7 223.25Q79.25 223.25 76.138 223.25Q73.025 223.25 69.825 223.35V222.55Q72.925 222.4 74.562 219.163Q76.2 215.925 77.013 205.45Q77.825 194.975 77.825 173.05ZM111.5 154.15V153.35Q116.525 153.35 120.475 153.45Q124.9 153.45 128.062 153.45Q131.225 153.45 134.625 153.35V154.15Q131.025 154.15 129.375 157.338Q127.725 160.525 127.062 170.725Q126.4 180.925 126.4 203.65V225.15H125.4V203.75Q125.4 180.4 124.513 170.688Q123.625 160.975 120.875 157.638Q118.125 154.3 111.5 154.15Z"/></svg> Daemon <i>/</i> <span>Avatar studio</span></div>
+<div class="tools">
+<button class="icon" id="undo" title="Undo" aria-label="Undo" disabled></button>
+<button class="icon" id="redo" title="Redo" aria-label="Redo" disabled></button>
+<select id="size" aria-label="PNG size"><option value="128">128 px</option><option value="256">256 px</option><option value="512">512 px</option><option selected value="1024">1024 px</option><option value="2048">2048 px</option></select>
+<button id="save" class="primary" aria-label="Save transparent PNG"><span>Save PNG</span></button>
+</div>
+</header>
+<main>
+<div class="stage">
+<div class="bar"><span>Preview</span><div class="view" aria-label="Preview background"></div></div>
+<div class="viewport"><canvas id="art" width="900" height="900" aria-label="Daemon avatar. Drag to move the gaze." tabindex="0"></canvas></div>
+<div class="stageBottom"><button id="shuffle">Randomize</button><p class="hint">Drag to move the eyes · Double-click to center</p></div>
+</div>
+<aside>
+<nav aria-label="Customize"></nav>
+<section><div class="row"><span id="heading">Shape</span><small id="current"></small><button class="icon lock" data-key="shape"></button></div>
+<div id="detail"></div></section>
+<section><div class="row">Color<input id="colorText" maxlength="7" pattern="#[0-9a-fA-F]{6}" aria-label="Hex color" spellcheck="false"><button class="icon lock" data-key="color"></button></div>
+<div class="chooser"></div></section>
+<section><div class="row">Material<button class="icon lock" data-key="material"></button></div>
+<div class="grid" id="materials"></div>
+<label class="adjust">Shine<input id="shine" type="range" min="0" max="100"><output for="shine"></output></label>
+</section>
+</aside>
+</main>
+<div id="notice" role="status" hidden></div>
+<script>
+"use strict"
+const $=s=>document.querySelector(s)
+const shapes=["Sprout","Orb","Bloom","Squircle","Pebble","Heart","Kitten","Star","Cloud","Pear","Gem","Drop"]
+const faces=["Curious","Bright","Tiny","Sleepy","Wink","Cyclops"]
+const extras=["None","Bow tie","Glasses","Headphones","Antenna","Blush"]
+const materials=["Gloss","Pearl","Metal","Matte"]
+const colors=["#FA3F87","#FD6A51","#FFBC39","#BBDB36","#22C391","#22BDE0","#4986FF","#A16BF9","#E8E9F2"]
+const initial={shape:0,face:0,extra:1,color:colors[0],material:0,shine:82,scale:100,space:100,lookX:.12,lookY:-.08}
+let state={...initial},tab="shape"
+const historyBack=[],historyNext=[],locks=new Set()
+const clamp=(v,lo=0,hi=1)=>Math.min(hi,Math.max(lo,v))
+const mix=(a,b,t)=>a+(b-a)*t
+const union=(a,b,k)=>Math.max(a,b)+Math.max(0,k-Math.abs(a-b))**2/(4*k)
+const sq=x=>x*x
+const oval=(x,y,w,h,d)=>d*d*(1-sq(x/w)-sq(y/h))
+const lobes=[5,6].map(n=>Array.from({length:n},(_,i)=>[Math.sin(i*2*Math.PI/n),-Math.cos(i*2*Math.PI/n)]))
+function field(x,y,id){
+ const a=Math.abs(x)
+ switch(id){
+ case 0:return union(oval(x,y-.1,.848,.598,.65),oval(a-.38,y+.355,.302,.333,.35),.145)
+ case 1:return oval(x,y,.752,.752,.752)
+ case 2:
+ case 7:{
+  const star=id===7,q=star?.317:.332,b=star?.533:.49
+  let h=oval(x,y,.63,.63,.555)
+  for(const [u,v] of lobes[star?0:1])h=union(h,oval(x-b*u,y-b*v,q,q,.302),star?.085:.072)
+  return h
+ }
+ case 3:return .35*(1-(x/.748)**4-(y/.7)**4)-.062*(x*x+y*y)
+ case 4:return .29*(1-(x/.91)**4-sq(y/.558))-.075*x*x
+ case 5:return union(oval(x,y-.095,.66-.36*y,.675,.58),oval(a-.36,y+.29,.422,.42,.46),.12)
+ case 6:return union(oval(x,y-.07,.786,.615,.612),oval(a-.515+.12*(y+.48),y+.456,.217+.15*(y+.456),.323,.246),.086)
+ case 8:return union(oval(x,y+.018,.582,.68,.592),oval(a-.49,y-.158,.399,.398,.402),.102)
+ case 9:return union(oval(x,y-.207,.742,.584,.642),oval(x,y+.211,.512,.548,.482),.19)
+ case 10:return .34*(1-((x+y)/.918)**4-((x-y)/.918)**4)-.13*(x*x+y*y)
+ case 11:return union(oval(x,y-.112,.692,.657,.666),oval(x-.135+.25*(y+.528),y+.528,.275,.285,.256),.127)
+ }
+}
+function render(canvas,s,n,bodyOnly=false){
+ canvas.width=canvas.height=n
+ const ctx=canvas.getContext("2d"),img=ctx.createImageData(n,n),out=img.data
+ const unit=(s.extra===4&&!bodyOnly?2.54:2.18)/n
+ const offset=bodyOnly?0:[0,.094,0,0,-.132,0][s.extra]
+ const co=i=>(i+.5-n/2)*unit
+ const shape=s.shape
+ const tint=[1,3,5].map(i=>parseInt(s.color.slice(i,i+2),16))
+ const z=new Float32Array(n*n)
+ const parts=new Uint8Array(n*n)
+ const eyeline=[-.282,-.095,-.07,-.09,-.045,-.17,-.055,-.055,.028,.016,-.06,-.024][shape]
+ const single=s.face===5
+ const space=single?0:Math.max(.228*s.scale/100,(shape===0?.348:.293)*s.space/100)
+ const size=[.184,.201,.116,.179,.177,.26][s.face]*s.scale/100
+ const eyeZ=Math.sqrt(Math.max(.01,field(space,eyeline,shape)))
+ const eyeDepth=eyeZ+.058
+ const foot=[.695,.738,.822,.672,.557,.76,.68,.743,.656,.791,.794,.77][shape]
+ const top=[.59,.742,.81,.673,.552,.596,.54,.81,.662,.76,.791,.775][shape]
+ const ear=[.81,.744,.748,.728,.9,.72,.77,.71,.845,.632,.771,.668][shape]
+ const bowY=foot-.034
+ const extra=bodyOnly?0:s.extra
+ const shine=s.shine/100
+ for(let j=1;j<n-1;j++){
+  const y=co(j)+offset
+  for(let i=1;i<n-1;i++){
+   const x=co(i),a=Math.abs(x),p=j*n+i
+   const v=field(x,y,shape)
+   let depth=v>0?Math.sqrt(v):0,kind=v>0?1:0
+   if(!bodyOnly){
+    const dx=a-space,dy=y-eyeline
+    const shut=s.face===3||(s.face===4&&x>0)
+    const ex=dx/size,ey=dy/size
+    if(shut){
+     const c=ey-.16+.31*ex*ex
+     if(Math.abs(ex)<.87&&Math.abs(c)<.145){depth=eyeDepth+.13+.018*Math.sqrt(1-sq(c/.145));kind=3}
+    }else{
+     const d=1-ex*ex-sq(ey/1.06)
+     if(d>0){
+      const u=(x-(x<0?-space:space))/size-s.lookX*.37,vv=ey-s.lookY*.37
+      const r=s.face===1?.58:s.face===2?.96:.754
+      const t=1-sq(u/r)-sq(vv/(r*1.09))
+      depth=eyeDepth+size*(.765*Math.sqrt(d)+.115*Math.sqrt(Math.max(0,t)))
+      kind=t>0?3:2
+      if(t>0&&s.face!==2&&(sq(u+.238)+sq(vv+.313)<.014||sq(u+.03)+sq(vv+.42)<.0019))kind=4
+     }
+    }
+    if(extra===1){
+     const h=y-bowY
+     const d=1-((a-.19)/.178)**4-(h/(.065+.32*a))**4
+     if(d>0){kind=5;depth=.77+.092*Math.sqrt(d)-.024*Math.exp(-sq(h/.032))}
+     const knot=oval(x,h,.088,.096,.068)
+     if(knot>0){kind=6;depth=.89+Math.sqrt(knot)}
+    }
+    if(extra===2){
+     const rad=Math.max(.239,size*1.23)
+     const d=Math.sqrt(dx*dx+dy*dy)-rad
+     if(Math.abs(d)<.027||(!single&&a<space-rad&&Math.abs(dy+.008)<.018)){
+      kind=5;depth=1.06+Math.sqrt(Math.max(0,.00073-d*d))
+     }
+    }
+    if(extra===3){
+     const r=1-sq(x/(ear+.018))-sq((y-.005)/(top+.128))
+     if(y<0&&Math.abs(r)<.089&&depth<.2){kind=5;depth=.22+.035*Math.sqrt(1-sq(r/.089))}
+     const b=oval(a-ear,y-.032,.153,.272,.204)
+     if(b>0){kind=a>ear+.047?6:5;depth=.38+Math.sqrt(b)}
+    }
+    if(extra===4){
+     let d=Math.abs(a-.33+.36*(y+top+.1))
+     if(y<-top+.32&&y>-top-.24&&d<.025&&depth<.152){kind=5;depth=.151+Math.sqrt(.000625-d*d)}
+     d=oval(a-.38,y+top+.216,.103,.103,.103)
+     if(d>0){kind=6;depth=.35+Math.sqrt(d)}
+    }
+    if(extra===5&&kind===1&&sq((a-space-.139)/.108)+sq((dy-.236)/.053)<1)kind=7
+   }
+   z[p]=depth
+   parts[p]=kind
+  }
+ }
+ const surf=(p,k)=>parts[p]===k||((parts[p]===7||parts[p]===1)&&(k===7||k===1))||((k===3||k===2||k===4)&&(parts[p]>=2&&parts[p]<=4))
+ for(let j=1;j<n-1;j++){
+  const y=co(j)+offset
+  for(let i=1;i<n-1;i++){
+   const p=j*n+i,k=parts[p]
+   if(!k)continue
+   const x=co(i),a=Math.abs(x),d=z[p]
+   const slope=b=>(surf(p-b,k)?z[p-b]:parts[p-b]?d:0)-(surf(p+b,k)?z[p+b]:parts[p+b]?d:0)
+   let u=slope(1)/(2*unit),v=slope(n)/(2*unit)
+   const w=1/Math.sqrt(1+u*u+v*v)
+   u*=w;v*=w
+   const body=k===1||k===7
+   const mat=body?s.material:0
+   const gloss=body?shine:k===3?.48:k===2?.32:k===5?.28:.72
+   const diffuse=clamp(-.42*u-.65*v+.63*w)
+   const rim=(1-w)**2
+   const rx=2*u*w,ry=2*v*w,rz=2*w*w-1
+   const box=(cx,cy,cz,wx,wy,power)=>Math.exp(-((Math.abs((rx-cx)/wx))**power+(Math.abs((ry-cy)/wy))**power+sq((rz-cz)/.44)))
+   const soft=1.54-.69*gloss
+   const key=box(-.49,-.64,.599,.38*soft,.167*soft,3)
+   const strip=box(.805,-.278,.511,.09*soft,.421*soft,3)
+   const edge=box(-.926,.02,-.35,.134,.55,2)
+   const sheen=Math.exp(-sq((v+.62)/.31)-sq((u+.25)/.61))
+   let spec=gloss*(1.12*key+.73*strip+.78*edge+.31*sheen+.3*rim)
+   let shade=.59+.435*diffuse+.074*w-.15*rim
+   let ao=1
+   if(body&&!bodyOnly){
+    const dist=Math.hypot(a-space,y-eyeline-.032)/size
+    if(s.face!==3&&!(s.face===4&&x>0))ao-=.26*Math.exp(-Math.max(0,dist-1)*5)
+    if(extra===1)ao-=.34*Math.exp(-sq(x/.33)-sq((y-bowY)/.125))
+    if(extra===3)ao-=.32*Math.exp(-sq((a-ear)/.18)-sq((y-.04)/.35))
+   }
+   if(mat===2){
+    shade=.47+.7*clamp(.5-ry*1.8)+.43*Math.exp(-sq((ry-.53)/.23))
+    spec+=gloss*(.53*Math.exp(-sq((ry+.34)/.19))+.45*rim)
+   }
+   if(mat===3)spec=gloss*(.5*sheen+.19*rim)
+   if(mat===1)spec=spec*.66+.19*sheen+.35*rim
+   const pigment=k===2?[250,250,253]:k===3?[12,11,17]:k===4?[255,255,255]:k===5?[35,34,41]:k===6?[64,63,75]:k===7?[251,111,136]:tint
+   for(let channel=0;channel<3;channel++){
+    const c=pigment[channel]
+    const pearl=mat===1?(.5+.5*Math.cos(5*w+channel*2+v*2))*58:0
+    const bounce=body?clamp(v)*(.17*c+(channel===2?26:9)):0
+    const base=(c*shade+pearl+bounce)*ao
+    out[p*4+channel]=k===4?255:base+(262-base)*clamp(spec*ao)+spec*13
+   }
+   out[p*4+3]=255
+  }
+ }
+ ctx.putImageData(img,0,0)
+}
+const paths={
+ undo:'M9 5 3 11l6 6M3 11h12a5 5 0 0 1 0 10h-3',
+ redo:'m15 5 6 6-6 6m6-6H9a5 5 0 0 0 0 10h3',
+ save:'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2M7 11l5 5 5-5M12 3v12',
+ shuffle:'M3 6h2c7 0 7 12 14 12h2m-4-4 4 4-4 4M3 18h2c2 0 3-1 5-4m4-5c1-2 3-3 5-3h2m-4-4 4 4-4 4',
+ lock:'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4m-4 4v2',
+ open:'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0m-4 15v2',
+ plus:'M4 12h16M12 4v16'
+}
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'
+for(const key of ['undo','redo','save','shuffle'])$('#'+key).insertAdjacentHTML('afterbegin',icon(key))
+function button(parent,name,action,cls=''){
+ const b=document.createElement('button')
+ b.type='button';b.title=name;b.className=cls;b.setAttribute('aria-label',name);b.onclick=action
+ parent.append(b)
+ return b
+}
+function active(b,v){b.setAttribute('aria-pressed',v)}
+function draw(){render($('#art'),state,900)}
+function remember(previous){
+ historyBack.push(previous)
+ if(historyBack.length>80)historyBack.shift()
+ historyNext.length=0
+}
+function set(patch){
+ const next={...state,...patch}
+ if(JSON.stringify(next)===JSON.stringify(state))return
+ remember(state);state=next;update()
+}
+function travel(from,to){
+ if(!from.length)return
+ to.push(state);state=from.pop();update()
+}
+$('#undo').onclick=()=>travel(historyBack,historyNext)
+$('#redo').onclick=()=>travel(historyNext,historyBack)
+const labels={shape:'Shape',face:'Eyes',extra:'Extras'}
+for(const [key,name] of Object.entries(labels)){
+ const b=button($('nav'),name,()=>{tab=key;panel()})
+ b.textContent=name;b.dataset.key=key
+}
+const backgrounds=['#151517','#ececf0','repeating-conic-gradient(#777 0 25%,#ddd 0 50%) center/10px 10px']
+for(const [i,name] of ['Dark','Light','Transparent'].entries()){
+ const b=button($('.view'),name+' preview',()=>{
+  $('.stage').className='stage '+['','light','check'][i]
+  for(const item of $('.view').children)active(item,b===item)
+ })
+ b.style.setProperty('--paint',backgrounds[i]);active(b,i===0)
+}
+for(const color of colors){
+ const b=button($('.chooser'),color,()=>set({color}),'swatch')
+ b.style.setProperty('--paint',color)
+}
+$('.chooser').insertAdjacentHTML('beforeend','<label class="pick" title="Custom color">'+icon('plus')+'<input type="color" aria-label="Custom color"></label>')
+const presets=[82,64,90,24]
+function tile(root,name,s,bodyOnly,action,selected,cls,caption){
+ const b=button(root,name,action,cls)
+ const c=document.createElement('canvas')
+ b.append(c)
+ render(c,s,144,bodyOnly)
+ active(b,selected)
+ if(caption)b.append(name)
+}
+function lockButtons(){
+ for(const b of document.querySelectorAll('.lock')){
+  const key=b.dataset.key,locked=locks.has(key)
+  b.title=(locked?'Unlock ':'Lock ')+key+' for randomization'
+  b.setAttribute('aria-label',b.title)
+  b.innerHTML=icon(locked?'lock':'open');active(b,locked)
+  b.onclick=()=>{locked?locks.delete(key):locks.add(key);lockButtons()}
+ }
+ $('#shuffle').disabled=locks.size===5
+}
+function bindRange(node,key,suffix){
+ const value=node.nextElementSibling
+ const label=()=>value.textContent=node.value+suffix
+ node.value=state[key];label()
+ node.oninput=()=>{label();preview({[key]:+node.value})}
+ node.onchange=finish
+}
+function panel(){
+ for(const b of $('nav').children)active(b,b.dataset.key===tab)
+ $('#heading').textContent=labels[tab]
+ $('#heading').parentNode.querySelector('button').dataset.key=tab
+ const list={shape:shapes,face:faces,extra:extras}[tab]
+ $('#current').textContent=list[state[tab]]
+ $('#detail').innerHTML='<div class="grid'+(tab==='shape'?'':' labelled')+'"></div>'
+ list.forEach((name,i)=>{
+  const patch={[tab]:i}
+  const demo={...state,...patch}
+  if(tab==='face')demo.extra=0
+  tile($('#detail .grid'),name,demo,tab==='shape',()=>set(patch),i===state[tab],'tile',tab!=='shape')
+ })
+ if(tab==='face'){
+  for(const [key,name] of [['scale','Size'],['space','Spacing']]){
+   if(key==='space'&&state.face===5)continue
+   const row=document.createElement('label');row.className='adjust'
+   row.innerHTML=name+'<input type="range" min="75" max="120"><output></output>'
+   $('#detail').append(row)
+   bindRange(row.querySelector('input'),key,'%')
+  }
+ }
+ lockButtons()
+}
+function update(){
+ const focused=document.activeElement
+ const focusInPanel=focused.closest('#detail,#materials')
+ const index=focusInPanel?[...focusInPanel.querySelectorAll('button,input')].indexOf(focused):-1
+ $('#undo').disabled=!historyBack.length;$('#redo').disabled=!historyNext.length
+ $('#colorText').value=state.color;$('.pick input').value=state.color
+ document.querySelectorAll('.swatch').forEach((b,i)=>active(b,colors[i]===state.color))
+ bindRange($('#shine'),'shine','%')
+ panel()
+ $('#materials').replaceChildren()
+ materials.forEach((m,i)=>tile($('#materials'),m,{...state,shape:1,material:i,shine:i===state.material?state.shine:presets[i]},true,()=>set({material:i,shine:presets[i]}),state.material===i,'finish',true))
+ if(index>=0)focusInPanel.querySelectorAll('button,input')[index]?.focus({preventScroll:true})
+ draw()
+ const params=new URLSearchParams()
+ for(const k of Object.keys(initial))params.set(k,state[k])
+ history.replaceState(null,'','#'+params)
+}
+let previous=null,queued=false
+function preview(patch){
+ previous??=state
+ state={...state,...patch}
+ if(!queued){
+  queued=true
+  requestAnimationFrame(()=>{queued=false;if(previous)render($('#art'),state,440)})
+ }
+}
+function finish(){
+ if(!previous)return
+ if(JSON.stringify(state)!==JSON.stringify(previous))remember(previous)
+ previous=null;update()
+}
+$('.pick input').oninput=e=>preview({color:e.target.value.toUpperCase()})
+$('.pick input').onchange=finish
+$('.pick input').onblur=finish
+$('#colorText').onchange=e=>{
+ const color='#'+e.target.value.replace(/^#/,'').toUpperCase()
+ if(/^#[0-9A-F]{6}$/.test(color))set({color})
+ e.target.value=state.color
+}
+$('#colorText').onkeydown=e=>{if(e.key==='Enter')e.target.blur()}
+const random=n=>Math.floor(Math.random()*n)
+$('#shuffle').onclick=()=>{
+ const patch={}
+ for(const [key,options] of Object.entries({shape:shapes,face:faces,extra:extras,color:colors,material:materials})){
+  if(locks.has(key))continue
+  const old=key==='color'?colors.indexOf(state.color):state[key]
+  const i=(old+1+random(options.length-1))%options.length
+  patch[key]=key==='color'?colors[i]:i
+ }
+ if('material' in patch)patch.shine=presets[patch.material]
+ if('face' in patch)Object.assign(patch,{scale:92+random(18),space:94+random(16),lookX:(random(15)-7)/10,lookY:(random(9)-4)/10})
+ set(patch)
+}
+const art=$('#art')
+function look(e){
+ const rect=art.getBoundingClientRect()
+ const radius=Math.min(rect.width,rect.height)*.28
+ const x=(e.clientX-rect.left-rect.width/2)/radius,y=(e.clientY-rect.top-rect.height/2)/radius
+ const length=Math.max(1,Math.hypot(x,y))
+ preview({lookX:+(x/length).toFixed(2),lookY:+(y/length).toFixed(2)})
+}
+art.onpointerdown=e=>{art.setPointerCapture(e.pointerId);look(e)}
+art.onpointermove=e=>{if(art.hasPointerCapture(e.pointerId))look(e)}
+art.onlostpointercapture=finish
+art.ondblclick=()=>set({lookX:0,lookY:0})
+document.onkeydown=e=>{
+ if(e.target.tagName==='INPUT')return
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){
+  e.preventDefault();$(e.shiftKey?'#redo':'#undo').click()
+ }
+ if(e.target===art&&e.key.startsWith('Arrow')){
+  e.preventDefault()
+  const axis=['ArrowUp','ArrowDown'].includes(e.key)?'lookY':'lookX'
+  set({[axis]:clamp(state[axis]+(['ArrowUp','ArrowLeft'].includes(e.key)?-.2:.2),-1,1)})
+ }
+}
+let timer
+function notify(message){
+ const node=$('#notice')
+ clearTimeout(timer);node.textContent=message;node.hidden=false
+ timer=setTimeout(()=>node.hidden=true,2300)
+}
+$('#save').onclick=()=>{
+ const size=+$('#size').value
+ const snapshot={...state}
+ const save=$('#save');save.disabled=true
+ requestAnimationFrame(()=>{
+  const src=document.createElement('canvas'),target=document.createElement('canvas')
+  render(src,snapshot,Math.min(2048,size*2))
+  target.width=target.height=size
+  const context=target.getContext('2d')
+  context.imageSmoothingQuality='high'
+  context.drawImage(src,0,0,size,size)
+  target.toBlob(blob=>{
+   save.disabled=false
+   if(!blob){notify('Could not export the image');return}
+   const link=document.createElement('a')
+   link.download='daemon-'+shapes[snapshot.shape].toLowerCase()+'-'+size+'.png'
+   link.href=URL.createObjectURL(blob);link.click()
+   setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+   notify('Transparent PNG · '+size+' × '+size)
+  })
+ })
+}
+const params=new URLSearchParams(location.hash.slice(1))
+for(const [k,[lo,hi]] of Object.entries({shape:[0,11],face:[0,5],extra:[0,5],scale:[75,120],space:[75,120],material:[0,3],lookX:[-1,1],lookY:[-1,1],shine:[0,100]})){
+ const v=Number(params.get(k))
+ if(params.has(k)&&Number.isFinite(v))state[k]=clamp(k.startsWith('look')?v:Math.round(v),lo,hi)
+}
+if(/^#[\da-f]{6}$/i.test(params.get('color')))state.color=params.get('color').toUpperCase()
+update()
+</script>
+</html>
