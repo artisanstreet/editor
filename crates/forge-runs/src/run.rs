@@ -1421,15 +1421,12 @@ pub(crate) async fn prepare(
         launch.readable.extend(image_folder(hub, &thread.id).await?);
         (launch, mcp_issues, gateway)
     };
-    if thread.daemon_role().is_some() {
-        launch.session_title = Some(
-            thread
-                .title
-                .as_deref()
-                .unwrap_or("Artisan Daemon")
-                .to_owned(),
-        );
-    }
+    launch.session_title = thread.daemon_role().map(|_| {
+        thread
+            .title
+            .clone()
+            .unwrap_or_else(|| "Artisan Daemon".to_owned())
+    });
     let mut config = thread.config.clone();
     config.options.remove("transport");
     if let Some(id) = config.model.as_deref() {
