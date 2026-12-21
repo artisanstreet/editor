@@ -1,3 +1,5 @@
+DROP TABLE daemon_checkpoints;
+DROP TABLE memory_revisions;
 DROP INDEX runs_started_at;
 ALTER TABLE runs DROP COLUMN usage_account;
 DROP TABLE memories;
