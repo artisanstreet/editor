@@ -300,7 +300,7 @@ impl RootViews {
         {
             let delta = delta.logical();
             if Self::reduced(ui) || delta.x != 0.0 {
-                self.scroll.wheel.refresh_select_hover(ui);
+                self.scroll.wheel.refresh_hover(ui);
             }
             self.scroll_transcript(shell, ui, *at, delta.y, ctx.now());
         }

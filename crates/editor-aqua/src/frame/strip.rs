@@ -65,70 +65,80 @@ pub fn strip(
         .collect()
 }
 
+fn tab_color(theme: &ArtisanTheme, tab: &Tab) -> Oklch {
+    if tab.active {
+        theme.colors.text
+    } else {
+        theme.colors.text_muted
+    }
+}
+
+fn tab_label(tab: &Tab) -> String {
+    tab.location
+        .iter()
+        .map(String::as_str)
+        .chain([tab.title.as_str()])
+        .chain(tab.trail.iter().map(|(_, name)| name.as_str()))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 #[expect(
     clippy::disallowed_methods,
     clippy::disallowed_types,
     reason = "the tab label is inset sideways only, and the kit spacing pads all four sides"
 )]
 fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)>) -> Element {
-    let color = if tab.active {
-        theme.colors.text
-    } else {
-        theme.colors.text_muted
-    };
+    let color = tab_color(theme, tab);
     let id = tab.id.clone();
-    let label = tab
-        .location
-        .iter()
-        .map(String::as_str)
-        .chain([tab.title.as_str()])
-        .chain(tab.trail.iter().map(|(_, name)| name.as_str()))
-        .collect::<Vec<_>>()
-        .join(" / ");
-    let content = Container::row()
-        .spaced(Space::S6)
-        .style(
-            TextRole::Label
-                .inherit(theme)
-                .hsl_text_color(color.to_reference_text_color())
-                .flex_grow(1.0)
-                .min_width(Length::Pct(0.0))
-                .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
-                .align(AlignItems::CENTER),
+    let label = tab_label(tab);
+    let content = {
+        let content = Container::row()
+            .spaced(Space::S6)
+            .style(
+                TextRole::Label
+                    .inherit(theme)
+                    .hsl_text_color(color.to_reference_text_color())
+                    .flex_grow(1.0)
+                    .min_width(Length::Pct(0.0))
+                    .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
+                    .align(AlignItems::CENTER)
+                    .justify(JustifyContent::START),
+            )
+            .children(
+                tab.location
+                    .as_ref()
+                    .map(|location_label| location(theme, tab, location_label, Rc::clone(&emit))),
+            )
+            .children(
+                tab.location
+                    .as_ref()
+                    .filter(|_| theme.form != Form::Narrow)
+                    .map(|_| separator(theme)),
+            )
+            .child(thread(theme, tab, reduced, Rc::clone(&emit)))
+            .children(agents(theme, tab, &emit))
+            .children(
+                tab.outline
+                    .map(|flip| outline(theme, flip, Rc::clone(&emit))),
+            )
+            .build();
+        let content = match tab.outline {
+            Some(progress) => content
+                .style(Style::new().transform(header_shift(progress)))
+                .with_key(OUTLINE_HEADER),
+            None => content,
+        };
+        RowItem::new(
+            format!("artisan-tab-row-{}", tab.id),
+            *theme,
+            ROW,
+            Surface::Card,
+            label.clone(),
         )
-        .children(
-            tab.location
-                .as_ref()
-                .map(|location_label| location(theme, tab, location_label, Rc::clone(&emit))),
-        )
-        .children(
-            tab.location
-                .as_ref()
-                .filter(|_| theme.form != Form::Narrow)
-                .map(|_| separator(theme)),
-        )
-        .child(thread(theme, tab, reduced, Rc::clone(&emit)))
-        .children(agents(theme, tab, &emit))
-        .children(
-            tab.outline
-                .map(|flip| outline(theme, flip, Rc::clone(&emit))),
-        )
-        .build();
-    let content = match tab.outline {
-        Some(progress) => content
-            .style(Style::new().transform(header_shift(progress)))
-            .with_key(OUTLINE_HEADER),
-        None => content,
+        .body(content)
+        .build()
     };
-    let row = RowItem::new(
-        format!("artisan-tab-row-{}", tab.id),
-        *theme,
-        ROW,
-        Surface::Card,
-        label.clone(),
-    )
-    .body(content)
-    .build();
     let area = HitArea::new(format!("artisan-tab-{}", tab.id), theme, Role::Group, label)
         .child(
             Container::column()
@@ -139,7 +149,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                         .min_width(Length::Px(0.0))
                         .justify(JustifyContent::CENTER),
                 )
-                .child(row)
+                .child(content)
                 .build(),
         )
         .on_activate(move || emit(Event::Navigate(Command::Open(id.clone()))))

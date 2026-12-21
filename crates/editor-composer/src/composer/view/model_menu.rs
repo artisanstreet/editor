@@ -565,6 +565,13 @@ fn model_list_pane(
                             id: model_id.clone(),
                         });
                     });
+                if frame.alternate.contains(&target) {
+                    button = button.child(
+                        picker_text(theme, "Fallback", 11.5, 15.0, false, palette.ink_dim)
+                            .wrap(false)
+                            .build(),
+                    );
+                }
                 if chosen {
                     button = button.child(Lamp::Left.layer(
                         theme,

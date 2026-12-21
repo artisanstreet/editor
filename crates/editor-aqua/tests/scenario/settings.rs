@@ -65,8 +65,7 @@ fn settings_move_between_pages_and_close_back_to_the_thread() {
         Some("Settings"),
         |view| view.shows("Connected directly"),
     ));
-    editor.wheel(Role::Button, "Computers", 200.0);
-    editor.click(Role::Button, "Claude Code");
+    editor.activate(Role::Button, "Claude Code");
     drop(editor.settle_part(
         "the Claude Code page",
         Role::Dialog,

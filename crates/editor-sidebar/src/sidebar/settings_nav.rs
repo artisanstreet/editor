@@ -37,6 +37,10 @@ const TOOLS: &[(SettingsPage, Icon)] = &[
     (SettingsPage::About, Icon::Info),
     (SettingsPage::Hosts, Icon::Laptop),
     (SettingsPage::RemoteDesktops, Icon::Terminal),
+    (SettingsPage::Experiments, Icon::Terminal),
+    (SettingsPage::Daemon, Icon::Messages),
+    (SettingsPage::DaemonModels, Icon::Tool),
+    (SettingsPage::DaemonActivity, Icon::FileText),
     (SettingsPage::Threads, Icon::Messages),
     (SettingsPage::GlobalPrompt, Icon::FileText),
     (SettingsPage::Memory, Icon::Brain),
@@ -173,8 +177,10 @@ pub fn build(
             )
             .build()
     };
+    let daemon = host.is_some_and(|host| host.switch(editor_core::HostSwitch::Daemon));
     let tools = TOOLS
         .iter()
+        .filter(|(page, _)| page.available(daemon))
         .filter(|(page, _)| {
             (*page != SettingsPage::Hosts
                 || host.is_none_or(|host| host.id != editor_core::HostId::local()))

@@ -198,7 +198,11 @@ fn families(candidates: &HashMap<ThreadId, Candidate>) -> Vec<Vec<ThreadId>> {
     }
     let mut removable: Vec<Vec<ThreadId>> = members
         .into_values()
-        .filter(|family| family.iter().all(|id| candidates[id].inactive))
+        .filter(|family| {
+            family
+                .iter()
+                .all(|id| !id.is_daemon() && candidates[id].inactive)
+        })
         .collect();
     for family in &mut removable {
         family.sort();

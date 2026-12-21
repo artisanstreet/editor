@@ -38,7 +38,11 @@ pub enum SideQueryError {
         source: serde_json::Error,
     },
     #[error("ChatGPT fork {fork} failed: {message}")]
-    Failed { fork: String, message: String },
+    Failed {
+        fork: String,
+        message: String,
+        retry: Option<crate::Retry>,
+    },
     #[error("ChatGPT fork {fork} ran out of the model's context window: {message}")]
     ContextLimit { fork: String, message: String },
     #[error("ChatGPT fork {fork} was interrupted")]
@@ -145,13 +149,18 @@ async fn query(
 
 fn failed(fork: String, error: Option<CodexError>) -> SideQueryError {
     let exceeds_context = error.as_ref().is_some_and(CodexError::exceeds_context);
+    let retry = error.as_ref().and_then(CodexError::retry);
     let message = error
         .and_then(|error| error.message)
         .unwrap_or_else(|| "no reason given".to_owned());
     if exceeds_context {
         SideQueryError::ContextLimit { fork, message }
     } else {
-        SideQueryError::Failed { fork, message }
+        SideQueryError::Failed {
+            fork,
+            message,
+            retry,
+        }
     }
 }
 

@@ -130,6 +130,10 @@ impl Route {
 fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
     Ok(match name {
         "general" => SettingsPage::General,
+        "experiments" => SettingsPage::Experiments,
+        "daemon" => SettingsPage::Daemon,
+        "daemon-models" => SettingsPage::DaemonModels,
+        "daemon-activity" => SettingsPage::DaemonActivity,
         "threads" => SettingsPage::Threads,
         "hosts" => SettingsPage::Hosts,
         "about" => SettingsPage::About,

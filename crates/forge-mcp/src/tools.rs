@@ -926,7 +926,12 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
     Ok(out)
 }
 
-async fn approve(hub: &Hub, caller: &ThreadId, tool: &str, description: String) -> Result<()> {
+pub(crate) async fn approve(
+    hub: &Hub,
+    caller: &ThreadId,
+    tool: &str,
+    description: String,
+) -> Result<()> {
     hub.ask_approval(caller, tool, description)
         .await
         .map_err(forge("ask the user's approval"))
@@ -1479,6 +1484,7 @@ pub(crate) async fn call(
                         "true, false or null to follow the system".to_owned()
                     }
                     artisan_api::SettingKind::RemoteDesktops => "remote desktop preferences with quality, limit, actual, keyboard and bindings".to_owned(),
+                    artisan_api::SettingKind::Daemon => "a Daemon assistant profile".to_owned(),
                     artisan_api::SettingKind::ModelCustomizations => {
                         "versioned model customization object: {version: 1, rules: [...]}"
                             .to_owned()

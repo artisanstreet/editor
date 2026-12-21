@@ -472,8 +472,8 @@ struct Replayed {
 }
 
 impl Replayed {
-    fn start(case: &str, model: &str, effort: &str, gates: &[&str]) -> (Self, Vec<std::fs::File>) {
-        use crate::{Harness as _, RunIo, Turn, UserInput};
+    fn prepare(case: &str, model: &str, effort: &str) -> (tempfile::TempDir, crate::Turn) {
+        use crate::{Turn, UserInput};
         use artisan_api::{EngineConfig, EngineId, ThreadId};
         let dir = tempfile::tempdir().unwrap();
         let engine = dir
@@ -487,14 +487,6 @@ impl Replayed {
             dir.path().join("transcript.jsonl"),
         )
         .unwrap();
-        let held = gates
-            .iter()
-            .map(|name| {
-                let file = std::fs::File::create(dir.path().join(format!("{name}.gate"))).unwrap();
-                file.lock().unwrap();
-                file
-            })
-            .collect();
         let turn = Turn {
             thread_id: ThreadId::new(),
             engine: EngineId::Antigravity,
@@ -515,6 +507,20 @@ impl Replayed {
             launch: crate::Launch::default(),
             trace_dir: None,
         };
+        (dir, turn)
+    }
+
+    fn start(case: &str, model: &str, effort: &str, gates: &[&str]) -> (Self, Vec<std::fs::File>) {
+        use crate::{Harness as _, RunIo};
+        let (dir, turn) = Self::prepare(case, model, effort);
+        let held = gates
+            .iter()
+            .map(|name| {
+                let file = std::fs::File::create(dir.path().join(format!("{name}.gate"))).unwrap();
+                file.lock().unwrap();
+                file
+            })
+            .collect();
         let (_inputs, inbox) = tokio::sync::mpsc::channel(8);
         let (events, received) = tokio::sync::mpsc::channel(256);
         let running = tokio::spawn(super::AntigravityHarness.run(
@@ -2032,5 +2038,37 @@ fn prose_that_resembles_a_notification_survives_message_boundaries() {
     assert_eq!(
         turn.messages(),
         [(prose.to_owned(), artisan_api::Phase::Final)]
+    );
+}
+
+#[tokio::test]
+async fn maintenance_uses_a_fresh_session_and_returns_only_the_answer_and_usage() {
+    use crate::Harness as _;
+    let (_dir, mut turn) = Replayed::prepare("adjustable-effort", "gemini-3.8-flash", "low");
+    turn.session_id = Some("previous-chat".into());
+    let reply = tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        super::AntigravityHarness.maintenance(turn, tokio_util::sync::CancellationToken::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(reply.text, "pong");
+    assert_eq!(reply.usage.input, 8949);
+    assert_eq!(reply.usage.output, 1);
+}
+
+#[tokio::test]
+async fn a_tool_call_aborts_an_antigravity_maintenance_turn_even_on_a_full_access_profile() {
+    use crate::Harness as _;
+    let (_dir, turn) = Replayed::prepare("background-wake", "gemini-3.8-flash", "low");
+    let result = tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        super::AntigravityHarness.maintenance(turn, tokio_util::sync::CancellationToken::new()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result, Err(crate::SideQueryError::Antigravity{source,..}) if matches!(*source,super::SummaryError::Interaction))
     );
 }

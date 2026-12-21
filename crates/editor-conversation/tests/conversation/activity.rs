@@ -287,9 +287,8 @@ fn a_goal_reads_as_one_more_step_of_the_turn_s_activity() {
         super::chain_clause(items.iter().filter_map(super::category)),
         "Set a goal, ran a command, delegated 2 tasks"
     );
-    let row = line(&goal, &HashMap::new());
     assert_eq!(
-        (row.verb.as_str(), row.object.as_str()),
-        ("Set", "Fix every cut corner")
+        super::chain_clause([super::category(&goal).unwrap()].into_iter()),
+        "Set a goal"
     );
 }

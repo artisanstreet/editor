@@ -39,3 +39,21 @@ fn only_an_exceeded_context_window_reports_a_context_limit() {
         );
     }
 }
+
+#[test]
+fn maintenance_uses_structured_quota_and_overload_information() {
+    let retry = |code: &str| {
+        let source = ended(&json!({"message":"Request refused","codexErrorInfo":code}));
+        crate::SideQueryError::Codex {
+            thread: artisan_api::ThreadId::new(),
+            source: Box::new(source),
+        }
+        .retry()
+    };
+    assert_eq!(
+        retry("usageLimitExceeded"),
+        Some(crate::Retry::UsageLimit { resets_at: None })
+    );
+    assert_eq!(retry("serverOverloaded"), Some(crate::Retry::Overloaded));
+    assert_eq!(retry("unauthorized"), None);
+}

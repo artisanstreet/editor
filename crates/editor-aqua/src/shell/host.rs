@@ -26,6 +26,7 @@ pub struct Shell {
     pub(crate) audio_assets: crate::ui::media::audio::AudioAssets,
     pub(crate) models: crate::ui::media::model::load::ModelAssets,
     pub(crate) meshes_supported: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+    pub(crate) grooving: bool,
     pub(crate) meshes_changed: std::cell::Cell<bool>,
     pub dialogs: crate::ui::dialogs::DialogRoutes,
     pub(crate) live: crate::shell::live_throttle::LiveThrottle,
@@ -214,6 +215,7 @@ impl Shell {
                 audio_assets: crate::ui::media::audio::AudioAssets::new(),
                 models: crate::ui::media::model::load::ModelAssets::new(),
                 meshes_supported: std::rc::Rc::default(),
+                grooving: false,
                 meshes_changed: std::cell::Cell::new(false),
                 dialogs: crate::ui::dialogs::DialogRoutes::default(),
                 live: crate::shell::live_throttle::LiveThrottle::default(),
@@ -446,6 +448,8 @@ impl Shell {
         for error in unrevealed {
             self.failures.file(error.path(), &error);
         }
+        let switched = self.entry.workspace().is_some() && self.core.reconcile_daemon();
+        causes.note(Cause::WorkspaceActions, switched);
         self.entry.finish_events(&mut self.core, ui);
         causes.note(Cause::EntryState, self.entry.drain(&mut self.core));
         if preferences_changed {
@@ -467,9 +471,7 @@ impl Shell {
             notifications,
             preferences_changed,
             theme_transition: theme_transition.or_else(|| {
-                self.entry
-                    .setup
-                    .take_reveal()
+                (self.entry.setup.take_reveal() || (switched && self.core.daemon_enabled()))
                     .then(|| self.preferences.theme.is_dark())
             }),
             settings_platform_effects,

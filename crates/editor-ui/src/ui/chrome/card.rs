@@ -194,10 +194,31 @@ pub(crate) fn tinted_polar_face(
 }
 
 fn gloss_face(bounds: Rect, lift: f32, radius: f32, gloss: &Gloss) -> DisplayItem {
-    let (w, h) = (bounds.w.max(2.0), bounds.h.max(2.0));
+    gloss_slice(bounds, lift, radius, gloss, 0, 1)
+}
+
+pub(crate) fn polar_slice(bounds: Rect, index: usize, count: usize) -> DisplayItem {
+    gloss_slice(bounds, 0.0, 0.0, &POLAR, index, count)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "SVG coordinates are logical pixels within a single visible row"
+)]
+fn gloss_slice(
+    bounds: Rect,
+    lift: f32,
+    radius: f32,
+    gloss: &Gloss,
+    index: usize,
+    count: usize,
+) -> DisplayItem {
+    let (w, height) = (bounds.w.max(2.0), bounds.h.max(2.0));
+    let y = height * index as f32;
+    let h = height * count as f32;
     let stop = |color: Oklch| hex(color.animate_to(POLAR_INK, lift));
     let source = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs><radialGradient id="p" gradientUnits="userSpaceOnUse" cx="{cx}" cy="{cy}" r="{rx}" gradientTransform="translate({cx} {cy}) scale(1 {ratio}) translate(-{cx} -{cy})"><stop offset="0" stop-color="{haze}"/><stop offset="0.25" stop-color="{light}"/><stop offset="0.58" stop-color="{mid}"/><stop offset="0.92" stop-color="{deep}"/></radialGradient><linearGradient id="t" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="2.5"><stop offset="0" stop-color="{highlight}" stop-opacity="0.28"/><stop offset="1" stop-color="{highlight}" stop-opacity="0"/></linearGradient><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="{shade_top}" x2="0" y2="{shade_bottom}"><stop offset="0" stop-color="{shade}" stop-opacity="0"/><stop offset="1" stop-color="{shade}" stop-opacity="0.22"/></linearGradient></defs><rect width="{w}" height="{h}" rx="{radius}" fill="url(#p)"/><rect width="{w}" height="{h}" rx="{radius}" fill="url(#t)"/><rect width="{w}" height="{h}" rx="{radius}" fill="url(#b)"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 {y} {w} {height}"><defs><radialGradient id="p" gradientUnits="userSpaceOnUse" cx="{cx}" cy="{cy}" r="{rx}" gradientTransform="translate({cx} {cy}) scale(1 {ratio}) translate(-{cx} -{cy})"><stop offset="0" stop-color="{haze}"/><stop offset="0.25" stop-color="{light}"/><stop offset="0.58" stop-color="{mid}"/><stop offset="0.92" stop-color="{deep}"/></radialGradient><linearGradient id="t" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="2.5"><stop offset="0" stop-color="{highlight}" stop-opacity="0.28"/><stop offset="1" stop-color="{highlight}" stop-opacity="0"/></linearGradient><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="{shade_top}" x2="0" y2="{shade_bottom}"><stop offset="0" stop-color="{shade}" stop-opacity="0"/><stop offset="1" stop-color="{shade}" stop-opacity="0.22"/></linearGradient></defs><rect width="{w}" height="{h}" rx="{radius}" fill="url(#p)"/><rect width="{w}" height="{h}" rx="{radius}" fill="url(#t)"/><rect width="{w}" height="{h}" rx="{radius}" fill="url(#b)"/></svg>"#,
         cx = w * 0.5,
         cy = h * 1.25,
         rx = w * 1.3,

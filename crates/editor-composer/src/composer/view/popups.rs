@@ -78,7 +78,7 @@ pub(super) struct ChoicesPopup {
     pub(super) popup: editor_ui::popover::AnimatedPickerHost,
 }
 
-fn under_selector() -> aqua_ui::popup::PopupOptions {
+pub(super) fn under_selector() -> aqua_ui::popup::PopupOptions {
     let mut options = aqua_ui::popup::PopupOptions::menu();
     options.focus = aqua_ui::popup::PopupFocus::Preserve;
     options.placement.align = aqua_ui::overlay::Align::End;
@@ -102,7 +102,7 @@ fn chosen_choice(app: &aqua::UiApp, root: aqua_core::NodeId) -> Option<aqua_core
         .or_else(|| choices.first().copied())
 }
 
-fn beside_row() -> aqua_ui::popup::PopupOptions {
+pub(super) fn beside_row() -> aqua_ui::popup::PopupOptions {
     use aqua_ui::overlay::{Align, Side};
     let mut options = aqua_ui::popup::PopupOptions::menu();
     options.focus = aqua_ui::popup::PopupFocus::Preserve;

@@ -155,7 +155,12 @@ impl RootViews {
         };
         aqua_core::checkpoint::reach();
         let card_width = self.sidebar_views.sidebar.sheet_width(viewport.width, now);
-        self.resize_key = Some(ResizeKey::of(&screen, card_width, viewport));
+        self.resize_key = Some(ResizeKey::of(
+            &screen,
+            card_width,
+            viewport,
+            shell.core.daemon_enabled(),
+        ));
         let lift = crate::conversation::view::composer_lift(card_width);
         let sent = workspace.take_sent_new_thread();
         let route = match &screen {
@@ -247,10 +252,9 @@ impl RootViews {
                         measurement: Rc::clone(&self.composer_measurement),
                         above: None,
                     },
-                    self.navigation_views
-                        .composer_glide
-                        .launched()
-                        .then_some(card_width),
+                    (shell.core.daemon_enabled()
+                        || self.navigation_views.composer_glide.launched())
+                    .then_some(card_width),
                     clearance,
                 )?
             }
@@ -308,14 +312,15 @@ impl RootViews {
             settings_space,
         );
         aqua_core::checkpoint::reach();
-        let titlebar_scope = matches!(shell.core.screen(), Screen::Thread { .. })
-            .then(|| {
-                crate::conversation::presentation::PresentationScope::capture(
-                    &workspace.conversation,
-                    &shell.core,
-                )
-            })
-            .flatten();
+        let titlebar_scope = (!shell.core.daemon_enabled()
+            && matches!(shell.core.screen(), Screen::Thread { .. }))
+        .then(|| {
+            crate::conversation::presentation::PresentationScope::capture(
+                &workspace.conversation,
+                &shell.core,
+            )
+        })
+        .flatten();
         let warning = titlebar_scope.as_ref().and_then(|scope| {
             let host = shell.core.host_if_instance(&scope.host, scope.instance)?;
             if scope.agent.is_some() || host.thread_unavailable(&scope.thread).is_some() {
@@ -391,6 +396,7 @@ impl RootViews {
                 let open = workspace.sidebar.open.clone();
                 let tabs = open
                     .as_ref()
+                    .filter(|_| !shell.core.daemon_enabled())
                     .and_then(|id| {
                         let thread = host.threads.get(id)?;
                         let project = host.projects.get(&thread.project_id)?;
@@ -437,7 +443,7 @@ impl RootViews {
                     &workspace.titles,
                     &shell.core,
                     theme,
-                    self.sidebar_views.sidebar.thread_viewport(height),
+                    self.sidebar_views.sidebar.inbox(&shell.core, height, now),
                     reduced,
                     &self.tree_emit(workspace),
                 );
@@ -460,16 +466,25 @@ impl RootViews {
             .into_iter()
             .chain(tabs)
             .collect();
-        let (search, tree, overlay) = self.search_parts(
-            workspace,
-            &theme,
-            tree,
-            shell.core.account().is_local(),
-            now,
-        );
+        let dest = crate::frame::search::Destinations::of(&shell.core);
+        let (search, tree, overlay) = self.search_parts(workspace, &theme, tree, dest, now);
         let panel_height = crate::frame::overview::panel_height(viewport.height, window.zoom);
-        let overview = match (overview_shown(&screen, card_width), workspace.side_panel) {
+        let overview = match (
+            overview_shown(&screen, card_width, dest.daemon),
+            workspace.side_panel,
+        ) {
             (false, _) => None,
+            (true, crate::shell::workspace::SidePanel::Overview) if dest.daemon => {
+                crate::frame::overview::assistant(
+                    &theme,
+                    &shell.core,
+                    (workspace.inspector.inspector(), &workspace.conversation),
+                    &workspace.sidebar_emit(false),
+                    &self.sidebar_views.sidebar.emit(),
+                    panel_height,
+                    shell.grooving,
+                )
+            }
             (true, crate::shell::workspace::SidePanel::Overview) => crate::frame::overview::card(
                 &theme,
                 &crate::frame::overview::Overview::of(
@@ -506,19 +521,30 @@ impl RootViews {
         );
         let body = {
             {
-                let details = overview_shown(&screen, card_width).then(|| {
-                    crate::frame::overview::toggle(
+                let compact = if !dest.daemon && overview_shown(&screen, card_width, dest.daemon) {
+                    Some(crate::frame::overview::toggle(
                         &theme,
                         workspace.side_panel,
                         Rc::clone(&self.side_panel_toggled),
+                    ))
+                } else if dest.daemon && overview.is_none() {
+                    crate::frame::overview::compact_activity(
+                        &theme,
+                        &shell.core,
+                        self.sidebar_views.sidebar.emit(),
                     )
+                } else {
+                    None
+                };
+                let titlebar = (!untitled || compact.is_some()).then(|| {
+                    shell
+                        .titlebar
+                        .workspace(&theme, window, strip, compact, dest.daemon)
                 });
-                let titlebar =
-                    (!untitled).then(|| shell.titlebar.workspace(&theme, window, strip, details));
                 crate::frame::view::body(
                     &theme,
                     titlebar,
-                    self.sidebar_model(&theme, search, tree, account.as_ref(), now),
+                    self.sidebar_model(&theme, search, tree, account.as_ref(), dest, now),
                     overlay,
                     vec![
                         Container::row()

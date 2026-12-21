@@ -7,7 +7,7 @@ use aqua_core::Role;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{RunId, Timestamp};
+use artisan_api::{Item, ItemKind, RunId, Status, TextContent, Timestamp};
 use editor_ui::kit::{HitArea, IconSize, Space, Spaced, TextRole};
 use editor_ui::theme::ArtisanTheme;
 
@@ -180,4 +180,70 @@ pub(crate) fn activity_row(
         .style(Style::new().min_width(Length::Pct(0.0)))
         .child(line)
         .build()
+}
+pub(crate) fn agent(
+    item: &Item,
+    theme: &ArtisanTheme,
+    truncate: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
+    dispatch: Dispatch,
+) -> Option<Element> {
+    let ItemKind::Agent {
+        description,
+        thread,
+        machine,
+        ..
+    } = &item.kind
+    else {
+        return None;
+    };
+    let task = match description {
+        TextContent::Inline(text) => text.lines().next().unwrap_or_default().to_owned(),
+        TextContent::Stored(_) => "Stored task. Open the agent to read it.".to_owned(),
+    };
+    let id = item.id.clone();
+    let mut content = Container::row()
+        .width(Length::Pct(100.0))
+        .spaced(Space::S8)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .min_width(Length::Pct(0.0)),
+        )
+        .child(label(
+            match item.status {
+                Status::Running => "Agent working",
+                Status::AwaitingUser => "Agent waiting",
+                Status::Done | Status::Failed | Status::Declined | Status::Cancelled => "Agent",
+            },
+            theme,
+            theme.colors.text.to_reference_text_color(),
+            false,
+        ))
+        .child(truncate(
+            task,
+            theme.colors.text_muted.to_reference_text_color(),
+        ));
+    let open = match (thread, machine) {
+        (Some(thread), Some(machine)) => {
+            content = content.child(label(
+                format!("on {}", machine.label),
+                theme,
+                theme.colors.text_muted.to_reference_text_color(),
+                false,
+            ));
+            Action::OpenThread {
+                host: editor_core::HostId(machine.id.clone()),
+                thread: thread.clone(),
+            }
+        }
+        (Some(thread), None) => Action::OpenAgentThread(thread.clone()),
+        (None, _) => Action::OpenAgent(id.clone()),
+    };
+    Some(activator(
+        theme,
+        format!("work-agent-{id}"),
+        "Open agent",
+        content.build(),
+        move || dispatch(open.clone()),
+    ))
 }

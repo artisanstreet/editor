@@ -567,6 +567,14 @@ impl ForgeClient {
         .await
     }
 
+    pub async fn manage_daemon(
+        &self,
+        command: &artisan_api::daemon::control::Manage,
+    ) -> Result<artisan_api::daemon::control::Report, CallError> {
+        self.call(self.json(reqwest::Method::POST, "/daemon", command))
+            .await
+    }
+
     pub async fn set_setting(
         &self,
         key: &str,

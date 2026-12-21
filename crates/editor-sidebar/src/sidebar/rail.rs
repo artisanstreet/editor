@@ -18,6 +18,7 @@ const UNIT: f32 = ICON_SIZE / 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
+    Home,
     Pen,
     Bag,
     Laptop,
@@ -30,7 +31,7 @@ impl Glyph {
             Self::Pen => Some((0, Duration::from_millis(1000))),
             Self::Bag => Some((1, Duration::from_millis(950))),
             Self::Bars => Some((2, Duration::from_millis(1200))),
-            Self::Laptop => None,
+            Self::Home | Self::Laptop => None,
         }
     }
 }
@@ -118,6 +119,7 @@ const CELLS: [[AssetId; 5]; 3] = [
 fn layers(glyph: Glyph, progress: Option<f32>) -> Vec<Layer> {
     let p = progress.unwrap_or(1.0);
     match glyph {
+        Glyph::Home => vec![Layer::new(AssetId::TABLER_FILE_SPARK)],
         Glyph::Pen => {
             let strokes = (3.0 * TAU * p).sin() * (PI * p).sin();
             let mut nib = Layer::new(AssetId::ARTISAN_RAIL_PEN_NIB);
@@ -309,7 +311,7 @@ pub(crate) fn build(
             ))
             .child(face)
             .on_activate(move || match glyph {
-                Glyph::Pen => action(ViewAction::NewThread(None)),
+                Glyph::Home | Glyph::Pen => action(ViewAction::NewThread(None)),
                 Glyph::Bag => action(ViewAction::Navigate(Screen::Marketplace)),
                 Glyph::Laptop => action(ViewAction::Navigate(Screen::Computers)),
                 Glyph::Bars => action(ViewAction::Navigate(Screen::Usage)),

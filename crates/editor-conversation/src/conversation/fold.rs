@@ -1066,11 +1066,28 @@ fn ended_empty(item: &Item) -> bool {
             if text.inline().is_some_and(|text| text.trim().is_empty()))
 }
 
+fn daemon_message(item: &Item) -> bool {
+    match &item.kind {
+        ItemKind::UserMessage { from_agent, .. } => from_agent.is_none(),
+        ItemKind::AssistantMessage { phase, .. } => {
+            *phase == TextPhase::Final && item.status == Status::Done
+        }
+        ItemKind::Question { .. } | ItemKind::Image { .. } | ItemKind::Error { .. } => true,
+        ItemKind::Notice { kind, .. } => matches!(
+            kind,
+            NoticeKind::ProviderWarning | NoticeKind::Safety | NoticeKind::YouShouldKnow { .. }
+        ),
+        ItemKind::Tool { .. } | ItemKind::Plan { .. } => item.status == Status::AwaitingUser,
+        ItemKind::Agent { .. } | ItemKind::Compaction { .. } => false,
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one pass over the items, in transcript order, deciding each one's row"
 )]
 pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> Folded {
+    let daemon = view.thread.is_daemon() && scope.is_none();
     let to_scope = |item: &Item| {
         scope.is_some_and(|agent| {
             activity::agent_message(item).is_some_and(|message| {
@@ -1082,7 +1099,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
     let mut shown: Vec<&Item> = Vec::new();
     for item in view
         .shown()
-        .filter(|item| !ended_empty(item))
+        .filter(|item| (!daemon || daemon_message(item)) && !ended_empty(item))
         .filter(|item| scope.is_none_or(|agent| descends_from(view, item, agent) || to_scope(item)))
     {
         if shown
@@ -1094,7 +1111,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
         shown.push(item);
     }
     let loaded: HashSet<&ItemId> = shown.iter().map(|item| &item.id).collect();
-    let unloaded: Vec<&artisan_api::WorkSpan> = if scope.is_none() {
+    let unloaded: Vec<&artisan_api::WorkSpan> = if !daemon && scope.is_none() {
         view.shown_work().collect()
     } else {
         Vec::new()
@@ -1174,7 +1191,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
             None => false,
         };
         let own_row = match &item.kind {
-            ItemKind::UserMessage { steer: true, .. } if item.run_id.is_some() => None,
+            ItemKind::UserMessage { steer: true, .. } if !daemon && item.run_id.is_some() => None,
             ItemKind::UserMessage {
                 from_agent: Some(_),
                 ..
@@ -1281,7 +1298,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
     {
         rows.push(Row::Status(run.id.clone()));
     }
-    if scope.is_none() {
+    if scope.is_none() && !daemon {
         rows = head_every_run(rows, view, &shown, &run_starts, latest, &turns);
     }
     Folded { rows, runs, turns }
@@ -1722,8 +1739,10 @@ fn expand_entries(
         let count = entries[index..]
             .iter()
             .take_while(|id| {
-                view.item(id)
-                    .is_some_and(|item| activity::category(item).is_some())
+                view.item(id).is_some_and(|item| {
+                    !matches!(item.kind, ItemKind::Agent { .. })
+                        && activity::category(item).is_some()
+                })
             })
             .count();
         if count > 0 {
@@ -1989,6 +2008,16 @@ fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
     }
 }
 
+fn bubble_row(row: &Row) -> bool {
+    matches!(
+        row,
+        Row::Text {
+            slot: Slot::Prose | Slot::Text(TextSection::User),
+            ..
+        }
+    )
+}
+
 pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) -> f32 {
     let row = &rows[index].0;
     {
@@ -2006,6 +2035,11 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
         let (run, previous_run) = (row_turn(row, view, turns), row_turn(previous, view, turns));
         match (previous, row) {
             (_, Row::Text { block: 1.., .. }) => 0.0,
+            (previous, current)
+                if view.thread.is_daemon() && bubble_row(previous) && bubble_row(current) =>
+            {
+                12.0
+            }
             (
                 Row::Work { .. }
                 | Row::WorkHeader(_)

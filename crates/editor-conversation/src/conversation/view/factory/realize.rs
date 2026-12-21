@@ -12,7 +12,7 @@ use crate::conversation::view::row_cache::RowOwner;
 use crate::conversation::view::{row_frame, status, work};
 use aqua_ui::collection::{BatchedCollectionRow, SelectionSourceBatch};
 use aqua_ui::element::Element;
-use artisan_api::{ItemId, ItemKind, NoticeKind, RunId, Status, TextContent};
+use artisan_api::{ItemId, ItemKind, RunId, Status, TextContent};
 use editor_ui::kit::{Space, Spaced};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -394,13 +394,18 @@ impl RowFactory {
             match &item.kind {
                 ItemKind::Plan { .. } => None,
                 ItemKind::Notice { .. } => self.notice_row(row_owner, item, &mut out.batches)?,
+                ItemKind::Agent { .. } => work::agent(
+                    item,
+                    &self.theme,
+                    |text, color| truncate(text, color, false, &self.theme),
+                    Rc::clone(&self.dispatch),
+                ),
                 ItemKind::Question { .. } => {
                     self.question_card(row_owner, item, &mut out.batches)?
                 }
                 ItemKind::UserMessage { .. }
                 | ItemKind::AssistantMessage { .. }
                 | ItemKind::Tool { .. }
-                | ItemKind::Agent { .. }
                 | ItemKind::Image { .. }
                 | ItemKind::Compaction { .. }
                 | ItemKind::Error { .. } => {
@@ -720,6 +725,15 @@ impl RowFactory {
             owner: row_owner,
             ..
         } = *cx;
+        if self.scope.thread.is_daemon() && self.scope.agent.is_none() {
+            return Some(self.statuses.borrow().render(
+                key,
+                status::StatusText::Status("Working…".to_owned()),
+                true,
+                self.reduced_motion,
+                &self.theme,
+            ));
+        }
         status::run(&row.model, run, &self.theme, |mut text, live, theme| {
             let label = match &mut text {
                 status::StatusText::Status(label) => Some(label),

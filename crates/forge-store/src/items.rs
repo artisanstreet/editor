@@ -22,6 +22,8 @@ pub struct Acceptance {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnFailure {
+    #[error("task {agent} was already accepted")]
+    Accepted { agent: ItemId },
     #[error(
         "thread {parent} already has {limit} active subagents. Wait for one to finish before starting another"
     )]
@@ -42,6 +44,51 @@ fn check_capacity(conn: &rusqlite::Connection, parent: &ThreadId) -> Result<(), 
         return Err(SpawnFailure::AtCapacity {
             parent: parent.clone(),
             limit,
+        });
+    }
+    Ok(())
+}
+
+fn check_daemon_capacity(
+    conn: &rusqlite::Connection,
+    project: &artisan_api::ProjectId,
+    parent: &ThreadId,
+    agent: &ItemId,
+) -> Result<(), SpawnFailure> {
+    let profile: artisan_api::daemon::Profile = read::setting(conn, artisan_api::daemon::PROFILE)?
+        .map_or_else(
+            || Ok(artisan_api::daemon::Profile::default()),
+            read::from_value,
+        )?;
+    let mut active = conn
+        .prepare_cached(include_str!("sql/daemon/active_workers.sql"))
+        .at("daemon/active_workers.sql")?;
+    let workers = active
+        .query_map([project.as_str()], |row| {
+            row.get::<_, String>(0).map(ItemId)
+        })
+        .at("daemon/active_workers.sql")?;
+    let repair =
+        |id: &ItemId| id.announcement() == Some(artisan_api::daemon::board::Announcement::Incident);
+    let mut exclusive = repair(agent);
+    let mut count = 0;
+    for worker in workers {
+        let worker = worker.at("daemon/active_workers.sql")?;
+        count += 1;
+        exclusive |= repair(&worker);
+    }
+    let limit = if exclusive {
+        1
+    } else {
+        profile.concurrency(project)
+    };
+    if count >= limit {
+        return Err(SpawnFailure::AtCapacity {
+            parent: parent.clone(),
+            limit: std::num::NonZeroU32::new(
+                u32::try_from(limit).expect("invariant: concurrency is a byte"),
+            )
+            .expect("invariant: validated concurrency is at least one"),
         });
     }
     Ok(())
@@ -256,6 +303,12 @@ impl Store {
         self.write_carrying(bytes, move |tx| {
             let muted = read::thread(tx, &report.thread)?
                 .is_some_and(|parent| parent.archived || parent.settled_seq >= parent.activity_seq);
+            if report.thread.is_daemon()
+                && let Some(id) = &report.acceptance.from_agent
+                && read::item(tx, id)?.is_none_or(|item| item.status.is_terminal())
+            {
+                return Ok(None);
+            }
             if let Some(agent) = agent {
                 tx.upsert_item(agent)?;
             }
@@ -295,6 +348,12 @@ impl Store {
             .saturating_add(crate::encoded::len(&child))
             .saturating_add(crate::encoded::len(&prompt));
         self.write_carrying(bytes, move |tx| {
+            if agent.thread_id.is_daemon() {
+                if read::item(tx, &agent.id)?.is_some() {
+                    return Err(SpawnFailure::Accepted { agent: agent.id });
+                }
+                check_daemon_capacity(tx, &child.project_id, &agent.thread_id, &agent.id)?;
+            }
             check_capacity(tx, &agent.thread_id)?;
             let agent = tx.upsert_item(agent)?;
             let child = tx.create_thread(child)?;
@@ -721,7 +780,7 @@ impl Store {
             }
             tx.set_background_work(&run.thread_id, background_work)?;
             let parked = match park.filter(|_| run.status() == RunStatus::Failed) {
-                Some(park) => tx.park(&run, park)?,
+                Some(park) => tx.park(&run, park, &attempted)?,
                 None => false,
             };
             if !parked && !run.status().is_stopped() {
@@ -1121,9 +1180,12 @@ impl Tx<'_> {
         Ok(saved)
     }
 
-    fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
+    pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
         let native_id = new.native_id.clone();
         let old = read::item(self, &new.id)?;
+        if new.thread_id.is_daemon() {
+            self.normalize_acknowledgement(&mut new, old.is_none())?;
+        }
         if let ItemKind::Agent { label, .. } = &mut new.kind {
             let kept = label
                 .take()

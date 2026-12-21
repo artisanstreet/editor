@@ -19,6 +19,7 @@ use std::{
 
 pub(crate) const LEAD: &str = "artisan-titlebar-drag-lead";
 pub(crate) const WORDMARK: &str = "artisan-sidebar-wordmark";
+const LEFT_DRAG: &str = "artisan-titlebar-left-drag";
 const DRAG: &str = "artisan-titlebar-drag";
 const MIN: &str = "artisan-desktop-titlebar-minimize";
 const MAX: &str = "artisan-desktop-titlebar-maximize";
@@ -73,6 +74,7 @@ impl Titlebar {
         window: &ObservedWindowState,
         header: Vec<Element>,
         trailing: Option<Element>,
+        centered: bool,
     ) -> Element {
         let mut inner = Container::row()
             .height(Length::Pct(100.0))
@@ -83,6 +85,20 @@ impl Titlebar {
                     .min_width(Length::Pct(0.0))
                     .align(AlignItems::CENTER),
             );
+        if centered && !header.is_empty() && theme.form == crate::ui::form::Form::Desktop {
+            if cfg!(not(any(
+                target_os = "macos",
+                target_arch = "wasm32",
+                target_os = "ios"
+            ))) {
+                inner = inner.child(
+                    Container::new()
+                        .width(3.0 * crate::ui::kit::control::caption::WIDTH)
+                        .build(),
+                );
+            }
+            inner = inner.child(drag(LEFT_DRAG));
+        }
         for child in header {
             inner = inner.child(child);
         }
@@ -152,6 +168,7 @@ impl Titlebar {
                 let measured = (|| {
                     let mut result = DragRegions::default();
                     result.draggable.push(bounds(DRAG)?);
+                    result.draggable.extend(bounds(LEFT_DRAG));
                     if lead {
                         result.draggable.push(bounds(LEAD)?);
                         result.no_drag.extend(bounds(WORDMARK));

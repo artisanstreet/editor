@@ -612,10 +612,53 @@ impl HostData {
             .get(thread)
             .is_some_and(|items| !items.is_empty())
     }
+    pub fn daemon_catalog(
+        &self,
+        role: artisan_api::daemon::Role,
+        now: artisan_api::Timestamp,
+    ) -> artisan_api::daemon::Catalog<'_> {
+        let engines = EngineId::ALL
+            .into_iter()
+            .filter_map(|id| self.engines.get(&id))
+            .filter(|status| {
+                let key = status.engine.enabled_setting();
+                artisan_api::switch_decl(key).switch(self.setting(key)).on()
+            })
+            .collect();
+        artisan_api::daemon::Catalog::for_request(
+            engines,
+            self.settings.daemon_board(),
+            self.settings.daemon_profile(),
+            now,
+            role.background(),
+            false,
+        )
+    }
+
+    pub fn can_open_conversation(&self, chat: &ThreadId) -> bool {
+        self.threads.contains_key(chat)
+            || self.is_live() && self.settings.daemon_board().activation != 0
+    }
+
+    pub fn pending_worker(&self, conversation: &ThreadId) -> Option<&Thread> {
+        self.waiting
+            .iter()
+            .filter(|(_, items)| !items.is_empty())
+            .filter_map(|(id, _)| self.threads.get(id))
+            .filter(|thread| {
+                !thread.archived
+                    && (thread.parent_thread_id.as_ref() == Some(conversation)
+                        || thread.delegated_to(conversation))
+            })
+            .min_by_key(|thread| thread.activity_at)
+    }
+
     pub fn steer_interrupts(&self, thread: &ThreadId) -> bool {
-        self.runs
-            .get(thread)
-            .is_some_and(|run| run.status().is_live() && run.engine == EngineId::Claude)
+        !thread.is_daemon()
+            && self
+                .runs
+                .get(thread)
+                .is_some_and(|run| run.status().is_live() && run.engine == EngineId::Claude)
             && self
                 .turn_holders
                 .get(thread)

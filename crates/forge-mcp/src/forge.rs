@@ -4,6 +4,10 @@ use forge_runs::{ErrorClass, error};
 #[derive(Debug, thiserror::Error)]
 pub enum ForgeError {
     #[error(transparent)]
+    Delegate(#[from] forge_runs::daemon::DelegateError),
+    #[error(transparent)]
+    Daemon(#[from] forge_runs::daemon::ManageError),
+    #[error(transparent)]
     AgentQuery(#[from] forge_runs::AgentQueryError),
     #[error(transparent)]
     TrackRemoteAgent(#[from] forge_runs::TrackRemoteAgentError),
@@ -96,6 +100,10 @@ pub enum ForgeError {
     #[error(transparent)]
     Forget(#[from] forge_store::memories::ForgetError),
     #[error(transparent)]
+    MemorySearch(#[from] forge_store::memories::SearchError),
+    #[error(transparent)]
+    MemoryHistory(#[from] forge_store::memories::HistoryError),
+    #[error(transparent)]
     MemoryIndex(#[from] forge_store::memories::MemoryIndexError),
     #[error(transparent)]
     ReadMemory(#[from] forge_store::memories::ReadMemoryError),
@@ -136,6 +144,8 @@ impl ForgeError {
             Self::SettleThread(error) => error::write(&error.cause),
             Self::UpdateThread(error) => error::update_thread(&error.cause),
             Self::ReadThread(_)
+            | Self::Daemon(_)
+            | Self::Delegate(_)
             | Self::ReadItem(_)
             | Self::TokenHistory(_)
             | Self::TranscriptPage(_)
@@ -148,6 +158,8 @@ impl ForgeError {
             | Self::FileActivity(_)
             | Self::Remember(_)
             | Self::Forget(_)
+            | Self::MemorySearch(_)
+            | Self::MemoryHistory(_)
             | Self::MemoryIndex(_)
             | Self::ReadMemory(_)
             | Self::McpStore(_)

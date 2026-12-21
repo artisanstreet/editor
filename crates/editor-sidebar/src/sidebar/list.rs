@@ -335,8 +335,8 @@ impl Lists {
     }
 }
 
-const fn listed(thread: &Thread) -> bool {
-    !thread.archived && thread.parent_thread_id.is_none()
+fn listed(thread: &Thread) -> bool {
+    !thread.archived && thread.parent_thread_id.is_none() && !thread.is_daemon()
 }
 
 const fn settled(thread: &Thread) -> bool {

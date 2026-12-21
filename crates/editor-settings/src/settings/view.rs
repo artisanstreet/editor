@@ -44,6 +44,7 @@ use editor_ui::{
 
 #[derive(Clone, Debug)]
 pub enum ViewAction {
+    Daemon(super::daemon::Action),
     Navigate(Screen),
     SearchChanged,
     ShowAllFound(SettingsPage, Option<std::borrow::Cow<'static, str>>),
@@ -509,7 +510,15 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::SetRelayEnabled(enabled) => core.account_mut().set_relay_enabled(enabled),
         ViewAction::ReloadSettings => controller.reload_editor_settings(core),
+        ViewAction::Daemon(action) => {
+            super::daemon::dispatch(controller, core, action);
+            return true;
+        }
         ViewAction::SetHostSetting(host, instance, key, enabled) => {
+            if key == artisan_api::daemon::ENABLED {
+                super::daemon::set(controller, core, key, &enabled.into());
+                return true;
+            }
             controller.set_host_setting_for(core, host, instance, key, enabled.into());
         }
         ViewAction::RetryHostSetting(target) => controller.retry_setting(core, target),
@@ -620,7 +629,17 @@ pub fn build_with_account(
     )
 }
 
-const FORGE_PAGES: [(SettingsPage, &str); 6] = [
+const FORGE_PAGES: [(SettingsPage, &str); 10] = [
+    (SettingsPage::Experiments, "daemon mode"),
+    (
+        SettingsPage::Daemon,
+        "daemon personality proactivity initiative",
+    ),
+    (SettingsPage::DaemonModels, "harness routing fallback roles"),
+    (
+        SettingsPage::DaemonActivity,
+        "watches reminders workspace memory",
+    ),
     (SettingsPage::Threads, "conversations agents"),
     (SettingsPage::GlobalPrompt, "system instructions"),
     (SettingsPage::Memory, "memories remember recall forget"),
@@ -705,6 +724,7 @@ impl Scene<'_> {
             .filter(|(page, _)| *page != SettingsPage::Hosts || !self.core.account().is_local())
             .chain(FORGE_PAGES)
             .chain(engines)
+            .filter(|(page, _)| page.available(self.core.daemon_enabled()))
             .map(|(page, keywords)| Page {
                 target: page,
                 keywords,
@@ -805,6 +825,10 @@ impl Scene<'_> {
             }
             SettingsPage::Hosts => hosts(controller, theme, core, emit),
             SettingsPage::Section(_)
+            | SettingsPage::Daemon
+            | SettingsPage::DaemonModels
+            | SettingsPage::DaemonActivity
+            | SettingsPage::Experiments
             | SettingsPage::Threads
             | SettingsPage::GlobalPrompt
             | SettingsPage::Memory
@@ -825,6 +849,17 @@ impl Scene<'_> {
             ..
         } = *self;
         match page {
+            SettingsPage::Experiments => vec![Section::rows(
+                "Experiments",
+                vec![super::daemon::experiment(host, theme, emit)],
+            )],
+            SettingsPage::Daemon => super::daemon::assistant(controller, host, core, theme, emit),
+            SettingsPage::DaemonModels => {
+                super::daemon::models(controller, host, core.clock().timestamp(), theme, emit)
+            }
+            SettingsPage::DaemonActivity => {
+                super::daemon::activity(controller, host, core, theme, emit)
+            }
             SettingsPage::Threads => vec![
                 thread_section(theme, host, ThreadSection::Automation, emit),
                 subagents(controller, theme, host, emit),
@@ -897,6 +932,13 @@ impl Scene<'_> {
 
 fn needs_forge(page: SettingsPage) -> bool {
     matches!(page, SettingsPage::Section(SettingsSection::ModelOptions))
+        || matches!(
+            page.parent(),
+            SettingsPage::Experiments
+                | SettingsPage::Daemon
+                | SettingsPage::DaemonModels
+                | SettingsPage::DaemonActivity
+        )
         || matches!(
             page.parent(),
             SettingsPage::Threads
@@ -1484,7 +1526,11 @@ fn notifications(
         vec![Row::described(
             "Notify me",
             "",
-            "Uses your system's notifications to tell you when a thread finishes, needs attention or fails.",
+            if core.daemon_enabled() {
+                "Show system notifications for messages, questions and reminders. Adjust each project in Assistant."
+            } else {
+                "Uses your system's notifications to tell you when a thread finishes, needs attention or fails."
+            },
             Detail::Shown,
             Some(control),
         )],
@@ -2258,7 +2304,7 @@ fn interface_rows(
     })
     .build();
     [
-        Some(streaming_row(controller, theme, core, Rc::clone(&emit))),
+        (!core.daemon_enabled()).then(|| streaming_row(controller, theme, core, Rc::clone(&emit))),
         Some(artwork_row(controller, theme, core, Rc::clone(&emit))),
         browser_row(controller, theme, core, Rc::clone(&emit)),
         Some(Row::setting(
@@ -2266,11 +2312,13 @@ fn interface_rows(
             "notify alerts",
             notifications,
         )),
-        Some(Row::setting(
-            "Token cache warnings",
-            "expired uncached banner cost",
-            cache_warnings,
-        )),
+        (!core.daemon_enabled()).then(|| {
+            Row::setting(
+                "Token cache warnings",
+                "expired uncached banner cost",
+                cache_warnings,
+            )
+        }),
         Some(Row::setting("Curated models", "picker show all", curated)),
         Some(Row::setting(
             "Model options",

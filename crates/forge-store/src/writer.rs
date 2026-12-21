@@ -765,6 +765,18 @@ impl Tx<'_> {
             crate::blobs::input_images(blob_dir, images)?;
         }
         let item = self.save_item(crate::fresh_item(new, self.created_at()), None)?;
+        if item.thread_id.is_daemon()
+            && matches!(
+                item.kind,
+                ItemKind::UserMessage {
+                    from_agent: None,
+                    sender: None,
+                    ..
+                }
+            )
+        {
+            self.answered_daemon(&item)?;
+        }
         Ok((item, true))
     }
 
@@ -811,6 +823,9 @@ impl Tx<'_> {
                     requested: run.thread_id,
                 }
                 .into());
+            }
+            if old.is_live() && !run.is_live() {
+                self.record_daemon_usage(&run)?;
             }
             run.seq = old.seq;
             if run == old {
@@ -1103,8 +1118,30 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(crate) fn park(&mut self, run: &Run, park: crate::Park) -> Result<bool> {
-        if !self.may_carry_on(run)? {
+    pub(crate) fn park(
+        &mut self,
+        run: &Run,
+        park: crate::Park,
+        attempted: &[ItemId],
+    ) -> Result<bool, WriteFailure> {
+        if read::thread(self, &run.thread_id)?
+            .is_some_and(|thread| !thread.archived && (thread.is_daemon() || thread.is_drone()))
+        {
+            for id in attempted {
+                if let Some(old) = read::item(self, id)?
+                    && old.thread_id == run.thread_id
+                    && old.status == Status::Done
+                    && matches!(old.kind, ItemKind::UserMessage { .. })
+                {
+                    let input = Item {
+                        run_id: None,
+                        status: Status::Running,
+                        ..old.clone()
+                    };
+                    self.save_item(input, Some(old))?;
+                }
+            }
+        } else if !self.may_carry_on(run)? {
             return Ok(false);
         }
         self.sql

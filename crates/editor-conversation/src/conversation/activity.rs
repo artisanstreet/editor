@@ -58,24 +58,14 @@ impl GoalEvent {
             _ => Self::Updated,
         }
     }
-
-    const fn verb(self) -> &'static str {
-        match self {
-            Self::Set => "Set",
-            Self::Updated => "Updated",
-            Self::Paused | Self::UsageLimited | Self::BudgetLimited => "Paused",
-            Self::Blocked => "Blocked",
-            Self::Complete => "Completed",
-            Self::Cleared => "Cleared",
-        }
-    }
 }
 
 impl ActivityCategory {
     const fn units(self) -> usize {
         match self {
             Self::MemoryRead { memories } => memories as usize,
-            Self::Command
+            Self::Goal(_)
+            | Self::Command
             | Self::FileCreate
             | Self::FileDelete
             | Self::FileEdit

@@ -94,7 +94,8 @@ impl ScopedAction {
             Action::OpenEngineSettings(engine) => Some(editor_core::Screen::Settings(
                 editor_core::SettingsPage::Engine(*engine),
             )),
-            Action::ToggleWork { .. }
+            Action::OpenAgent(_)
+            | Action::ToggleWork { .. }
             | Action::ToggleItem { .. }
             | Action::Answer { .. }
             | Action::Jump(_)

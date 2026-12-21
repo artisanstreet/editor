@@ -236,7 +236,7 @@ impl Palette {
         clippy::too_many_lines,
         reason = "one refresh building every palette section in display order"
     )]
-    pub fn refresh(&mut self, active: Option<&HostId>, hosts: &[HostSnapshot<'_>]) {
+    pub fn refresh(&mut self, active: Option<&HostId>, daemon: bool, hosts: &[HostSnapshot<'_>]) {
         let selected = self
             .entries
             .get(self.highlighted)
@@ -245,11 +245,15 @@ impl Palette {
         let mut commands = Vec::new();
         if let Some(host) = active {
             commands.push(Entry {
-                label: "New thread".into(),
+                label: if daemon { "Home" } else { "New thread" }.into(),
                 detail: "Ctrl+N".into(),
-                screen: Screen::NewThread {
-                    host: host.clone(),
-                    project: None,
+                screen: if daemon {
+                    Screen::Home
+                } else {
+                    Screen::NewThread {
+                        host: host.clone(),
+                        project: None,
+                    }
                 },
             });
             commands.push(Entry {
@@ -258,11 +262,13 @@ impl Palette {
                 screen: Screen::Marketplace,
             });
         }
-        commands.push(Entry {
-            label: "Computers".into(),
-            detail: "Remote desktop".into(),
-            screen: Screen::Computers,
-        });
+        if !daemon {
+            commands.push(Entry {
+                label: "Computers".into(),
+                detail: "Remote desktop".into(),
+                screen: Screen::Computers,
+            });
+        }
         if active.is_some() {
             commands.push(Entry {
                 label: "Usage".into(),
@@ -271,7 +277,7 @@ impl Palette {
             });
         }
         for host in hosts {
-            if Some(host.id) != active {
+            if !daemon && Some(host.id) != active {
                 commands.push(Entry {
                     label: format!("Switch to {}", host.name),
                     detail: "Host".into(),
@@ -311,6 +317,10 @@ impl Palette {
             ("Forges", SettingsPage::Hosts),
             ("Account", SettingsPage::Account),
             ("About", SettingsPage::About),
+            ("Experiments", SettingsPage::Experiments),
+            ("Assistant", SettingsPage::Daemon),
+            ("Models", SettingsPage::DaemonModels),
+            ("Activity", SettingsPage::DaemonActivity),
             ("Threads and archive", SettingsPage::Threads),
             ("Global prompt", SettingsPage::GlobalPrompt),
             ("Memory", SettingsPage::Memory),
@@ -321,6 +331,9 @@ impl Palette {
             ("Speech", SettingsPage::Speech),
             ("Browser", SettingsPage::Section(SettingsSection::Browser)),
         ] {
+            if !page.available(daemon) {
+                continue;
+            }
             commands.push(Entry {
                 label: label.into(),
                 detail: "Settings".into(),
@@ -353,7 +366,9 @@ impl Palette {
             for result in search {
                 match &result.result {
                     Ok(found_threads) => {
-                        for thread in found_threads {
+                        for thread in found_threads.iter().filter(|thread| {
+                            thread.parent_thread_id.is_none() && (daemon || !thread.is_daemon())
+                        }) {
                             insert_thread(&mut found, thread, &result.host, &result.name, SHOWN);
                         }
                     }
@@ -365,11 +380,11 @@ impl Palette {
         }
         let mut recent = Vec::new();
         for host in hosts {
-            for thread in host
-                .threads
-                .values()
-                .filter(|thread| !thread.archived && thread.parent_thread_id.is_none())
-            {
+            for thread in host.threads.values().filter(|thread| {
+                !thread.archived
+                    && thread.parent_thread_id.is_none()
+                    && (thread.is_daemon() == daemon || daemon && !query.is_empty())
+            }) {
                 let label = thread.title.as_deref().unwrap_or("Untitled thread");
                 let detail = host
                     .projects

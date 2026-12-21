@@ -1,3 +1,4 @@
+mod cost;
 mod decoder;
 mod door;
 mod mcp;
@@ -197,10 +198,7 @@ fn set_title(turn: &Turn, title: &str) -> Result<(), SetTitleError> {
         .ok_or_else(|| SetTitleError::NoSession {
             thread: turn.thread_id.clone(),
         })?;
-    let path = config_dir(turn)
-        .join("projects")
-        .join(side::project_dir(turn))
-        .join(format!("{session}.jsonl"));
+    let path = transcript_path(turn, session);
     let mut record = serde_json::to_vec(&json!({
         "type": "ai-title", "aiTitle": title, "sessionId": session,
     }))
@@ -280,9 +278,14 @@ async fn run_claude_code(
             "Claude's parked session ended before Artisan could pick up the turn it started",
         );
     }
-    let mut decoder = ClaudeDecoder::default();
     let mut session = turn.session_id.clone();
-    let fresh = session.is_none() && adopted.is_none();
+    let mut decoder = match session.as_deref() {
+        Some(id) if adopted.is_none() => {
+            ClaudeDecoder::resume(&transcript_path(&turn, id), id).await
+        }
+        Some(_) | None => ClaudeDecoder::default(),
+    };
+    let needs_title = session.is_none() && adopted.is_none() && turn.launch.session_title.is_none();
     let mut next: VecDeque<(UserInput, bool)> = match opening {
         Opening::Prompt => VecDeque::from([(turn.input.clone(), false)]),
         Opening::Woken => VecDeque::new(),
@@ -320,7 +323,7 @@ async fn run_claude_code(
             }
             delivered += 1;
         }
-        if fresh && session.is_none() && delivered > 0 {
+        if needs_title && session.is_none() && delivered > 0 {
             request_title(&mut engine, &mut decoder, &turn.input.text).await;
         }
 
@@ -381,7 +384,8 @@ async fn run_claude_code(
                     std::sync::Arc::clone(&grace),
                     &io.residency,
                 );
-                return titled_outcome(&turn, fresh, titled, session.as_deref(), &io, parked).await;
+                return titled_outcome(&turn, needs_title, titled, session.as_deref(), &io, parked)
+                    .await;
             }
             Finished::Ended { cancelled } => cancelled,
         };
@@ -412,7 +416,7 @@ async fn run_claude_code(
     let outcome = outcome.unwrap_or_else(|| Outcome::failed("Claude produced no result"));
     titled_outcome(
         &turn,
-        fresh,
+        needs_title,
         decoder.titled(),
         session.as_deref(),
         &io,
@@ -423,13 +427,13 @@ async fn run_claude_code(
 
 async fn titled_outcome(
     turn: &Turn,
-    fresh: bool,
+    needs_title: bool,
     titled: bool,
     session: Option<&str>,
     io: &RunIo,
     outcome: Outcome,
 ) -> Outcome {
-    if fresh
+    if needs_title
         && !titled
         && let Some(title) = session.and_then(|id| transcript_title(turn, id))
     {
@@ -814,11 +818,14 @@ fn launch_args(config: &EngineConfig, session: Option<&str>, readable: &[PathBuf
 }
 
 fn transcript_title(turn: &Turn, session: &str) -> Option<String> {
-    let path = config_dir(turn)
+    title_from_transcript(&transcript_path(turn, session))
+}
+
+fn transcript_path(turn: &Turn, session: &str) -> PathBuf {
+    config_dir(turn)
         .join("projects")
         .join(side::project_dir(turn))
-        .join(format!("{session}.jsonl"));
-    title_from_transcript(&path)
+        .join(format!("{session}.jsonl"))
 }
 
 fn config_dir(turn: &Turn) -> PathBuf {

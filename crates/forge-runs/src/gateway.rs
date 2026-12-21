@@ -182,6 +182,14 @@ pub(crate) struct GatewayPass {
 }
 
 impl GatewayPass {
+    pub(crate) fn isolated(hub: Hub) -> Self {
+        Self {
+            hub,
+            held: None,
+            servers: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub(crate) fn servers(&self) -> &[(String, String)] {
         &self.servers
@@ -324,13 +332,12 @@ impl Hub {
         self.inner.gateway.revoke(thread);
     }
 
-    pub(crate) fn gateway_pass(&self, thread: &ThreadId) -> Result<GatewayPass, GatewayError> {
+    pub(crate) async fn gateway_pass(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<GatewayPass, GatewayError> {
         let Some((base, browser)) = self.inner.gateway.address() else {
-            return Ok(GatewayPass {
-                hub: self.clone(),
-                held: None,
-                servers: Vec::new(),
-            });
+            return Ok(GatewayPass::isolated(self.clone()));
         };
         let (token, pass) = self.inner.gateway.admit(thread)?;
         let mut servers = vec![(

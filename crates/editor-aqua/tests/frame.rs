@@ -39,3 +39,6 @@ mod inbox;
 mod overview;
 #[path = "frame/overview/progress.rs"]
 mod overview_progress;
+
+#[path = "frame/overview/links.rs"]
+mod overview_links;

@@ -1,0 +1,672 @@
+use crate::error::{AtStep as _, StorageError, operation_error};
+use crate::writer::{Tx, WriteFailure};
+use crate::{NewItem, Store, read};
+use artisan_api::daemon::{
+    BOARD, ENABLED, PROFILE, Profile,
+    board::{Activity, Board, Condition, Detail, Tokens, Watch},
+};
+use artisan_api::{
+    EngineConfig, EngineId, Item, ItemId, ItemKind, Phase, ProjectId, RunId, Seq, Status, Thread,
+    ThreadId,
+};
+
+operation_error!(
+    PreferencesError(StorageError),
+    "read Daemon model preferences"
+);
+operation_error!(RepairChecksError(StorageError), "read test commands from repair {thread}",thread:ThreadId);
+operation_error!(ReadBoardError(StorageError), "read Daemon activity");
+operation_error!(
+    ConversationsError(StorageError),
+    "load Daemon conversations"
+);
+operation_error!(UpdateBoardError(WriteFailure), "save Daemon activity");
+operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {project}", project: ProjectId);
+operation_error!(ChangesError(StorageError), "read Daemon events from {after} through {through}", after: Seq, through: Seq);
+operation_error!(WorkersError(StorageError), "read active workers in {thread}", thread: ThreadId);
+operation_error!(UpdatesError(StorageError), "read updates in {thread} after input {after} and before {before}", thread: ThreadId, after: Seq, before: Seq);
+operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
+operation_error!(ActiveError(StorageError), "read active threads of {project}", project: ProjectId);
+operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
+operation_error!(RepairReportError(WriteFailure),"record the repair result for {agent} in {thread}",agent:ItemId,thread:ThreadId);
+operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Observation {
+    pub item: Item,
+    pub input_cutoff: Seq,
+}
+
+fn observations(
+    conn: &rusqlite::Connection,
+    step: &'static str,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<Observation>, StorageError> {
+    let mut statement = conn.prepare_cached(sql).at(step)?;
+    let rows = statement
+        .query_map(params, |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Seq>(1)?))
+        })
+        .at(step)?;
+    rows.map(|row| {
+        let (body, input_cutoff) = row.at(step)?;
+        Ok(Observation {
+            item: read::from_body(&body)?,
+            input_cutoff,
+        })
+    })
+    .collect()
+}
+
+pub(crate) fn delegated(
+    conn: &rusqlite::Connection,
+    chat: &ThreadId,
+) -> Result<Vec<Thread>, StorageError> {
+    if !chat.is_daemon() || *chat == ProjectId::scratch().conversation() {
+        return Ok(Vec::new());
+    }
+    let mut workers: Vec<Thread> = read::many(
+        conn,
+        "daemon/delegated.sql",
+        include_str!("sql/daemon/delegated.sql"),
+        [ProjectId::scratch().conversation().as_str(), chat.as_str()],
+    )?;
+    workers.retain(|thread| thread.delegated_to(chat));
+    Ok(workers)
+}
+
+fn read_board(conn: &rusqlite::Connection) -> Result<Board, StorageError> {
+    read::setting(conn, BOARD)?.map_or_else(|| Ok(Board::default()), read::from_value)
+}
+
+#[derive(Debug)]
+pub struct Preferences {
+    pub profile: Profile,
+    pub revision: Seq,
+    pub default_model: Option<EngineConfig>,
+    pub engines: Vec<EngineId>,
+}
+
+fn preferences(conn: &rusqlite::Connection) -> Result<Preferences, StorageError> {
+    let keys = EngineId::ALL.map(EngineId::enabled_setting);
+    let requested = [
+        keys.as_slice(),
+        &[ENABLED, PROFILE, "default_engine_config"],
+    ]
+    .concat();
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/daemon/preferences.sql"))
+        .at("daemon/preferences.sql")?;
+    let mut rows = statement
+        .query([read::to_body(&requested)?])
+        .at("daemon/preferences.sql")?;
+    let mut settings = std::collections::BTreeMap::new();
+    while let Some(row) = rows.next().at("daemon/preferences.sql")? {
+        let key: String = row.get(0).at("daemon/preferences.sql")?;
+        let body: String = row.get(1).at("daemon/preferences.sql")?;
+        let seq: Seq = row.get(2).at("daemon/preferences.sql")?;
+        settings.insert(key, (seq, body));
+    }
+    let revision = [ENABLED, PROFILE]
+        .iter()
+        .filter_map(|&key| settings.get(key).map(|(seq, _)| *seq))
+        .max()
+        .unwrap_or(0);
+    let profile = settings
+        .get(PROFILE)
+        .map_or_else(|| Ok(Profile::default()), |(_, body)| read::from_body(body))?;
+    let default_model = settings
+        .get("default_engine_config")
+        .map(|(_, body)| read::from_body(body))
+        .transpose()?;
+    let mut engines = Vec::new();
+    for engine in EngineId::ALL {
+        let key = engine.enabled_setting();
+        let value = settings
+            .get(key)
+            .map(|(_, body)| read::from_body(body))
+            .transpose()?;
+        if artisan_api::switch_decl(key).switch(value.as_ref()).on() {
+            engines.push(engine);
+        }
+    }
+    Ok(Preferences {
+        profile,
+        revision,
+        default_model,
+        engines,
+    })
+}
+
+impl Store {
+    pub async fn daemon_preferences(&self) -> Result<Preferences, PreferencesError> {
+        self.read(preferences)
+            .await
+            .map_err(|cause| PreferencesError {
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn daemon_conversations(
+        &self,
+    ) -> Result<
+        std::collections::BTreeMap<ProjectId, Option<artisan_api::Timestamp>>,
+        ConversationsError,
+    > {
+        self.read(|conn| {
+            let step = "daemon/conversations.sql";
+            let mut stmt = conn
+                .prepare_cached(include_str!("sql/daemon/conversations.sql"))
+                .at(step)?;
+            let rows = stmt
+                .query_map([], |row| Ok((ProjectId(row.get(0)?), row.get(1)?)))
+                .at(step)?;
+            rows.map(|row| row.at(step)).collect()
+        })
+        .await
+        .map_err(|cause| ConversationsError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_start(&self) -> Result<Seq, ReadBoardError> {
+        self.read(|conn| {
+            conn.query_row(include_str!("sql/daemon/start.sql"), [ENABLED], |row| {
+                row.get(0)
+            })
+            .at("daemon/start.sql")
+        })
+        .await
+        .map_err(|cause| ReadBoardError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_board(&self) -> Result<Board, ReadBoardError> {
+        self.read(read_board).await.map_err(|cause| ReadBoardError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn update_daemon<R: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Board) -> R + Send + 'static,
+    ) -> Result<R, UpdateBoardError> {
+        self.write(move |tx| {
+            let mut board = read_board(tx)?;
+            let previous = board.clone();
+            let result = change(&mut board);
+            if board != previous {
+                tx.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+            }
+            Ok(result)
+        })
+        .await
+        .map_err(|cause| UpdateBoardError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_changes(
+        &self,
+        after: Seq,
+        through: Seq,
+    ) -> Result<Vec<Observation>, ChangesError> {
+        self.read(move |conn| {
+            observations(
+                conn,
+                "daemon/changes.sql",
+                include_str!("sql/daemon/changes.sql"),
+                [after, through],
+            )
+        })
+        .await
+        .map_err(|cause| ChangesError {
+            after,
+            through,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_workers(&self, thread: &ThreadId) -> Result<Vec<Item>, WorkersError> {
+        let id = thread.clone();
+        self.read(move |conn| {
+            let tx = conn.unchecked_transaction().at("begin a worker snapshot")?;
+            let mut workers: Vec<Item> = read::many(
+                &tx,
+                "daemon/working.sql",
+                include_str!("sql/daemon/working.sql"),
+                [id.as_str()],
+            )?;
+            for worker in delegated(&tx, &id)? {
+                if let Some(task) = worker.spawned_by
+                    && let Some(item) = read::item(&tx, &task)?
+                {
+                    workers.push(item);
+                }
+            }
+            workers.sort_by_key(|item| {
+                (
+                    item.status != Status::AwaitingUser,
+                    std::cmp::Reverse(item.position),
+                )
+            });
+            workers.truncate(8);
+            Ok::<_, StorageError>(workers)
+        })
+        .await
+        .map_err(|cause| WorkersError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn repair_checks(&self, id: &ThreadId) -> Result<Vec<Item>, RepairChecksError> {
+        let thread = id.clone();
+        self.read(move |conn| {
+            read::many(
+                conn,
+                "daemon/repair_checks.sql",
+                include_str!("sql/daemon/repair_checks.sql"),
+                [thread.as_str()],
+            )
+        })
+        .await
+        .map_err(|cause| RepairChecksError {
+            thread: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_updates(
+        &self,
+        id: &ThreadId,
+        after: Seq,
+        before: Seq,
+    ) -> Result<Vec<Item>, UpdatesError> {
+        let thread = id.clone();
+        self.read(move |conn| {
+            read::many(
+                conn,
+                "daemon/updates.sql",
+                include_str!("sql/daemon/updates.sql"),
+                rusqlite::params![thread.as_str(), after, before],
+            )
+        })
+        .await
+        .map_err(|cause| UpdatesError {
+            thread: id.clone(),
+            after,
+            before,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_recent(
+        &self,
+        id: &ThreadId,
+        before: Seq,
+        limit: u32,
+    ) -> Result<Vec<Observation>, RecentError> {
+        let thread = id.clone();
+        self.read(move |conn| {
+            observations(
+                conn,
+                "daemon/recent.sql",
+                include_str!("sql/daemon/recent.sql"),
+                rusqlite::params![thread.as_str(), before, limit],
+            )
+        })
+        .await
+        .map_err(|cause| RecentError {
+            thread: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn active_in_project(&self, id: &ProjectId) -> Result<Vec<Thread>, ActiveError> {
+        let project = id.clone();
+        self.read(move |conn| {
+            read::many(
+                conn,
+                "daemon/active.sql",
+                include_str!("sql/daemon/active.sql"),
+                [project.as_str()],
+            )
+        })
+        .await
+        .map_err(|cause| ActiveError {
+            project: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn deliver_daemon_reminder(
+        &self,
+        id: &ItemId,
+        expected: &Watch,
+    ) -> Result<(), ReminderError> {
+        let key = id.clone();
+        let watch = expected.clone();
+        self.write_carrying(watch.purpose.len(), move |tx| {
+            let now = tx.now();
+            if !matches!(watch.condition,Condition::Reminder{at} if at<=now)
+                || !artisan_api::switch_decl(ENABLED)
+                    .switch(read::setting(tx, ENABLED)?.as_ref())
+                    .on()
+            {
+                return Ok(());
+            }
+            let mut board = read_board(tx)?;
+            if board.watches.get(&key) != Some(&watch)
+                || read::project(tx, &watch.project)?.is_none_or(|project| project.removed)
+            {
+                return Ok(());
+            }
+            let profile = read::setting(tx, PROFILE)?
+                .map_or_else(|| Ok(Profile::default()), read::from_value)?;
+            if profile.quiet(&watch.project, now) {
+                return Ok(());
+            }
+            tx.post_daemon(
+                watch.project.conversation(),
+                key.reminder(),
+                None,
+                watch.purpose,
+            )?;
+            board.remove_watch(&key);
+            tx.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+            Ok(())
+        })
+        .await
+        .map_err(|cause| ReminderError {
+            id: id.clone(),
+            project: expected.project.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn settle_repair(
+        &self,
+        update: NewItem,
+        report: String,
+    ) -> Result<(), RepairReportError> {
+        let agent = update.id.clone();
+        let thread = update.thread_id.clone();
+        let bytes = crate::encoded::len(&update.kind).saturating_add(report.len());
+        self.write_carrying(bytes, move |tx| {
+            let Some(prior) = read::item(tx, &update.id)? else {
+                return Ok(());
+            };
+            if prior.status.is_terminal() {
+                return Ok(());
+            }
+            let id = ItemId(format!("{}-report-{}", prior.id, prior.seq));
+            tx.upsert_item(update)?;
+            tx.post_daemon(prior.thread_id, id, None, report)?;
+            Ok(())
+        })
+        .await
+        .map_err(|cause| RepairReportError {
+            agent,
+            thread,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_post(
+        &self,
+        thread: ThreadId,
+        id: ItemId,
+        text: String,
+    ) -> Result<Item, PostError> {
+        let destination = thread.clone();
+        let message = id.clone();
+        self.write_carrying(text.len(), move |tx| {
+            tx.post_daemon(destination, message, None, text)
+        })
+        .await
+        .map_err(|cause| PostError {
+            id,
+            thread,
+            cause: Box::new(cause),
+        })
+    }
+}
+
+pub(crate) fn acknowledgement(run: &RunId) -> ItemId {
+    ItemId(format!("ack-{run}"))
+}
+
+impl Tx<'_> {
+    pub(crate) fn record_daemon_usage(
+        &mut self,
+        run: &artisan_api::Run,
+    ) -> Result<(), WriteFailure> {
+        let usage = Tokens {
+            input: run.usage.input,
+            cached: run.usage.cache_read,
+            output: run.usage.output,
+        };
+        if let Some(thread) = read::thread(self, &run.thread_id)?
+            && let Some(role) = thread.daemon_role()
+        {
+            let artisan_api::RunState::Finished {
+                outcome, ended_at, ..
+            } = run.state
+            else {
+                unreachable!(
+                    "invariant: only a settled run {} records Daemon activity",
+                    run.id
+                );
+            };
+            let mut board = read_board(self)?;
+            board.ledger.settle_charge(
+                &run.id,
+                run.usage
+                    .cost_usd
+                    .and_then(artisan_api::daemon::board::Usd::reported),
+            );
+            board
+                .ledger
+                .record_usage(&thread.project_id, role, run.started_at, usage);
+            board.record(Activity {
+                at: ended_at,
+                project: thread.project_id,
+                role,
+                detail: Detail::Run {
+                    engine: run.engine,
+                    model: run.model.clone(),
+                    outcome,
+                    usage,
+                },
+                thread: Some(thread.id),
+            });
+            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn answered_daemon(&mut self, input: &Item) -> Result<(), WriteFailure> {
+        let thread = read::thread(self, &input.thread_id)?
+            .expect("invariant: a new input belongs to an existing thread");
+        if thread.is_daemon() {
+            let mut board = read_board(self)?;
+            board.observe_message(&thread.project_id, input.updated_at);
+            board.answered(thread.project_id, input.seq);
+            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn normalize_acknowledgement(
+        &mut self,
+        item: &mut NewItem,
+        initial: bool,
+    ) -> Result<(), WriteFailure> {
+        if initial
+            && matches!(
+                item.kind,
+                ItemKind::Agent {
+                    thread: Some(_),
+                    ..
+                }
+            )
+            && let Some(run) = &item.run_id
+        {
+            self.post_daemon(
+                item.thread_id.clone(),
+                acknowledgement(run),
+                Some(run.clone()),
+                "On it.".to_owned(),
+            )?;
+        }
+        if item.status == Status::Done
+            && let Some(run) = &item.run_id
+            && let ItemKind::AssistantMessage {
+                text: artisan_api::TextContent::Inline(text),
+                phase,
+            } = &mut item.kind
+            && *phase == Phase::Final
+            && text
+                .trim()
+                .trim_end_matches(['.', '!', '…'])
+                .eq_ignore_ascii_case("On it")
+        {
+            let id = acknowledgement(run);
+            if item.id != id
+                && read::item(self, &id)?.is_some_and(|prior| {
+                    prior.thread_id == item.thread_id && prior.run_id.as_ref() == Some(run)
+                })
+            {
+                *phase = Phase::Commentary;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn post_daemon(
+        &mut self,
+        thread: ThreadId,
+        id: ItemId,
+        run_id: Option<RunId>,
+        text: String,
+    ) -> Result<Item, WriteFailure> {
+        if let Some(prior) = read::item(self, &id)? {
+            if prior.thread_id != thread {
+                return Err(WriteFailure::ItemMoved {
+                    item: id,
+                    stored: prior.thread_id,
+                    requested: thread,
+                });
+            }
+            return Ok(prior);
+        }
+        let item = self.upsert_item(NewItem {
+            id,
+            thread_id: thread,
+            run_id,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::AssistantMessage {
+                text: text.into(),
+                phase: Phase::Final,
+            },
+        })?;
+        self.mark_activity(&item.thread_id, item.seq)?;
+        Ok(item)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Checkpoint {
+    pub source: artisan_api::daemon::board::Source,
+    pub text: String,
+    pub written: artisan_api::Timestamp,
+}
+
+operation_error!(ReadCheckpointError(StorageError), "read checkpoint for {project}", project: ProjectId);
+operation_error!(SaveCheckpointError(StorageError), "replace checkpoint for {project}", project: ProjectId);
+
+impl Store {
+    pub async fn clear_checkpoint(&self, id: &ProjectId) -> Result<(), ClearCheckpointError> {
+        let project = id.clone();
+        self.write(move |tx| tx.invalidate_context(Some(project.as_str())))
+            .await
+            .map_err(|cause| ClearCheckpointError {
+                project: id.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn checkpoint(
+        &self,
+        id: &ProjectId,
+    ) -> Result<Option<Checkpoint>, ReadCheckpointError> {
+        let project = id.clone();
+        self.read(move |conn| {
+            read::one(
+                conn,
+                "daemon/checkpoint.sql",
+                include_str!("sql/daemon/checkpoint.sql"),
+                [project.as_str()],
+            )
+        })
+        .await
+        .map_err(|cause| ReadCheckpointError {
+            project: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn save_checkpoint(
+        &self,
+        id: &ProjectId,
+        checkpoint: Checkpoint,
+    ) -> Result<bool, SaveCheckpointError> {
+        let project = id.clone();
+        self.write(move |tx| {
+            let board = read_board(tx)?;
+            if board
+                .recent
+                .get(&project)
+                .is_none_or(|item| item.source != checkpoint.source)
+                || board.reset_after(&project) >= checkpoint.source.seq
+            {
+                return Ok(false);
+            }
+            let rows = tx
+                .prepare_cached(include_str!("sql/daemon/replace.sql"))
+                .at("daemon/replace.sql")?
+                .execute(rusqlite::params![
+                    project.as_str(),
+                    checkpoint.source.seq,
+                    read::to_body(&checkpoint)?
+                ])
+                .at("daemon/replace.sql")?;
+            Ok(rows > 0)
+        })
+        .await
+        .map_err(|cause| SaveCheckpointError {
+            project: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+}
+
+impl Tx<'_> {
+    pub(crate) fn invalidate_context(&mut self, project: Option<&str>) -> Result<(), WriteFailure> {
+        self.prepare_cached(include_str!("sql/daemon/invalidate.sql"))
+            .at("daemon/invalidate.sql")?
+            .execute([project])
+            .at("daemon/invalidate.sql")?;
+        if let Some(value) = read::setting(self, BOARD)? {
+            let mut board: Board = read::from_value(value)?;
+            board.invalidate(project.map(ProjectId::from).as_ref(), read::max_seq(self)?);
+            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+        }
+        Ok(())
+    }
+}

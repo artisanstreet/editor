@@ -1,3 +1,4 @@
+mod daemon;
 #[path = "failure.rs"]
 mod failure;
 #[path = "model.rs"]

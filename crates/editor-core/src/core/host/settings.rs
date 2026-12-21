@@ -1,4 +1,5 @@
 use crate::core::hosts::HostId;
+use artisan_api::daemon::{self, Profile, board::Board};
 use artisan_api::{
     EngineConfig, EngineId, MCP_AUTH_KEY, MODEL_CONFIGS_KEY, MODEL_CUSTOMIZATIONS_KEY,
     MODEL_GROUPS_KEY, McpAuthStatus, McpServer, ModelCustomization, ModelCustomizationsError, Seq,
@@ -38,6 +39,7 @@ pub enum HostSettingError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HostSwitch {
+    Daemon,
     RetryWhenOverloaded,
     ContinueAfterUsageLimit,
     ContinueAfterRestart,
@@ -48,7 +50,8 @@ pub enum HostSwitch {
 }
 
 impl HostSwitch {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
+        Self::Daemon,
         Self::RetryWhenOverloaded,
         Self::ContinueAfterUsageLimit,
         Self::ContinueAfterRestart,
@@ -61,6 +64,7 @@ impl HostSwitch {
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
+            Self::Daemon => daemon::ENABLED,
             Self::RetryWhenOverloaded => "retry_when_overloaded",
             Self::ContinueAfterUsageLimit => "continue_after_usage_limit",
             Self::ContinueAfterRestart => "continue_after_restart",
@@ -240,6 +244,8 @@ pub struct HostSettings {
     model_customizations: Vec<ModelCustomization>,
     model_groups: BTreeMap<String, BTreeMap<String, bool>>,
     switches: BTreeMap<HostSwitch, bool>,
+    profile: Profile,
+    board: Board,
 }
 
 impl HostSettings {
@@ -265,6 +271,8 @@ impl HostSettings {
             model_customizations: Vec::new(),
             model_groups: BTreeMap::new(),
             switches: BTreeMap::new(),
+            profile: Profile::default(),
+            board: Board::default(),
         };
         settings.decode_all();
         settings
@@ -519,11 +527,23 @@ impl HostSettings {
             .unwrap_or_else(|| switch.declared())
     }
 
+    #[must_use]
+    pub const fn daemon_profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    #[must_use]
+    pub const fn daemon_board(&self) -> &Board {
+        &self.board
+    }
+
     fn decode_all(&mut self) {
         for switch in HostSwitch::ALL {
             self.decode(switch.key());
         }
         for key in [
+            daemon::PROFILE,
+            daemon::BOARD,
             MCP_SERVERS_KEY,
             MCP_AUTH_KEY,
             DEFAULT_ENGINE_CONFIG_KEY,
@@ -549,6 +569,17 @@ impl HostSettings {
         }
         let value = self.get(key);
         match key {
+            daemon::PROFILE => {
+                self.profile=Profile::read(value).unwrap_or_else(|error|{
+                    tracing::warn!(host=%self.host,"invalid Daemon preferences: {}",diagnostics::chain(&error));
+                    Profile::default()
+                });
+            }
+            daemon::BOARD => match self.decoded(daemon::BOARD) {
+                Ok(Some(board)) => self.board = board,
+                Ok(None) => self.board = Board::default(),
+                Err(error) => self.damaged(&error),
+            },
             MCP_SERVERS_KEY => {
                 self.mcp_servers = match value {
                     None => Ok(Vec::new()),

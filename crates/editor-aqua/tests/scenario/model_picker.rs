@@ -27,6 +27,23 @@ fn the_model_picker_says_why_no_engine_can_run_and_offers_the_fix() {
     editor.settle("the picker to close", |view| {
         view.all(Role::Menu).is_empty() && view.find(Role::ComboBox, "No model").is_some()
     });
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.click(Role::Button, "Project");
+    editor.settle(
+        "the project to use the assistant's model settings",
+        |view| {
+            view.find(Role::TextInput, "Message").is_some()
+                && view.find(Role::ComboBox, "No model").is_none()
+        },
+    );
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.click(Role::ComboBox, "No model");
+    editor.click(Role::Button, "Open settings for ChatGPT");
+    editor.shows("Accounts");
 }
 
 #[test]

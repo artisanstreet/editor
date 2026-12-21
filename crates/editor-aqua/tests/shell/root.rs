@@ -874,7 +874,7 @@ fn every_workspace_route_mounts_its_screen() {
     ] {
         let mut palette = editor_aqua::shell::palette::Palette::default();
         palette.set_query(query.into());
-        palette.refresh(Some(&host.id), &[]);
+        palette.refresh(Some(&host.id), false, &[]);
         assert_eq!(
             palette.selected(),
             Some(&screen),

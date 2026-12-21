@@ -34,22 +34,37 @@ const ICON_SWAP: Transition = Transition {
     easing: CubicBezier::new(0.42, 0.0, 0.58, 1.0),
 };
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Destinations {
+    pub(crate) local: bool,
+    pub(crate) daemon: bool,
+}
+
+impl Destinations {
+    pub(crate) fn of(core: &crate::core::Core) -> Self {
+        Self {
+            local: core.account().is_local(),
+            daemon: core.daemon_enabled(),
+        }
+    }
+}
+
 #[must_use]
 pub(crate) fn bar(
     theme: &ArtisanTheme,
     editor: Element,
     indicator: Element,
     emit: Rc<dyn Fn(Event)>,
-    local: bool,
+    dest: Destinations,
     form: Form,
     beside_control_bar: bool,
 ) -> Element {
     let destinations = if form == Form::Short {
         Container::row()
             .spaced(Space::S8)
-            .children(destinations(theme, emit, Layout::Rail, local))
+            .children(destinations(theme, emit, Layout::Rail, dest))
     } else {
-        Container::column().children(destinations(theme, emit, Layout::Expanded, local))
+        Container::column().children(destinations(theme, emit, Layout::Expanded, dest))
     };
     Container::column()
         .style(Style::new().flex_shrink(0.0))
@@ -213,7 +228,7 @@ impl SearchMotion {
 }
 
 #[derive(Clone, Copy)]
-enum Layout {
+pub(super) enum Layout {
     Expanded,
     Rail,
 }
@@ -222,18 +237,26 @@ fn destinations(
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(Event)>,
     layout: Layout,
-    local: bool,
+    dest: Destinations,
 ) -> impl Iterator<Item = Element> + '_ {
     [
-        (Glyph::Pen, "New thread", Command::New),
+        if dest.daemon {
+            (Glyph::Home, "Home", Command::New)
+        } else {
+            (Glyph::Pen, "New thread", Command::New)
+        },
         (Glyph::Bag, "Marketplace", Command::Marketplace),
         (Glyph::Laptop, "Computers", Command::Computers),
         (Glyph::Bars, "Usage", Command::Usage),
     ]
     .into_iter()
-    .filter(move |(_, _, command)| !local || !matches!(command, Command::Computers))
+    .filter(move |(_, _, command)| {
+        !(dest.local || dest.daemon) || !matches!(command, Command::Computers)
+    })
     .map(move |(glyph, label, command)| {
         let key = match (layout, glyph) {
+            (Layout::Expanded, Glyph::Home) => "artisan-sidebar-home",
+            (Layout::Rail, Glyph::Home) => "artisan-sidebar-rail-home",
             (Layout::Expanded, Glyph::Pen) => "artisan-sidebar-new-thread",
             (Layout::Expanded, Glyph::Bag) => "artisan-sidebar-marketplace",
             (Layout::Expanded, Glyph::Laptop) => "artisan-sidebar-computers",
@@ -290,14 +313,14 @@ fn rail_button(action: HitArea, icon: Element) -> Element {
 }
 
 #[must_use]
-pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>, local: bool) -> Element {
+pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>, dest: Destinations) -> Element {
     let search = Rc::clone(emit);
     let action = HitArea::new("artisan-sidebar-rail-search", theme, Role::Button, "Search")
         .on_activate(move || search(Event::Search(true)));
     Container::column()
         .spaced(Space::S8)
         .child(rail_button(action, search_glyph(theme)))
-        .children(destinations(theme, Rc::clone(emit), Layout::Rail, local))
+        .children(destinations(theme, Rc::clone(emit), Layout::Rail, dest))
         .build()
 }
 

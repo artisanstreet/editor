@@ -1093,6 +1093,7 @@ fn mount_model_picker_in(
             Some(current),
             viewport,
             &super::ModelMenuFrame {
+                alternate: Vec::new(),
                 scroll: 0.0,
                 shortfall: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
@@ -2044,6 +2045,7 @@ fn the_model_project_and_machine_menus_inset_their_rows_alike() {
             Some(&config),
             viewport,
             &super::ModelMenuFrame {
+                alternate: Vec::new(),
                 scroll: 0.0,
                 shortfall: 0.0,
                 spied: Some(EngineId::Codex),

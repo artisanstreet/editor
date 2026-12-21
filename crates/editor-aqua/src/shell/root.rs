@@ -175,16 +175,17 @@ struct ResizeKey {
 }
 
 impl ResizeKey {
-    fn of(screen: &Screen, card_width: f32, window: layout::Size) -> Self {
+    fn of(screen: &Screen, card_width: f32, window: layout::Size, daemon: bool) -> Self {
         Self {
-            overview: overview_shown(screen, card_width),
+            overview: overview_shown(screen, card_width, daemon),
             size: [window.width.to_bits(), window.height.to_bits()],
         }
     }
 }
 
-fn overview_shown(screen: &Screen, card_width: f32) -> bool {
-    matches!(screen, Screen::Thread { .. }) && crate::frame::overview::fits(card_width)
+fn overview_shown(screen: &Screen, card_width: f32, daemon: bool) -> bool {
+    matches!(screen, Screen::Thread { thread, .. } if !daemon || thread.is_daemon())
+        && crate::frame::overview::fits(card_width)
 }
 
 impl RootViews {
@@ -303,22 +304,17 @@ impl SectionViews for RootViews {
                     &workspace.titles,
                     &shell.core,
                     theme,
-                    self.sidebar_views.sidebar.thread_viewport(height),
+                    self.sidebar_views.sidebar.inbox(&shell.core, height, now),
                     reduced,
                     &self.tree_emit(workspace),
                 )
             });
-        let (search, tree, overlay) = self.search_parts(
-            workspace,
-            &theme,
-            tree,
-            shell.core.account().is_local(),
-            now,
-        );
+        let dest = crate::frame::search::Destinations::of(&shell.core);
+        let (search, tree, overlay) = self.search_parts(workspace, &theme, tree, dest, now);
         let account = self.account_snapshot(shell);
         let element = crate::frame::view::sidebar_view(
             &theme,
-            self.sidebar_model(&theme, search, tree, account.as_ref(), now),
+            self.sidebar_model(&theme, search, tree, account.as_ref(), dest, now),
         );
 
         [
@@ -350,7 +346,9 @@ impl SectionViews for RootViews {
             &workspace.titles,
             &shell.core,
             shell.preferences.theme(),
-            self.sidebar_views.sidebar.thread_viewport(height),
+            self.sidebar_views
+                .sidebar
+                .inbox(&shell.core, height, shell.core.clock().now()),
             reduced,
             &self.tree_emit(workspace),
         );
@@ -386,7 +384,12 @@ impl SectionViews for RootViews {
             .sidebar_views
             .sidebar
             .sheet_width(viewport.width, shell.core.clock().now());
-        let key = ResizeKey::of(shell.core.workspace_screen(), card_width, viewport);
+        let key = ResizeKey::of(
+            shell.core.workspace_screen(),
+            card_width,
+            viewport,
+            shell.core.daemon_enabled(),
+        );
         !(quiet && key == built)
     }
 

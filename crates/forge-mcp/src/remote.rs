@@ -20,7 +20,7 @@ pub(crate) enum ThreadRef {
     OnMachine { machine: String, thread: ThreadId },
 }
 
-fn thread_ref(value: &str) -> ThreadRef {
+pub(crate) fn thread_ref(value: &str) -> ThreadRef {
     let trimmed = value.trim();
     match trimmed
         .strip_prefix(THREAD_LINK)

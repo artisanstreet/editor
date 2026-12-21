@@ -18,13 +18,16 @@ use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use artisan_api::{
     Collection, EngineId, InspectorTerminal, InspectorWorkflow, ItemId, PlanStep, Status,
-    TextContent, ThreadGoal, ThreadId,
+    TextContent, ThreadGoal,
 };
 use editor_assets::AssetId;
 use progress::{Depth, Mark, Section, Step};
 use std::rc::Rc;
 
+mod assistant;
+pub mod links;
 pub mod progress;
+pub(crate) use assistant::{assistant, compact_activity};
 
 const SURFACE: Surface = Surface::Inset;
 const WIDTH: f32 = 320.0;
@@ -34,7 +37,6 @@ const BACKGROUND_HEADING: &str = "In the background";
 pub const AGENTS_KEY: &str = "artisan-overview-agents";
 pub const AGENTS_EDGE_TOP: &str = "artisan-overview-agents-edge-top";
 pub const AGENTS_EDGE_BOTTOM: &str = "artisan-overview-agents-edge-bottom";
-pub const GOAL_KEY: &str = "artisan-overview-goal";
 pub const TOGGLE: &str = "artisan-thread-details-toggle";
 const OUTER_WIDTH: f32 = 2.0f32.mul_add(Inset::Frame.px(), WIDTH);
 

@@ -21,6 +21,7 @@ mod mentions;
 mod model_menu;
 mod model_options;
 mod motion;
+pub mod selection;
 pub use motion::ModelUpdate;
 mod popups;
 mod project;
@@ -263,6 +264,28 @@ pub(crate) fn model_trigger(
     dispatch: Option<Dispatch>,
     detailed: bool,
 ) -> Element {
+    selection_trigger(
+        None,
+        theme,
+        config,
+        model,
+        customizations,
+        fallback,
+        dispatch,
+        detailed,
+    )
+}
+
+fn selection_trigger(
+    settings_key: Option<&'static str>,
+    theme: &ArtisanTheme,
+    config: Option<&artisan_api::EngineConfig>,
+    model: Option<&artisan_api::Model>,
+    customizations: &[artisan_api::ModelCustomization],
+    fallback: &str,
+    dispatch: Option<Dispatch>,
+    detailed: bool,
+) -> Element {
     let migrated = model.and_then(|model| config.and_then(|config| model.migrate_config(config)));
     let config = migrated.as_ref().or(config);
     let name = config.map_or_else(
@@ -277,7 +300,12 @@ pub(crate) fn model_trigger(
     let details = config
         .filter(|_| detailed)
         .map_or_default(|config| model_details(config, model, customizations));
-    let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name);
+    let mut trigger = Trigger::new(
+        settings_key.unwrap_or("composer-model"),
+        *theme,
+        TriggerSize::Sm,
+        name,
+    );
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
     }
@@ -285,9 +313,14 @@ pub(crate) fn model_trigger(
         trigger = trigger.lead(Lead::Glyph(engine_icon(theme, config.engine)));
     }
     let trigger = match dispatch {
-        Some(dispatch) => trigger
-            .on_activate(move || dispatch(ComposerAction::ToggleModel))
-            .build(),
+        Some(dispatch) => {
+            let trigger = trigger.on_activate(move || dispatch(ComposerAction::ToggleModel));
+            if settings_key.is_some() {
+                trigger.build_select()
+            } else {
+                trigger.build()
+            }
+        }
         None => trigger.build().disabled(true).focusable(false),
     };
     Container::new()
@@ -1378,6 +1411,7 @@ impl PopupKind {
 }
 
 pub(crate) struct ModelMenuFrame {
+    alternate: Vec<super::model_hover::ModelTarget>,
     scroll: f32,
     shortfall: f32,
     spied: Option<artisan_api::EngineId>,

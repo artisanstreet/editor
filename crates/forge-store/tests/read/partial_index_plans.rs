@@ -59,6 +59,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         "pending/running_inputs.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/pending/ready_inputs.sql"),
             include_str!("../../src/sql/pending/running_inputs.sql")
         ),
         "items_pending_input",

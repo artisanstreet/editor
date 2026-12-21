@@ -622,6 +622,7 @@ impl crate::Hub {
     }
 
     pub fn runtime_changed(&self) {
+        self.inner.daemon.notify_one();
         self.agents_moved();
         self.resume_pending();
     }

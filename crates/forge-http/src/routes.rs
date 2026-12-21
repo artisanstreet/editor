@@ -155,6 +155,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/index", get(source_index))
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
+        .merge(daemon_routes())
         .route("/mcp", patch(mutate_mcp))
         .merge(browser_routes())
         .route(
@@ -218,6 +219,13 @@ pub(crate) fn router(app: App) -> Router {
         .layer(compression())
         .layer(middleware::from_fn(log_internal))
         .with_state(app)
+}
+
+fn daemon_routes() -> Router<App> {
+    Router::new()
+        .route("/daemon", post(manage_daemon))
+        .route("/daemon/projects", get(daemon_projects))
+        .route("/daemon/tasks", post(daemon_task))
 }
 
 fn browser_routes() -> Router<App> {
@@ -373,6 +381,7 @@ impl Rejected {
             }
             Self::SettingValue(
                 error @ (Value::NotBool { key }
+                | Value::Daemon { key, .. }
                 | Value::NotSystemSwitch { key }
                 | Value::NotText { key, .. }
                 | Value::InvalidSubagentLimit { key, .. }
@@ -665,6 +674,8 @@ macro_rules! route_errors {
 
 route_errors! {
     Missing(Missing) => Missing::wire,
+    ManageDaemon(forge_runs::daemon::ManageError) => internal,
+    DelegateDaemon(forge_runs::daemon::DelegateError) => internal,
     Rejected(Rejected) => Rejected::wire,
     Unauthorized(Unauthorized) => Unauthorized::wire,
     ListDirectory(ListDirectoryError) => ListDirectoryError::wire,
@@ -916,6 +927,7 @@ async fn state(
         return Ok(Json(WorkspaceState {
             resumed_from: None,
             state: State {
+                platform: artisan_api::platform::Platform::current(),
                 head: snapshot.head,
                 protocol: artisan_api::PROTOCOL_VERSION,
                 forge_version: app.forge_version.clone(),
@@ -1605,6 +1617,26 @@ async fn answer(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn daemon_projects(
+    AppState(app): AppState<App>,
+) -> Result<Json<Vec<artisan_api::daemon::relay::Destination>>> {
+    Ok(Json(app.hub.daemon_projects().await?))
+}
+
+async fn daemon_task(
+    AppState(app): AppState<App>,
+    Json(brief): Json<artisan_api::daemon::relay::Brief>,
+) -> Result<Json<artisan_api::daemon::relay::Reply>> {
+    Ok(Json(app.hub.receive_daemon_task(brief).await?))
+}
+
+async fn manage_daemon(
+    AppState(app): AppState<App>,
+    Json(command): Json<artisan_api::daemon::control::Manage>,
+) -> Result<Json<artisan_api::daemon::control::Report>> {
+    Ok(Json(app.hub.manage_daemon(command).await?))
+}
+
 async fn set_setting(
     AppState(app): AppState<App>,
     Path(key): Path<String>,
@@ -1634,6 +1666,7 @@ async fn set_setting(
                 artisan_api::SettingKind::Bool
                     | artisan_api::SettingKind::SubagentLimit
                     | artisan_api::SettingKind::ModelCustomizations
+                    | artisan_api::SettingKind::Daemon
             )
     }) {
         setting.check(&value).map_err(Rejected::from)?;

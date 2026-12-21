@@ -79,13 +79,7 @@ fn goal_section(goal: &ThreadGoal) -> Section {
         TextContent::Inline(text) if !text.trim().is_empty() => text.trim().to_owned(),
         TextContent::Inline(_) | TextContent::Stored(_) => summary.clone(),
     };
-    let title = match goal.state {
-        ThreadGoalState::Active => "Goal",
-        ThreadGoalState::Paused => "Paused goal",
-        ThreadGoalState::Blocked => "Blocked goal",
-        ThreadGoalState::UsageLimited => "Goal waiting for usage",
-        ThreadGoalState::BudgetLimited => "Goal out of budget",
-    };
+    let title = goal_title(goal);
     let mut step = Step::new(summary, Mark::Plain);
     step.hint = Some(Hint {
         title: title.to_owned(),
@@ -190,5 +184,15 @@ fn phase_mark(agents: &[WorkflowAgent]) -> Mark {
         Mark::Done
     } else {
         Mark::Cancelled
+    }
+}
+
+pub(super) fn goal_title(goal: &ThreadGoal) -> &'static str {
+    match goal.state {
+        ThreadGoalState::Active => "Goal",
+        ThreadGoalState::Paused => "Paused goal",
+        ThreadGoalState::Blocked => "Blocked goal",
+        ThreadGoalState::UsageLimited => "Goal waiting for usage",
+        ThreadGoalState::BudgetLimited => "Goal out of budget",
     }
 }

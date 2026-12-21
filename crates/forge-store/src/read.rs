@@ -43,7 +43,7 @@ pub(crate) fn untag<T: DeserializeOwned>(tag: String) -> Result<T> {
     from_value(serde_json::Value::String(tag))
 }
 
-fn one<T: DeserializeOwned>(
+pub(crate) fn one<T: DeserializeOwned>(
     conn: &Connection,
     step: &'static str,
     sql: &str,
@@ -278,6 +278,7 @@ pub(crate) fn pending_threads(
 ) -> Result<Vec<ThreadId>> {
     let mut query = conn
         .prepare_cached(concat!(
+            include_str!("sql/pending/ready_inputs.sql"),
             include_str!("sql/pending/runnable_inputs.sql"),
             include_str!("sql/pending/threads.sql")
         ))
@@ -307,6 +308,7 @@ pub(crate) fn continue_request(
 
 pub(crate) fn has_runnable_input(conn: &Connection, thread_id: &ThreadId) -> Result<bool> {
     conn.prepare_cached(concat!(
+        include_str!("sql/pending/ready_inputs.sql"),
         include_str!("sql/pending/runnable_inputs.sql"),
         include_str!("sql/pending/thread_has_input.sql")
     ))
@@ -324,7 +326,10 @@ pub(crate) fn pending_inputs(
     const BATCH_BYTES: usize = 4 * 1024 * 1024;
     let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
     let mut query = tx
-        .prepare_cached(include_str!("sql/pending/running_inputs.sql"))
+        .prepare_cached(concat!(
+            include_str!("sql/pending/ready_inputs.sql"),
+            include_str!("sql/pending/running_inputs.sql")
+        ))
         .at("pending/running_inputs.sql")?;
     let mut rows = query
         .query([thread_id.as_str()])

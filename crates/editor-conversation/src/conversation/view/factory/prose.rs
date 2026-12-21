@@ -219,6 +219,22 @@ impl RowFactory {
                 self.bubble_arrival(row_owner, arrived),
                 &self.theme,
             )
+        } else if body.key.slot == Slot::Prose
+            && self.scope.thread.is_daemon()
+            && self.scope.agent.is_none()
+        {
+            use editor_ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
+            let segment = ChatBubbleSegment::new(
+                self.theme,
+                SegmentPosition::for_index(block, count),
+                element,
+            )
+            .assistant();
+            aqua_ui::element::Container::column()
+                .width(aqua_ui::style::Length::Pct(100.0))
+                .style(aqua_ui::style::Style::new().align(aqua_ui::AlignItems::START))
+                .child(segment.build())
+                .build()
         } else if let Some(notice) = preview_notice {
             aqua_ui::element::Container::new()
                 .width(aqua_ui::style::Length::Pct(100.0))
@@ -391,6 +407,11 @@ impl RowFactory {
         let id = item.id.to_string();
         let images = self.inline_images(item);
         let services = HeatmapServices::new(self.theme);
+        let mut theme = self.theme;
+        if slot.is_bubble() && super::bubbles::outgoing(item) {
+            theme.colors.text = theme.colors.action_text;
+            theme.colors.link = theme.colors.action_text;
+        }
         let projected_span = editor_core::diagnostics::rebuild_stats::span("f_md_project");
         let prepared = owners.prepare_projected_row_with_geometry(
             &self.scope,
@@ -398,7 +419,7 @@ impl RowFactory {
                 key: body_key,
                 id: &id,
                 source,
-                theme: &self.theme,
+                theme: &theme,
                 tone: BodyTone::Foreground,
                 order: &order,
                 glyph: editor_ui::markdown::glyph_painter(),

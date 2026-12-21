@@ -1600,3 +1600,85 @@ fn a_goal_set_during_a_turn_joins_that_turn_s_activity_instead_of_its_own_row() 
         "the goal and the command share one activity group before the reply"
     );
 }
+
+#[test]
+fn daemon_posts_complete_messages_and_decisions_without_leaking_worker_traffic() {
+    let id = artisan_api::ProjectId::scratch().conversation();
+    let (mut view, _) = ThreadView::open(id.clone());
+    let turn = "work";
+    let mut commentary = reply_in(turn, 2);
+    commentary.kind = ItemKind::AssistantMessage {
+        text: "Reading the repository".into(),
+        phase: artisan_api::Phase::Commentary,
+    };
+    let mut reply = reply_in(turn, 7);
+    reply.status = Status::Running;
+    reply.thread_id = id.clone();
+    for mut item in [
+        prompt_in(turn, 1),
+        commentary,
+        tool_in(turn, 3, Status::Done),
+        report_in(turn, 4),
+        reply_in(turn, 5),
+        tool_in(turn, 6, Status::AwaitingUser),
+        reply.clone(),
+    ] {
+        item.thread_id = id.clone();
+        assert!(view.apply_item(item, None));
+    }
+    assert_eq!(
+        row_shape(&fold(&view, None, None).rows),
+        ["prompt-1", "reply-5", "tool-6"]
+    );
+    reply.status = Status::Done;
+    reply.seq = 8;
+    assert!(view.apply_item(reply, None));
+    assert_eq!(
+        row_shape(&fold(&view, None, None).rows),
+        ["prompt-1", "reply-5", "tool-6", "reply-7"]
+    );
+}
+
+#[test]
+fn a_daemon_chat_shows_the_acknowledgement_and_correction_while_the_reply_is_in_flight() {
+    let chat = artisan_api::ProjectId::scratch().conversation();
+    let (mut view, _) = ThreadView::open(chat.clone());
+    let mut thinking = reply_in("task", 4);
+    let ItemKind::AssistantMessage { phase, .. } = &mut thinking.kind else {
+        unreachable!()
+    };
+    *phase = artisan_api::Phase::Commentary;
+    let mut correction = prompt_in("task", 6);
+    let ItemKind::UserMessage { steer, .. } = &mut correction.kind else {
+        unreachable!()
+    };
+    *steer = true;
+    let mut reply = reply_in("task", 7);
+    reply.thread_id = chat.clone();
+    reply.status = Status::Running;
+    for mut item in [
+        prompt_in("task", 1),
+        reply_in("task", 2),
+        tool_in("task", 3, Status::Done),
+        thinking,
+        report_in("task", 5),
+        correction,
+        reply.clone(),
+    ] {
+        item.thread_id = chat.clone();
+        assert!(view.apply_item(item, None));
+    }
+    let mut live = run("task", RunStatus::Running, 1_000, false);
+    live.thread_id = chat;
+    assert_eq!(
+        row_shape(&fold(&view, Some(&live), None).rows),
+        ["prompt-1", "reply-2", "prompt-6", "status task"]
+    );
+    reply.seq += 1;
+    reply.status = Status::Done;
+    assert!(view.apply_item(reply, None));
+    assert_eq!(
+        row_shape(&fold(&view, None, None).rows),
+        ["prompt-1", "reply-2", "prompt-6", "reply-7"]
+    );
+}

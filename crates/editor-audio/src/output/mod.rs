@@ -1,7 +1,7 @@
 #[cfg(not(all(unix, not(target_vendor = "apple"))))]
 mod cpal;
 #[cfg(all(unix, not(target_vendor = "apple")))]
-mod pulse;
+pub(crate) mod pulse;
 
 #[cfg(not(all(unix, not(target_vendor = "apple"))))]
 use self::cpal as platform;

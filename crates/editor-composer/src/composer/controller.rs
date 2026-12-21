@@ -609,7 +609,7 @@ impl Composer {
         }
     }
 
-    pub(crate) fn draft_editable(&self) -> bool {
+    pub fn draft_editable(&self) -> bool {
         self.session
             .as_ref()
             .is_some_and(|session| session.read(|state| !state.sending() && !state.recovering()))
@@ -1661,6 +1661,7 @@ impl Composer {
                 "Type your answer, then press Enter"
             }
             (_, true, Some(_)) => "Pick an answer above, or type your own",
+            (_, false, _) if host.switch(editor_core::HostSwitch::Daemon) => "Send a message",
             (ComposerTarget::NewThread { .. }, false, _) => "What should we work on?",
             (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
                 "Interrupt and steer"

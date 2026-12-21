@@ -145,6 +145,7 @@ impl SettingsPlatformEffect {
             | ViewAction::SetRelayEnabled(_)
             | ViewAction::ReloadSettings
             | ViewAction::SetHostSetting(..)
+            | ViewAction::Daemon(_)
             | ViewAction::RetryHostSetting(_)
             | ViewAction::SetCacheWarnings(_)
             | ViewAction::Desktop(_)
@@ -263,6 +264,7 @@ pub struct Workspace {
     notifications: Notifications,
     repository: crate::shell::repository::RepositoryContext,
     start_pending: bool,
+    daemon_quote: super::daemon::Draft,
     composer_retarget: bool,
     repository_pending: bool,
 }
@@ -374,6 +376,7 @@ impl Workspace {
             notifications: Notifications::default(),
             repository: crate::shell::repository::RepositoryContext::default(),
             start_pending: true,
+            daemon_quote: Rc::new(RefCell::new(None)),
             composer_retarget: false,
             repository_pending: true,
         };
@@ -478,22 +481,22 @@ impl Workspace {
             CoreEvent::HostsChanged => effects = self.follow_hosts(core),
             CoreEvent::Host { host: id, event } => {
                 if let Some(host) = core.host(id) {
+                    let watching = match core.screen() {
+                        Screen::Thread { host, thread } if window_active && host == id => {
+                            Some(thread)
+                        }
+                        Screen::Home
+                        | Screen::Thread { .. }
+                        | Screen::NewThread { .. }
+                        | Screen::Settings(_)
+                        | Screen::Marketplace
+                        | Screen::Computers
+                        | Screen::RemoteDesktop { .. }
+                        | Screen::Usage => None,
+                    };
+                    let enabled = core.settings().preferences().notifications.on();
                     match event {
                         HostEvent::ThreadChanged { thread_id } => {
-                            let watching = match core.screen() {
-                                Screen::Thread { host, thread } if window_active && host == id => {
-                                    Some(thread)
-                                }
-                                Screen::Home
-                                | Screen::Thread { .. }
-                                | Screen::NewThread { .. }
-                                | Screen::Settings(_)
-                                | Screen::Marketplace
-                                | Screen::Computers
-                                | Screen::RemoteDesktop { .. }
-                                | Screen::Usage => None,
-                            };
-                            let enabled = core.settings().preferences().notifications.on();
                             let changes = self
                                 .notifications
                                 .thread_changed(host, thread_id, watching, enabled);
@@ -506,7 +509,8 @@ impl Workspace {
                             effects.badge = Some(Self::attention(core));
                         }
                         HostEvent::Changed => {
-                            self.notifications.sync_connection(host);
+                            effects.show =
+                                self.notifications.sync_connection(host, watching, enabled);
                             effects.badge = Some(Self::attention(core));
                         }
                         HostEvent::Item(item) => self.reclaim_cancelled(host, item),
@@ -575,6 +579,9 @@ impl Workspace {
     }
 
     pub fn finish_events(&mut self, core: &mut Core, ui: &mut aqua::UiApp) {
+        if core.daemon_enabled() {
+            self.start_pending = false;
+        }
         if self.start_pending {
             match core.screen() {
                 Screen::Home => {
@@ -600,6 +607,9 @@ impl Workspace {
         }
         if self.repository_pending {
             self.repository_pending = false;
+            if core.daemon_enabled() {
+                core.load_daemon_projects();
+            }
             self.repository.sync(core);
             self.sidebar.mark_dirty();
             self.settings_sidebar.mark_dirty();
@@ -618,6 +628,17 @@ impl Workspace {
         window_active: bool,
         ui: &mut aqua::UiApp,
     ) {
+        if core.daemon_enabled()
+            && matches!(
+                event,
+                CoreEvent::Host {
+                    event: HostEvent::Reset | HostEvent::Changed,
+                    ..
+                }
+            )
+        {
+            core.load_daemon_projects();
+        }
         if matches!(
             event,
             CoreEvent::Host {
@@ -1705,12 +1726,47 @@ impl Workspace {
         Rc::new(move |action| actions.borrow_mut().push_back(action))
     }
 
+    pub(super) fn history_footer(
+        &self,
+        core: &Core,
+        host: &crate::core::HostData,
+        theme: &crate::ui::theme::ArtisanTheme,
+    ) -> Option<aqua_ui::element::Element> {
+        let thread = core.workspace_screen().thread()?;
+        if !core.daemon_enabled() || thread.is_daemon() || host.is_waiting(thread) {
+            return None;
+        }
+        let actions = Rc::clone(&self.composer_actions);
+        Some(super::daemon::history(
+            host,
+            host.threads.get(thread)?,
+            theme,
+            &self.sidebar_emit(false),
+            &self.daemon_quote,
+            move || {
+                actions
+                    .borrow_mut()
+                    .push_back(crate::composer::view::ComposerAction::Stop);
+            },
+        ))
+    }
+
     pub(crate) fn home_view(
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
         clearance: crate::shell::duo::Clearance,
     ) -> aqua_ui::element::Element {
+        if let Some(host) = core.daemon_host() {
+            return super::daemon::home(
+                core,
+                host,
+                theme,
+                clearance,
+                &self.sidebar_emit(false),
+                &self.daemon_quote,
+            );
+        }
         crate::shell::view::home(
             theme,
             crate::settings::account_view::forges(core, theme, &self.home_emit()),
@@ -1834,6 +1890,24 @@ impl Workspace {
         }
     }
 
+    fn apply_daemon_quote(&mut self, core: &Core) -> bool {
+        let Some(draft) = self.daemon_quote.borrow_mut().take() else {
+            return false;
+        };
+        if !draft.current(core) {
+            return false;
+        }
+        if !self.composer.as_ref().is_some_and(|owner| {
+            let composer = owner.controller.borrow();
+            draft.matches(&composer.target) && composer.draft_editable()
+        }) {
+            *self.daemon_quote.borrow_mut() = Some(draft);
+            return false;
+        }
+        self.quote_in_composer(&draft.text);
+        true
+    }
+
     pub fn drain_domains(
         &mut self,
         core: &mut Core,
@@ -1864,6 +1938,7 @@ impl Workspace {
             }
             self.route_composer_effects(core, result.effects);
         }
+        composer_changed |= self.apply_daemon_quote(core);
         if let Some((target, thread)) = accepted {
             if matches!(
                 target,
@@ -2069,7 +2144,7 @@ impl Workspace {
                     projects: &host.projects,
                 })
                 .collect();
-            palette.refresh(active, &hosts);
+            palette.refresh(active, core.daemon_enabled(), &hosts);
         }
     }
 
@@ -2084,7 +2159,11 @@ impl Workspace {
     }
 
     pub(crate) fn open_settings(core: &mut Core) {
-        core.navigate(Screen::Settings(SettingsPage::General));
+        core.navigate(Screen::Settings(if core.daemon_enabled() {
+            SettingsPage::Daemon
+        } else {
+            SettingsPage::General
+        }));
     }
 }
 

@@ -448,14 +448,11 @@ fn a_stored_checklist_step_opens_the_checklist() {
         shells: Vec::new(),
     };
     let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let emit: Rc<dyn Fn(editor_aqua::inspector::InspectorAction)> = {
+    let emit: Rc<dyn Fn(InspectorAction)> = {
         let opened = Rc::clone(&opened);
         Rc::new(move |action| opened.borrow_mut().push(action))
     };
     let mut app = mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
     test_support::editor::ui::click(&mut app, "artisan-overview-checklist-0");
-    assert_eq!(
-        *opened.borrow(),
-        vec![editor_aqua::inspector::InspectorAction::OpenPlan]
-    );
+    assert_eq!(*opened.borrow(), vec![InspectorAction::OpenPlan]);
 }

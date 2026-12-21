@@ -1,6 +1,8 @@
+mod companion;
 pub mod composer_glide;
 pub mod connection;
 pub mod context_meter;
+mod daemon;
 pub mod departures;
 pub mod duo;
 pub mod layout;

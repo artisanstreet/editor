@@ -51,7 +51,10 @@ fn upgrading_cancels_only_queued_coordination_and_preserves_user_input() {
         );
     }
     let mut queued = conn
-        .prepare(include_str!("../../src/sql/pending/running_inputs.sql"))
+        .prepare(concat!(
+            include_str!("../../src/sql/pending/ready_inputs.sql"),
+            include_str!("../../src/sql/pending/running_inputs.sql")
+        ))
         .unwrap();
     let pending = queued
         .query_map(["t"], |row| row.get::<_, String>(0))

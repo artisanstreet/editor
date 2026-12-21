@@ -323,6 +323,8 @@ fn sender(thread: &Thread) -> artisan_api::Sender {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnAgentError {
+    #[error(transparent)]
+    Route(#[from] crate::daemon::RouteError),
     #[error("start an agent for thread {parent}")]
     Refused {
         parent: ThreadId,
@@ -349,7 +351,7 @@ impl SpawnAgentError {
     #[must_use]
     pub const fn class(&self) -> ErrorClass {
         match self {
-            Self::Refused { .. } => ErrorClass::Conflict,
+            Self::Refused { .. } | Self::Route(_) => ErrorClass::Conflict,
             Self::ParentNotFound { .. } => ErrorClass::NotFound,
             Self::Store(store) => error::spawn(&store.cause),
             Self::Capacity { source, .. } => error::spawn(source),
@@ -464,6 +466,13 @@ pub enum AgentLookupError {
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
     Lookup(#[from] forge_store::LookupAgentItemsError),
+    #[error("check whether task {task} is still active for {caller}")]
+    State {
+        caller: ThreadId,
+        task: ItemId,
+        #[source]
+        source: Box<AgentViewError>,
+    },
 }
 
 impl AgentLookupError {
@@ -471,7 +480,9 @@ impl AgentLookupError {
     const fn class(&self) -> ErrorClass {
         match self {
             Self::Refused { .. } | Self::OnAnotherMachine { .. } => ErrorClass::Conflict,
-            Self::ReadItem(_) | Self::ReadThread(_) | Self::Lookup(_) => ErrorClass::Internal,
+            Self::ReadItem(_) | Self::ReadThread(_) | Self::Lookup(_) | Self::State { .. } => {
+                ErrorClass::Internal
+            }
         }
     }
 }
@@ -702,6 +713,10 @@ pub enum SettleAgentError {
     Save(#[from] forge_store::UpsertItemError),
     #[error(transparent)]
     Report(#[from] forge_store::SettleAgentError),
+    #[error(transparent)]
+    Repair(#[from] forge_store::daemon::RepairReportError),
+    #[error(transparent)]
+    Evidence(#[from] crate::daemon::RepairEvidenceError),
     #[error("hand agent {agent}'s report to the live run of thread {parent}")]
     Deliver {
         agent: ItemId,
@@ -709,6 +724,21 @@ pub enum SettleAgentError {
         #[source]
         source: Box<InputError>,
     },
+}
+
+struct Assignment {
+    project_id: artisan_api::ProjectId,
+    agent: ItemId,
+    run_id: Option<artisan_api::RunId>,
+    config: EngineConfig,
+    warnings: Vec<String>,
+}
+
+enum Destination {
+    Local,
+    Peer,
+    Project(artisan_api::ProjectId),
+    Incident(ItemId),
 }
 
 impl Hub {
@@ -742,6 +772,117 @@ impl Hub {
         parent: &ThreadId,
         request: SpawnAgent,
     ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Local).await
+    }
+
+    pub async fn daemon_task(
+        &self,
+        parent: &ThreadId,
+        project: artisan_api::ProjectId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Project(project))
+            .await
+    }
+
+    pub(crate) async fn start_for_peer(
+        &self,
+        parent: &ThreadId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Peer).await
+    }
+
+    pub(crate) async fn repair(
+        &self,
+        parent: &ThreadId,
+        incident: ItemId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Incident(incident))
+            .await
+    }
+
+    async fn assign(
+        &self,
+        thread: &Thread,
+        request: &SpawnAgent,
+        destination: Destination,
+    ) -> Result<Assignment, SpawnAgentError> {
+        let parent = &thread.id;
+        let refused = |refused| SpawnAgentError::Refused {
+            parent: parent.clone(),
+            refused,
+        };
+        let depth = self.agent_depth(thread).await?;
+        if depth >= MAX_AGENT_DEPTH {
+            return Err(refused(Refused(format!(
+                "Agents can start agents only {MAX_AGENT_DEPTH} deep; do this work here instead."
+            ))));
+        }
+        if thread
+            .parent_thread_id
+            .as_ref()
+            .is_some_and(ThreadId::is_daemon)
+        {
+            return Err(refused(Refused(
+                "Report the work to the assistant before delegating further.".into(),
+            )));
+        }
+        let automatic = matches!(destination, Destination::Incident(_));
+        let peer = matches!(destination, Destination::Peer);
+        let (project_id, agent) = match destination {
+            Destination::Local => (thread.project_id.clone(), ItemId::new()),
+            Destination::Peer if thread.is_daemon() && !thread.project_id.is_scratch() => {
+                (thread.project_id.clone(), ItemId::new())
+            }
+            Destination::Project(project)
+                if thread.is_daemon()
+                    && (thread.project_id.is_scratch() || project == thread.project_id) =>
+            {
+                (project, ItemId::new())
+            }
+            Destination::Incident(id) if thread.is_daemon() => (thread.project_id.clone(), id),
+            Destination::Peer | Destination::Project(_) | Destination::Incident(_) => {
+                return Err(refused(Refused(
+                    "That project is outside this conversation.".into(),
+                )));
+            }
+        };
+        let (config, warnings) = if thread.is_daemon() {
+            let route = self
+                .preview_route(&project_id, artisan_api::daemon::Role::Drone, automatic)
+                .await?;
+            (route.config, Vec::new())
+        } else {
+            let engine = request.harness.unwrap_or(thread.config.engine);
+            resolve(
+                &self.acting_config(thread),
+                request,
+                &self.engines().status(engine),
+            )
+            .map_err(refused)?
+        };
+        let run_id = if automatic || peer {
+            None
+        } else {
+            self.running_run(parent).await?
+        };
+        Ok(Assignment {
+            project_id,
+            agent,
+            run_id,
+            config,
+            warnings,
+        })
+    }
+
+    async fn spawn_at(
+        &self,
+        parent: &ThreadId,
+        request: SpawnAgent,
+        destination: Destination,
+    ) -> Result<AgentInfo, SpawnAgentError> {
         let refused = |refused| SpawnAgentError::Refused {
             parent: parent.clone(),
             refused,
@@ -760,19 +901,16 @@ impl Hub {
                 .ok_or_else(|| SpawnAgentError::ParentNotFound {
                     parent: parent.clone(),
                 })?;
-        let depth = self.agent_depth(&thread).await?;
-        if depth >= MAX_AGENT_DEPTH {
-            return Err(refused(Refused(format!(
-                "Agents can start agents only {MAX_AGENT_DEPTH} deep; do this work here instead."
-            ))));
-        }
-        let engine = request.harness.unwrap_or(thread.config.engine);
-        let acting = self.acting_config(&thread);
-        let (config, warnings) =
-            resolve(&acting, &request, &self.engines().status(engine)).map_err(refused)?;
+        let peer = matches!(destination, Destination::Peer);
+        let Assignment {
+            project_id,
+            agent,
+            run_id,
+            config,
+            warnings,
+        } = self.assign(&thread, &request, destination).await?;
+        let engine = config.engine;
         let child = ThreadId::new();
-        let agent = ItemId::new();
-        let run_id = self.running_run(parent).await?;
         let _local = self.inner.agents.spawns(parent).read_owned().await;
         store
             .spawn_agent(
@@ -790,7 +928,7 @@ impl Hub {
                         agent_id: None,
                         context_used: None,
                         model: config.model.clone(),
-                        background: request.background,
+                        background: !peer && (thread.is_daemon() || request.background),
                         result: None,
                         label: None,
                         engine: Some(engine),
@@ -800,7 +938,7 @@ impl Hub {
                 },
                 CreateThread {
                     id: child.clone(),
-                    project_id: thread.project_id.clone(),
+                    project_id,
                     config: config.clone(),
                     title: Some(task.clone()),
                     parent_thread_id: Some(parent.clone()),
@@ -1031,6 +1169,37 @@ impl Hub {
                 None => None,
             },
         };
+        self.authorized_agent(caller, id, item).await
+    }
+
+    async fn authorized_agent(
+        &self,
+        caller: &ThreadId,
+        id: &str,
+        item: Option<Item>,
+    ) -> Result<(Item, AgentChild), AgentLookupError> {
+        if caller.is_daemon()
+            && let Some(task) = &item
+            && &task.thread_id != caller
+            && task.thread_id == artisan_api::ProjectId::scratch().conversation()
+            && !task.status.is_terminal()
+            && let Some(child) = local_child_thread(&task.kind)
+            && let Some(worker) = self.store().thread(child).await?
+            && worker.delegated_to(caller)
+            && worker.spawned_by.as_ref() == Some(&task.id)
+            && !self
+                .child_state(child)
+                .await
+                .map_err(|source| AgentLookupError::State {
+                    caller: caller.clone(),
+                    task: task.id.clone(),
+                    source: Box::new(source),
+                })?
+                .0
+                .is_settled()
+        {
+            return validate_agent_item(&task.thread_id.clone(), id, item);
+        }
         validate_agent_item(caller, id, item)
     }
 
@@ -1084,7 +1253,9 @@ impl Hub {
                 (self.remote_view(&item, machine, thread).await?, None)
             }
         };
-        if let Some(update) = update {
+        if let Some(update) = update
+            && !item.thread_id.is_daemon()
+        {
             self.save_agent(&item, update).await?;
         }
         Ok(info)
@@ -1422,10 +1593,14 @@ impl Hub {
                     entry.task,
                 )
                 .await?;
-            if let Some(update) = update {
+            if let Some(update) = update
+                && !entry.item.thread_id.is_daemon()
+            {
                 self.save_agent(&entry.item, update).await?;
             }
-            agents.push(info);
+            if &entry.item.thread_id == caller || !info.state.is_settled() {
+                agents.push(info);
+            }
         }
         for entry in snapshot.remote {
             let id = entry.item.id.clone();
@@ -1461,7 +1636,7 @@ impl Hub {
             .map_err(AgentLookupError::from)?;
         let mut found = Vec::with_capacity(ids.len());
         for (id, item) in ids.iter().zip(looked_up) {
-            found.push(validate_agent_item(caller, id, item)?);
+            found.push(self.authorized_agent(caller, id, item).await?);
         }
         let _waiting = Waiting::new(self, found.iter().map(|(item, _)| item.id.clone()));
         let mut watch_keys = Vec::with_capacity(found.len() * 2);
@@ -1746,10 +1921,27 @@ impl Hub {
         if !reports {
             if let Some(update) = update {
                 self.save_agent(item, update).await?;
+                if parent.is_daemon() && info.state.is_settled() {
+                    self.resume_pending();
+                }
             }
             return Ok(());
         }
-        let delivery = store
+        if parent.is_daemon()
+            && item.id.announcement() == Some(artisan_api::daemon::board::Announcement::Incident)
+        {
+            let update = update.unwrap_or_else(|| {
+                unreachable!(
+                    "invariant: settled repair {} changes the pending status in {parent}",
+                    item.id
+                )
+            });
+            let report = crate::daemon::repair_report(store, info).await?;
+            store.settle_repair(update, report).await?;
+            self.agent_moved(&item.id, local_child_thread(&item.kind));
+            return Ok(());
+        }
+        let queued = store
             .settle_agent(
                 update,
                 forge_store::AgentReport {
@@ -1772,7 +1964,7 @@ impl Hub {
             )
             .await?;
         self.agent_moved(&item.id, local_child_thread(&item.kind));
-        let Some((report, engine)) = delivery else {
+        let Some((report, engine)) = queued else {
             return Ok(());
         };
         self.dispatch_accepted(&parent, &report, engine, artisan_api::Steer::Queue)
