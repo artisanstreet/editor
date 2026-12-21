@@ -112,32 +112,52 @@ async fn the_voice_changes_in_place_without_resending_unchanged_instructions_on_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_quota_rejection_before_work_replays_the_input_once_on_a_different_allowance() {
+async fn a_quota_rejection_and_an_overload_skip_blocked_models_and_recover_in_order() {
     let (sent, mut received) = mpsc::unbounded_channel();
     let fixture = setup(Arc::new(move |turn, io| {
         let sent = sent.clone();
         Box::pin(async move {
             sent.send((turn.engine, turn.input.text)).unwrap();
-            if turn.engine == EngineId::Claude {
-                return Outcome::retryable(
-                    "no capacity",
-                    forge_engines::Retry::UsageLimit { resets_at: None },
-                );
+            match turn.engine {
+                EngineId::Claude => {
+                    return Outcome::retryable(
+                        "no capacity",
+                        forge_engines::Retry::UsageLimit { resets_at: None },
+                    );
+                }
+                EngineId::Codex => {
+                    return Outcome::retryable("busy", forge_engines::Retry::Overloaded);
+                }
+                EngineId::OpenCode => io.emit(reply("final", "Recovered")).await,
+                EngineId::Antigravity => unreachable!("an available local fallback has priority"),
             }
-            io.emit(reply("final", "Recovered")).await;
             Outcome::done()
         })
     }))
     .await;
-    fixture.hub.store().set_setting(PROFILE.into(),json!({"roles":{"project":{
-        "preferred":{"engine":"claude","model":"ollama/local"},
-        "fallbacks":[{"engine":"claude","model":"second"},{"engine":"codex","model":"ollama/local"}]
-    }}})).await.unwrap();
+    fixture
+        .hub
+        .store()
+        .set_setting(
+            PROFILE.into(),
+            json!({"roles":{"project":{
+                "preferred":{"engine":EngineId::Claude,"model":"ollama/local"},
+                "fallbacks":[
+                    {"engine":EngineId::Claude,"model":"second"},
+                    {"engine":EngineId::Codex,"model":"ollama/local"},
+                    {"engine":EngineId::OpenCode,"model":"ollama/local"},
+                    {"engine":EngineId::Antigravity,"model":"ollama/local"}
+                ]
+            }}}),
+        )
+        .await
+        .unwrap();
     ask(&fixture, "Check the button").await;
-    assert_eq!(received.try_recv().unwrap().0, EngineId::Claude);
-    let (fallback, text) = received.try_recv().unwrap();
-    assert_eq!(fallback, EngineId::Codex);
-    assert_eq!(text.matches("Check the button").count(), 1);
+    for expected in [EngineId::Claude, EngineId::Codex, EngineId::OpenCode] {
+        let (engine, text) = received.try_recv().unwrap();
+        assert_eq!(engine, expected);
+        assert_eq!(text.matches("Check the button").count(), 1);
+    }
     received.try_recv().unwrap_err();
     assert_eq!(
         fixture
@@ -155,17 +175,19 @@ async fn a_quota_rejection_before_work_replays_the_input_once_on_a_different_all
         .unwrap()
         .unwrap()
         .project_id;
-    fixture.clock.advance(901_000);
-    assert_eq!(
-        fixture
-            .hub
-            .preview_route(&project, Role::Project, false)
-            .await
-            .unwrap()
-            .config
-            .engine,
-        EngineId::Claude
-    );
+    for (elapsed, expected) in [(301_000, EngineId::Codex), (600_000, EngineId::Claude)] {
+        fixture.clock.advance(elapsed);
+        assert_eq!(
+            fixture
+                .hub
+                .preview_route(&project, Role::Project, false)
+                .await
+                .unwrap()
+                .config
+                .engine,
+            expected
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
