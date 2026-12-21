@@ -184,6 +184,17 @@ async fn process(
         return Ok(None);
     }
     if let Err(error) = perform(hub, &board, &active.profile, &next.action).await {
+        if matches!(
+            error,
+            ActionError::Briefing(briefing::BriefingError::Inference(
+                super::inference::InferenceError::Superseded { .. }
+            )) | ActionError::Respond(stimuli::RespondError::Classify(
+                super::inference::InferenceError::Superseded { .. }
+            ))
+        ) {
+            hub.inner.daemon.notify_one();
+            return Ok(None);
+        }
         tracing::warn!("background work postponed: {}", diagnostics::chain(&error));
         postpone(hub, next.action, now, &error).await?;
     }

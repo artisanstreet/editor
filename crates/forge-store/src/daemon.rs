@@ -142,6 +142,17 @@ pub(crate) fn acknowledgement(run: &RunId) -> ItemId {
 }
 
 impl Tx<'_> {
+    pub(crate) fn answered_daemon(&mut self, input: &Item) -> Result<(), WriteFailure> {
+        let thread = read::thread(self, &input.thread_id)?
+            .expect("invariant: a new input belongs to an existing thread");
+        if thread.is_daemon() && !thread.project_id.is_scratch() {
+            let mut board = read_board(self)?;
+            board.answered(thread.project_id, input.seq);
+            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn normalize_acknowledgement(
         &mut self,
         item: &mut NewItem,

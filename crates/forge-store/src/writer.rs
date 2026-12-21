@@ -744,6 +744,18 @@ impl Tx<'_> {
             crate::blobs::input_images(blob_dir, images)?;
         }
         let item = self.save_item(crate::fresh_item(new, self.created_at()), None)?;
+        if item.thread_id.is_daemon()
+            && matches!(
+                item.kind,
+                ItemKind::UserMessage {
+                    from_agent: None,
+                    sender: None,
+                    ..
+                }
+            )
+        {
+            self.answered_daemon(&item)?;
+        }
         Ok((item, true))
     }
 

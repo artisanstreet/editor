@@ -10,6 +10,7 @@ pub struct Board {
     pub cursor: Seq,
     pub reset: Seq,
     pub project_reset: BTreeMap<ProjectId, Seq>,
+    pub answered_through: BTreeMap<ProjectId, Seq>,
     pub recent: BTreeMap<ProjectId, Entry>,
     pub briefing: Option<Briefing>,
     pub summary_due: Option<Timestamp>,
@@ -159,6 +160,27 @@ impl Board {
         }
     }
 
+    pub fn answered(&mut self, project: ProjectId, seq: Seq) {
+        if project.is_scratch() {
+            return;
+        }
+        if self
+            .recent
+            .get(&project)
+            .is_some_and(|entry| entry.source.seq < seq)
+        {
+            self.recent.remove(&project);
+            if let Some(briefing) = &mut self.briefing {
+                briefing.entries.retain(|entry| entry.project != project);
+            }
+            if self.recent.keys().all(ProjectId::is_scratch) {
+                self.summary_due = None;
+                self.requested = false;
+            }
+        }
+        self.answered_through.insert(project, seq);
+    }
+
     pub fn record(&mut self, event: Activity) {
         self.activity.push_front(event);
         self.activity.truncate(64);
@@ -168,12 +190,17 @@ impl Board {
         let project = entry.project.clone();
         if entry.source.seq <= self.reset_after(&project)
             || self
+                .answered_through
+                .get(&project)
+                .is_some_and(|&seq| entry.source.seq <= seq)
+            || self
                 .recent
                 .get(&project)
                 .is_some_and(|old| old.source.seq >= entry.source.seq)
         {
             return;
         }
+        self.answered_through.remove(&project);
         self.recent.insert(project.clone(), entry);
         let due = now.saturating_add(300_000);
         if !project.is_scratch() {
@@ -203,6 +230,7 @@ impl Board {
 
     pub fn retain_projects(&mut self, keep: impl Fn(&ProjectId) -> bool) {
         self.recent.retain(|project, _| keep(project));
+        self.answered_through.retain(|project, _| keep(project));
         self.poll_due.retain(|project, _| keep(project));
         self.memory_due.retain(|project, _| keep(project));
         self.pending.retain(|incident| keep(&incident.project));

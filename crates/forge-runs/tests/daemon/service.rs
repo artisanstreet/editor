@@ -338,3 +338,93 @@ async fn proactive_classifies_a_burst_once_in_a_read_only_query_then_asks_before
     };
     assert!(store.resolve_text(&text).await.unwrap().ends_with('?'));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answering_while_home_is_being_written_withdraws_the_question_and_cancels_stale_work() {
+    struct InFlight {
+        entered: Arc<Notify>,
+        cancelled: Arc<Notify>,
+    }
+
+    impl Harness for InFlight {
+        fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
+            Box::pin(async move {
+                io.emit(EngineEvent::InputAccepted { id: turn.input.id })
+                    .await;
+                io.emit(reply("saved", "Blue it is.")).await;
+                Outcome::done()
+            })
+        }
+
+        fn maintenance(
+            &self,
+            turn: Turn,
+            cancel: CancellationToken,
+        ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>>
+        {
+            let entered = Arc::clone(&self.entered);
+            let cancelled = Arc::clone(&self.cancelled);
+            Box::pin(async move {
+                assert!(turn.input.text.contains("Blue or green?"));
+                entered.notify_one();
+                cancel.cancelled().await;
+                cancelled.notify_one();
+                Ok(forge_engines::SideReply {
+                    text: r#"[{"source":0,"text":"Choose a color."}]"#.into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    let entered = Arc::new(Notify::new());
+    let cancelled = Arc::new(Notify::new());
+    let fixture = setup_with(Arc::new(InFlight {
+        entered: Arc::clone(&entered),
+        cancelled: Arc::clone(&cancelled),
+    }))
+    .await;
+    let project = ready(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .daemon_post(
+            fixture.thread_id.clone(),
+            ItemId::new(),
+            "Blue or green?".into(),
+        )
+        .await
+        .unwrap();
+    board_when(&fixture, |board| board.summary_due.is_some()).await;
+    fixture.clock.advance(310_000);
+    fixture.hub.inner.daemon.notify_one();
+    tokio::time::timeout(LIVENESS, entered.notified())
+        .await
+        .unwrap();
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("Blue"))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .daemon_board()
+            .await
+            .unwrap()
+            .home()
+            .iter()
+            .all(|entry| !entry.text.contains("green"))
+    );
+    tokio::time::timeout(LIVENESS, cancelled.notified())
+        .await
+        .unwrap();
+    let board = board_when(&fixture, |board| {
+        board
+            .recent
+            .get(&project)
+            .is_some_and(|entry| entry.text == "Blue it is.")
+    })
+    .await;
+    assert_eq!(board.home().len(), 1);
+    assert_eq!(board.home()[0].text, "Blue it is.");
+    assert!(board.activity.is_empty());
+}

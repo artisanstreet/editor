@@ -1,7 +1,7 @@
 use super::RouteError;
 use crate::Hub;
-use artisan_api::daemon::{DAY, Role};
-use artisan_api::{EngineId, ItemId, ProjectId, ThreadId};
+use artisan_api::daemon::{DAY, ENABLED, PROFILE, Role};
+use artisan_api::{EngineId, Event, ItemId, ItemKind, ProjectId, ThreadId};
 use forge_engines::{Engines, Launch, SideQueryError, SideReply, Turn, UserInput};
 use std::time::Duration;
 
@@ -44,8 +44,8 @@ pub(super) enum InferenceError {
     },
     #[error(transparent)]
     Usage(#[from] forge_store::daemon::UpdateBoardError),
-    #[error("background processing was turned off for project {project}")]
-    Off { project: ProjectId },
+    #[error("the inputs to background processing changed in project {project}")]
+    Superseded { project: ProjectId },
 }
 
 pub(super) async fn infer(
@@ -54,8 +54,9 @@ pub(super) async fn infer(
     role: Role,
     request: &str,
 ) -> Result<String, InferenceError> {
-    if !hub.enabled(artisan_api::daemon::ENABLED).await {
-        return Err(InferenceError::Off {
+    let feed = hub.store().subscribe();
+    if !hub.enabled(ENABLED).await {
+        return Err(InferenceError::Superseded {
             project: project.clone(),
         });
     }
@@ -112,35 +113,87 @@ pub(super) async fn infer(
         launch,
         trace_dir: None,
     };
-    let cancel = hub.inner.shutdown.child_token();
-    let mut query = (hub.inner.harness_for)(engine).maintenance(turn, cancel.clone());
-    let result = tokio::time::timeout(Duration::from_secs(90), &mut query).await;
-    let reply = match result {
-        Ok(reply) => reply.map_err(|source| InferenceError::Provider {
-            project: project.clone(),
-            engine,
-            role,
-            source: Box::new(source),
-        })?,
-        Err(_elapsed) => {
-            cancel.cancel();
-            if let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(6), query).await {
-                tracing::debug!(%engine,%project,"cleanup after background timeout: {}",diagnostics::chain(&error));
-            }
-            return Err(InferenceError::TimedOut {
-                project: project.clone(),
-                engine,
-                role,
-            });
-        }
-    };
+    let reply = execute(hub, project, role, feed, turn).await?;
     record(hub, role, &reply).await?;
-    if !hub.enabled(artisan_api::daemon::ENABLED).await || hub.daemon_profile().await?.paused {
-        return Err(InferenceError::Off {
+    if !hub.enabled(ENABLED).await
+        || route.profile != hub.daemon_profile().await?
+        || route.profile.quiet(project, hub.store().now())
+    {
+        return Err(InferenceError::Superseded {
             project: project.clone(),
         });
     }
     Ok(reply.text)
+}
+
+async fn superseded(mut feed: forge_store::Subscription, project: &ProjectId, role: Role) {
+    let conversation = project.conversation();
+    loop {
+        let event = match feed.recv().await {
+            Ok(envelope) => envelope.event,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                tracing::debug!(skipped,%project,"recheck background evidence");
+                return;
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        };
+        if matches!(event, Event::Reset)
+            || matches!(&event,Event::Setting{key,..} if key==ENABLED || key==PROFILE)
+            || matches!(&event,Event::Project{project:removed} if removed.removed && (role==Role::Summary || removed.id==*project))
+        {
+            return;
+        }
+        if let Event::Item { item } = event
+            && item.thread_id.is_daemon()
+            && (item.thread_id == conversation
+                || role == Role::Summary && item.thread_id != ProjectId::scratch().conversation())
+            && matches!(
+                item.kind,
+                ItemKind::UserMessage {
+                    from_agent: None,
+                    ..
+                }
+            )
+        {
+            return;
+        }
+    }
+}
+
+async fn execute(
+    hub: &Hub,
+    project: &ProjectId,
+    role: Role,
+    feed: forge_store::Subscription,
+    turn: Turn,
+) -> Result<SideReply, InferenceError> {
+    let engine = turn.engine;
+    let cancel = hub.inner.shutdown.child_token();
+    let mut query = (hub.inner.harness_for)(engine).maintenance(turn, cancel.clone());
+    let changed = || InferenceError::Superseded {
+        project: project.clone(),
+    };
+    let error = tokio::select! {
+        biased;
+        ()=hub.inner.shutdown.cancelled()=>changed(),
+        ()=superseded(feed,project,role)=>changed(),
+        result = &mut query => return result.map_err(|source| InferenceError::Provider {
+            project: project.clone(),
+            engine,
+            role,
+            source: Box::new(source),
+        }),
+        ()=tokio::time::sleep(Duration::from_secs(90))=>InferenceError::TimedOut {project:project.clone(),engine,role},
+    };
+    cancel.cancel();
+    match tokio::time::timeout(Duration::from_secs(6), query).await {
+        Ok(Err(error)) => {
+            tracing::debug!(%engine,%project,"background cleanup: {}",diagnostics::chain(&error));
+        }
+        Ok(Ok(reply)) => record(hub, role, &reply).await?,
+        Err(timeout) => tracing::warn!(%engine,%project,%timeout,"background cleanup timed out"),
+    }
+    Err(error)
 }
 
 async fn record(
