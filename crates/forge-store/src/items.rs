@@ -22,6 +22,8 @@ pub struct Acceptance {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnFailure {
+    #[error("task {agent} was already accepted")]
+    Accepted { agent: ItemId },
     #[error(
         "thread {parent} already has {limit} active subagents. Wait for one to finish before starting another"
     )]
@@ -42,6 +44,36 @@ fn check_capacity(conn: &rusqlite::Connection, parent: &ThreadId) -> Result<(), 
         return Err(SpawnFailure::AtCapacity {
             parent: parent.clone(),
             limit,
+        });
+    }
+    Ok(())
+}
+
+fn check_daemon_capacity(
+    conn: &rusqlite::Connection,
+    project: &artisan_api::ProjectId,
+    parent: &ThreadId,
+) -> Result<(), SpawnFailure> {
+    let profile: artisan_api::daemon::Profile = read::setting(conn, artisan_api::daemon::PROFILE)?
+        .map_or_else(
+            || Ok(artisan_api::daemon::Profile::default()),
+            read::from_value,
+        )?;
+    let count: usize = conn
+        .query_row(
+            include_str!("sql/daemon/worker_count.sql"),
+            [project.as_str()],
+            |row| row.get(0),
+        )
+        .at("daemon/worker_count.sql")?;
+    let limit = profile.concurrency(project);
+    if count >= limit {
+        return Err(SpawnFailure::AtCapacity {
+            parent: parent.clone(),
+            limit: std::num::NonZeroU32::new(
+                u32::try_from(limit).expect("invariant: concurrency is a byte"),
+            )
+            .expect("invariant: validated concurrency is at least one"),
         });
     }
     Ok(())
@@ -290,6 +322,12 @@ impl Store {
             .saturating_add(crate::encoded::len(&child))
             .saturating_add(crate::encoded::len(&prompt));
         self.write_carrying(bytes, move |tx| {
+            if agent.thread_id.is_daemon() {
+                if read::item(tx, &agent.id)?.is_some() {
+                    return Err(SpawnFailure::Accepted { agent: agent.id });
+                }
+                check_daemon_capacity(tx, &child.project_id, &agent.thread_id)?;
+            }
             check_capacity(tx, &agent.thread_id)?;
             if agent.thread_id.is_daemon()
                 && let Some(run) = &agent.run_id
@@ -689,7 +727,7 @@ impl Store {
             }
             tx.set_background_work(&run.thread_id, background_work)?;
             let parked = match park.filter(|_| run.status() == RunStatus::Failed) {
-                Some(park) => tx.park(&run, park)?,
+                Some(park) => tx.park(&run, park, &attempted)?,
                 None => false,
             };
             if !parked && !run.status().is_stopped() {

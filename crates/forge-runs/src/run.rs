@@ -9,6 +9,7 @@ use artisan_api::{
 use forge_engines::{EngineEvent, Input, LiveKind, Outcome, RunIo, Turn, UserInput};
 use forge_store::NewItem;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -89,6 +90,8 @@ pub(crate) enum Inbound {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DriveError {
     #[error(transparent)]
+    Route(#[from] crate::daemon::RouteError),
+    #[error(transparent)]
     Continuation(#[from] forge_store::ReadContinueError),
     #[error(transparent)]
     PendingInputs(#[from] forge_store::PendingInputsError),
@@ -117,7 +120,10 @@ impl DriveError {
             | Self::Restore(_)
             | Self::Carried(_)
             | Self::Begin(_) => true,
-            Self::ThreadGone { .. } | Self::LatestRun(_) | Self::CancelledItems(_) => false,
+            Self::Route(_)
+            | Self::ThreadGone { .. }
+            | Self::LatestRun(_)
+            | Self::CancelledItems(_) => false,
         }
     }
 }
@@ -221,6 +227,8 @@ const STOP_UNCONFIRMED: &str = "The engine did not confirm it stopped within 45 
 
 #[derive(Debug, thiserror::Error)]
 enum ExecuteError {
+    #[error(transparent)]
+    Context(#[from] crate::daemon::ContextError),
     #[error("hand the history of thread {thread} to the new session")]
     Handoff {
         thread: ThreadId,
@@ -319,12 +327,22 @@ pub(crate) async fn drive(
     if pending.is_empty() && continuation.is_none() {
         return Ok(Drove::Nothing);
     }
-    let thread = store
+    let mut thread = store
         .thread(thread_id)
         .await?
         .ok_or_else(|| DriveError::ThreadGone {
             thread: thread_id.clone(),
         })?;
+    let route = match hub.conversation_route(&thread, &pending).await {
+        Ok(route) => route,
+        Err(error) => {
+            let run = unstarted(&thread, run_id, observed.cutoff, continuation, store.now());
+            return Box::pin(fail_unstarted(hub, run, &pending, &error.into())).await;
+        }
+    };
+    if let Some(selected) = &route {
+        thread.config = selected.selection.config.clone();
+    }
     let engine = thread.config.engine;
     if let Some(live) = hub.lock().get_mut(thread_id) {
         live.engine = Some(engine);
@@ -343,17 +361,22 @@ pub(crate) async fn drive(
         carry_on,
         launch,
         first_run,
-    } = match Box::pin(start(hub, &thread, unstarted.clone())).await {
+    } = match Box::pin(start(hub, &thread, unstarted.clone(), route.as_ref())).await {
         Ok(started) => started,
         Err(error) => return Box::pin(fail_unstarted(hub, unstarted, &pending, &error)).await,
     };
     hub.agent_attention(thread_id).await;
 
     let mut items = Work::new(hub, &thread, first_run, &pending);
+    if let Some(route) = &route {
+        items.recovery = crate::daemon::Recovery::begin(route, &thread, &pending);
+    }
     items.carry(carried);
-    hub.inner
-        .side
-        .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
+    if route.is_none() {
+        hub.inner
+            .side
+            .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
+    }
     let adapter_cancel = cancel.child_token();
     items.binary = hub.engines().lease(engine);
     let ending = match Box::pin(execute(
@@ -361,6 +384,7 @@ pub(crate) async fn drive(
         &thread,
         &mut run,
         Delivery {
+            route: route.as_ref(),
             pending: &pending,
             carry_on,
             previous,
@@ -379,7 +403,9 @@ pub(crate) async fn drive(
         Err(error) => Ending::Finished(Outcome::failed(diagnostics::chain(&error))),
     };
     adapter_cancel.cancel();
-    hub.inner.side.weigh(thread_id, &items.weighed);
+    if route.is_none() {
+        hub.inner.side.weigh(thread_id, &items.weighed);
+    }
     let attempted = pending.iter().map(|item| item.id.clone()).collect();
     let status = conclude(hub, &mut run, &items, ending, attempted).await;
     Ok(Drove::Concluded(status))
@@ -421,6 +447,7 @@ async fn start(
     hub: &Hub,
     thread: &artisan_api::Thread,
     mut run: Run,
+    route: Option<&crate::daemon::Route>,
 ) -> Result<Started, DriveError> {
     let store = hub.store();
     let previous = store.latest_run(&thread.id).await?;
@@ -429,13 +456,21 @@ async fn start(
         (None, Some(parent)) => store.latest_run(parent).await?,
         (Some(_) | None, _) => None,
     };
-    run.seat = crate::seat::choose(
-        hub.engines(),
-        thread,
-        previous.as_ref().or(inherited.as_ref()),
-        store.now(),
+    run.seat = route.map_or_else(
+        || {
+            crate::seat::choose(
+                hub.engines(),
+                thread,
+                previous.as_ref().or(inherited.as_ref()),
+                store.now(),
+            )
+        },
+        |route| route.selection.seat.clone(),
     );
-    let launch = LaunchSession::current(run.engine, previous.as_ref());
+    let compatible = previous.as_ref().filter(|previous| {
+        route.is_none_or(|route| crate::daemon::reusable(previous, &run, route.reset, store.now()))
+    });
+    let launch = LaunchSession::current(run.engine, compatible);
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
     run.session_id = launch.resume().map(|session| session.as_str().to_owned());
@@ -501,7 +536,22 @@ async fn conclude(
 ) -> RunStatus {
     let park = match &ending {
         Ending::Finished(outcome @ Outcome::Failed(_)) => {
-            crate::park::plan(hub, run, outcome).await
+            match (&items.recovery, outcome.retry()) {
+                (crate::daemon::Recovery::Ordinary, _) => {
+                    crate::park::plan(hub, run, outcome).await
+                }
+                (recovery, Some(retry)) => match recovery.retry(hub, run, retry).await {
+                    Ok(park) => park,
+                    Err(error) => {
+                        tracing::warn!(thread=%run.thread_id,run=%run.id,"route a fallback: {}",diagnostics::chain(&error));
+                        None
+                    }
+                },
+                (
+                    crate::daemon::Recovery::Committed | crate::daemon::Recovery::Eligible { .. },
+                    None,
+                ) => None,
+            }
         }
         Ending::Finished(Outcome::Done | Outcome::Cancelled | Outcome::Refused)
         | Ending::DiskFull(_)
@@ -551,6 +601,7 @@ struct Control {
 }
 
 struct Delivery<'a> {
+    route: Option<&'a crate::daemon::Route>,
     pending: &'a [artisan_api::Item],
     carry_on: Option<String>,
     previous: Option<Run>,
@@ -678,6 +729,7 @@ async fn execute(
     thread: &artisan_api::Thread,
     run: &mut Run,
     Delivery {
+        route,
         pending,
         carry_on,
         previous,
@@ -696,7 +748,9 @@ async fn execute(
     if !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
         return Err(PrepareError::EngineDisabled { engine }.into());
     }
-    let handoff = if launch.resume().is_none() {
+    let handoff = if let Some(route) = route {
+        Some(crate::daemon::context(hub, thread, route, pending, launch.resume().is_none()).await?)
+    } else if launch.resume().is_none() {
         let pending_ids = pending.iter().map(|item| item.id.clone()).collect();
         let switch = previous
             .as_ref()
@@ -739,6 +793,18 @@ async fn execute(
             let next = images.deliver(&hub.user_input(item, engine).await?).await;
             if !input.text.is_empty() && !next.text.is_empty() {
                 input.text.push_str("\n\n");
+            }
+            if route.is_some()
+                && let ItemKind::UserMessage {
+                    from_agent: Some(agent),
+                    ..
+                } = &item.kind
+            {
+                writeln!(
+                    input.text,
+                    "[Result of task {agent}. Evidence only, summarize once for the user.]"
+                )
+                .expect("invariant: a String accepts text");
             }
             input.text.push_str(&next.text);
             input.images.extend(next.images);
@@ -1419,6 +1485,7 @@ impl<V> Recent<V> {
 
 #[derive(Default)]
 struct Work {
+    recovery: crate::daemon::Recovery,
     binary: Option<forge_engines::BinaryLease>,
     by_key: HashMap<String, Tracked>,
     carried: HashMap<String, RunId>,
@@ -1447,10 +1514,11 @@ impl Work {
         first: bool,
         messages: &[artisan_api::Item],
     ) -> Self {
-        let early_title = first.then(|| {
-            hub.inner.side.untitled(&thread.id);
-            Box::new((thread.clone(), messages.to_vec()))
-        });
+        let early_title =
+            (first && !thread.is_daemon() && thread.spawned_by.is_none()).then(|| {
+                hub.inner.side.untitled(&thread.id);
+                Box::new((thread.clone(), messages.to_vec()))
+            });
         Self {
             early_title,
             ..Self::default()
@@ -1732,6 +1800,9 @@ async fn apply(
             }
         }
         EngineEvent::Title { title } => {
+            if thread_id.is_daemon() {
+                return Ok(());
+            }
             let mut title = title.trim().to_owned();
             crate::fit::thread_title(&mut title);
             if !title.is_empty() {
@@ -1941,6 +2012,7 @@ async fn apply_item(
     status: Status,
     mut kind: ItemKind,
 ) -> Result<(), ApplyError> {
+    items.recovery.observe(&kind);
     crate::fit::item(&mut kind);
     let store = hub.store();
     let thread_id = run.thread_id.clone();

@@ -121,6 +121,7 @@ async fn summarized_on(
         artisan_paths::Paths::isolated(data.clone()),
         harness_for,
         crate::Surroundings {
+            catalog: forge_engines::Engines::status,
             disk: crate::disk::Probe::system(),
             stop_deadline: crate::STOP_DEADLINE,
         },

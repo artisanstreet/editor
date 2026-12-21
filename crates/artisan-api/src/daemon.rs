@@ -38,6 +38,15 @@ impl ThreadId {
 
 impl crate::Thread {
     #[must_use]
+    pub fn is_drone(&self) -> bool {
+        self.spawned_by.is_some()
+            && self
+                .parent_thread_id
+                .as_ref()
+                .is_some_and(ThreadId::is_daemon)
+    }
+
+    #[must_use]
     pub fn is_daemon(&self) -> bool {
         self.parent_thread_id.is_none()
             && self.id.as_str().strip_prefix(PREFIX) == Some(self.project_id.as_str())

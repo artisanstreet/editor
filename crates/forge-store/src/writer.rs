@@ -1075,8 +1075,30 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(crate) fn park(&mut self, run: &Run, park: crate::Park) -> Result<bool> {
-        if !self.may_carry_on(run)? {
+    pub(crate) fn park(
+        &mut self,
+        run: &Run,
+        park: crate::Park,
+        attempted: &[ItemId],
+    ) -> Result<bool, WriteFailure> {
+        if read::thread(self, &run.thread_id)?
+            .is_some_and(|thread| !thread.archived && (thread.is_daemon() || thread.is_drone()))
+        {
+            for id in attempted {
+                if let Some(old) = read::item(self, id)?
+                    && old.thread_id == run.thread_id
+                    && old.status == Status::Done
+                    && matches!(old.kind, ItemKind::UserMessage { .. })
+                {
+                    let input = Item {
+                        run_id: None,
+                        status: Status::Running,
+                        ..old.clone()
+                    };
+                    self.save_item(input, Some(old))?;
+                }
+            }
+        } else if !self.may_carry_on(run)? {
             return Ok(false);
         }
         self.sql

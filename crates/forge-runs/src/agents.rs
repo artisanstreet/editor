@@ -239,6 +239,8 @@ fn sender(thread: &Thread) -> artisan_api::Sender {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnAgentError {
+    #[error(transparent)]
+    Route(#[from] crate::daemon::RouteError),
     #[error("start an agent for thread {parent}")]
     Refused {
         parent: ThreadId,
@@ -265,7 +267,7 @@ impl SpawnAgentError {
     #[must_use]
     pub const fn class(&self) -> ErrorClass {
         match self {
-            Self::Refused { .. } => ErrorClass::Conflict,
+            Self::Refused { .. } | Self::Route(_) => ErrorClass::Conflict,
             Self::ParentNotFound { .. } => ErrorClass::NotFound,
             Self::Store(store) => error::spawn(&store.cause),
             Self::Capacity { source, .. } => error::spawn(source),
@@ -555,6 +557,20 @@ pub enum SettleAgentError {
     },
 }
 
+struct Assignment {
+    project_id: artisan_api::ProjectId,
+    agent: ItemId,
+    run_id: Option<artisan_api::RunId>,
+    config: EngineConfig,
+    warnings: Vec<String>,
+}
+
+enum Destination {
+    Local,
+    Project(artisan_api::ProjectId),
+    Incident(ItemId),
+}
+
 impl Hub {
     fn acting_config(&self, caller: &Thread) -> EngineConfig {
         let launched = self.lock().get(&caller.id).and_then(|live| live.launched);
@@ -586,6 +602,105 @@ impl Hub {
         parent: &ThreadId,
         request: SpawnAgent,
     ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Local).await
+    }
+
+    pub async fn daemon_task(
+        &self,
+        parent: &ThreadId,
+        project: artisan_api::ProjectId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Project(project))
+            .await
+    }
+
+    pub(crate) async fn repair(
+        &self,
+        parent: &ThreadId,
+        incident: ItemId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Incident(incident))
+            .await
+    }
+
+    async fn assign(
+        &self,
+        thread: &Thread,
+        request: &SpawnAgent,
+        destination: Destination,
+    ) -> Result<Assignment, SpawnAgentError> {
+        let parent = &thread.id;
+        let refused = |refused| SpawnAgentError::Refused {
+            parent: parent.clone(),
+            refused,
+        };
+        let depth = self.agent_depth(thread).await?;
+        if depth >= MAX_AGENT_DEPTH {
+            return Err(refused(Refused(format!(
+                "Agents can start agents only {MAX_AGENT_DEPTH} deep; do this work here instead."
+            ))));
+        }
+        if thread
+            .parent_thread_id
+            .as_ref()
+            .is_some_and(ThreadId::is_daemon)
+        {
+            return Err(refused(Refused(
+                "Report the work to the assistant before delegating further.".into(),
+            )));
+        }
+        let automatic = matches!(destination, Destination::Incident(_));
+        let (project_id, agent) = match destination {
+            Destination::Local => (thread.project_id.clone(), ItemId::new()),
+            Destination::Project(project)
+                if thread.is_daemon()
+                    && (thread.project_id.is_scratch() || project == thread.project_id) =>
+            {
+                (project, ItemId::new())
+            }
+            Destination::Incident(id) if thread.is_daemon() => (thread.project_id.clone(), id),
+            Destination::Project(_) | Destination::Incident(_) => {
+                return Err(refused(Refused(
+                    "That project is outside this conversation.".into(),
+                )));
+            }
+        };
+        let (config, warnings) = if thread.is_daemon() {
+            let route = self
+                .preview_route(&project_id, artisan_api::daemon::Role::Drone, automatic)
+                .await?;
+            (route.config, Vec::new())
+        } else {
+            let engine = request.harness.unwrap_or(thread.config.engine);
+            resolve(
+                &self.acting_config(thread),
+                request,
+                &self.engines().status(engine),
+            )
+            .map_err(refused)?
+        };
+        let run_id = if automatic {
+            None
+        } else {
+            self.running_run(parent).await?
+        };
+        Ok(Assignment {
+            project_id,
+            agent,
+            run_id,
+            config,
+            warnings,
+        })
+    }
+
+    async fn spawn_at(
+        &self,
+        parent: &ThreadId,
+        request: SpawnAgent,
+        destination: Destination,
+    ) -> Result<AgentInfo, SpawnAgentError> {
         let refused = |refused| SpawnAgentError::Refused {
             parent: parent.clone(),
             refused,
@@ -604,19 +719,15 @@ impl Hub {
                 .ok_or_else(|| SpawnAgentError::ParentNotFound {
                     parent: parent.clone(),
                 })?;
-        let depth = self.agent_depth(&thread).await?;
-        if depth >= MAX_AGENT_DEPTH {
-            return Err(refused(Refused(format!(
-                "Agents can start agents only {MAX_AGENT_DEPTH} deep; do this work here instead."
-            ))));
-        }
-        let engine = request.harness.unwrap_or(thread.config.engine);
-        let acting = self.acting_config(&thread);
-        let (config, warnings) =
-            resolve(&acting, &request, &self.engines().status(engine)).map_err(refused)?;
+        let Assignment {
+            project_id,
+            agent,
+            run_id,
+            config,
+            warnings,
+        } = self.assign(&thread, &request, destination).await?;
+        let engine = config.engine;
         let child = ThreadId::new();
-        let agent = ItemId::new();
-        let run_id = self.running_run(parent).await?;
         let _local = self.inner.agents.spawns(parent).read_owned().await;
         store
             .spawn_agent(
@@ -634,7 +745,7 @@ impl Hub {
                         agent_id: None,
                         context_used: None,
                         model: config.model.clone(),
-                        background: request.background,
+                        background: thread.is_daemon() || request.background,
                         result: None,
                         label: None,
                         engine: Some(engine),
@@ -644,7 +755,7 @@ impl Hub {
                 },
                 CreateThread {
                     id: child.clone(),
-                    project_id: thread.project_id.clone(),
+                    project_id,
                     config: config.clone(),
                     title: Some(task.clone()),
                     parent_thread_id: Some(parent.clone()),

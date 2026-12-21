@@ -10,6 +10,8 @@ mod agent_spawn;
 mod agent_status;
 #[path = "../run/cancellation.rs"]
 mod cancellation;
+#[path = "../daemon/route.rs"]
+mod daemon_route;
 #[path = "../disk/guard.rs"]
 mod disk_guard;
 #[path = "../run/durability.rs"]
@@ -170,6 +172,7 @@ async fn fixture_with_parts(
         engine,
         harness_for,
         Surroundings {
+            catalog: Engines::status,
             disk,
             stop_deadline: STOP_DEADLINE,
         },
@@ -184,6 +187,7 @@ async fn fixture_stopping_within(script: Script, stop_deadline: Duration) -> Fix
         EngineId::Claude,
         Arc::new(move |_| Arc::clone(&harness)),
         Surroundings {
+            catalog: Engines::status,
             disk: disk::Probe::system(),
             stop_deadline,
         },
@@ -208,6 +212,7 @@ async fn fixture_in_generation(script: Script) -> Fixture {
         EngineId::Claude,
         Arc::new(move |_| Arc::clone(&harness)),
         Surroundings {
+            catalog: Engines::status,
             disk: disk::Probe::system(),
             stop_deadline: STOP_DEADLINE,
         },
@@ -5692,6 +5697,7 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
         EngineId::Claude,
         Arc::new(move |_| Arc::clone(&harness)),
         Surroundings {
+            catalog: Engines::status,
             disk: disk::Probe::system(),
             stop_deadline: Duration::from_millis(200),
         },

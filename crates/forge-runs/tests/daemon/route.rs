@@ -1,0 +1,327 @@
+#![cfg(test)]
+
+use super::*;
+use artisan_api::daemon::{ENABLED, PROFILE, Role};
+use serde_json::json;
+
+fn catalog(_: &Engines, engine: EngineId) -> artisan_api::EngineStatus {
+    serde_json::from_value(json!({
+        "engine": engine,
+        "install":{"state":"installed","version":"1"},
+        "sign_in":{"state":"signed_in"},
+        "models":[{"id":"ollama/local","name":"Local","supports_images":true},{"id":"second","name":"Second"}],
+        "default_model":"ollama/local"
+    })).unwrap()
+}
+
+async fn setup(script: Script) -> Fixture {
+    let harness: Arc<dyn Harness> = Arc::new(Scripted(script));
+    setup_with(harness).await
+}
+
+async fn setup_with(harness: Arc<dyn Harness>) -> Fixture {
+    let mut fixture = fixture_in(
+        EngineId::Claude,
+        Arc::new(move |_| Arc::clone(&harness)),
+        Surroundings {
+            catalog,
+            ..Surroundings::system()
+        },
+        false,
+    )
+    .await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let thread = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    for engine in EngineId::ALL {
+        if engine != EngineId::Claude {
+            install_fake(fixture.dir.path(), engine);
+        }
+        store
+            .set_setting(engine.enabled_setting().to_owned(), true.into())
+            .await
+            .unwrap();
+    }
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    fixture.thread_id = store
+        .create_thread(CreateThread {
+            id: thread.project_id.conversation(),
+            project_id: thread.project_id,
+            config: thread.config,
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    fixture
+}
+
+async fn ask(fixture: &Fixture, text: &str) {
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message(text))
+        .await
+        .unwrap();
+    fixture.settled().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_change_keeps_the_conversation_and_refreshes_the_voice_on_every_turn() {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let fixture = setup(Arc::new(move |turn, io| {
+        let sent = sent.clone();
+        Box::pin(async move {
+            let key = turn.input.id.to_string();
+            sent.send((turn.engine, turn.session_id, turn.input.text))
+                .unwrap();
+            io.emit(reply(&key, "You picked vermilion.")).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let store = fixture.hub.store();
+    ask(&fixture, "Use vermilion").await;
+    assert_eq!(received.try_recv().unwrap().0, EngineId::Claude);
+    store
+        .set_setting(PROFILE.into(), json!({"personality":"Reply in Norwegian"}))
+        .await
+        .unwrap();
+    ask(&fixture, "Hello").await;
+    let (_, session, text) = received.try_recv().unwrap();
+    assert_eq!(session.as_deref(), Some("session"));
+    assert!(text.contains("Reply in Norwegian"));
+    assert!(!text.contains("You picked vermilion."));
+    for engine in [EngineId::Codex, EngineId::Antigravity, EngineId::OpenCode] {
+        store.set_setting(PROFILE.into(),json!({"personality":"Keep it brief","roles":{"project":{"preferred":{"engine":engine,"model":"ollama/local"}}}})).await.unwrap();
+        ask(&fixture, "Which color?").await;
+        let (used, session, text) = received.try_recv().unwrap();
+        assert_eq!(used, engine);
+        assert!(session.is_none());
+        assert!(text.contains("Keep it brief") && text.contains("You picked vermilion."));
+        assert_eq!(text.matches("Use vermilion").count(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quota_rejection_before_work_replays_the_input_once_on_a_different_allowance() {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let fixture = setup(Arc::new(move |turn, io| {
+        let sent = sent.clone();
+        Box::pin(async move {
+            sent.send((turn.engine, turn.input.text)).unwrap();
+            if turn.engine == EngineId::Claude {
+                return Outcome::retryable(
+                    "no capacity",
+                    forge_engines::Retry::UsageLimit { resets_at: None },
+                );
+            }
+            io.emit(reply("final", "Recovered")).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    fixture.hub.store().set_setting(PROFILE.into(),json!({"roles":{"project":{
+        "preferred":{"engine":"claude","model":"ollama/local"},
+        "fallbacks":[{"engine":"claude","model":"second"},{"engine":"codex","model":"ollama/local"}]
+    }}})).await.unwrap();
+    ask(&fixture, "Check the button").await;
+    assert_eq!(received.try_recv().unwrap().0, EngineId::Claude);
+    let (fallback, text) = received.try_recv().unwrap();
+    assert_eq!(fallback, EngineId::Codex);
+    assert_eq!(text.matches("Check the button").count(), 1);
+    received.try_recv().unwrap_err();
+    assert_eq!(
+        fixture
+            .items()
+            .await
+            .iter()
+            .filter(|item| item.preview() == Some("Recovered"))
+            .count(),
+        1
+    );
+    let store = fixture.hub.store();
+    let project = store
+        .thread(&fixture.thread_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .project_id;
+    fixture.clock.advance(901_000);
+    assert_eq!(
+        fixture
+            .hub
+            .preview_route(&project, Role::Project, false)
+            .await
+            .unwrap()
+            .config
+            .engine,
+        EngineId::Claude
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let wait = Arc::new(Notify::new());
+    let release = Arc::clone(&wait);
+    let fixture = setup(Arc::new(move |turn, io| {
+        let sent = sent.clone();
+        let wait = Arc::clone(&wait);
+        Box::pin(async move {
+            if turn.input.text.ends_with("Please fix the color") {
+                sent.send(()).unwrap();
+                wait.notified().await;
+            } else if turn.thread_id.is_daemon() {
+                assert!(turn.input.text.contains("Both checks passed"));
+                io.emit(reply("reported", "Fixed. Both checks passed."))
+                    .await;
+            } else {
+                assert_eq!(turn.config.permissions, Permissions::Auto);
+                io.emit(reply("result", "Both checks passed")).await;
+            }
+            Outcome::done()
+        })
+    }))
+    .await;
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("Please fix the color"))
+        .await
+        .unwrap();
+    tokio::time::timeout(test_support::wait::LIVENESS, received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    fixture
+        .hub
+        .spawn_agent(
+            &fixture.thread_id,
+            SpawnAgent {
+                task: "Correct palette".into(),
+                prompt: "Run the checks".into(),
+                permissions: Some(Permissions::Full),
+                ..SpawnAgent::default()
+            },
+        )
+        .await
+        .unwrap();
+    release.notify_one();
+    fixture
+        .wait_for(|items| {
+            items
+                .iter()
+                .any(|item| item.preview() == Some("Fixed. Both checks passed."))
+        })
+        .await;
+    fixture.settled().await;
+    let items = fixture.items().await;
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item.preview() == Some("On it."))
+            .count(),
+        1
+    );
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| matches!(
+                item.kind,
+                ItemKind::UserMessage {
+                    from_agent: Some(_),
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_invocation_prevents_retrying_a_write_after_an_overload() {
+    let count = Arc::new(AtomicU64::new(0));
+    let calls = Arc::clone(&count);
+    let fixture = setup(Arc::new(move |_, io| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            io.emit(EngineEvent::Item {
+                key: "command".into(),
+                parent: None,
+                status: Status::Done,
+                kind: ItemKind::Tool {
+                    tool: ToolKind::Shell {
+                        command: "update file".into(),
+                        cwd: None,
+                        background: false,
+                        watch: false,
+                    },
+                    title: None,
+                    output: None,
+                    exit_code: Some(0),
+                    approval: None,
+                },
+            })
+            .await;
+            Outcome::retryable("overloaded", forge_engines::Retry::Overloaded)
+        })
+    }))
+    .await;
+    fixture
+        .hub
+        .store()
+        .set_setting(
+            PROFILE.into(),
+            json!({"roles":{"project":{
+                "preferred":{"engine":"claude","model":"ollama/local"},
+                "fallbacks":[{"engine":"codex","model":"ollama/local"}]
+            }}}),
+        )
+        .await
+        .unwrap();
+    ask(&fixture, "Change the button").await;
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert!(
+        !fixture
+            .hub
+            .store()
+            .continue_pending(&fixture.thread_id)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_session_is_warm_until_its_reported_expiry() {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let fixture = setup(Arc::new(move |turn, io| {
+        let sent = sent.clone();
+        Box::pin(async move {
+            sent.send((turn.session_id, turn.input.text)).unwrap();
+            io.emit(EngineEvent::Usage(artisan_api::Usage {
+                context_used: Some(50_000),
+                cache_ttl_seconds: Some(1800),
+                ..artisan_api::Usage::default()
+            }))
+            .await;
+            io.emit(reply(&turn.input.id.to_string(), "The branch is blue"))
+                .await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    ask(&fixture, "Remember the branch").await;
+    assert!(received.try_recv().unwrap().0.is_none());
+    fixture.clock.advance(1_000_000);
+    ask(&fixture, "Is it ready?").await;
+    assert!(received.try_recv().unwrap().0.is_some());
+    fixture.clock.advance(1_801_000);
+    ask(&fixture, "Which one?").await;
+    let (session, text) = received.try_recv().unwrap();
+    assert!(session.is_none());
+    assert!(text.contains("The branch is blue") && text.contains("Remember the branch"));
+}

@@ -1,0 +1,333 @@
+use crate::Hub;
+use artisan_api::daemon::board::{Activity, Board};
+use artisan_api::daemon::{
+    Availability, Catalog, DAY, InvalidProfile, PROFILE, Profile, Role, Selection,
+};
+use artisan_api::{
+    EngineConfig, EngineId, EngineStatus, Item, ItemKind, ProjectId, Seq, Thread, ThreadId,
+    Timestamp,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum RouteError {
+    #[error(transparent)]
+    Settings(#[from] forge_store::ReadSettingError),
+    #[error(transparent)]
+    Profile(#[from] InvalidProfile),
+    #[error("read the default model")]
+    Default(#[source] serde_json::Error),
+    #[error(transparent)]
+    Read(#[from] forge_store::daemon::ReadBoardError),
+    #[error(transparent)]
+    Write(#[from] forge_store::daemon::UpdateBoardError),
+    #[error("{} could not start in project {project}",role.label())]
+    Blocked {
+        project: ProjectId,
+        role: Role,
+        #[source]
+        source: Availability,
+    },
+}
+
+pub(crate) struct Route {
+    pub selection: Selection,
+    pub profile: Profile,
+    pub role: Role,
+    pub reset: Seq,
+}
+
+struct Request {
+    project: ProjectId,
+    role: Role,
+    now: Timestamp,
+    images: bool,
+    automatic: bool,
+    engines: Vec<EngineStatus>,
+    default: Option<EngineConfig>,
+    profile: Profile,
+}
+
+impl Request {
+    fn select(&mut self, board: &Board) -> Result<Selection, Availability> {
+        let profile = &self.profile;
+        let background = self.automatic || self.role.maintenance() || self.role == Role::Drone;
+        if (self.automatic || self.role.maintenance())
+            && (profile.paused || profile.quiet(&self.project, self.now))
+        {
+            return Err(Availability::Paused);
+        }
+        for status in &mut self.engines {
+            board.exclude_resting(status, self.now);
+        }
+        let catalog = Catalog {
+            engines: self.engines.iter().collect(),
+            now: self.now,
+            reserve: if background { profile.reserve } else { 0 },
+            images: self.images,
+            metered: profile.metered_limit > 0
+                && (board.ledger.day != self.now.div_euclid(DAY)
+                    || board.ledger.metered < u32::from(profile.metered_limit)),
+        };
+        catalog.choose(
+            &profile.assignment(&self.project, self.role),
+            self.default.as_ref(),
+            |choice| board.cooling(choice, self.now),
+        )
+    }
+
+    fn admit(mut self, board: &mut Board, thread: Option<ThreadId>) -> Result<Route, Availability> {
+        let selection = self.select(board)?;
+        let reset = board.reset_after(&self.project);
+        let role = self.role;
+        let background = self.automatic || role.maintenance() || role == Role::Drone;
+        board.reserve(
+            &self.profile,
+            &self.project,
+            role,
+            self.now,
+            background,
+            &selection,
+        )?;
+        if let Some(reason) = selection.fallback {
+            let model = selection.config.model.as_deref().unwrap_or("default model");
+            board.record(Activity {
+                at: self.now,
+                project: self.project,
+                role,
+                detail: format!("Using {model}. {reason}"),
+                thread,
+            });
+        }
+        Ok(Route {
+            selection,
+            profile: self.profile,
+            role,
+            reset,
+        })
+    }
+}
+
+impl Hub {
+    pub async fn daemon_profile(&self) -> Result<Profile, RouteError> {
+        Ok(Profile::read(
+            self.store().setting(PROFILE).await?.as_ref(),
+        )?)
+    }
+
+    pub(super) async fn default_config(&self) -> Result<Option<EngineConfig>, RouteError> {
+        self.store()
+            .setting("default_engine_config")
+            .await?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(RouteError::Default)
+    }
+
+    async fn daemon_request(
+        &self,
+        project: &ProjectId,
+        role: Role,
+        images: bool,
+        automatic: bool,
+    ) -> Result<Request, RouteError> {
+        let profile = self.daemon_profile().await?;
+        let default = self.default_config().await?;
+        let mut engines = Vec::new();
+        for engine in EngineId::ALL {
+            let key = engine.enabled_setting();
+            let enabled = self.store().setting(key).await?;
+            if artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
+                engines.push((self.inner.catalog)(self.engines(), engine));
+            }
+        }
+        Ok(Request {
+            project: project.clone(),
+            role,
+            now: self.store().now(),
+            images,
+            automatic,
+            engines,
+            default,
+            profile,
+        })
+    }
+
+    pub(crate) async fn preview_route(
+        &self,
+        project: &ProjectId,
+        role: Role,
+        automatic: bool,
+    ) -> Result<Selection, RouteError> {
+        let request = self.daemon_request(project, role, false, automatic).await?;
+        let mut board = self.store().daemon_board().await?;
+        request
+            .admit(&mut board, None)
+            .map(|route| route.selection)
+            .map_err(|source| RouteError::Blocked {
+                project: project.clone(),
+                role,
+                source,
+            })
+    }
+
+    pub(crate) async fn role_route(
+        &self,
+        project: &ProjectId,
+        role: Role,
+        thread: Option<ThreadId>,
+        images: bool,
+        automatic: bool,
+    ) -> Result<Route, RouteError> {
+        let request = self
+            .daemon_request(project, role, images, automatic)
+            .await?;
+        self.store()
+            .update_daemon(move |board| request.admit(board, thread))
+            .await?
+            .map_err(|source| RouteError::Blocked {
+                project: project.clone(),
+                role,
+                source,
+            })
+    }
+
+    pub(crate) async fn conversation_route(
+        &self,
+        thread: &Thread,
+        pending: &[Item],
+    ) -> Result<Option<Route>, RouteError> {
+        let role = if thread.is_daemon() {
+            thread.project_id.role()
+        } else if thread.is_drone() {
+            Role::Drone
+        } else {
+            return Ok(None);
+        };
+        let images = pending.iter().any(
+            |item| matches!(&item.kind, ItemKind::UserMessage { images,.. } if !images.is_empty()),
+        );
+        let automatic = thread
+            .spawned_by
+            .as_ref()
+            .is_some_and(|id| id.as_str().starts_with("incident-"));
+        self.role_route(
+            &thread.project_id,
+            role,
+            Some(thread.id.clone()),
+            images,
+            automatic,
+        )
+        .await
+        .map(Some)
+    }
+}
+
+#[derive(Default)]
+pub(crate) enum Recovery {
+    #[default]
+    Ordinary,
+    Eligible {
+        project: ProjectId,
+        role: Role,
+        images: bool,
+    },
+    Committed,
+}
+
+impl Recovery {
+    pub(crate) fn begin(route: &Route, thread: &Thread, pending: &[Item]) -> Self {
+        if pending.is_empty() {
+            return Self::Committed;
+        }
+        let images = pending.iter().any(
+            |item| matches!(&item.kind,ItemKind::UserMessage{images,..} if !images.is_empty()),
+        );
+        Self::Eligible {
+            project: thread.project_id.clone(),
+            role: route.role,
+            images,
+        }
+    }
+
+    pub(crate) fn observe(&mut self, kind: &ItemKind) {
+        if matches!(self, Self::Eligible { .. })
+            && matches!(
+                kind,
+                ItemKind::Tool { .. }
+                    | ItemKind::Agent { .. }
+                    | ItemKind::Question { .. }
+                    | ItemKind::AssistantMessage {
+                        phase: artisan_api::Phase::Final,
+                        ..
+                    }
+                    | ItemKind::Image { .. }
+            )
+        {
+            *self = Self::Committed;
+        }
+    }
+
+    pub(crate) async fn retry(
+        &self,
+        hub: &Hub,
+        run: &artisan_api::Run,
+        failure: forge_engines::Retry,
+    ) -> Result<Option<forge_store::Park>, RouteError> {
+        use artisan_api::Continuation;
+        use forge_engines::Retry;
+        let Self::Eligible {
+            project,
+            role,
+            images,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let now = hub.store().now();
+        let engine = run.engine;
+        let seat = run.seat.clone();
+        let model = run
+            .config
+            .as_ref()
+            .and_then(|config| config.model.clone())
+            .or_else(|| run.model.clone());
+        let Some(model) = model else { return Ok(None) };
+        let continuation = match failure {
+            Retry::Overloaded => {
+                hub.store()
+                    .update_daemon(move |board| board.cool(engine, model, now, now + 300_000))
+                    .await?;
+                Continuation::Overloaded
+            }
+            Retry::UsageLimit { resets_at } => {
+                let until = resets_at.filter(|at| *at > now).unwrap_or(now + 900_000);
+                hub.engines().rest(engine, seat.clone(), until);
+                hub.store()
+                    .update_daemon(move |board| board.rest(engine, seat, now, until))
+                    .await?;
+                Continuation::UsageLimit
+            }
+        };
+        let request = hub.daemon_request(project, *role, *images, false).await?;
+        let mut board = hub.store().daemon_board().await?;
+        match request.admit(&mut board, None) {
+            Ok(_) => Ok(Some(forge_store::Park {
+                continuation,
+                due_at: now,
+            })),
+            Err(reason) => {
+                let entry = Activity {
+                    at: now,
+                    project: project.clone(),
+                    role: *role,
+                    detail: format!("No fallback available. {reason}"),
+                    thread: Some(run.thread_id.clone()),
+                };
+                hub.store()
+                    .update_daemon(move |board| board.record(entry))
+                    .await?;
+                Ok(None)
+            }
+        }
+    }
+}

@@ -2,6 +2,7 @@ mod agents;
 mod approvals;
 mod beneath;
 mod claude_memories;
+pub mod daemon;
 mod disk;
 pub mod error;
 mod extensions;
@@ -118,6 +119,7 @@ struct Inner {
     generation: Option<runtime::Generation>,
     store: Store,
     engines: Engines,
+    catalog: fn(&Engines, EngineId) -> artisan_api::EngineStatus,
     paths: artisan_paths::Paths,
     harness_for: HarnessFor,
     turns: Mutex<turns::Turns>,
@@ -139,6 +141,7 @@ struct Inner {
 }
 
 struct Surroundings {
+    catalog: fn(&Engines, EngineId) -> artisan_api::EngineStatus,
     disk: disk::Probe,
     stop_deadline: std::time::Duration,
 }
@@ -146,6 +149,7 @@ struct Surroundings {
 impl Surroundings {
     fn system() -> Self {
         Self {
+            catalog: Engines::status,
             disk: disk::Probe::system(),
             stop_deadline: STOP_DEADLINE,
         }
@@ -296,6 +300,7 @@ impl Hub {
         generation: Option<runtime::Generation>,
     ) -> Self {
         let Surroundings {
+            catalog,
             disk,
             stop_deadline,
         } = surroundings;
@@ -308,6 +313,7 @@ impl Hub {
                 generation,
                 store,
                 engines,
+                catalog,
                 paths,
                 harness_for,
                 turns: Mutex::new(turns::Turns::default()),
@@ -611,7 +617,7 @@ impl Hub {
     async fn accept_and_dispatch(
         &self,
         thread_id: &ThreadId,
-        message: SendMessage,
+        mut message: SendMessage,
         mut acceptance: forge_store::Acceptance,
     ) -> Result<Item, SendError> {
         let thread =
@@ -621,6 +627,12 @@ impl Hub {
                 .ok_or_else(|| SendError::ThreadNotFound {
                     thread: thread_id.clone(),
                 })?;
+        if thread.is_daemon() {
+            message.config = None;
+            message.steer = artisan_api::Steer::Queue;
+            acceptance.title = None;
+            acceptance.remember_config = false;
+        }
         let requested = message
             .config
             .as_ref()
@@ -640,7 +652,7 @@ impl Hub {
                     thread: thread_id.clone(),
                     source,
                 })?;
-        if !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
+        if !thread.is_daemon() && !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
             let already_saved =
                 self.store()
                     .item(&message.id)
@@ -691,7 +703,10 @@ impl Hub {
             .lock()
             .get(thread_id)
             .map(|run| (run.inbox.clone(), run.engine.unwrap_or(saved_engine)));
-        if let Some((inbox, engine)) = live {
+        if thread_id.is_daemon() {
+            self.lock().undefer(thread_id);
+            self.resume_pending();
+        } else if let Some((inbox, engine)) = live {
             let input = self.user_input(item, engine).await?;
             if inbox.send(Inbound::Steer(input, steer)).await.is_err() {
                 self.resume_pending();
@@ -1473,6 +1488,7 @@ impl Hub {
                 hub.agent_attention(&thread_id).await;
             }
             if status == Some(artisan_api::RunStatus::Done)
+                && !thread_id.is_daemon()
                 && !hub.inner.shutdown.is_cancelled()
                 && !hub.is_agent_thread(&thread_id).await
             {

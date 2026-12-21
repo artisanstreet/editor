@@ -17,6 +17,7 @@ pub struct Board {
     pub pending: VecDeque<Incident>,
     pub seen: BTreeMap<String, Timestamp>,
     pub cooling: Vec<Cooldown>,
+    pub resting: Vec<Allowance>,
     pub ledger: Ledger,
     pub activity: VecDeque<Activity>,
 }
@@ -84,6 +85,13 @@ pub enum Trigger {
         title: String,
         url: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allowance {
+    pub engine: EngineId,
+    pub seat: crate::Seat,
+    pub until: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,7 +207,7 @@ impl Board {
         background: bool,
         selection: &Selection,
     ) -> Result<(), Availability> {
-        if background && profile.paused {
+        if role.maintenance() && profile.paused {
             return Err(Availability::Paused);
         }
         let day = now.div_euclid(DAY);
@@ -235,6 +243,31 @@ impl Board {
             *ledger.projects.entry(project.clone()).or_default() += 1;
         }
         Ok(())
+    }
+
+    pub fn rest(&mut self, engine: EngineId, seat: crate::Seat, now: Timestamp, until: Timestamp) {
+        self.resting
+            .retain(|entry| (entry.engine != engine || entry.seat != seat) && entry.until > now);
+        self.resting.push(Allowance {
+            engine,
+            seat,
+            until,
+        });
+    }
+
+    pub fn exclude_resting(&self, status: &mut crate::EngineStatus, now: Timestamp) {
+        for entry in self
+            .resting
+            .iter()
+            .filter(|entry| entry.engine == status.engine && entry.until > now)
+        {
+            match &entry.seat {
+                crate::Seat::Primary => status.primary_pooling = crate::Pooling::Excluded,
+                crate::Seat::Pooled { account } => {
+                    status.accounts.retain(|candidate| candidate.id != *account);
+                }
+            }
+        }
     }
 
     pub fn cool(&mut self, engine: EngineId, model: String, now: Timestamp, until: Timestamp) {
