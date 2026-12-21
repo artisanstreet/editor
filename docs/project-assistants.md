@@ -1,10 +1,24 @@
-# Project assistants
+# Artisan Daemon
 
 **Draft product and engineering specification, 21 December 2026**
 
-Turn on **Settings → Experiments → Project assistants** and Editor opens on a short briefing. Click a project and start talking. That conversation is always there, even if the assistant switches models, works on several things at once or picks up a task days later.
+Turn on **Settings → Experiments → Daemon** and Editor opens on a short briefing. Click a project and start talking. That conversation is always there, even if the assistant switches models, works on several things at once or picks up a task days later.
 
 The experiment tests whether people can stop managing threads without losing track of work, control over their computers or confidence in their remaining usage.
+
+## Two levels of Daemon
+
+**Main Daemon** is your personal assistant. There is one per account, with a username, avatar, personality and ongoing conversation of its own. Talk to it without choosing a project, even before adding your first one. It handles personal requests, coordinates work across accessible projects and owns the promises it makes to you.
+
+**Project Daemons** sit under Main. Each registered project has one persistent coordinator with its own chat, memory, workspace and tasks. It speaks plainly under the project's name and icon. It has no persona, nickname, personal avatar or independent relationship with the user. You can message it directly without spending a Main turn. It can delegate execution to temporary Drones.
+
+### Who answers?
+
+Ask Main “Can we ship Editor and Cloud together?” and it acknowledges once. It asks each Project Daemon for release readiness, passing only the relevant question and permitted context. Editor reports a green build. Cloud reports a pending migration. Main replies in the original chat with one recommendation and links to both tasks. Neither project receives the other project's conversation.
+
+Open Cloud and say “check the migration again”. Its Daemon sees the existing task in Activity, updates it and answers in Cloud. Main can use the updated evidence without forwarding every project message. If the update unblocks an outstanding promise, Main follows through.
+
+Keep one task ID across views, record the originating conversation and route decisions and results back there. A project can have several tasks under one cross-project request. Changes to the same task from either chat share one ordered history. A decision made in one place clears everywhere. Ask when the target is ambiguous. Main cannot extend a project's permissions, and an offline project must appear as unverified.
 
 ## A morning in Editor
 
@@ -30,9 +44,9 @@ The experiment starts off. Enabling it applies to every project. Sync the prefer
 | Surface | Experiment enabled |
 | --- | --- |
 | Launch and Home | Open the saved briefing immediately. Replace New thread with Home. No blank prompt, project picker or composer on Home. |
-| Sidebar | One row per added project with its assistant avatar, project name and any unread reply or decision needed. No nested thread list. Keep Search, Marketplace, Computers, Usage and account access. |
-| Project | Open one ongoing chat. Show project and assistant identity in the header, with Activity and assistant settings within reach. Keep machine and branch details available per task. |
-| Composer | Send to the current project's assistant. Keep attachments, dictation and send. Move the default model picker into assistant settings. A model change never creates a visible chat. |
+| Sidebar | Pin the Main Daemon by avatar and username below Home. List each project once with its project icon and name. Mark unread replies and pending decisions on the owning chat. No nested thread list. Keep Search, Marketplace, Computers, Usage and account access. |
+| Project | Open one ongoing chat. Show the project identity in the centered lip. Keep Activity and project settings within reach. |
+| Composer | Send to the Daemon shown above the conversation. Keep attachments, dictation and send. Move the default model picker into assistant settings. A model change never creates a visible chat. |
 | Navigation | New thread commands, shortcuts and empty tabs lead to Home. Opening the same project twice focuses its existing chat. Back from a briefing link restores the previous Home position. |
 | Search and old links | Search across permitted project history. Open a historical thread or worker transcript as a read-only detail with an action to discuss it in the project chat. Preserve source links. |
 
@@ -40,9 +54,17 @@ Adding a project creates one assistant conversation idempotently, including when
 
 Keep existing threads intact and searchable. Never concatenate them into the chat or replay old requests. Already running work stays accessible in Activity, including approvals and cancellation. Disabling the experiment restores ordinary thread navigation, stops new autonomous starts and pauses watches and briefing generation. Keep accepted work visible through its thread until it settles. Preserve assistant history and settings for reactivation. Reconcile outstanding work before resuming watches.
 
+## Conversation layout
+
+Remove the right side entirely in both Daemon chats. Remove the floating project, machine and branch card, its progress strip and the space reserved for them. Put execution details inside the relevant Activity entry. A cross-project conversation can involve several machines and branches at once.
+
+Center the message column and composer on the same axis in all space between the sidebar and the right window edge. Keep a readable maximum width with equal gutters. Recalculate the center when the sidebar collapses or the window changes size.
+
+Move the existing thread lip from the top left to that same center line. Replace the repository breadcrumb and thread title with the avatar above the username for Main, or the project icon above the project name for a Project Daemon. Keep the lip visible while scrolling. Selecting it opens Activity and settings for that conversation. Reserve enough space to read the first message and keep window controls clear. On narrow windows truncate the label before moving the center line.
+
 ## Home is a saved briefing
 
-The Summary bot occasionally rewrites one short page across the user's accessible projects. Its job is to answer **what changed, what needs me, and where should I pick up?** A quiet project can disappear from the page while remaining one click away in the sidebar.
+Home and Main are separate sidebar destinations. Home has a direct link to message Main about the briefing. Carry the selected entry and its source references into the draft without sending anything automatically. The Summary role occasionally rewrites one short page across the user's accessible projects. Its job is to answer **what changed, what needs me, and where should I pick up?** A quiet project can disappear from the page while remaining one click away in the sidebar.
 
 - Lead with decisions and blockers, then meaningful outcomes, then a useful place to resume. Omit empty sections. Prefer three to five entries, each one or two sentences. Never hide a pending decision behind that limit. Show the remaining count and a link to all decisions.
 - Give the writer only changes since the last successful revision, the prior briefing, current open commitments and permitted source references. Exclude raw worker logs and unrelated private notes. Require a project and evidence for every entry. Never infer success from silence.
@@ -55,9 +77,9 @@ The Summary bot occasionally rewrites one short page across the user's accessibl
 
 Render complete, short message bubbles with the user's messages on the right and the assistant's on the left. Use a subtle typing indicator for a pending reply. Remove it once the reply arrives or the turn fails. Background work has its own Activity indicator. Never stream tokens, reasoning, tool output or partial Markdown into the conversation. Long material opens as a document, comparison or task detail.
 
-### Default instructions for the Main assistant
+### Shared instructions for both Daemons
 
-> Talk like a colleague messaging someone they know. Match their tone. Answer the question first. Usually one or two short sentences will do. Send one complete thought at a time. Don't split an essay into ten bubbles.
+> Answer the question first. Usually one or two short sentences will do. Send one complete thought at a time. Don't split an essay into ten bubbles.
 >
 > Let people think aloud. A complaint, joke or tentative idea can just be conversation. Ask before turning an ambiguous idea into work.
 >
@@ -67,22 +89,25 @@ Render complete, short message bubbles with the user's messages on the right and
 >
 > You can notice something, remember it or act on it without sending a message. Never invent a reason to interrupt.
 
+Main adds the user’s chosen personality and conversational tone. Project Daemons keep a neutral voice and use project terminology. A change to Main’s personality never alters a project prompt.
+
 ### Delivery and routing
 
-Forge persists the incoming message and its project sequence before routing. Main distinguishes chat, new work, steering, cancellation and decisions using reply targets, recent messages and open tasks. If “stop that” could refer to two jobs, ask which one. Bind approvals to a specific action and revision.
+Forge persists the incoming message and its conversation sequence before routing. The receiving Daemon distinguishes chat, new work, steering, cancellation and decisions using reply targets, recent messages and open tasks. If “stop that” could refer to two jobs, ask which one. Bind approvals to a specific action and revision.
 
-Persist the commitment and its outgoing acknowledgment together before starting a Drone. Deliver the acknowledgment without waiting for worker startup. A request awaiting clarification stays pending. A question needing a direct answer gets that answer without an acknowledgment. Buffer assistant text until a complete message is committed. Deduplicate by message ID on reconnect.
+Persist the commitment and its outgoing acknowledgment together before delegation. Deliver the acknowledgment without waiting for worker startup. A request awaiting clarification stays pending. A question needing a direct answer gets that answer without an acknowledgment. Buffer assistant text until a complete message is committed. Deduplicate by message ID on reconnect.
 
 Each accepted request keeps its originating message, owner, current task state and outstanding follow-up. A task can wait for input, queue, run, pause for resources or reach a terminal outcome. Persist transitions and pending deliveries together. Reconcile after a restart before retrying external actions. A cancelled task cannot later announce success from a stale worker. Group related results into one follow-up. Keep failures and unsent replies visible until resolved.
 
 ## Configuring the assistant
 
-Start with account defaults and allow project overrides with a reset to inherited values. Let users set name, avatar, tone, instructions, enabled tools, working hours, notification rules, workspace location, concurrency and budgets. Show effective settings. Conversational changes use the same validated settings operations and show what changed. A casual remark must never silently expand permissions or enable paid usage.
+Start with account defaults and allow project overrides with a reset to inherited values. Set username, avatar and personality once for Main. Project overrides cover work instructions, enabled tools, working hours, notification rules, workspace location, concurrency and budgets. Show effective settings. Conversational changes use the same validated settings operations and show what changed. A casual remark must never silently expand permissions or enable paid usage.
 
 | Role | Responsibility | Typical selection priority |
 | --- | --- | --- |
 | Stimuli | Judge events that survive deterministic filters | Low cost and latency |
-| Main | Own the conversation, route work and deliver replies | Judgment and conversational quality |
+| Main Daemon | Coordinate projects and own the personal conversation | Judgment and conversational quality |
+| Project Daemon | Manage one project, answer directly and supervise Drones | Project knowledge and task routing |
 | Drone | Execute a scoped task and return evidence | Tools and task capability |
 | Memory | Consolidate decisions and maintain retrievable knowledge | Accuracy and cost |
 | Summary | Write the cross-project Home briefing | Concise synthesis and low cost |
@@ -117,7 +142,7 @@ Enforce permissions in Forge for every action. Cracked cannot grant itself merge
 
 ## Continuity and memory
 
-Forge owns the durable conversation, commitments, subscriptions and delivery state. One project can have many disposable provider sessions and hidden worker threads. Main remains available while workers run. Activity exposes the task, original request, machine, branch, model, transcript, artifacts, decisions, steering and stop controls. Workers report structured outcomes to Main. They never write directly into the project chat.
+Forge owns the durable conversation, commitments, subscriptions and delivery state. One project can have many disposable provider sessions and hidden worker threads. Both Daemon levels remain available while workers run. Activity exposes the task, original request, machine, branch, model, transcript, artifacts, decisions, steering and stop controls. Drones report structured outcomes to their Project Daemon. Only the owning Daemon posts in each chat.
 
 ### What survives a model change
 
@@ -148,9 +173,11 @@ Compare pre-expiry compaction with starting fresh on the next turn. Measure tota
 6. Replay the same failure burst at each initiative level. Verify zero autonomous investigations, one read-only investigation or one verified repair respectively. Confirm that a repair triggering CI cannot start a repair loop.
 7. Correct a remembered decision, rotate the session and ask why the design changed. Retrieve the corrected decision with its source. Remove access to the project and verify its content disappears from Home.
 8. Run with no eligible summary model, an offline workspace and an exhausted background budget. Keep direct chat available when its own model has capacity. Show pending decisions without fabricated updates.
+9. Ask Main about two projects, one offline. Get one qualified answer. Open the available project directly and steer its task without a second acknowledgment in Main. Verify that changing Main’s username and personality leaves both projects’ identities and instructions intact.
+10. Resize each chat and toggle the sidebar. Check that the lip, message column and composer stay centered together, the first bubble is readable and the former right rail occupies no space.
 
 ## Experiment review
 
 Track acknowledgment latency, duplicate or missing follow-ups, misrouted corrections, stale briefing entries, dismissed interruptions and background usage by role. Count events and timings without collecting message bodies. Review whether people can resume work from Home and finish a day without managing threads.
 
-The working name, Passive default, briefing cadence and entry count are draft choices. Set final defaults after testing quiet projects, busy repositories and accounts with multiple Forge computers. The core requirements are one conversation per project, finished messages, portable assistant state and user control over initiative and usage.
+The separate Home and Main destinations, Passive default, briefing cadence and entry count are draft choices. Set final defaults after testing quiet projects, busy repositories and accounts with multiple Forge computers. The core requirements are one conversation per project, finished messages, portable assistant state and user control over initiative and usage.
