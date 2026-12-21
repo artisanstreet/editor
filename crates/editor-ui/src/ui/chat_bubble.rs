@@ -31,6 +31,13 @@ use super::{
 pub const SURFACE: Surface = Surface::Bubble;
 const MESSAGE_RADIUS: f32 = 20.0;
 const MESSAGE_TAIL_HEIGHT: f32 = 7.0;
+fn tail_height() -> f32 {
+    if daemon_enabled() {
+        4.0
+    } else {
+        MESSAGE_TAIL_HEIGHT
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentPosition {
@@ -131,7 +138,7 @@ impl ChatBubbleSegment {
     pub fn build(self) -> Element {
         let first = self.position.first();
         let last = self.position.last();
-        let tail_height = if last { MESSAGE_TAIL_HEIGHT } else { 0.0 };
+        let tail_height = if last { tail_height() } else { 0.0 };
         let fills_column =
             self.speaker == Speaker::Answer || self.position != SegmentPosition::Single;
         let width = if fills_column {
@@ -150,7 +157,11 @@ impl ChatBubbleSegment {
                 self.arrival,
                 self.speaker,
             ));
-        let pad = SURFACE.padding_px();
+        let (horizontal, pad) = if daemon_enabled() {
+            (12.0, 5.0)
+        } else {
+            (16.0, SURFACE.padding_px())
+        };
         let corners = CornerRadii {
             top_left: if first { MESSAGE_RADIUS } else { 0.0 },
             top_right: if first { MESSAGE_RADIUS } else { 0.0 },
@@ -161,8 +172,8 @@ impl ChatBubbleSegment {
             .max_width(Length::Px(Self::MAX_WIDTH))
             .corners(corners)
             .padding_insets(Insets {
-                left: 16.0,
-                right: 16.0,
+                left: horizontal,
+                right: horizontal,
                 top: if first { pad } else { 0.0 },
                 bottom: if last { pad + tail_height } else { 0.0 },
             })
@@ -251,7 +262,7 @@ fn message_face(
 
 #[must_use]
 pub(crate) fn message_clip(width: f32, height: f32) -> Option<ClipPath> {
-    if width.min(height - MESSAGE_TAIL_HEIGHT) < 2.0 * MESSAGE_TAIL_HEIGHT {
+    if width.min(height - tail_height()) < 2.0 * tail_height() {
         return None;
     }
     let bounds = Rect {
@@ -296,7 +307,7 @@ fn message_path(
     let top = if position.first() { inset } else { 0.0 };
     let right = bounds.w - inset;
     let bottom = if position.last() {
-        bounds.h - MESSAGE_TAIL_HEIGHT - inset
+        bounds.h - tail_height() - inset
     } else {
         bounds.h
     };
@@ -345,11 +356,11 @@ fn message_path(
             },
             Cubic {
                 first: tail(0.43, -1.0),
-                second: tail(0.26, 5.0 - inset),
-                to: tail(0.35, MESSAGE_TAIL_HEIGHT - inset),
+                second: tail(0.26, tail_height() - 2.0 - inset),
+                to: tail(0.35, tail_height() - inset),
             },
             Cubic {
-                first: tail(0.61, 7.0 - inset),
+                first: tail(0.61, tail_height() - inset),
                 second: tail(0.76, 1.0),
                 to: tail(1.0, 0.0),
             },

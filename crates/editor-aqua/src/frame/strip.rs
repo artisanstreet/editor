@@ -24,6 +24,7 @@ pub(crate) fn bar_height(theme: &ArtisanTheme) -> f32 {
     height(theme) + Space::S4.px()
 }
 pub const RADIUS: Radius = Radius::Panel;
+const DAEMON_WIDTH: f32 = 204.0;
 const MIN_WIDTH: f32 = 96.0;
 const MAX_WIDTH: f32 = 720.0;
 const PULSE_MS: u32 = 1_600;
@@ -100,7 +101,12 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                 .flex_grow(1.0)
                 .min_width(Length::Pct(0.0))
                 .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
-                .align(AlignItems::CENTER),
+                .align(AlignItems::CENTER)
+                .justify(if daemon {
+                    JustifyContent::CENTER
+                } else {
+                    JustifyContent::START
+                }),
         )
         .children(daemon.then(|| super::inbox::avatar(theme, &tab.project, &tab.mark)))
         .children(daemon.then(|| {
@@ -173,7 +179,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
         .style(
             Style::new()
                 .justify(JustifyContent::END)
-                .min_width(Length::Px(MIN_WIDTH))
+                .min_width(Length::Px(if daemon { DAEMON_WIDTH } else { MIN_WIDTH }))
                 .max_width(Length::Px(MAX_WIDTH))
                 .flex_shrink(1.0),
         )
@@ -380,6 +386,8 @@ pub(crate) fn draft(
             .style(
                 Style::new()
                     .align(AlignItems::CENTER)
+                    .justify(JustifyContent::CENTER)
+                    .min_width(Length::Px(DAEMON_WIDTH))
                     .max_width(Length::Px(MAX_WIDTH)),
             )
             .padded(Space::S8)
@@ -391,6 +399,7 @@ pub(crate) fn draft(
                 false,
             ))
             .build()
+            .with_key("daemon-draft-header")
             .debug_selector(crate::frame::seam::ACTIVE),
     )
 }
