@@ -17,6 +17,47 @@ fn a_late_acknowledgement_preserves_edits_made_while_offline() {
 }
 
 #[test]
+fn core_accepts_every_setting_the_editor_shares_between_computers() {
+    use artisan_account::network::fleet::{DEFAULT_ENGINE, PROMPT};
+    let mut shared = Preferences::default();
+    for decl in artisan_api::SETTINGS {
+        let value = decl.default_value();
+        decl.check(&value)
+            .unwrap_or_else(|error| panic!("{} declares a default it refuses: {error}", decl.key));
+        shared.record(decl.key, &value);
+    }
+    let mut choice = artisan_api::EngineConfig::new(EngineId::Codex);
+    choice.model = Some("test-model".into());
+    shared.record(DEFAULT_ENGINE, &json!(choice));
+    shared.record(PROMPT, &json!("Keep changes small."));
+    shared.remember_model(&choice);
+    shared.remember_group(
+        EngineId::Codex,
+        &artisan_api::ModelGroup {
+            name: "Older".into(),
+            open: false,
+        },
+    );
+    shared.remember_skills(&[]);
+    shared.remember_servers(&[]);
+    shared.complete_setup();
+    let sent: std::collections::BTreeMap<String, String> =
+        serde_json::from_value(serde_json::to_value(&shared).unwrap()).unwrap();
+    let accepted: std::collections::BTreeSet<&str> = include_str!("fleet/keys_core_accepts.txt")
+        .lines()
+        .collect();
+    let refused: Vec<&str> = sent
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !accepted.contains(key))
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "Core refuses any write carrying {refused:?}, so these settings never reach the account's other computers. Add them to FleetPreferences in apps/core/src/contracts/v1.ts in the cloud repository, then to crates/artisan-account/tests/network/fleet/keys_core_accepts.txt here."
+    );
+}
+
+#[test]
 fn remote_preferences_cannot_change_approved_settings_or_forward_credentials() {
     let remote: Preferences = serde_json::from_value(json!({
         "theme":"\"dark\"",
