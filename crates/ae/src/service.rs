@@ -258,8 +258,6 @@ pub(crate) enum StopError {
     },
     #[error("Forge (pid {pid}) didn't stop even when forced")]
     Survived { pid: u32 },
-    #[error("Forge (pid {pid}) didn't stop within {}", crate::ui::count(STOP_DEADLINE.as_secs(), "second", "seconds"))]
-    TimedOut { pid: u32 },
     #[error("clear what the stopped Forge left")]
     Clear(#[source] RemoveError),
     #[error("check whether Forge (pid {pid}) let go of its data folder")]
@@ -911,6 +909,38 @@ fn stop_unlocked() -> Result<bool, StopError> {
 }
 
 fn stop_process(pid: u32, data: &Path) -> Result<(), StopError> {
+    let ended = end_process(
+        pid,
+        data,
+        Patience {
+            asked: STOP_DEADLINE,
+            forced: FORCE_DEADLINE,
+        },
+    )?;
+    if ended == Ended::Forced {
+        crate::ui::warning(format!(
+            "Forge (pid {pid}) didn't stop within {}, so it was forced to stop",
+            crate::ui::count(STOP_DEADLINE.as_secs(), "second", "seconds")
+        ));
+    }
+    sys::remove(&pid_file()?).map_err(StopError::Clear)?;
+    sys::remove(&data.join("forge.pid")).map_err(StopError::Clear)?;
+    sys::remove(&data.join(STOP_FILE)).map_err(StopError::Clear)
+}
+
+#[derive(Clone, Copy)]
+struct Patience {
+    asked: Duration,
+    forced: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    WhenAsked,
+    Forced,
+}
+
+fn end_process(pid: u32, data: &Path, patience: Patience) -> Result<Ended, StopError> {
     if cfg!(windows) {
         std::fs::write(data.join(STOP_FILE), pid.to_string())
             .map_err(|source| StopError::Ask { pid, source })?;
@@ -918,19 +948,31 @@ fn stop_process(pid: u32, data: &Path) -> Result<(), StopError> {
         sys::run("kill", &["-TERM", &pid.to_string()])
             .map_err(|source| StopError::Signal { pid, source })?;
     }
-    let stopped = wait_stopped(pid, data, STOP_DEADLINE)?;
-    if !stopped && cfg!(windows) {
-        sys::run("taskkill.exe", &["/PID", &pid.to_string(), "/T", "/F"])
-            .map_err(|source| StopError::Force { pid, source })?;
-        if !wait_stopped(pid, data, FORCE_DEADLINE)? {
-            return Err(StopError::Survived { pid });
-        }
-    } else if !stopped {
-        return Err(StopError::TimedOut { pid });
+    if wait_stopped(pid, data, patience.asked)? {
+        return Ok(Ended::WhenAsked);
     }
-    sys::remove(&pid_file()?).map_err(StopError::Clear)?;
-    sys::remove(&data.join("forge.pid")).map_err(StopError::Clear)?;
-    sys::remove(&data.join(STOP_FILE)).map_err(StopError::Clear)
+    force(pid)?;
+    if wait_stopped(pid, data, patience.forced)? {
+        Ok(Ended::Forced)
+    } else {
+        Err(StopError::Survived { pid })
+    }
+}
+
+fn force(pid: u32) -> Result<(), StopError> {
+    let id = pid.to_string();
+    let forced = if cfg!(windows) {
+        sys::run("taskkill.exe", &["/PID", &id, "/T", "/F"])
+    } else {
+        match sys::run("kill", &["-KILL", "--", &format!("-{id}")]) {
+            Err(RunError::Failed { .. }) => sys::run("kill", &["-KILL", &id]),
+            whole_group => whole_group,
+        }
+    };
+    match forced {
+        Err(RunError::Failed { .. }) if !process_exists(pid) => Ok(()),
+        forced => forced.map_err(|source| StopError::Force { pid, source }),
+    }
 }
 
 fn data_released(pid: u32, data: &Path) -> Result<bool, StopError> {

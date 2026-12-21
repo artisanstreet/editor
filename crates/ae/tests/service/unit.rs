@@ -120,3 +120,84 @@ fn an_open_port_counts_as_ready_only_when_restoring_a_forge_that_records_nothing
         Startup::Exited
     );
 }
+
+#[cfg(unix)]
+const fn patience(asked: Duration) -> Patience {
+    Patience {
+        asked,
+        forced: test_support::wait::LIVENESS,
+    }
+}
+
+#[cfg(unix)]
+fn stand_in_forge(script: &str, ready: &Path) -> std::process::Child {
+    use std::os::unix::process::CommandExt as _;
+    let child = Command::new("sh")
+        .args(["-c", script, "forge"])
+        .arg(ready)
+        .process_group(0)
+        .spawn()
+        .expect("start the stand-in Forge");
+    test_support::wait::wait_until(
+        "the stand-in Forge is ready",
+        test_support::wait::LIVENESS,
+        || ready.exists(),
+    );
+    child
+}
+
+#[cfg(unix)]
+#[test]
+fn a_forge_that_ignores_the_request_to_stop_is_forced_together_with_its_workers() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let data = tempfile::tempdir().expect("create the data folder");
+    let worker = data.path().join("worker");
+    let mut stubborn = stand_in_forge(
+        "trap '' TERM; sleep 600 & echo $! > \"$1.worker\"; mv \"$1.worker\" \"$1\"; while :; do wait; done",
+        &worker,
+    );
+    let worker: u32 = std::fs::read_to_string(&worker)
+        .expect("read the worker's pid")
+        .trim()
+        .parse()
+        .expect("the worker's pid is a number");
+
+    let ended = end_process(
+        stubborn.id(),
+        data.path(),
+        patience(Duration::from_millis(300)),
+    )
+    .expect("stop the stand-in Forge");
+
+    assert_eq!(ended, Ended::Forced);
+    assert_eq!(
+        stubborn.wait().expect("reap the stand-in Forge").signal(),
+        Some(9)
+    );
+    test_support::wait::wait_until(
+        "the worker of the forced Forge is gone",
+        test_support::wait::LIVENESS,
+        || !process_exists(worker),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_forge_that_stops_when_asked_is_not_forced() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let data = tempfile::tempdir().expect("create the data folder");
+    let mut obliging = stand_in_forge(": > \"$1\"; exec sleep 600", &data.path().join("ready"));
+
+    let ended = end_process(
+        obliging.id(),
+        data.path(),
+        patience(test_support::wait::LIVENESS),
+    )
+    .expect("stop the stand-in Forge");
+
+    assert_eq!(ended, Ended::WhenAsked);
+    assert_eq!(
+        obliging.wait().expect("reap the stand-in Forge").signal(),
+        Some(15)
+    );
+}
