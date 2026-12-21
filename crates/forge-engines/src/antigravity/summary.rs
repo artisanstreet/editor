@@ -16,6 +16,16 @@ pub enum SummaryError {
     Oversized,
 }
 
+impl SummaryError {
+    pub(crate) fn retry(&self) -> Option<crate::Retry> {
+        if let Self::Engine(failure @ RunError::Refused { .. }) = self {
+            super::refused(failure).retry()
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) async fn query(
     turn: Turn,
     cancel: CancellationToken,

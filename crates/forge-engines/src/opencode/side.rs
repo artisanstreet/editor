@@ -37,7 +37,10 @@ pub enum SideQueryError {
     #[error("decode an OpenCode compaction event")]
     CompactionEvent(#[source] serde_json::Error),
     #[error("OpenCode compaction failed: {error}")]
-    Failed { error: String },
+    Failed {
+        error: String,
+        retry: Option<crate::Retry>,
+    },
     #[error("OpenCode fork {fork} is over the model's context limit: {error}")]
     ContextLimit { fork: String, error: String },
     #[error("OpenCode compaction was interrupted")]
@@ -155,7 +158,7 @@ async fn query(
                     if decoder.idle() {
                         match decoder.error.take() {
                             Some(TurnFailure::ContextLimit(error)) => return Err(SideQueryError::ContextLimit { fork: session, error }),
-                            Some(TurnFailure::Failed(error)) => return Err(SideQueryError::Failed { error }),
+                            Some(TurnFailure::Failed(failure)) => return Err(SideQueryError::Failed { error:failure.message, retry:failure.retry }),
                             None => {}
                         }
                         return Ok(reply);
@@ -220,6 +223,7 @@ fn compact_event(data: &str, session: &str) -> Result<Option<SideReply>, SideQue
                 }
             } else {
                 SideQueryError::Failed {
+                    retry: decoder::retry(error),
                     error: error.to_string(),
                 }
             })

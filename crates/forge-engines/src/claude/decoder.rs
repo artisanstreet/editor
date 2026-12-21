@@ -1878,7 +1878,7 @@ struct LimitReached {
     resets_at: Option<Timestamp>,
 }
 
-fn usage_limit_text(message: &str) -> bool {
+pub(super) fn usage_limit_text(message: &str) -> bool {
     let message = message.to_lowercase();
     message.contains("usage limit") || message.contains("hit your limit")
 }

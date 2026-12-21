@@ -659,7 +659,7 @@ async fn exchange(
 async fn settle(io: &RunIo, decoder: &mut Decoder) -> Exchanged {
     if decoder.idle() {
         return Exchanged::Ended(decoder.error.take().map_or(Outcome::Done, |failure| {
-            Outcome::failed(failure.into_message())
+            Outcome::Failed(failure.into_failure())
         }));
     }
     if let Some(clear) = decoder.clear_background_wait() {

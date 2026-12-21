@@ -253,6 +253,35 @@ pub enum SideQueryError {
 
 impl SideQueryError {
     #[must_use]
+    pub fn retry(&self) -> Option<Retry> {
+        match self {
+            Self::Unsupported { .. } | Self::Cancelled { .. } => None,
+            Self::Antigravity { source, .. } => source.retry(),
+            Self::Claude { source, .. } => {
+                if let crate::claude::SideQueryError::Failed { retry, .. } = source.as_ref() {
+                    *retry
+                } else {
+                    None
+                }
+            }
+            Self::Codex { source, .. } => {
+                if let crate::codex::SideQueryError::Failed { retry, .. } = source.as_ref() {
+                    *retry
+                } else {
+                    None
+                }
+            }
+            Self::OpenCode { source, .. } => {
+                if let crate::opencode::SideQueryError::Failed { retry, .. } = source.as_ref() {
+                    *retry
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    #[must_use]
     pub fn exceeds_context(&self) -> bool {
         match self {
             Self::Unsupported { .. } | Self::Cancelled { .. } | Self::Antigravity { .. } => false,
