@@ -80,6 +80,28 @@ fn retired_surface_shading_is_ignored_without_rejecting_other_preferences() {
 }
 
 #[test]
+fn a_retired_painting_loads_as_plain_and_can_be_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("settings.json"),
+        br#"{"displayed_artwork":"great_wave"}"#,
+    )
+    .unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    assert_eq!(
+        core.settings().preferences().displayed_artwork,
+        DisplayedArtwork::None
+    );
+    core.set_setting("displayed_artwork", json!("cherry_blossom"))
+        .unwrap();
+    assert!(core.settings().rejected("displayed_artwork").is_none());
+    assert_eq!(
+        core.settings().preferences().displayed_artwork,
+        DisplayedArtwork::Shown(Artwork::CherryBlossom)
+    );
+}
+
+#[test]
 fn the_displayed_artwork_reads_as_a_bundled_work_and_falls_back_to_none() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let mut core = test_support::editor::core::test_core(directory.path());
@@ -89,11 +111,11 @@ fn the_displayed_artwork_reads_as_a_bundled_work_and_falls_back_to_none() {
         "the panel stays plain until an artwork is chosen"
     );
 
-    core.set_setting("displayed_artwork", json!("great_wave"))
+    core.set_setting("displayed_artwork", json!("cherry_blossom"))
         .expect("a bundled artwork is a valid choice");
     assert_eq!(
         core.settings().preferences().displayed_artwork,
-        DisplayedArtwork::Shown(Artwork::GreatWave)
+        DisplayedArtwork::Shown(Artwork::CherryBlossom)
     );
 
     assert!(matches!(
@@ -102,7 +124,7 @@ fn the_displayed_artwork_reads_as_a_bundled_work_and_falls_back_to_none() {
     ));
     assert_eq!(
         core.settings().preferences().displayed_artwork,
-        DisplayedArtwork::Shown(Artwork::GreatWave),
+        DisplayedArtwork::Shown(Artwork::CherryBlossom),
         "a work the Editor doesn't bundle leaves the choice unchanged"
     );
 }

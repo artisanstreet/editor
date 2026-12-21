@@ -73,7 +73,6 @@ pub enum Cause {
     Signing,
     Introduction,
     SpeechDownload,
-    Artwork,
     AfterLayout,
     LayoutMotion,
     ComposerHeight,
@@ -145,7 +144,6 @@ impl Cause {
             Self::Signing => "anim_signing",
             Self::Introduction => "anim_introduction",
             Self::SpeechDownload => "anim_speech_download",
-            Self::Artwork => "anim_artwork",
             Self::AfterLayout => "after_layout",
             Self::LayoutMotion => "layout_motion",
             Self::ComposerHeight => "composer_height",
@@ -204,7 +202,6 @@ impl Cause {
             | Self::Signing
             | Self::Introduction
             | Self::SpeechDownload
-            | Self::Artwork
             | Self::ComposerHeight
             | Self::ConnectionAnimation
             | Self::ImagePreview

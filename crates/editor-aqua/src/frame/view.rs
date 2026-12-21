@@ -67,13 +67,13 @@ pub(crate) fn body(
     overlay: Element,
     content: Vec<Element>,
     seam: crate::frame::seam::Seam,
-    artwork: Option<&std::sync::Arc<aqua::images::ImageHandle>>,
+    artwork: Option<Element>,
     reduced: bool,
 ) -> Element {
     let edge = crate::frame::seam::drawer_edge(theme, Rc::clone(&seam.motion));
     let sheet = Container::column()
         .style(grow())
-        .children(artwork.map(crate::frame::imprint::layer))
+        .children(artwork)
         .children(content)
         .build()
         .debug_selector(crate::frame::seam::SHEET);

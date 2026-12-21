@@ -1,11 +1,12 @@
 use aqua::UiApp;
 use aqua::images::{DecodedImage, ImageAssets};
+use aqua_core::ImageRef;
 use aqua_core::{CornerRadii, DisplayItem};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::element::Container;
 use editor_aqua::frame::imprint;
 use editor_aqua::ui::kit::Radius;
-use std::sync::Arc;
+use editor_core::Artwork;
 
 #[test]
 #[expect(
@@ -15,14 +16,14 @@ use std::sync::Arc;
 fn artwork_is_clipped_to_the_sheet_when_painting_in_encoded_srgb() {
     let assets = ImageAssets::default();
     let pixels = DecodedImage::from_rgba(1, 1, vec![255; 4]).unwrap();
-    let image = Arc::new(assets.insert(pixels).unwrap());
+    let image = ImageRef::from(assets.insert(pixels).unwrap());
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.tree_mut().set_encoded_paint(true);
     app.mount(move |_| {
         Container::new()
             .width(400.0)
             .height(300.0)
-            .child(imprint::layer(&image))
+            .child(imprint::layer(Artwork::CherryBlossom, image.clone()))
             .build()
     })
     .unwrap();
@@ -39,48 +40,70 @@ fn artwork_is_clipped_to_the_sheet_when_painting_in_encoded_srgb() {
 }
 
 #[test]
-fn sidebar_motion_reveals_the_same_engraving_at_the_same_window_coordinates() {
-    use aqua_core::image::ImagePlacement;
-    use aqua_core::{Rect, Size};
-    use editor_aqua::frame::imprint::engraving::Canvas;
-    use editor_aqua::frame::sidebar::{COLLAPSED_WIDTH, OPEN_WIDTH};
+fn resizing_keeps_the_paintings_at_the_edges_and_the_koi_in_opposite_corners() {
+    for artwork in Artwork::ALL {
+        check_placement(artwork);
+    }
+}
 
+fn check_placement(artwork: Artwork) {
+    use aqua_core::{Size, image::ImagePlacement};
     let assets = ImageAssets::default();
-    let pixels = DecodedImage::from_rgba(1, 1, vec![255; 4]).unwrap();
-    let image = Arc::new(assets.insert(pixels).unwrap());
+    let pixels = image::load_from_memory(editor_aqua::ui::artwork::picture(artwork))
+        .unwrap()
+        .into_rgba8();
+    let (width, height) = pixels.dimensions();
+    let natural = Size::new(width as f32, height as f32);
+    let pixels = DecodedImage::from_rgba(width, height, pixels.into_raw()).unwrap();
+    let image = ImageRef::from(assets.insert(pixels).unwrap());
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(move |_| imprint::layer(&image)).unwrap();
-    app.set_viewport(1200.0, 760.0, 1.25);
-    app.build_frame().unwrap();
-    let scene = app.tree_mut().emit_scene();
-    let (fit, position, source) = scene
-        .iter()
-        .find_map(|(_, item)| {
-            if let DisplayItem::Image {
+    app.mount(move |_| {
+        Container::new()
+            .width(aqua_ui::style::Length::Pct(100.0))
+            .height(aqua_ui::style::Length::Pct(100.0))
+            .child(imprint::layer(artwork, image.clone()))
+            .build()
+    })
+    .unwrap();
+
+    for (width, height) in [(1200.0, 760.0), (340.0, 800.0), (860.0, 360.0)] {
+        app.set_viewport(width, height, 1.25);
+        app.build_frame().unwrap();
+        let scene = app.tree_mut().emit_scene();
+        let mut paintings = scene.iter().filter_map(|(_, item)| {
+            let DisplayItem::Image {
+                bounds,
                 fit,
                 position,
                 source,
                 ..
             } = item
-            {
-                Some((*fit, *position, *source))
-            } else {
-                None
+            else {
+                return None;
+            };
+            Some(ImagePlacement::resolve(*bounds, natural, *fit, *position, *source).unwrap())
+        });
+        let first = paintings.next().unwrap();
+        let bounds = first.destination;
+        match artwork {
+            Artwork::CherryBlossom | Artwork::Swallows | Artwork::Koi => {
+                assert_eq!((bounds.x, bounds.y), (0.0, 0.0));
+                assert!(bounds.bottom() < height / 2.0);
+                assert!(bounds.right() < width);
+                if artwork == Artwork::Koi {
+                    let second = paintings.next().unwrap();
+                    assert!(first.source.right() <= second.source.x);
+                    assert!(second.destination.y > height / 2.0);
+                    assert!((second.destination.right() - width).abs() < 1.0);
+                    assert!((second.destination.bottom() - height).abs() < 1.0);
+                }
             }
-        })
-        .unwrap();
-    let placement = |left| {
-        let sheet = Rect::from_edges(left, 44.0, 1188.0, 748.0);
-        let canvas = Canvas::of_sheet(sheet, 1.25).unwrap();
-        let size = Size::new(
-            f32::from(u16::try_from(canvas.width).unwrap()),
-            f32::from(u16::try_from(canvas.height).unwrap()),
-        );
-        let placed = ImagePlacement::resolve(sheet, size, fit, position, source).unwrap();
-        (canvas, placed.destination.right(), placed.destination.w)
-    };
-    let collapsed = placement(COLLAPSED_WIDTH);
-    for left in [OPEN_WIDTH, 201.5, 110.0] {
-        assert_eq!(placement(left), collapsed);
+            Artwork::Heron | Artwork::Jellyfish => {
+                assert!(bounds.x > width / 2.0);
+                assert!(bounds.y > 0.0);
+                assert!(bounds.bottom() <= height);
+            }
+        }
+        assert!(paintings.next().is_none());
     }
 }

@@ -2157,6 +2157,8 @@ fn artwork_entries(
     .collect()
 }
 
+const ARTWORK_WIDTH: f32 = 196.0;
+
 pub fn artwork_menu(
     controller: &SettingsController,
     core: &Core,
@@ -2169,7 +2171,7 @@ pub fn artwork_menu(
         Some(core.settings().preferences().displayed_artwork),
         artwork_entries(controller),
         Rc::clone(&controller.artwork_select),
-        ui::CONTROL_WIDTH,
+        ARTWORK_WIDTH,
     )
     .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
     .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
@@ -2190,14 +2192,18 @@ fn artwork_row(
         artwork_entries(controller),
         Rc::clone(&controller.artwork_select),
     )
-    .label("Displayed artwork")
+    .label("Artwork")
     .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
     .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
     .build();
     Row::setting(
-        "Displayed artwork",
-        "painting photograph picture engraving background",
-        ui::fixed(select),
+        "Artwork",
+        "painting picture watercolor cherry blossom tree swallows koi heron jellyfish background",
+        Container::new()
+            .width(ARTWORK_WIDTH)
+            .style(Style::new().flex_shrink(0.0))
+            .child(select)
+            .build(),
     )
 }
 
