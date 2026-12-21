@@ -21,6 +21,10 @@ impl Returned {
         Ok(returned_state(&query).map(|state| Self { state, query }))
     }
 
+    #[expect(
+        clippy::future_not_send,
+        reason = "The sign-in return channel lives on the browser window"
+    )]
     pub(super) async fn hand_over(self, canvas: &HtmlCanvasElement) -> Result<(), JsValue> {
         canvas.set_attribute("data-startup-stage", "sign-in-returning")?;
         let channel = BroadcastChannel::new(RETURN_CHANNEL)?;

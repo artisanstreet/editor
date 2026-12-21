@@ -35,10 +35,10 @@ struct PageNotification {
 }
 
 struct Page {
-    window: Window,
     icon: Option<String>,
+    window: Window,
     worker: Option<ServiceWorkerContainer>,
-    from_page: HashMap<String, PageNotification>,
+    visible: HashMap<String, PageNotification>,
     asking: Rc<Cell<Asking>>,
     respond: Respond,
     _asks: [Listener; 2],
@@ -62,10 +62,17 @@ fn has(target: &JsValue, name: &str) -> bool {
 }
 
 fn icon(window: &Window) -> Option<String> {
-    let base = window.document()?.base_uri().ok()??;
-    web_sys::Url::new_with_base("./favicon.ico", &base)
-        .ok()
-        .map(|address| address.href())
+    let resolved = window.document()?.base_uri().and_then(|base| {
+        base.map(|base| web_sys::Url::new_with_base("./favicon.ico", &base))
+            .transpose()
+    });
+    match resolved {
+        Ok(address) => address.map(|url| url.href()),
+        Err(error) => {
+            tracing::warn!(?error, "could not resolve the browser notification icon");
+            None
+        }
+    }
 }
 
 fn ask_when_wanted(window: &Window, asking: &Cell<Asking>) {
@@ -90,6 +97,10 @@ fn ask_when_wanted(window: &Window, asking: &Cell<Asking>) {
     });
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "Service worker registration awaits a JavaScript Promise"
+)]
 async fn registration(
     worker: &ServiceWorkerContainer,
 ) -> Result<ServiceWorkerRegistration, WorkerError> {
@@ -102,6 +113,10 @@ async fn registration(
     Ok(found.unchecked_into())
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "The notification belongs to this browser context"
+)]
 async fn show_from_worker(
     worker: ServiceWorkerContainer,
     title: String,
@@ -117,6 +132,10 @@ async fn show_from_worker(
         .map_err(WorkerError::Show)
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "The service worker registration belongs to this browser context"
+)]
 async fn withdraw_from_worker(
     worker: ServiceWorkerContainer,
     tag: String,
@@ -178,7 +197,7 @@ impl Page {
             icon: icon(&window),
             window,
             worker,
-            from_page: HashMap::new(),
+            visible: HashMap::new(),
             asking,
             respond,
             _asks: asks,
@@ -228,7 +247,7 @@ impl Page {
         match web_sys::Notification::new_with_options(&notification.title, &options) {
             Ok(shown) => {
                 let opened = self.opened(&shown, &notification.tag)?;
-                self.from_page.insert(
+                self.visible.insert(
                     notification.tag,
                     PageNotification {
                         shown,
@@ -246,7 +265,7 @@ impl Page {
     }
 
     fn withdraw(&mut self, tag: &str) {
-        match (self.from_page.remove(tag), &self.worker) {
+        match (self.visible.remove(tag), &self.worker) {
             (Some(notification), _) => notification.shown.close(),
             (None, Some(worker)) => follow(withdraw_from_worker(worker.clone(), tag.to_owned())),
             (None, None) => {}
@@ -284,6 +303,10 @@ impl NotificationCenter {
         }
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "NotificationCenter shares the native result type and reports worker failures asynchronously"
+    )]
     pub(super) fn withdraw(&mut self, tag: &str) -> Result<(), NotificationError> {
         match &mut self.0 {
             Support::Available(page) => page.withdraw(tag),

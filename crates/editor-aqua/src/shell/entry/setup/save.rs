@@ -24,6 +24,13 @@ struct Changes {
 }
 
 impl Changes {
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::future_not_send,
+            reason = "The browser Forge client awaits JavaScript promises on the window thread"
+        )
+    )]
     async fn apply(
         self,
         client: ForgeClient,

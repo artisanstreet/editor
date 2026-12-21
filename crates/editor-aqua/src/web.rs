@@ -31,6 +31,10 @@ fn requested(flag: &str) -> bool {
 mod sign_in_return;
 
 #[wasm_bindgen]
+#[expect(
+    clippy::future_not_send,
+    reason = "Editor startup awaits WebGPU and DOM objects on the window thread"
+)]
 pub async fn start(canvas: HtmlCanvasElement) -> Result<(), JsValue> {
     if let Some(returned) = sign_in_return::Returned::here()? {
         return returned.hand_over(&canvas).await;

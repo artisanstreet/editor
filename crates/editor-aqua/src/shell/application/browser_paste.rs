@@ -361,6 +361,10 @@ mod browser {
         }
     }
 
+    #[expect(
+        clippy::future_not_send,
+        reason = "Clipboard file requests hold browser Blob handles"
+    )]
     async fn read_in_order(mut requests: mpsc::Receiver<Request>, ready: Sender<Delivery>) {
         while let Some(request) = requests.recv().await {
             let delivery = match request {
@@ -383,6 +387,10 @@ mod browser {
         }
     }
 
+    #[expect(
+        clippy::future_not_send,
+        reason = "The pasted image list contains browser File handles"
+    )]
     async fn read_paste(text: Option<String>, images: Vec<ClipboardFile>) -> Vec<ClipboardPaste> {
         let mut pastes = Vec::new();
         for file in images {
@@ -419,6 +427,10 @@ mod browser {
         Decode(#[from] super::DecodeError),
     }
 
+    #[expect(
+        clippy::future_not_send,
+        reason = "The browser file read awaits a JavaScript Promise"
+    )]
     async fn decode_file(file: &ClipboardFile) -> Result<aqua_ui::input::PasteImage, ReadError> {
         let buffer = JsFuture::from(file.read().map_err(ReadError::Browser)?)
             .await

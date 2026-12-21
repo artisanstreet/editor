@@ -731,7 +731,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 move |outcome| {
                     use crate::settings::view::ViewAction;
                     let result = match crate::ui::dialogs::chosen_path(outcome) {
-                        Ok(Some(path)) => write_diagnostics(path, &report),
+                        Ok(Some(path)) => write_diagnostics(&path, &report),
                         Ok(None) => return,
                         Err(error) => Err(crate::core::Problem::detailed(
                             "Couldn't choose where to save diagnostics.",
@@ -2269,15 +2269,18 @@ fn theme_shimmer(dark: bool) -> aqua_core::scene::HslSnapshotTransition {
 mod idle_wakes;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_diagnostics(path: std::path::PathBuf, report: &str) -> Result<(), crate::core::Problem> {
-    std::fs::write(&path, report.as_bytes()).map_err(|source| {
-        let error = crate::settings::about::WriteDiagnosticsError { path, source };
+fn write_diagnostics(path: &std::path::Path, report: &str) -> Result<(), crate::core::Problem> {
+    std::fs::write(path, report.as_bytes()).map_err(|source| {
+        let error = crate::settings::about::WriteDiagnosticsError {
+            path: path.to_path_buf(),
+            source,
+        };
         crate::core::Problem::caused_by("Couldn't save the diagnostics file.", &error)
     })
 }
 
 #[cfg(target_arch = "wasm32")]
-fn write_diagnostics(path: std::path::PathBuf, report: &str) -> Result<(), crate::core::Problem> {
+fn write_diagnostics(path: &std::path::Path, report: &str) -> Result<(), crate::core::Problem> {
     let parts = web_sys::js_sys::Array::of1(&wasm_bindgen::JsValue::from_str(report));
     crate::core::browser_download::text(&path.to_string_lossy(), &parts).map_err(|error| {
         crate::core::Problem::caused_by("Couldn't save the diagnostics file.", &error)
