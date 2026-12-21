@@ -242,7 +242,7 @@ pub struct StoredLeaf {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LeafKind {
     Plain,
-    Message,
+    Message { images: usize },
 }
 
 enum LeafMentions {
@@ -255,6 +255,7 @@ struct MessageMentions {
     record: artisan_markdown_index::LeafRecord,
     record_bytes: usize,
     start: usize,
+    images: usize,
     applied: Vec<artisan_mentions::MessageMention>,
 }
 
@@ -277,7 +278,13 @@ impl MessageMentions {
         if self.current(vocabulary) {
             return Revision::Kept;
         }
-        match super::mentions::record_mentions(&self.record, self.start, source, vocabulary, 0) {
+        match super::mentions::record_mentions(
+            &self.record,
+            self.start,
+            source,
+            vocabulary,
+            self.images,
+        ) {
             Ok(resolved) if resolved == self.applied => {
                 self.resolved_with.replace(Arc::clone(vocabulary));
                 Revision::Kept
@@ -664,7 +671,7 @@ fn leaf_offset(leaf: &str, offset: u64) -> Result<usize, PrepareLeafError> {
 struct LeafJob<'a> {
     key: &'a str,
     descriptor: &'a SourceLeafDescriptor,
-    vocabulary: Option<&'a Arc<artisan_mentions::MessageVocabulary>>,
+    message: Option<(&'a Arc<artisan_mentions::MessageVocabulary>, usize)>,
 }
 
 fn prepare_parts(
@@ -699,8 +706,8 @@ fn prepare_parts(
         leaf: leaf(),
         source,
     };
-    let (content, resolved) = match job.vocabulary {
-        Some(vocabulary) => {
+    let (content, resolved) = match job.message {
+        Some((vocabulary, images)) => {
             let message = super::source_index::normalize_message_record(
                 &record,
                 start,
@@ -708,12 +715,12 @@ fn prepare_parts(
                 engine,
                 &mut super::NoFenceTokenMemo,
                 vocabulary,
-                0,
+                images,
             )
             .map_err(normalized)?;
             (
                 message.content,
-                Some((Arc::clone(vocabulary), message.mentions)),
+                Some((Arc::clone(vocabulary), images, message.mentions)),
             )
         }
         None => (
@@ -731,12 +738,13 @@ fn prepare_parts(
             * size_of::<artisan_markdown_index::TableAlignment>()
         + leaf_context.spacing.capacity() * size_of::<artisan_markdown_index::LeafSpacing>();
     let (mentions, record_bytes) = match resolved {
-        Some((vocabulary, applied)) => (
+        Some((vocabulary, images, applied)) => (
             LeafMentions::Message(Box::new(MessageMentions {
                 resolved_with: std::cell::RefCell::new(vocabulary),
                 record,
                 record_bytes,
                 start,
+                images,
                 applied,
             })),
             record_bytes,
@@ -1065,9 +1073,10 @@ impl StoredOwner {
         source: &StoredSource,
         ordinal: usize,
         vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
+        images: usize,
     ) -> LeafPreparation {
         self.revise_mentions(vocabulary);
-        self.prepare_leaf(key, source, ordinal, LeafKind::Message)
+        self.prepare_leaf(key, source, ordinal, LeafKind::Message { images })
     }
 
     pub fn revise_mentions(&mut self, vocabulary: &Arc<artisan_mentions::MessageVocabulary>) {
@@ -1344,16 +1353,18 @@ impl StoredOwner {
             }
         };
         let descriptor = entry.descriptor.clone();
-        let vocabulary = match entry.kind {
+        let message = match entry.kind {
             LeafKind::Plain => None,
-            LeafKind::Message => Some(Arc::clone(&self.vocabulary)),
+            LeafKind::Message { images } => Some((Arc::clone(&self.vocabulary), images)),
         };
         let generation = entry.generation;
         let key = key.to_owned();
         let sender = self.delivery.sender();
         let (reply, receiver) = tokio::sync::oneshot::channel();
         let job_key = key.clone();
-        let attempted = vocabulary.clone();
+        let attempted = message
+            .as_ref()
+            .map(|(vocabulary, _)| Arc::clone(vocabulary));
         let job: WorkerJob = Box::new(move |engine| {
             if reply.is_closed() {
                 return;
@@ -1361,7 +1372,9 @@ impl StoredOwner {
             let job = LeafJob {
                 key: &job_key,
                 descriptor: &descriptor,
-                vocabulary: vocabulary.as_ref(),
+                message: message
+                    .as_ref()
+                    .map(|(vocabulary, images)| (vocabulary, *images)),
             };
             let result = prepare_parts(&job, &input, engine).map_err(|error| {
                 Box::new(FailedPreparation {

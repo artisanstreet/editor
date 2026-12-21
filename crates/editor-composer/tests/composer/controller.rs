@@ -174,6 +174,7 @@ fn a_restored_send_waiting_on_a_choice_asks_for_the_choice_and_refuses_another_s
         },
         base: None,
         post: None,
+        positions: Vec::new(),
         lost: Vec::new(),
         set_aside: Vec::new(),
     };
@@ -273,6 +274,7 @@ fn sending_while_a_draft_kept_beside_waits_for_a_choice_is_refused_and_keeps_the
         },
         base: None,
         post: None,
+        positions: Vec::new(),
         lost: Vec::new(),
         set_aside: Vec::new(),
     };
@@ -367,6 +369,7 @@ fn a_draft_kept_on_this_device_shows_once_read_and_the_composer_waits_for_it() {
                 },
                 base: None,
                 post: None,
+                positions: Vec::new(),
                 lost: Vec::new(),
                 set_aside: Vec::new(),
             },

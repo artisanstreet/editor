@@ -916,6 +916,7 @@ fn stored_metadata_closing_a_tag_it_never_opened_is_a_typed_error() {
 }
 
 struct MessageSource {
+    images: usize,
     owner: StoredOwner,
     source: StoredSource,
     leaves: Vec<(String, String)>,
@@ -962,6 +963,7 @@ fn message_source(provider: ScopedSourceProvider, text: &str) -> MessageSource {
         panic!("expected cached page")
     };
     MessageSource {
+        images: 0,
         owner,
         source,
         leaves,
@@ -987,7 +989,9 @@ impl MessageSource {
         let generation = self.owner.next_generation();
         self.owner.leaves.push_back(LeafEntry {
             key: format!("leaf:{ordinal}"),
-            kind: LeafKind::Message,
+            kind: LeafKind::Message {
+                images: self.images,
+            },
             source: self.source.clone(),
             descriptor,
             generation,
@@ -1003,10 +1007,13 @@ impl MessageSource {
         vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
     ) -> Option<Rc<StoredLeaf>> {
         let source = self.source.clone();
-        match self
-            .owner
-            .message_leaf(&format!("leaf:{ordinal}"), &source, ordinal, vocabulary)
-        {
+        match self.owner.message_leaf(
+            &format!("leaf:{ordinal}"),
+            &source,
+            ordinal,
+            vocabulary,
+            self.images,
+        ) {
             LeafPreparation::Ready(leaf) => Some(leaf),
             LeafPreparation::Pending => None,
             LeafPreparation::Failed(error) => panic!("leaf {ordinal} failed: {error}"),
@@ -1134,6 +1141,35 @@ fn remarked(updates: &[StoredUpdate], ordinal: usize) -> bool {
                 ordinal,
             }
     })
+}
+
+#[test]
+fn stored_messages_keep_their_image_positions_when_the_available_skills_change() {
+    let (_directory, _core, _config, provider) = owner_fixture();
+    let mut stored = message_source(
+        provider,
+        "Look at these.\n\nCompare [Image 2] with [Image 1] and run $review. Ignore [Image 3].",
+    );
+    stored.images = 2;
+    let before = vocabulary(&[]);
+    stored.waiting(1, &before);
+    stored.drain_until("the stored images to be marked", |updates| {
+        updates
+            .iter()
+            .any(|update| matches!(update, StoredUpdate::Leaf { ordinal: 1, .. }))
+    });
+    let original = stored.shown(1, &before).expect("the paragraph with images");
+    assert_eq!(chips(&original), 2);
+    let after = vocabulary(&["review"]);
+    stored.owner.revise_mentions(&after);
+    stored.drain_until("the skill to be added beside the images", |updates| {
+        remarked(updates, 1)
+    });
+    let revised = stored.shown(1, &after).expect("the marked paragraph");
+    assert_eq!(chips(&revised), 3);
+    assert_eq!(original.source(), revised.source());
+    stored.images = 1;
+    assert!(stored.shown(1, &after).is_none());
 }
 
 #[test]

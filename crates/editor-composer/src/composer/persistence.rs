@@ -2,8 +2,8 @@ use super::attachment::{PendingUpload, ReadImageError, upload_image};
 use super::controller::SendRefusal;
 use super::draft_body::DraftBody;
 use super::draft_session::{
-    AdoptImageError, AdoptedImage, AdoptionKey, DraftSession, KeptDraft, KeptLostImage, LostKey,
-    Operation, PostMessageError, SAVE_DELAY, Submission, Unrecovered,
+    AdoptImageError, AdoptedImage, AdoptionKey, ArrivedImage, DraftSession, KeptDraft,
+    KeptLostImage, LostKey, Operation, PostMessageError, SAVE_DELAY, Submission, Unrecovered,
 };
 use super::spool::{
     BesideSlot, DraftSpool, Holder, KeepSpooledDraftError, KeptBesideError, Serving, Slot,
@@ -29,7 +29,7 @@ pub enum SessionEvent {
     Changed,
     Accepted { thread: ThreadId, item: ItemId },
     HandedBack { thread: ThreadId, item: ItemId },
-    ImageAdopted(BlobHash),
+    ImageAdopted(Arc<ArrivedImage>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +244,27 @@ impl DraftLease {
 
     pub fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
         &self.wake
+    }
+
+    pub(crate) fn awaiting_inline_image(&self) -> bool {
+        self.handle.read(|state| {
+            state.awaiting_inline_image()
+                || self.viewer.events().iter().any(
+                    |event| matches!(event, SessionEvent::ImageAdopted(image) if image.inline()),
+                )
+        })
+    }
+
+    pub(crate) fn queue_edit(&self, mut body: DraftBody, seen: u64, uploading: bool) {
+        let shared = self.handle.0.shared();
+        if seen == shared.state.epoch() {
+            for event in self.viewer.events().iter() {
+                if let SessionEvent::ImageAdopted(image) = event {
+                    image.include(&mut body);
+                }
+            }
+        }
+        self.handle.queue_locked(shared, body, seen, uploading);
     }
 
     pub fn drain_events(&mut self) -> Vec<SessionEvent> {
@@ -880,28 +901,34 @@ fn read_images(host: &HostId, snapshot: Snapshot) -> PreparedDraft {
         mut draft,
         images,
     } = snapshot;
+    let mut positions = std::mem::take(&mut draft.positions).into_iter();
     let images = images
         .into_iter()
-        .filter_map(|(name, image)| match image {
-            AdoptedImage::Read(bytes) => Some(bytes),
-            AdoptedImage::Unread(upload) => match upload.read() {
-                Ok(bytes) => Some(Arc::from(bytes)),
-                Err(source) => {
-                    let error = KeepLocallyError::Image(source);
-                    tracing::error!(
-                        host = %host,
-                        %scope,
-                        image = %name,
-                        error = %::diagnostics::chain(&error),
-                        "couldn't keep a pasted image on this device; keeping the rest of the draft"
-                    );
-                    draft.lost.push(KeptLostImage {
-                        name,
-                        reason: ::diagnostics::chain(&error),
-                    });
-                    None
-                }
-            },
+        .filter_map(|(name, image)| {
+            let places = positions.next().expect("invariant: each live upload has its own list of positions");
+            let bytes = match image {
+                AdoptedImage::Read(bytes) => Some(bytes),
+                AdoptedImage::Unread(upload) => match upload.read() {
+                    Ok(bytes) => Some(Arc::from(bytes)),
+                    Err(source) => {
+                        let error = KeepLocallyError::Image(source);
+                        tracing::error!(
+                            host = %host,
+                            %scope,
+                            image = %name,
+                            error = %::diagnostics::chain(&error),
+                            "couldn't keep a pasted image on this device; keeping the rest of the draft"
+                        );
+                        draft.lost.push(KeptLostImage {
+                            name,
+                            reason: ::diagnostics::chain(&error),
+                        });
+                        None
+                    }
+                },
+            }?;
+            draft.positions.push(places);
+            Some(bytes)
         })
         .collect();
     PreparedDraft { draft, images }
@@ -910,13 +937,20 @@ fn read_images(host: &HostId, snapshot: Snapshot) -> PreparedDraft {
 fn unspool(
     host: &HostId,
     scope: &str,
-    spooled: SpooledDraft,
+    mut spooled: SpooledDraft,
 ) -> (KeptDraft, Vec<PendingUpload>, Vec<KeptLostImage>) {
     let mut images = Vec::new();
     let mut damaged = Vec::new();
-    for image in spooled.images {
+    let positions = std::mem::take(&mut spooled.draft.positions)
+        .into_iter()
+        .chain(std::iter::repeat_with(Vec::new));
+    for (image, places) in spooled.images.into_iter().zip(positions) {
         match image {
-            Ok(bytes) => images.push(PendingUpload::kept(bytes)),
+            Ok(bytes) => {
+                let mut upload = PendingUpload::kept(bytes);
+                upload.positions = places;
+                images.push(upload);
+            }
             Err(error) => {
                 tracing::error!(
                     host = %host,
@@ -1102,7 +1136,15 @@ impl DraftHandle {
     }
 
     pub fn adopt_image(&self, upload: PendingUpload) {
-        self.mutate(|shared| shared.state.adopt(upload));
+        self.adopt_images(vec![upload]);
+    }
+
+    pub(crate) fn adopt_images(&self, uploads: Vec<PendingUpload>) {
+        self.mutate(|shared| {
+            for upload in uploads {
+                shared.state.adopt(upload);
+            }
+        });
         self.start_uploads();
     }
 
@@ -1146,8 +1188,8 @@ impl DraftHandle {
                         result = session.read_and_upload(key, image) => result,
                     };
                     session.mutate(|shared| {
-                        if let Some(hash) = shared.state.adopted(key, result) {
-                            shared.emit(&SessionEvent::ImageAdopted(hash));
+                        if let Some(image) = shared.state.adopted(key, result) {
+                            shared.emit(&SessionEvent::ImageAdopted(Arc::new(image)));
                         }
                     });
                     session.flush();
@@ -1249,18 +1291,25 @@ impl DraftHandle {
 
     fn hand_over(&self) -> Option<(KeptDraft, Vec<PendingUpload>, Kept)> {
         let shared = self.0.shared();
-        let snapshot = shared
+        let mut snapshot = shared
             .state
             .keepable()
             .then(|| Snapshot::of(&shared.state))?;
         let kept = *self.0.kept();
         self.publish(shared, |shared| shared.state.remove());
+        let mut positions = std::mem::take(&mut snapshot.draft.positions).into_iter();
         let images = snapshot
             .images
             .into_iter()
-            .map(|(_, image)| match image {
-                AdoptedImage::Unread(upload) => upload,
-                AdoptedImage::Read(bytes) => PendingUpload::kept(bytes.to_vec()),
+            .map(|(_, image)| {
+                let mut upload = match image {
+                    AdoptedImage::Unread(upload) => upload,
+                    AdoptedImage::Read(bytes) => PendingUpload::kept(bytes.to_vec()),
+                };
+                upload.positions = positions
+                    .next()
+                    .expect("invariant: each live upload has its own list of positions");
+                upload
             })
             .collect();
         Some((snapshot.draft, images, kept))
@@ -1314,7 +1363,16 @@ impl DraftHandle {
     }
 
     pub fn queue(&self, body: DraftBody, seen: u64, uploading: bool) {
-        let mut shared = self.0.shared();
+        self.queue_locked(self.0.shared(), body, seen, uploading);
+    }
+
+    fn queue_locked(
+        &self,
+        mut shared: MutexGuard<'_, Shared>,
+        body: DraftBody,
+        seen: u64,
+        uploading: bool,
+    ) {
         if !shared.state.queue(body, seen, uploading) {
             return;
         }

@@ -131,6 +131,7 @@ fn kept(text: &str) -> KeptDraft {
         },
         base: None,
         post: None,
+        positions: Vec::new(),
         lost: Vec::new(),
         set_aside: Vec::new(),
     }

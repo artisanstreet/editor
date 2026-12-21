@@ -330,11 +330,16 @@ impl Composer {
             .into_iter()
             .map(|(source, name)| PendingUpload::held(source, name))
             .collect();
-        uploads.extend(
-            self.attachments
-                .as_mut()
-                .map_or_else(Vec::new, Attachments::take_unfinished),
-        );
+        if self
+            .attachments
+            .as_ref()
+            .is_some_and(Attachments::uploading)
+        {
+            let text = self.message_text();
+            if let Some(attachments) = &mut self.attachments {
+                uploads.extend(attachments.take_unfinished_in(&text));
+            }
+        }
         if uploads.is_empty() {
             return;
         }
@@ -345,9 +350,7 @@ impl Composer {
                 self.target.host()
             )
         });
-        for upload in uploads {
-            session.adopt_image(upload);
-        }
+        session.adopt_images(uploads);
     }
 
     pub fn host_instance(&self) -> Option<HostInstance> {
@@ -1335,7 +1338,7 @@ impl Composer {
             .attachments
             .as_ref()
             .is_some_and(Attachments::uploading);
-        session.queue(self.draft_body(), self.shown_epoch, uploading);
+        session.queue_edit(self.draft_body(), self.shown_epoch, uploading);
     }
 
     pub fn release_if_host_gone(&mut self, core: &Core) -> bool {
@@ -1379,20 +1382,27 @@ impl Composer {
         let recovering = session.read(DraftSession::recovering);
         self.reconcile();
         self.settle_refusal(core);
+        let mut adopted = Vec::new();
         for event in &events {
             match event {
                 SessionEvent::Accepted { .. }
                 | SessionEvent::HandedBack { .. }
                 | SessionEvent::Changed => {}
-                SessionEvent::ImageAdopted(hash) => {
+                SessionEvent::ImageAdopted(image) => {
+                    let hash = &image.hash;
                     if self.restore_revision != Some(self.edit_revision)
                         && let Some(attachments) = &mut self.attachments
-                        && !attachments.contains(hash)
                     {
-                        attachments.restore(hash.clone());
+                        let mark = attachments
+                            .mark_for(hash)
+                            .or_else(|| attachments.restore(hash.clone()));
+                        adopted.extend(mark);
                     }
                 }
             }
+        }
+        if !adopted.is_empty() {
+            self.restore_adopted_marks(&adopted);
         }
         self.editor
             .borrow_mut()
@@ -1423,6 +1433,52 @@ impl Composer {
         self.add_held_images();
         self.restore_cancelled_drafts();
         events
+    }
+
+    fn restore_adopted_marks(&mut self, adopted: &[char]) {
+        let (Some(session), Some(attachments)) = (&self.session, &self.attachments) else {
+            return;
+        };
+        let restored = session.read(|state| {
+            let body = state.shown()?;
+            let marks = body
+                .images
+                .iter()
+                .map(|hash| attachments.mark_for(hash))
+                .collect::<Vec<_>>();
+            Some(image_marks::drawn(&body.text, &marks))
+        });
+        let Some(restored) = restored else {
+            return;
+        };
+        let current = self.message_text();
+        let additions = image_marks::additions(&current, &restored, adopted);
+        if additions.is_empty() {
+            return;
+        }
+        if self.questionnaire.aside_text().is_some() {
+            let mut text = current;
+            for (at, value) in additions.into_iter().rev() {
+                text.insert_str(at, &value);
+            }
+            self.questionnaire.restore_aside_text(&text);
+        } else {
+            let mut editor = self.editor.borrow_mut();
+            let selection = editor.selection();
+            let reversed = editor.selection_reversed();
+            let shifted = |at: usize| {
+                at + additions
+                    .iter()
+                    .filter(|(start, _)| *start < at)
+                    .map(|(_, value)| value.len())
+                    .sum::<usize>()
+            };
+            for (at, value) in additions.iter().rev() {
+                editor.replace(*at..*at, value);
+            }
+            editor.set_selection(shifted(selection.start)..shifted(selection.end), reversed);
+        }
+        self.follow_marks();
     }
 
     pub(crate) fn reconcile(&mut self) {
@@ -1759,6 +1815,9 @@ impl Composer {
         if session.read(DraftSession::sending) {
             return Err(SendRefusal::AlreadySending);
         }
+        if session.awaiting_inline_image() {
+            return Err(SendRefusal::ImageUploading);
+        }
         if !session.read(DraftSession::sendable) {
             return Err(SendRefusal::DraftLoading);
         }
@@ -1788,6 +1847,10 @@ impl Composer {
 
     pub(crate) fn attachments_landed_for_waiting_send(&mut self) -> bool {
         if self.send_state != SendState::AwaitingAttachments
+            || self
+                .session
+                .as_ref()
+                .is_some_and(DraftLease::awaiting_inline_image)
             || self.uploads.blocking(&self.target) == Some(SendRefusal::FileUploading)
             || self
                 .attachments

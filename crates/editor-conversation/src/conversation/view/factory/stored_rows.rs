@@ -117,7 +117,12 @@ impl RowFactory {
                 return Ok((self.page_failure(&key, offset, &cause), None));
             }
         }
-        let preparation = services.owner.borrow_mut().leaf(&key, &source, block);
+        let preparation = services.owner.borrow_mut().leaf(
+            &key,
+            &source,
+            block,
+            super::blobs::sent_images(item).len(),
+        );
         let leaf = match preparation {
             LeafPreparation::Pending => return Ok((self.pending_text("Loading content…"), None)),
             LeafPreparation::Failed(error) => {
@@ -183,7 +188,7 @@ impl RowFactory {
                 on_link: Some(&self.on_link),
                 on_color: Some(&self.on_color),
                 scope: Some(&resource_scope),
-                images: &[],
+                images: &self.inline_images(item),
             },
             SelectionPlace {
                 document,

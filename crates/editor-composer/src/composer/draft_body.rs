@@ -155,6 +155,29 @@ fn changed_span<'a>(base: &str, edited: &'a str) -> Edit<'a> {
     }
 }
 
+pub(super) fn move_positions<'a>(
+    base: &str,
+    next: &str,
+    positions: impl Iterator<Item = &'a mut Vec<image_marks::Position>>,
+) {
+    if base == next {
+        return;
+    }
+    let edit = changed_span(base, next);
+    for sites in positions {
+        sites.retain_mut(|site| {
+            if site.byte <= edit.start {
+                return true;
+            }
+            if site.byte < edit.end {
+                return false;
+            }
+            site.byte = site.byte - edit.end + edit.start + edit.replacement.len();
+            true
+        });
+    }
+}
+
 fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
     if let Some(text) = reconcile(base, local, remote) {
         return Some(text.to_owned());
@@ -248,10 +271,12 @@ impl DraftBody {
         }
     }
 
-    pub(crate) fn add_image(&mut self, hash: BlobHash) {
-        if !self.images.contains(&hash) {
-            self.images.push(hash);
+    pub(crate) fn add_image(&mut self, hash: BlobHash) -> usize {
+        if let Some(index) = self.images.iter().position(|existing| *existing == hash) {
+            return index;
         }
+        self.images.push(hash);
+        self.images.len() - 1
     }
 }
 
