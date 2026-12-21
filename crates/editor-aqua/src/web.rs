@@ -35,7 +35,7 @@ mod sign_in_return;
     clippy::future_not_send,
     reason = "Editor startup awaits WebGPU and DOM objects on the window thread"
 )]
-pub async fn start(canvas: HtmlCanvasElement) -> Result<(), JsValue> {
+pub async fn start(canvas: HtmlCanvasElement, module: Option<web_sys::Url>) -> Result<(), JsValue> {
     if let Some(returned) = sign_in_return::Returned::here()? {
         return returned.hand_over(&canvas).await;
     }
@@ -48,7 +48,13 @@ pub async fn start(canvas: HtmlCanvasElement) -> Result<(), JsValue> {
         let wake = Arc::clone(&wake);
         move || wake.notify_one()
     }));
-    let mut surface = std::pin::pin!(aqua::web::prepare(canvas.clone()));
+    let target = canvas.clone();
+    let mut surface = std::pin::pin!(async move {
+        match module {
+            Some(entry) => aqua::web::prepare_with_worker(target, &entry).await,
+            None => aqua::web::prepare(target).await,
+        }
+    });
     let prepared = loop {
         tokio::select! {
             biased;

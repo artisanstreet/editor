@@ -256,11 +256,12 @@
       attributes: true,
       attributeFilter: ["data-startup-stage", "data-startup-ready"],
     });
-    import(new URL("./editor_aqua.js", document.baseURI).href)
+    const module = new URL("./editor_aqua.js", document.baseURI);
+    import(module.href)
       .then(async ({ default: initialize, start }) => {
         await initialize();
         canvas.dataset.startupStage = "renderer";
-        await start(canvas);
+        await start(canvas, module);
       })
       .catch(error => {
         presentation.disconnect();
