@@ -1093,11 +1093,14 @@ impl Route {
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
     ) -> Result<Conn, OpenChannelError> {
-        with_deadline(OPEN_DEADLINE, self.open_channel(ticket, cnf_secret, parent))
-            .await
-            .map_err(|_elapsed| OpenFailure::TimedOut)
-            .flatten()
-            .map_err(|failure| OpenChannelError { prefix, failure })
+        with_deadline(
+            OPEN_DEADLINE,
+            Box::pin(self.open_channel(ticket, cnf_secret, parent)),
+        )
+        .await
+        .map_err(|_elapsed| OpenFailure::TimedOut)
+        .flatten()
+        .map_err(|failure| OpenChannelError { prefix, failure })
     }
 
     async fn open_channel(
@@ -1531,10 +1534,10 @@ async fn begin_socket(
         let outcome = token
             .run_until_cancelled(run_pump(ws, outgoing, &incoming))
             .await;
-        token.cancel();
         if let Some(Err(error)) = outcome {
             incoming.end(error);
         }
+        token.cancel();
     }));
     Ok(out)
 }

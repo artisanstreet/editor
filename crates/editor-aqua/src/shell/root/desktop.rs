@@ -22,6 +22,8 @@ const INSTALL_COMMAND: &str = "ae forge install-screen";
 #[derive(Default)]
 pub(super) struct Desktop {
     viewer: Option<Viewer>,
+    #[cfg(target_os = "ios")]
+    resume: Option<HostInstance>,
 }
 
 struct Viewer {
@@ -70,6 +72,21 @@ enum Action {
 }
 
 impl Desktop {
+    #[cfg(target_os = "ios")]
+    pub(super) fn network(&mut self, core: &Core, network: editor_core::store::Network) {
+        if let Some(viewer) = &mut self.viewer {
+            if viewer.connected()
+                && matches!(core.screen(), Screen::RemoteDesktop { host } if *host == viewer.host)
+            {
+                self.resume = Some(viewer.instance);
+            }
+            viewer.reset();
+        }
+        if matches!(network, editor_core::store::Network::Online(_)) {
+            self.sync(core);
+        }
+    }
+
     fn sync(&mut self, core: &Core) {
         let host = if let Screen::RemoteDesktop { host } = core.workspace_screen() {
             core.host(host)
@@ -77,7 +94,13 @@ impl Desktop {
             None
         };
         match host {
-            None => self.viewer = None,
+            None => {
+                self.viewer = None;
+                #[cfg(target_os = "ios")]
+                {
+                    self.resume = None;
+                }
+            }
             Some(host)
                 if !self
                     .viewer
@@ -230,6 +253,18 @@ impl Desktop {
             .filter(|host| viewer.current(host) && host.is_live())
         else {
             return viewer.reset();
+        };
+        #[cfg(target_os = "ios")]
+        let action = match (action, self.resume) {
+            (None, Some(instance)) if instance == viewer.instance && core.network_available() => {
+                self.resume = None;
+                Some(Action::Connect)
+            }
+            (Some(action), _) => {
+                self.resume = None;
+                Some(action)
+            }
+            (None, _) => None,
         };
         if let Some(action) = action {
             match action {

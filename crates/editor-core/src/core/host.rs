@@ -443,7 +443,7 @@ pub struct HostData {
     live_streams: u64,
     suggestions: HashMap<ThreadId, String>,
     observed: watch::Sender<Option<ThreadId>>,
-    demand: watch::Sender<connection::Demand>,
+    demand: watch::Sender<connection::Subscription>,
     permission_written: watch::Sender<BTreeMap<ThreadId, u64>>,
     permission_queue: HashMap<ThreadId, VecDeque<u64>>,
     permission_serial: u64,
@@ -492,7 +492,8 @@ impl HostData {
         );
         let retry = Arc::new(Notify::new());
         let (observed, observation) = watch::channel(None);
-        let (demand, requested) = watch::channel(connection::Demand::Paused);
+        let (demand, requested) =
+            watch::channel(connection::Subscription::new(connection::Demand::Paused));
         let connection = connection::follow(
             &id,
             client.clone(),
@@ -633,18 +634,18 @@ impl HostData {
         self.client.close_relay();
     }
     pub(super) fn set_demand(&self, demand: connection::Demand) {
-        if *self.demand.borrow() == demand {
+        let previous = self.demand.borrow().demand;
+        if previous == demand {
             return;
         }
-        if demand == connection::Demand::Paused {
+        if demand.stopped() {
             self.client.close_relay();
-        } else if self.demand.borrow().active() != demand.active()
-            || *self.demand.borrow() == connection::Demand::Paused
-        {
+        } else if previous.active() != demand.active() || previous.stopped() {
             self.client
                 .route_demand(demand.active(), Arc::clone(&self.retry));
         }
-        self.demand.send_replace(demand);
+        self.demand
+            .send_modify(|subscription| subscription.change(demand));
     }
     pub(crate) fn retry_now(&self) {
         self.retry.notify_one();

@@ -124,9 +124,8 @@ struct Link {
 }
 
 impl Link {
-    async fn open(url: &str) -> Result<Arc<Self>, OpenFailure> {
+    async fn open(url: &str, token: CancellationToken) -> Result<Arc<Self>, OpenFailure> {
         let router = Arc::new(Router::default());
-        let token = CancellationToken::new();
         let out = begin_socket(
             url,
             token.clone(),
@@ -169,7 +168,10 @@ pub(super) struct Channel {
 
 impl Channel {
     fn link(&self) -> Result<Arc<Link>, SocketError> {
-        self.link.upgrade().ok_or(SocketError::Ended)
+        self.link
+            .upgrade()
+            .filter(|link| !link.token.is_cancelled())
+            .ok_or(SocketError::Ended)
     }
 
     pub(super) fn authenticate(&self, sig: &str) -> Result<(), SocketError> {
@@ -206,10 +208,40 @@ enum Connection {
     },
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Fleet(Arc<tokio::sync::Mutex<Connection>>);
+#[derive(Debug, Default)]
+struct Network {
+    connection: tokio::sync::Mutex<Connection>,
+    stop: CancellationToken,
+}
+
+#[derive(Clone, Debug)]
+pub struct Fleet(Arc<Mutex<Option<Arc<Network>>>>);
+
+impl Default for Fleet {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Some(Arc::new(Network::default())))))
+    }
+}
 
 impl Fleet {
+    fn network(&self) -> std::sync::MutexGuard<'_, Option<Arc<Network>>> {
+        self.0
+            .lock()
+            .expect("invariant: replacing a Relay network never panics")
+    }
+
+    pub fn suspend(&self) {
+        let previous = self.network().take();
+        if let Some(network) = previous {
+            network.stop.cancel();
+        }
+    }
+
+    pub fn resume(&self) {
+        self.network()
+            .get_or_insert_with(|| Arc::new(Network::default()));
+    }
+
     pub(super) async fn open(
         &self,
         url: &str,
@@ -217,7 +249,27 @@ impl Fleet {
         ticket: &str,
         token: CancellationToken,
     ) -> Result<Socket, OpenFailure> {
-        let mut connection = self.0.lock().await;
+        let network = self
+            .network()
+            .clone()
+            .ok_or(OpenFailure::Socket(SocketError::Ended))?;
+        network
+            .stop
+            .run_until_cancelled(network.open(url, machine, ticket, token))
+            .await
+            .ok_or(OpenFailure::Socket(SocketError::Ended))?
+    }
+}
+
+impl Network {
+    async fn open(
+        &self,
+        url: &str,
+        machine: &str,
+        ticket: &str,
+        token: CancellationToken,
+    ) -> Result<Socket, OpenFailure> {
+        let mut connection = self.connection.lock().await;
         let available = match &*connection {
             Connection::Connected { link, next } => link
                 .upgrade()
@@ -236,7 +288,7 @@ impl Fleet {
         };
         let (link, route) = match available {
             Some(pair) => pair,
-            None => match Link::open(url).await {
+            None => match Link::open(url, self.stop.child_token()).await {
                 Ok(link) => (link, NonZeroU32::MIN),
                 Err(error) => {
                     let error = Arc::new(error);
@@ -283,8 +335,11 @@ impl Fleet {
         let weak = Arc::downgrade(&link);
         let cancelled = token.clone();
         let cleanup = async move {
-            cancelled.cancelled().await;
-            link.close(route);
+            tokio::select! {
+                biased;
+                () = link.token.cancelled() => { link.router.readers().remove(&route); }
+                () = cancelled.cancelled() => link.close(route),
+            }
         };
         #[cfg(not(target_arch = "wasm32"))]
         drop(tokio::spawn(cleanup));

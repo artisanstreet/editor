@@ -357,6 +357,7 @@ impl Shell {
             Cause::MediaAssets,
             self.audio_assets.drain() | self.models.drain() | self.meshes_changed.replace(false),
         );
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         if window_active && !self.window_active {
             self.core.reconnect_now();
         }

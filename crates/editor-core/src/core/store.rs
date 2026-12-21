@@ -221,6 +221,19 @@ impl Effects {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    Background,
+    Offline,
+    Online(u64),
+}
+
+impl Network {
+    pub(crate) const fn online(self) -> bool {
+        matches!(self, Self::Online(_))
+    }
+}
+
 pub struct Core {
     files: EditorFiles,
     #[cfg(not(target_arch = "wasm32"))]
@@ -675,7 +688,9 @@ impl Core {
             .host()
             .or_else(|| self.active_host().map(|host| &host.id));
         self.hosts.values().for_each(|host| {
-            let demand = if !self.gate.open() {
+            let demand = if self.account.network == Network::Offline {
+                Demand::Offline
+            } else if !self.gate.open() || !self.account.network.online() {
                 Demand::Paused
             } else if selected == Some(&host.id) {
                 match self.screen {
@@ -1013,7 +1028,36 @@ impl Core {
     pub fn update_editor(&self) -> Result<(), crate::core::AeError> {
         self.account.services().ae.detach(&["update", "--yes"])
     }
+    #[must_use]
+    pub const fn network_available(&self) -> bool {
+        self.account.network.online()
+    }
+
+    pub fn set_network(&mut self, network: Network) -> bool {
+        if self.account.network == network {
+            return false;
+        }
+        if self.account.network.online() {
+            self.dials.retain(|_, dial| matches!(dial, Dial::Refused));
+            self.hosts
+                .values()
+                .for_each(|host| host.set_demand(super::connection::Demand::Paused));
+            self.account.suspend_network();
+        }
+        self.account.network = network;
+        if network.online() {
+            self.account.resume_network();
+            self.reconcile();
+        }
+        self.refresh_subscriptions();
+        self.opened.wake();
+        true
+    }
+
     pub fn reconnect_now(&mut self) {
+        if !self.account.network.online() {
+            return;
+        }
         self.account.check_machines();
         self.hosts
             .values()
@@ -1045,7 +1089,10 @@ impl Core {
         self.dial_after(id, 0);
     }
     fn dial_after(&mut self, id: &HostId, failures: u32) {
-        if self.hosts.contains_key(id) || self.dials.contains_key(id) {
+        if !self.account.network.online()
+            || self.hosts.contains_key(id)
+            || self.dials.contains_key(id)
+        {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]

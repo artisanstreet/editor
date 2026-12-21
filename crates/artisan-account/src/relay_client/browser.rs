@@ -189,10 +189,10 @@ pub(super) async fn begin_socket(
         let result = token
             .run_until_cancelled(socket.pump(outgoing, &incoming))
             .await;
-        token.cancel();
         if let Some(Err(error)) = result {
             incoming.end(error);
         }
+        token.cancel();
     }));
     Ok(out)
 }

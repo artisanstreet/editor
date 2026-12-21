@@ -253,6 +253,7 @@ impl UpdateSink for tokio::sync::mpsc::Sender<Update> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Demand {
     Paused,
+    Offline,
     Activity,
     Sidebar,
     Workspace,
@@ -261,7 +262,30 @@ pub(super) enum Demand {
     Desktop,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Subscription {
+    pub(super) demand: Demand,
+    network: u64,
+}
+
+impl Subscription {
+    pub(super) const fn new(demand: Demand) -> Self {
+        Self { demand, network: 0 }
+    }
+
+    pub(super) fn change(&mut self, demand: Demand) {
+        if demand.stopped() {
+            self.network += 1;
+        }
+        self.demand = demand;
+    }
+}
+
 impl Demand {
+    pub(super) const fn stopped(self) -> bool {
+        matches!(self, Self::Paused | Self::Offline)
+    }
+
     pub(super) const fn active(self) -> bool {
         matches!(self, Self::Workspace | Self::Conversation | Self::Desktop)
     }
@@ -273,7 +297,7 @@ pub(super) fn follow(
     updates: MappedSender<Update, HostMessage>,
     retry: Arc<Notify>,
     observed: watch::Receiver<Option<ThreadId>>,
-    demand: watch::Receiver<Demand>,
+    demand: watch::Receiver<Subscription>,
     since: Option<Seq>,
 ) -> AbortOnDropHandle<()> {
     let span = tracing::info_span!("host_events", %host);
@@ -298,7 +322,7 @@ pub async fn run(
     observed: watch::Receiver<Option<ThreadId>>,
     deadlines: Deadlines,
 ) {
-    let (_fixed, demand) = watch::channel(Demand::Conversation);
+    let (_fixed, demand) = watch::channel(Subscription::new(Demand::Conversation));
     run_scoped(
         client,
         updates,
@@ -311,27 +335,56 @@ pub async fn run(
     .await;
 }
 
+async fn ready(
+    demand: &mut watch::Receiver<Subscription>,
+    cursor: &mut Cursor,
+    updates: &impl UpdateSink,
+) -> Option<Subscription> {
+    loop {
+        let subscription = *demand.borrow_and_update();
+        if !subscription.demand.stopped() {
+            return Some(subscription);
+        }
+        cursor.stream = None;
+        if subscription.demand == Demand::Offline
+            && !updates
+                .deliver(Update::Status(ConnectionStatus::Offline {
+                    attempt: 1,
+                    reason: crate::core::Problem::new("This device is offline."),
+                    fault: Some(ForgeFault::Unreachable),
+                }))
+                .await
+        {
+            return None;
+        }
+        if demand.changed().await.is_err() {
+            return None;
+        }
+    }
+}
+
 async fn run_scoped(
     client: ForgeClient,
     updates: impl UpdateSink,
     retry: Arc<Notify>,
     mut observed: watch::Receiver<Option<ThreadId>>,
-    mut demand: watch::Receiver<Demand>,
+    mut demand: watch::Receiver<Subscription>,
     deadlines: Deadlines,
     mut cursor: Cursor,
 ) {
     let budget = Arc::new(tokio::sync::Semaphore::new(EVENT_BUDGET));
     let mut opening = Opening::Fresh;
+    let mut network = demand.borrow().network;
     loop {
-        let requested = *demand.borrow_and_update();
-        if requested == Demand::Paused {
+        let Some(subscription) = ready(&mut demand, &mut cursor, &updates).await else {
+            return;
+        };
+        if network != subscription.network {
+            network = subscription.network;
             cursor.stream = None;
-            if demand.changed().await.is_err() {
-                return;
-            }
-            continue;
+            opening = Opening::Observed { failures: 0 };
         }
-        cursor.select(requested);
+        cursor.select(subscription.demand);
         if let Some(status) = opening.status()
             && !updates.deliver(Update::Status(status)).await
         {
@@ -359,7 +412,7 @@ async fn run_scoped(
         if updates.receiver_gone() {
             return;
         }
-        let (reason, fault, close) = match result {
+        let failure = match result {
             Ok(End::Reset) => {
                 cursor.since = None;
                 cursor.engines_revision = None;
@@ -374,38 +427,23 @@ async fn run_scoped(
                 continue;
             }
             Ok(End::Dropped) => return,
-            Ok(End::Closed) => (
-                crate::core::Problem::new("Forge closed its event stream."),
-                None,
-                None,
-            ),
-            Err(error) => {
-                let fault = error.diagnose(&client).await;
-                (
-                    crate::core::Problem::caused_by(
-                        fault.map_or("Lost the connection to Forge.", ForgeFault::sentence),
-                        &error,
-                    ),
-                    fault,
-                    error.relay_close(),
-                )
-            }
+            Ok(End::Closed) => Failure::closed(),
+            Err(error) => tokio::select! {
+                biased;
+                changed = demand.wait_for(|current| current.network != network) => {
+                    if changed.is_err() { return; }
+                    continue;
+                }
+                failure = Failure::diagnose(&client, &error) => failure,
+            },
         };
-        let failures_before = if cursor
-            .live_since
-            .is_some_and(|live| live.elapsed() >= HEALTHY_STREAM)
-        {
-            0
-        } else {
-            opening.failures()
-        };
-        let attempt = NonZeroU32::MIN.saturating_add(failures_before);
+        let attempt = opening.next_attempt(&cursor);
         opening = Opening::Failed { attempt };
         if !updates
             .deliver(Update::Status(ConnectionStatus::Offline {
                 attempt: attempt.get(),
-                reason,
-                fault,
+                reason: failure.reason,
+                fault: failure.fault,
             }))
             .await
         {
@@ -414,7 +452,38 @@ async fn run_scoped(
         let presence = route.as_ref().and_then(|client| client.take_presence());
         tokio::select! {
             () = retry.notified() => {},
-            () = wait_for_redial(attempt, close, presence, &mut demand) => {},
+            changed = demand.wait_for(|current| current.network != network) => {
+                if changed.is_err() { return; }
+            }
+            () = wait_for_redial(attempt, failure.close, presence) => {},
+        }
+    }
+}
+
+struct Failure {
+    reason: crate::core::Problem,
+    fault: Option<ForgeFault>,
+    close: Option<RelayClose>,
+}
+
+impl Failure {
+    fn closed() -> Self {
+        Self {
+            reason: crate::core::Problem::new("Forge closed its event stream."),
+            fault: None,
+            close: None,
+        }
+    }
+
+    async fn diagnose(client: &ForgeClient, error: &SessionError) -> Self {
+        let fault = error.diagnose(client).await;
+        Self {
+            reason: crate::core::Problem::caused_by(
+                fault.map_or("Lost the connection to Forge.", ForgeFault::sentence),
+                error,
+            ),
+            fault,
+            close: error.relay_close(),
         }
     }
 }
@@ -423,7 +492,6 @@ async fn wait_for_redial(
     attempt: NonZeroU32,
     close: Option<RelayClose>,
     presence: Option<artisan_account::relay_client::Presence>,
-    demand: &mut watch::Receiver<Demand>,
 ) {
     let Some(wait) = redial_wait(attempt.get(), close) else {
         tracing::warn!(
@@ -433,12 +501,11 @@ async fn wait_for_redial(
         return std::future::pending().await;
     };
     if let Some(presence) = presence {
-        tokio::select! {
-            online = presence.online() => match online {
-                Ok(()) => return,
-                Err(error) => tracing::debug!(error = %::diagnostics::chain(&error), "lost the Forge presence subscription"),
-            },
-            _ = demand.wait_for(|current| *current == Demand::Paused) => return,
+        match presence.online().await {
+            Ok(()) => return,
+            Err(error) => {
+                tracing::debug!(error = %::diagnostics::chain(&error), "lost the Forge presence subscription");
+            }
         }
     }
     if let Err(error) = artisan_runtime::sleep(wait).await {
@@ -458,6 +525,17 @@ enum Opening {
 }
 
 impl Opening {
+    fn next_attempt(&self, cursor: &Cursor) -> NonZeroU32 {
+        if cursor
+            .live_since
+            .is_some_and(|live| live.elapsed() >= HEALTHY_STREAM)
+        {
+            NonZeroU32::MIN
+        } else {
+            NonZeroU32::MIN.saturating_add(self.failures())
+        }
+    }
+
     fn status(&self) -> Option<ConnectionStatus> {
         match self {
             Self::Fresh => Some(ConnectionStatus::Connecting),
@@ -526,7 +604,9 @@ impl Cursor {
             .append_pair("summary", "true")
             .append_pair("deltas", "true");
         match self.scope {
-            Demand::Paused => unreachable!("invariant: a paused Forge never opens a stream"),
+            Demand::Paused | Demand::Offline => {
+                unreachable!("invariant: a paused Forge never opens a stream")
+            }
             Demand::Activity => {
                 query.append_pair("view", "activity");
             }

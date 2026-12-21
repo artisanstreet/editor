@@ -417,6 +417,7 @@ pub struct Account {
     base_url: String,
     phase: AccountPhase,
     session: Option<SessionToken>,
+    pub(crate) network: crate::core::store::Network,
     watch: watch::MachineWatch,
     binding: Option<AeBinding>,
     last_error: Option<crate::core::Problem>,
@@ -567,6 +568,7 @@ impl Account {
             base_url,
             phase,
             session,
+            network: crate::core::store::Network::Online(0),
             watch: watch::MachineWatch::default(),
             binding: None,
             last_error: None,
@@ -976,7 +978,37 @@ impl Account {
         self.phase = AccountPhase::SignedOut { ended: None };
         self.changed();
     }
+    fn shared_relay(&self) -> Option<&artisan_account::relay_client::Fleet> {
+        match &self.services.relay {
+            crate::core::services::RelayRoute::Dial(route) => route.fleet().map(|(_, fleet)| fleet),
+            crate::core::services::RelayRoute::Off => None,
+        }
+    }
+
+    pub(crate) fn suspend_network(&mut self) {
+        self.stop_watching_machines();
+        self.stop_fleet();
+        self.sync_generation += 1;
+        self.sync = None;
+        if let Some(fleet) = self.shared_relay() {
+            fleet.suspend();
+        }
+    }
+
+    pub(crate) fn resume_network(&mut self) {
+        if let Some(fleet) = self.shared_relay() {
+            fleet.resume();
+        }
+        self.refresh();
+        if self.profile().is_some() {
+            self.refresh_fleet();
+        }
+    }
+
     pub fn refresh(&mut self) {
+        if !self.network.online() {
+            return;
+        }
         let Some(session) = self.session.clone() else {
             return;
         };

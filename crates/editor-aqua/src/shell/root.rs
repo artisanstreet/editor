@@ -200,6 +200,11 @@ impl RootViews {
 }
 
 impl SectionViews for RootViews {
+    #[cfg(target_os = "ios")]
+    fn desktop_network(&mut self, shell: &Shell, network: editor_core::store::Network) {
+        self.desktop.network(&shell.core, network);
+    }
+
     fn control_bar(
         &self,
         shell: &Shell,

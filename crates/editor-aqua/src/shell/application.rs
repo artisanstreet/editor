@@ -25,6 +25,8 @@ mod browser_startup;
 mod browser_startup_tests;
 #[cfg(target_arch = "wasm32")]
 mod listener;
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+mod network;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
@@ -56,6 +58,9 @@ pub enum BuildError {
 }
 
 pub trait SectionViews {
+    #[cfg(target_os = "ios")]
+    fn desktop_network(&mut self, _shell: &Shell, _network: editor_core::store::Network) {}
+
     fn control_bar(
         &self,
         _shell: &Shell,
@@ -188,6 +193,8 @@ pub enum NotificationStart {
     )
 )]
 pub struct ShellApplication<V> {
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+    network: network::Monitor,
     pub shell: Shell,
     pub views: V,
     pub ui: ManagedUiApp,
@@ -623,6 +630,8 @@ impl<V: SectionViews> ShellApplication<V> {
         views: V,
     ) -> Self {
         Self {
+            #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+            network: network::Monitor::new(shell.core.wake_mailbox().sender()),
             shell,
             views,
             ui: resources.into_managed(),
@@ -1314,6 +1323,17 @@ impl<V: SectionViews> ShellApplication<V> {
         }
     }
 
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+    fn apply_network(&mut self) -> bool {
+        let network = self.network.network();
+        let changed = self.shell.core.set_network(network);
+        #[cfg(target_os = "ios")]
+        if changed {
+            self.views.desktop_network(&self.shell, network);
+        }
+        changed
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one drain pass over shell, views and native effects with shared timing"
@@ -1506,6 +1526,8 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn on_start(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         self.ui.on_start(ctx, id);
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        self.apply_network();
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(links) = &self.links {
             links.bind(ctx, id);
@@ -1549,7 +1571,11 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let _tm = Tm::new("wake");
         let _span = crate::core::diagnostics::rebuild_stats::span("on_wake");
         self.ui.on_wake(ctx, id);
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        let network_changed = self.apply_network();
         let changed = self.views.wake(&mut self.shell, self.ui.ui_mut(), ctx, id);
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        let changed = network_changed || changed;
         #[cfg(any(windows, target_os = "linux"))]
         let changed = self
             .links
@@ -1756,9 +1782,17 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                     self.drain(ctx, id, true);
                 }
             }
-            WindowEvent::Occluded(_, false) => ctx.request_frame(id, FrameReason::ANIMATION),
+            WindowEvent::Occluded(_, hidden) => {
+                #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+                {
+                    self.network.cover(*hidden);
+                    self.apply_network();
+                }
+                if !hidden {
+                    ctx.request_frame(id, FrameReason::ANIMATION);
+                }
+            }
             WindowEvent::CloseRequested(_)
-            | WindowEvent::Occluded(_, true)
             | WindowEvent::RedrawRequested(_)
             | WindowEvent::Destroyed(_) => {}
         }

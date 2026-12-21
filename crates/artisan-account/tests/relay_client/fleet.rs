@@ -83,7 +83,9 @@ async fn concurrent_calls_and_events_on_twenty_forges_share_one_socket_and_recon
                 assert!(matches!(socket.recv().await.unwrap(), Inbound::Frame(frame) if frame.payload == [ticket]));
                 match socket.recv().await {
                     Err(SocketError::Closed(RelayClose::Revoked)) => revoked += 1,
-                    Ok(Inbound::Ready { .. }) => {socket.recv().await.unwrap_err();},
+                    Ok(Inbound::Ready { .. }) => {
+                        assert!(matches!(socket.recv().await, Err(SocketError::Fleet(error)) if matches!(error.as_ref(), SocketError::PeerClosed)));
+                    }
                     other => panic!("unexpected route reply {other:?}"),
                 }
             }
@@ -219,4 +221,53 @@ async fn a_missing_pong_releases_every_route_on_a_half_open_connection() {
             assert!(matches!(socket.recv().await, Err(SocketError::Fleet(failure)) if matches!(*failure, SocketError::NoPong { .. })));
         }
     }).await.expect("a silent connection should not leave any Forge waiting");
+}
+
+#[tokio::test]
+async fn a_network_switch_releases_a_stuck_handshake_and_shares_one_new_socket() {
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/fleet/test", listener.local_addr().unwrap());
+        let fleet = Fleet::default();
+        let opening = {
+            let fleet = fleet.clone();
+            let url = url.clone();
+            tokio::spawn(async move { fleet.open(&url, "stale", "initial", CancellationToken::new()).await })
+        };
+        let (_hung, _) = listener.accept().await.unwrap();
+        fleet.suspend();
+        assert!(matches!(opening.await.unwrap(), Err(OpenFailure::Socket(SocketError::Ended))));
+        assert!(matches!(fleet.open(&url, "asleep", "background", CancellationToken::new()).await, Err(OpenFailure::Socket(SocketError::Ended))));
+        fleet.resume();
+        let worker = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                for route in 1..=20 {
+                    let open = ws.next().await.unwrap().unwrap();
+                    let request: serde_json::Value = serde_json::from_str(open.to_text().unwrap()).unwrap();
+                    assert_eq!(request["route"], route);
+                    ws.send(control_packet(route, &ServerFrame::Challenge { nonce: "online".into() })).await.unwrap();
+                }
+                assert!(matches!(ws.next().await, None | Some(Ok(Message::Close(_)) | Err(_))));
+            }
+        });
+        for _ in 0..2 {
+            fleet.resume();
+            let mut sockets = try_join_all((0..20).map(|machine| {
+                let url = &url;
+                let fleet = &fleet;
+                async move { fleet.open(url, &machine.to_string(), "fresh", CancellationToken::new()).await }
+            })).await.unwrap();
+            for socket in &mut sockets {
+                assert!(matches!(socket.recv().await.unwrap(), Inbound::Challenge { nonce } if nonce == "online"));
+            }
+            fleet.suspend();
+            fleet.resume();
+            for socket in &mut sockets {
+                socket.recv().await.unwrap_err();
+            }
+        }
+        worker.await.unwrap();
+    }).await.expect("switching networks cancels the old handshake and every old reader");
 }

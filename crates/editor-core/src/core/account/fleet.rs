@@ -164,7 +164,16 @@ impl Account {
         }
     }
 
+    pub(super) fn stop_fleet(&mut self) {
+        self.replica.generation += 1;
+        self.replica.task = None;
+        self.replica.writing = false;
+    }
+
     fn request_fleet(&mut self, delay: Duration) {
+        if !self.network.online() {
+            return;
+        }
         let Some(session) = self.session.clone() else {
             return;
         };
