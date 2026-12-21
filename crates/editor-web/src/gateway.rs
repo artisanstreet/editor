@@ -1,11 +1,13 @@
 use crate::{Preview, editor_request, header_value, no_store};
 use artisan_account::network::SessionToken;
 use axum::{
-    body::{Body, Bytes},
+    body::{Body, BodyDataStream, Bytes},
     extract::{OriginalUri, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use futures::TryStreamExt as _;
+use tokio::time::{Duration, Instant, timeout_at};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Access {
@@ -96,6 +98,16 @@ pub(crate) enum GatewayError {
     Route,
     #[error("sign in to use this account route")]
     SignedOut,
+    #[error("read the Editor's account request")]
+    Upload(#[source] axum::Error),
+    #[error("the account request exceeds {limit} bytes")]
+    TooLarge { limit: usize },
+    #[error("timed out discarding an account request larger than {limit} bytes")]
+    DiscardTimeout {
+        limit: usize,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
     #[error("Core refused the account request connection")]
     Send(#[source] reqwest::Error),
     #[error("read Core's account response")]
@@ -116,6 +128,10 @@ impl IntoResponse for GatewayError {
             Self::CrossOrigin => (StatusCode::FORBIDDEN, "forbidden"),
             Self::Route => (StatusCode::NOT_FOUND, "not_found"),
             Self::SignedOut => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            Self::Upload(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+            Self::TooLarge { .. } | Self::DiscardTimeout { .. } => {
+                (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
+            }
             Self::Send(_)
             | Self::Read(_)
             | Self::Cookie(_)
@@ -152,12 +168,46 @@ fn issued_session(response: &reqwest::Response) -> Result<SessionToken, GatewayE
     Err(GatewayError::NoSession)
 }
 
+async fn discard_excess(mut stream: BodyDataStream, limit: usize) -> Result<(), GatewayError> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut remaining = 1_usize << 20;
+    while remaining > 0 {
+        let chunk = timeout_at(deadline, stream.try_next())
+            .await
+            .map_err(|source| GatewayError::DiscardTimeout { limit, source })?
+            .map_err(GatewayError::Upload)?;
+        let Some(bytes) = chunk else {
+            break;
+        };
+        remaining = remaining.saturating_sub(bytes.len());
+    }
+    Ok(())
+}
+
+async fn upload(path: &str, body: Body) -> Result<Bytes, GatewayError> {
+    let limit = match path {
+        "/v1/config/fleet" => 1 << 20,
+        "/v1/account/profile/avatar" => 384 * 1024,
+        _ => 64 * 1024,
+    };
+    let mut stream = body.into_data_stream();
+    let mut content = Vec::new();
+    while let Some(bytes) = stream.try_next().await.map_err(GatewayError::Upload)? {
+        if bytes.len() > limit - content.len() {
+            discard_excess(stream, limit).await?;
+            return Err(GatewayError::TooLarge { limit });
+        }
+        content.extend_from_slice(&bytes);
+    }
+    Ok(Bytes::from(content))
+}
+
 pub(crate) async fn send(
     State(preview): State<Preview>,
     OriginalUri(uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, GatewayError> {
     if !editor_request(&headers)
         || (method == Method::POST
@@ -167,6 +217,7 @@ pub(crate) async fn send(
     }
     let path = uri.path();
     let access = access(&method, path).ok_or(GatewayError::Route)?;
+    let body = upload(path, body).await?;
     let mut request = preview
         .0
         .http
