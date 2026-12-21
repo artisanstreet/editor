@@ -2,7 +2,7 @@ use super::board::{Allowance, Cooldown};
 use super::{Assignment, Choice};
 use crate::{
     EngineConfig, EngineId, EngineStatus, InstallState, Model, Plan, PlanReading, Seat,
-    SignInState, Timestamp, UsageLimits,
+    SignInState, Timestamp, UsageLimits, UsageWindow,
 };
 
 #[derive(
@@ -30,12 +30,13 @@ pub enum Availability {
     Paused,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Selection {
     pub config: EngineConfig,
     pub seat: Seat,
     pub metered: bool,
     pub fallback: Option<Availability>,
+    pub limit: Option<UsageWindow>,
 }
 
 #[derive(Debug)]
@@ -71,6 +72,18 @@ impl Choice {
     #[must_use]
     pub fn same_model(&self, other: &Self) -> bool {
         self.engine == other.engine && self.model == other.model
+    }
+
+    #[must_use]
+    pub fn shares_allowance(&self, other: &Self) -> bool {
+        self.engine == other.engine
+            && match (
+                Allowance::provider(self.engine, &self.model),
+                Allowance::provider(other.engine, &other.model),
+            ) {
+                (Some(first), Some(second)) => first == second,
+                _ => true,
+            }
     }
 
     #[must_use]
@@ -142,10 +155,11 @@ impl<'a> Catalog<'a> {
                             .iter()
                             .filter(|model| Some(&model.id) != status.default_model.as_ref()),
                     )
-                    .map(|model| Choice::of(status.engine, model))
+                    .map(|model| (*status, model))
             })
-            .map(|choice| {
-                let (blocked, metered) = match self.select(&choice) {
+            .map(|(status, model)| {
+                let choice = Choice::of(status.engine, model);
+                let (blocked, metered) = match self.select_model(&choice, status, model) {
                     Ok(selected) => (false, selected.metered),
                     Err(why) => (true, why == Availability::Metered),
                 };
@@ -180,6 +194,30 @@ impl<'a> Catalog<'a> {
     }
 
     pub fn select(&self, choice: &Choice) -> Result<Selection, Availability> {
+        let engine = choice.engine;
+        let status = self
+            .engines
+            .iter()
+            .find(|status| status.engine == engine)
+            .ok_or(Availability::Missing)?;
+        let model = status
+            .models
+            .iter()
+            .find(|model| model.id == choice.model)
+            .ok_or(Availability::Missing)?;
+        self.select_model(choice, status, model)
+    }
+
+    fn select_model(
+        &self,
+        choice: &Choice,
+        status: &EngineStatus,
+        model: &Model,
+    ) -> Result<Selection, Availability> {
+        let engine = status.engine;
+        if !matches!(status.install, InstallState::Installed { .. }) {
+            return Err(Availability::Missing);
+        }
         if self
             .cooling
             .iter()
@@ -187,19 +225,6 @@ impl<'a> Catalog<'a> {
         {
             return Err(Availability::CoolingDown);
         }
-        let engine = choice.engine;
-        let status = self
-            .engines
-            .iter()
-            .find(|status| {
-                status.engine == engine && matches!(status.install, InstallState::Installed { .. })
-            })
-            .ok_or(Availability::Missing)?;
-        let model = status
-            .models
-            .iter()
-            .find(|model| model.id == choice.model)
-            .ok_or(Availability::Missing)?;
         if self.images && !model.supports_images {
             return Err(Availability::Images);
         }
@@ -233,7 +258,7 @@ impl<'a> Catalog<'a> {
             if self
                 .resting
                 .iter()
-                .any(|entry| entry.engine == engine && entry.seat == seat && entry.until > self.now)
+                .any(|entry| entry.includes(choice, &seat) && entry.until > self.now)
             {
                 problem = Availability::CoolingDown;
                 continue;
@@ -243,15 +268,19 @@ impl<'a> Catalog<'a> {
                 problem = Availability::Metered;
                 continue;
             }
-            if let Err(error) = self.capacity(usage, model) {
-                problem = error;
-                continue;
-            }
+            let limit = match self.capacity(usage, model) {
+                Ok(limit) => limit,
+                Err(error) => {
+                    problem = error;
+                    continue;
+                }
+            };
             let selection = Selection {
                 config: choice.config(model),
                 seat,
                 metered,
                 fallback: None,
+                limit: limit.cloned(),
             };
             if !metered {
                 return Ok(selection);
@@ -261,69 +290,71 @@ impl<'a> Catalog<'a> {
         candidate.ok_or(problem)
     }
 
-    fn capacity(&self, usage: Option<&UsageLimits>, model: &Model) -> Result<(), Availability> {
-        let Some(usage) = usage else {
-            return if self.reserve == 100 {
-                Err(Availability::Reserved)
-            } else {
-                Ok(())
-            };
-        };
-        let used = usage
-            .windows
-            .iter()
-            .filter(|window| window.resets_at.is_none_or(|at| at > self.now))
-            .filter(|window| {
-                window
-                    .scope
-                    .as_deref()
-                    .is_none_or(|scope| applies(scope, model))
-            })
-            .map(|window| window.used_percent)
-            .fold(0.0, f64::max);
+    fn capacity<'u>(
+        &self,
+        usage: Option<&'u UsageLimits>,
+        model: &Model,
+    ) -> Result<Option<&'u UsageWindow>, Availability> {
+        let limit = usage.and_then(|reading| {
+            reading
+                .windows
+                .iter()
+                .filter(|window| window.resets_at.is_none_or(|at| at > self.now))
+                .filter(|window| {
+                    window
+                        .scope
+                        .as_deref()
+                        .is_none_or(|scope| applies(scope, model))
+                })
+                .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
+        });
+        let used = limit.map_or(0.0, |window| window.used_percent);
         if used >= 100.0 {
             Err(Availability::Exhausted)
         } else if used >= 100.0 - f64::from(self.reserve) {
             Err(Availability::Reserved)
         } else {
-            Ok(())
+            Ok(limit)
         }
     }
 
     #[must_use]
     pub fn suggestions(&self, assignment: &Assignment) -> Vec<Choice> {
-        let mut choices = self
-            .engines
-            .iter()
-            .flat_map(|engine| {
-                engine
-                    .models
-                    .iter()
-                    .map(move |model| Choice::of(engine.engine, model))
-            })
-            .filter(|choice| {
-                !assignment
+        let mut choices = Vec::new();
+        for status in &self.engines {
+            for model in status.models.iter() {
+                let choice = Choice::of(status.engine, model);
+                if assignment
                     .preferred
                     .iter()
                     .chain(&assignment.fallbacks)
-                    .any(|picked| choice.same_model(picked))
-                    && self.select(choice).is_ok()
-            })
-            .collect::<Vec<_>>();
-        choices.sort_by_key(|choice| {
-            (
-                self.select(choice).is_ok_and(|selected| selected.metered),
-                assignment
-                    .preferred
-                    .as_ref()
-                    .is_some_and(|picked| picked.engine == choice.engine),
-            )
-        });
-        choices
+                    .any(|item| item.same_model(&choice))
+                {
+                    continue;
+                }
+                if let Ok(selection) = self.select_model(&choice, status, model) {
+                    let shared = assignment
+                        .preferred
+                        .iter()
+                        .chain(&assignment.fallbacks)
+                        .any(|item| item.shares_allowance(&choice));
+                    choices.push(((selection.metered, shared), choice));
+                }
+            }
+        }
+        choices.sort_by_key(|(priority, _)| *priority);
+        choices.into_iter().map(|(_, choice)| choice).collect()
     }
 }
 
 fn metered(sign_in: &SignInState, choice: &Choice) -> bool {
+    if choice.engine == EngineId::OpenCode
+        && (choice.model.starts_with("ollama/")
+            || choice.model.starts_with("lmstudio/")
+            || choice.model.starts_with("opencode/") && choice.model.ends_with("-free"))
+    {
+        return false;
+    }
     if matches!(
         sign_in,
         SignInState::SignedIn {
@@ -335,16 +366,13 @@ fn metered(sign_in: &SignInState, choice: &Choice) -> bool {
     ) {
         return true;
     }
-    if choice.engine != EngineId::OpenCode {
-        return false;
-    }
-    !choice.model.starts_with("ollama/")
-        && !choice.model.starts_with("lmstudio/")
-        && !choice.model.starts_with("opencode-go/")
-        && !choice.model.ends_with("-free")
+    choice.engine == EngineId::OpenCode && !choice.model.starts_with("opencode-go/")
 }
 
 fn applies(scope: &str, model: &Model) -> bool {
+    if scope.eq_ignore_ascii_case("OpenCode Go") {
+        return model.id.starts_with("opencode-go/");
+    }
     let scope = scope.to_ascii_lowercase();
     let label = format!("{} {}", model.id, model.name).to_ascii_lowercase();
     for family in ["opus", "sonnet", "haiku", "spark", "gemini", "flash"] {

@@ -130,7 +130,26 @@ pub enum Trigger {
 pub struct Allowance {
     pub engine: EngineId,
     pub seat: crate::Seat,
+    #[serde(default)]
+    provider: Option<String>,
     pub until: Timestamp,
+}
+
+impl Allowance {
+    pub(super) fn provider(engine: EngineId, model: &str) -> Option<&str> {
+        match engine {
+            EngineId::OpenCode => model.split_once('/').map(|(provider, _)| provider),
+            EngineId::Claude | EngineId::Codex | EngineId::Antigravity => None,
+        }
+    }
+
+    pub(super) fn includes(&self, choice: &Choice, seat: &crate::Seat) -> bool {
+        self.engine == choice.engine
+            && self.seat == *seat
+            && self.provider.as_deref().is_none_or(|provider| {
+                Self::provider(choice.engine, &choice.model) == Some(provider)
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,12 +427,23 @@ impl Board {
         Ok(())
     }
 
-    pub fn rest(&mut self, engine: EngineId, seat: crate::Seat, now: Timestamp, until: Timestamp) {
-        self.resting
-            .retain(|entry| (entry.engine != engine || entry.seat != seat) && entry.until > now);
+    pub fn rest(
+        &mut self,
+        engine: EngineId,
+        model: &str,
+        seat: crate::Seat,
+        now: Timestamp,
+        until: Timestamp,
+    ) {
+        let provider = Allowance::provider(engine, model).map(str::to_owned);
+        self.resting.retain(|entry| {
+            (entry.engine != engine || entry.seat != seat || entry.provider != provider)
+                && entry.until > now
+        });
         self.resting.push(Allowance {
             engine,
             seat,
+            provider,
             until,
         });
     }

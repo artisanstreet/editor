@@ -168,7 +168,7 @@ fn automatic_routes_consider_compatible_models_and_hide_resting_accounts_from_re
     let second = engine(EngineId::Codex, 0);
     let assignment = Assignment::default();
     let mut board = artisan_api::daemon::board::Board::default();
-    board.rest(EngineId::Claude, Seat::Primary, 30, 60);
+    board.rest(EngineId::Claude, "second", Seat::Primary, 30, 60);
     let mut catalog = Catalog {
         engines: vec![&first, &second],
         resting: &board.resting,
@@ -299,4 +299,78 @@ fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_toge
         Tokens::default()
     );
     assert_eq!(board.ledger.totals(Some(&forge), Role::Drone).requests, 0);
+}
+
+#[test]
+fn an_exhausted_opencode_go_account_can_fall_back_to_a_local_model_without_allowing_paid_routes() {
+    let status:EngineStatus=serde_json::from_value(json!({
+        "engine":"opencode",
+        "install":{"state":"installed","version":"1"},
+        "sign_in":{"state":"signed_in"},
+        "models":[{"id":"opencode-go/first","name":"First"},{"id":"ollama/local","name":"Local"},{"id":"custom/cloud-free","name":"Custom"}],
+        "usage":{"read_at":1,"windows":[{"label":"Week","scope":"OpenCode Go","used_percent":100,"resets_at":100}]}
+    })).unwrap();
+    let catalog = catalog(&status);
+    let cloud = pick(EngineId::OpenCode, "opencode-go/first");
+    let local = pick(EngineId::OpenCode, "ollama/local");
+    let other = pick(EngineId::OpenCode, "custom/cloud-free");
+    let assignment = Assignment {
+        preferred: Some(cloud.clone()),
+        fallbacks: vec![other.clone(), local.clone()],
+        ..Assignment::default()
+    };
+    assert_eq!(catalog.select(&cloud), Err(Availability::Exhausted));
+    let selection = catalog
+        .choose(&assignment, None)
+        .expect("a local model has a separate allowance");
+    assert!(!selection.metered);
+    assert_eq!(
+        selection.config.model.as_deref(),
+        Some(local.model.as_str())
+    );
+    assert!(selection.limit.is_none());
+    assert_eq!(catalog.select(&other), Err(Availability::Metered));
+    let mut board = artisan_api::daemon::board::Board::default();
+    board.rest(EngineId::OpenCode, &cloud.model, Seat::Primary, 50, 200);
+    let after_reset = Catalog {
+        now: 101,
+        resting: &board.resting,
+        ..catalog
+    };
+    assert_eq!(after_reset.select(&cloud), Err(Availability::CoolingDown));
+    assert_eq!(after_reset.select(&local).unwrap().config, selection.config);
+}
+
+#[test]
+fn model_specific_usage_is_evaluated_and_reported_against_the_same_window() {
+    let status: EngineStatus = serde_json::from_value(json!({
+        "engine":"claude",
+        "install":{"state":"installed","version":"1"},
+        "sign_in":{"state":"signed_in"},
+        "models":[{"id":"opus","name":"Opus"},{"id":"haiku","name":"Haiku"}],
+        "usage":{"read_at":1,"windows":[
+            {"label":"Week","used_percent":30,"resets_at":200},
+            {"label":"Session","used_percent":95,"resets_at":40},
+            {"label":"Week (Opus)","scope":"Opus","used_percent":89,"resets_at":100}
+        ]}
+    }))
+    .unwrap();
+    let mut catalog = catalog(&status);
+    let opus = pick(EngineId::Claude, "opus");
+    let haiku = pick(EngineId::Claude, "haiku");
+    assert_eq!(catalog.select(&opus), Err(Availability::Reserved));
+    let selection = catalog.select(&haiku).unwrap();
+    let limit = selection.limit.unwrap();
+    assert_eq!(limit.label, "Week");
+    assert_eq!(limit.resets_at, Some(200));
+    catalog.reserve = 0;
+    assert_eq!(
+        catalog.select(&opus).unwrap().limit.unwrap().resets_at,
+        Some(100)
+    );
+    catalog.now = 100;
+    assert_eq!(
+        catalog.select(&opus).unwrap().limit.unwrap().resets_at,
+        Some(200)
+    );
 }

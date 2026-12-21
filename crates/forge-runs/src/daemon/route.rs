@@ -128,9 +128,11 @@ impl Hub {
             }
             Retry::UsageLimit { resets_at } => {
                 let until = resets_at.filter(|at| *at > now).unwrap_or(now + 900_000);
-                self.engines().rest(engine, seat.clone(), until);
+                if engine != artisan_api::EngineId::OpenCode {
+                    self.engines().rest(engine, seat.clone(), until);
+                }
                 self.store()
-                    .update_daemon(move |board| board.rest(engine, seat, now, until))
+                    .update_daemon(move |board| board.rest(engine, &model, seat, now, until))
                     .await?;
                 Continuation::UsageLimit
             }

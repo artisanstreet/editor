@@ -5,7 +5,7 @@ use super::{
 };
 use crate::settings::ui;
 use artisan_api::daemon::{Catalog, DAY};
-use artisan_api::{EngineId, Model, Seat, Timestamp};
+use artisan_api::{EngineId, Model, Timestamp};
 use editor_ui::{local_time, select::SelectEntry, theme::ArtisanTheme};
 
 fn change(value: Change) -> Action {
@@ -36,22 +36,10 @@ fn label(host: &HostData, choice: &Choice) -> String {
     format!("{} · {name}", choice.engine.display_name())
 }
 
-fn available(host: &HostData, catalog: &Catalog<'_>, choice: &Choice) -> String {
+fn available(catalog: &Catalog<'_>, choice: &Choice) -> String {
     let selected = match catalog.select(choice) {
         Ok(selected) => selected,
         Err(error) => return error.to_string(),
-    };
-    let status = host
-        .engines
-        .get(&choice.engine)
-        .expect("invariant: a selected model is in the host catalog");
-    let usage = match &selected.seat {
-        Seat::Primary => status.usage.as_ref(),
-        Seat::Pooled { account } => status
-            .accounts
-            .iter()
-            .find(|other| other.id == *account)
-            .and_then(|other| other.usage.as_ref()),
     };
     let source = if selected.metered {
         "Metered"
@@ -60,13 +48,7 @@ fn available(host: &HostData, catalog: &Catalog<'_>, choice: &Choice) -> String 
     } else {
         "Subscription"
     };
-    let Some(window) = usage.and_then(|usage| {
-        usage
-            .windows
-            .iter()
-            .filter(|window| window.resets_at.is_none_or(|reset| reset > catalog.now))
-            .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
-    }) else {
+    let Some(window) = selected.limit else {
         return format!("{source} · Usage unavailable");
     };
     let remaining = (100.0 - window.used_percent).clamp(0.0, 100.0);
@@ -120,7 +102,6 @@ fn reasoning(panel: &Panel<'_>, index: Option<usize>, choice: &Choice) -> Option
 }
 
 fn model_entries(
-    host: &HostData,
     catalog: &Catalog<'_>,
     assignment: &Assignment,
 ) -> (Vec<SelectEntry<OptionValue>>, Vec<SelectEntry<OptionValue>>) {
@@ -130,7 +111,7 @@ fn model_entries(
     for engine in &catalog.engines {
         for model in engine.models.iter() {
             let choice = Choice::of(engine.engine, model);
-            let title = label(host, &choice);
+            let title = format!("{} · {}", engine.engine.display_name(), model.name);
             let selected = assignment
                 .preferred
                 .as_ref()
@@ -161,7 +142,7 @@ fn choice_rows(panel: &Panel<'_>, catalog: &Catalog<'_>, assignment: &Assignment
     let preferred = |choice| OptionValue::Change(Change::Preferred(choice));
     let mut chosen = assignment.clone();
     chosen.preferred = catalog.primary(assignment, host.settings.default_engine_config());
-    let (choices, additions) = model_entries(host, catalog, &chosen);
+    let (choices, additions) = model_entries(catalog, &chosen);
     let model = panel.select(
         "daemon-model",
         "Select model",
@@ -171,13 +152,7 @@ fn choice_rows(panel: &Panel<'_>, catalog: &Catalog<'_>, assignment: &Assignment
     let active = chosen.preferred.as_ref();
     let detail = active.map_or_else(
         || "No model available. Check sign-in, limits and enabled engines.".to_owned(),
-        |choice| {
-            format!(
-                "{} · {}",
-                label(host, choice),
-                available(host, catalog, choice)
-            )
-        },
+        |choice| format!("{} · {}", label(host, choice), available(catalog, choice)),
     );
     let mut rows = vec![row("Preferred model", detail, Some(model))];
     if let Some(choice) = &assignment.preferred {
@@ -200,7 +175,7 @@ fn choice_rows(panel: &Panel<'_>, catalog: &Catalog<'_>, assignment: &Assignment
             .build();
         rows.push(row(
             format!("{}. {}", index + 1, label(host, choice)),
-            available(host, catalog, choice),
+            available(catalog, choice),
             Some(buttons),
         ));
         rows.extend(reasoning(panel, Some(index), choice));
@@ -215,15 +190,22 @@ fn choice_rows(panel: &Panel<'_>, catalog: &Catalog<'_>, assignment: &Assignment
         if let Some(suggestion) = catalog.suggestions(&chosen).into_iter().next() {
             let why = if chosen
                 .preferred
-                .as_ref()
-                .is_some_and(|primary| primary.engine == suggestion.engine)
+                .iter()
+                .chain(&chosen.fallbacks)
+                .any(|picked| picked.shares_allowance(&suggestion))
             {
                 "May share the same allowance"
+            } else if chosen
+                .preferred
+                .as_ref()
+                .is_some_and(|picked| picked.engine == suggestion.engine)
+            {
+                "Different provider"
             } else {
                 "Different engine"
             };
             let title = format!("Suggested · {}", label(host, &suggestion));
-            let detail = format!("{why} · {}", available(host, catalog, &suggestion));
+            let detail = format!("{why} · {}", available(catalog, &suggestion));
             rows.push(row(
                 title,
                 detail,
