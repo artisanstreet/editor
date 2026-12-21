@@ -83,6 +83,27 @@ fn relay_closes() -> [Option<tungstenite::protocol::CloseFrame>; 3] {
     ]
 }
 
+fn leaving_thread() -> tungstenite::protocol::CloseFrame {
+    tungstenite::protocol::CloseFrame {
+        code: 1000.into(),
+        reason: "leaving thread".into(),
+    }
+}
+
+async fn expect_close(
+    socket: &mut (impl futures::Stream<Item = tungstenite::Result<Message>> + Unpin),
+    frame: Option<tungstenite::protocol::CloseFrame>,
+) {
+    let received = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap();
+    assert_eq!(
+        received.unwrap().unwrap(),
+        Message::Close(frame),
+        "the gateway must preserve the close code and reason at both ends of the route"
+    );
+}
+
 async fn echo_relay(listener: tokio::net::TcpListener) {
     let (connection, _) = listener.accept().await.unwrap();
     let mut socket = tokio_tungstenite::accept_async(connection).await.unwrap();
@@ -90,10 +111,13 @@ async fn echo_relay(listener: tokio::net::TcpListener) {
         let frame = socket.next().await.unwrap().unwrap();
         socket.send(frame).await.unwrap();
     }
+    expect_close(&mut socket, Some(leaving_thread())).await;
+    socket.flush().await.unwrap();
     for close in relay_closes() {
         let (connection, _) = listener.accept().await.unwrap();
         let mut closing = tokio_tungstenite::accept_async(connection).await.unwrap();
-        closing.close(close).await.unwrap();
+        closing.close(close.clone()).await.unwrap();
+        expect_close(&mut closing, close).await;
     }
 }
 
@@ -155,19 +179,14 @@ async fn check_relay(origin: &str, cookie: &str) {
             "Relay frames must cross the bridge unchanged"
         );
     }
+    socket.close(Some(leaving_thread())).await.unwrap();
+    expect_close(&mut socket, Some(leaving_thread())).await;
     for close in relay_closes() {
         let (mut closing, _) =
             tokio_tungstenite::connect_async(request("acct_test", origin, Some(cookie)))
                 .await
                 .unwrap();
-        let received = tokio::time::timeout(Duration::from_secs(2), closing.next())
-            .await
-            .unwrap();
-        assert_eq!(
-            received.unwrap().unwrap(),
-            Message::Close(close),
-            "the browser needs the Relay's close code to decide whether to reconnect"
-        );
+        expect_close(&mut closing, close).await;
     }
     let (mut local, _) =
         tokio_tungstenite::connect_async(routed("acct_test", LOCAL_MACHINE, origin, Some(cookie)))
@@ -227,7 +246,7 @@ async fn oauth_callback_consumes_browser_state_and_keeps_core_credentials_server
     let _core = tokio::spawn(serve(upstream, core));
     let upstream_socket = listener().await;
     let relay_origin = format!("ws://{}", upstream_socket.local_addr().unwrap());
-    let _relay = tokio::spawn(echo_relay(upstream_socket));
+    let relay_task = tokio::spawn(echo_relay(upstream_socket));
     let data = tempfile::tempdir().unwrap();
     let sessions = data.path().join("web-sessions.json");
     let (origin, port, _preview) = start_preview(&core_origin, &relay_origin, &sessions).await;
@@ -323,6 +342,10 @@ async fn oauth_callback_consumes_browser_state_and_keeps_core_credentials_server
         .unwrap();
     assert_eq!(account.status(), StatusCode::OK);
     check_relay(&origin, &session).await;
+    tokio::time::timeout(Duration::from_secs(2), relay_task)
+        .await
+        .unwrap()
+        .unwrap();
 
     let (origin, _, _restarted) = start_preview(&core_origin, &relay_origin, &sessions).await;
     let me = format!("{origin}/v1/me");

@@ -190,6 +190,12 @@ enum ForwardError {
     WriteRelay(#[source] Box<tungstenite::Error>),
 }
 
+enum End {
+    Disconnected,
+    Browser(Option<CloseFrame>),
+    Relay(Option<tungstenite::protocol::CloseFrame>),
+}
+
 async fn forward(browser: WebSocket, relay: RelaySocket) -> Result<(), ForwardError> {
     let (mut to_browser, mut from_browser) = browser.split();
     let (mut to_relay, mut from_relay) = relay.split();
@@ -199,14 +205,14 @@ async fn forward(browser: WebSocket, relay: RelaySocket) -> Result<(), ForwardEr
                 BrowserFrame::Text(text) => RelayFrame::Text(text.as_str().into()),
                 BrowserFrame::Binary(bytes) => RelayFrame::Binary(bytes),
                 BrowserFrame::Ping(_) | BrowserFrame::Pong(_) => continue,
-                BrowserFrame::Close(_) => break,
+                BrowserFrame::Close(close) => return Ok(End::Browser(close)),
             };
             to_relay
                 .send(frame)
                 .await
                 .map_err(|source| ForwardError::WriteRelay(Box::new(source)))?;
         }
-        Ok(())
+        Ok(End::Disconnected)
     };
     let downlink = async {
         while let Some(frame) = from_relay.next().await {
@@ -214,26 +220,48 @@ async fn forward(browser: WebSocket, relay: RelaySocket) -> Result<(), ForwardEr
                 RelayFrame::Text(text) => BrowserFrame::Text(text.as_str().into()),
                 RelayFrame::Binary(bytes) => BrowserFrame::Binary(bytes),
                 RelayFrame::Ping(_) | RelayFrame::Pong(_) | RelayFrame::Frame(_) => continue,
-                RelayFrame::Close(close) => {
-                    let frame = close.map(|close| CloseFrame {
-                        code: close.code.into(),
-                        reason: close.reason.as_str().into(),
-                    });
-                    return to_browser
-                        .send(BrowserFrame::Close(frame))
-                        .await
-                        .map_err(ForwardError::WriteBrowser);
-                }
+                RelayFrame::Close(close) => return Ok(End::Relay(close)),
             };
             to_browser
                 .send(frame)
                 .await
                 .map_err(ForwardError::WriteBrowser)?;
         }
-        Ok(())
+        Ok(End::Disconnected)
     };
-    tokio::select! {
+    let end: Result<End, ForwardError> = tokio::select! {
         outcome = uplink => outcome,
         outcome = downlink => outcome,
+    };
+    match end? {
+        End::Disconnected => Ok(()),
+        End::Browser(close) => {
+            let frame = close.map(|close| tungstenite::protocol::CloseFrame {
+                code: close.code.into(),
+                reason: close.reason.as_str().into(),
+            });
+            to_browser
+                .flush()
+                .await
+                .map_err(ForwardError::WriteBrowser)?;
+            to_relay
+                .send(RelayFrame::Close(frame))
+                .await
+                .map_err(|source| ForwardError::WriteRelay(Box::new(source)))
+        }
+        End::Relay(close) => {
+            let frame = close.map(|close| CloseFrame {
+                code: close.code.into(),
+                reason: close.reason.as_str().into(),
+            });
+            to_browser
+                .send(BrowserFrame::Close(frame))
+                .await
+                .map_err(ForwardError::WriteBrowser)?;
+            to_relay
+                .flush()
+                .await
+                .map_err(|source| ForwardError::WriteRelay(Box::new(source)))
+        }
     }
 }
