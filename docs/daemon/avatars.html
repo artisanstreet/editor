@@ -33,14 +33,26 @@ main{max-width:1260px;margin:0 auto;display:grid;grid-template-columns:minmax(0,
 .stage.light:before{filter:invert(1)}
 .stage.check{background:repeating-conic-gradient(#1f2024 0 25%,#292a30 0 50%) 50% / 26px 26px}
 .stage.check:before{display:none}
-.bar{justify-content:space-between;padding:22px 26px;font-weight:550}
+.bar{justify-content:space-between;padding:15px 26px;font-weight:550}
 .view{display:flex;gap:11px;align-items:center}
 .view button,.swatch{border:0;border-radius:50%;width:21px;height:21px;padding:0;background:var(--paint);box-shadow:inset 0 0 0 1px #ffffff38,0 1px 3px #0004}
 .view button[aria-pressed=true],.swatch[aria-pressed=true]{outline:2px solid currentColor;outline-offset:3px}
-.viewport{position:relative;flex:1;min-height:350px}
+.viewport{position:relative;flex:1;min-height:350px;container-type:size;display:grid;place-items:center}
+.avatar{position:relative;width:100cqmin;height:100cqmin;pointer-events:none}
+.avatar canvas{position:absolute;inset:0;width:100%;height:100%}
+.gaze{filter:drop-shadow(0 .55cqmin .82cqmin #09071b47)}
+.mini{width:34px;height:34px;container-type:size}
+.mini .avatar{width:34px;height:34px}
+.sample{display:flex;align-items:center;gap:9px}
+#poses{display:flex;max-width:530px;margin:0 auto 14px}
+#poses button{font-size:13px;padding:0 7px}
+#poses button[aria-pressed=true]{background:#313134;color:white}
+#poses button:disabled{opacity:.5}
+@media(max-width:630px){#poses{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;margin-bottom:8px}#poses button{height:29px;font-size:12px}}
+
 #art{position:absolute;width:100%;height:100%;object-fit:contain;cursor:crosshair;touch-action:none;user-select:none}
-.viewport:before{position:absolute;content:"";left:29%;right:29%;bottom:2%;height:6%;background:radial-gradient(ellipse closest-side,#0009,transparent);filter:blur(5px)}
-.stageBottom{padding:18px 26px 24px;text-align:center}
+.shadow{position:absolute;content:"";left:29%;right:29%;bottom:2%;height:6%;background:radial-gradient(ellipse closest-side,#0009,transparent);filter:blur(5px)}
+.stageBottom{padding:4px 26px 18px;text-align:center}
 #shuffle{height:44px;padding:0 22px;border-radius:13px;font-size:16px;color:#f8f8fa}
 .hint{font-size:13px;line-height:1.5;color:#99999e;margin:13px 0 0}
 .light .hint{color:#65666c}
@@ -97,12 +109,12 @@ section+section{margin-top:20px;border-top:1px solid var(--line)}
 </header>
 <main>
 <div class="stage">
-<div class="bar"><span>Preview</span><div class="view" aria-label="Preview background"></div></div>
-<div class="viewport"><canvas id="art" width="900" height="900" aria-label="Daemon avatar. Drag to move the gaze." tabindex="0"></canvas></div>
-<div class="stageBottom"><button id="shuffle">Randomize</button><p class="hint">Drag to move the eyes — Double-click to center</p></div>
+<div class="bar"><div class="sample"><div class="mini" aria-hidden="true"><div class="avatar"><canvas id="miniBody"></canvas><canvas id="miniGaze" class="gaze"></canvas></div></div><span id="status" aria-live="polite">Idle</span></div><div class="view" aria-label="Preview background"></div></div>
+<div class="viewport"><div class="shadow"></div><div class="avatar"><canvas id="bodyLayer"></canvas><canvas id="gaze" class="gaze"></canvas></div><div id="art" role="img" aria-label="Daemon avatar. Drag to move the gaze." tabindex="0"></div></div>
+<div class="stageBottom"><nav id="poses" aria-label="Preview assistant behavior"></nav><button id="shuffle">Randomize</button><p class="hint">Drag to move the eyes — Double-click to center</p></div>
 </div>
 <aside>
-<nav aria-label="Customize"></nav>
+<nav id="traits" aria-label="Customize"></nav>
 <section><div class="row"><span id="heading">Shape</span><small id="current"></small><button class="icon lock" data-key="shape"></button></div>
 <div id="detail"></div></section>
 <section><div class="row">Material<small id="finishName"></small><button class="icon lock" data-key="material"></button></div>
@@ -249,18 +261,21 @@ function reflectMetal(out,index,material,table,u,v,w,ao){
  const grazing=mix(mix(values[p+1],values[p+3],a),mix(values[q+1],values[q+3],a),b)
  for(let c=0;c<3;c++)out[index+c]=encode(.87*ao*(material[c]*base+grazing))
 }
+const extent=[2.18,2.18,2.44,2.72,2.63,2.46]
+const lift=[0,0,-.151,0,-.132,-.17]
+const heights=[.023,-.095,-.07,-.09,-.045,-.17,-.055,-.055,.028,.016,-.06,-.024]
 function render(canvas,s,n,bodyOnly=false,quality=false){
  canvas.width=canvas.height=n
  const ctx=canvas.getContext("2d"),img=ctx.createImageData(n,n),out=img.data
- const unit=(bodyOnly?2.18:[2.18,2.18,2.44,2.72,2.63,2.46][s.extra])/n
- const offset=bodyOnly?0:[0,0,-.151,0,-.132,-.17][s.extra]
+ const unit=(bodyOnly?2.18:extent[s.extra])/n
+ const offset=bodyOnly?0:lift[s.extra]
  const co=i=>(i+.5-n/2)*unit
  const shape=s.shape
  const rgb=hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16))
  const tint=rgb(s.color),second=rgb(s.second)
  const z=new Float32Array(n*n)
  const parts=new Uint8Array(n*n)
- const eyeline=[.023,-.095,-.07,-.09,-.045,-.17,-.055,-.055,.028,.016,-.06,-.024][shape]
+ const eyeline=heights[shape]
  const single=s.face===5
  const space=single?0:[.289,.265,.26,.279,.308,.263,.27,.246,.25,.26,.24,.258][shape]
  const size=[.156,.127,.156,.179,.161,.235][s.face]
@@ -270,15 +285,15 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
  const extra=bodyOnly?0:s.extra
  const shine=s.material===0?.76:.94
  const baseY=[.58,.75,.756,.674,.55,.602,.538,.8,.68,.754,.77,.73][shape]
- const bodyMetal=conductors[s.material]
+ const bodyMetal=s.layer==='eyes'?null:conductors[s.material]
  const metalMap=bodyMetal?ggxTable(bodyMetal[3],quality):null
- const crownMap=extra===2?ggxTable(conductors[3][3],quality):null
+ const crownMap=extra===2&&s.layer!=='eyes'?ggxTable(conductors[3][3],quality):null
  const surface=new Float32Array(n*n)
  let hitDepth=0
  function hit(x,y,v){
    const a=Math.abs(x)
    let depth=v>0?Math.sqrt(v):0,kind=v>0?1:0
-   if(!bodyOnly){
+   if(!bodyOnly&&s.layer!=='base'){
     const dx=a-space,dy=y-eyeline
     const shut=s.face===2||s.face===3||(s.face===4&&x>0)
     const ex=dx/size,ey=dy/size
@@ -297,6 +312,12 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
       if(s.face!==1&&sq((dx+.18)/.113)+sq((dy+.56)/.128)<1)kind=4
      }
     }
+   }
+   if(s.layer==='eyes'){
+    hitDepth=depth
+    return kind===1?0:kind
+   }
+   if(!bodyOnly){
     if(extra===1){
      const r=Math.hypot(x,(y+.29*x)/.31)-.946
      if(Math.abs(r)<.026&&(y+.29*x>=0||kind===0)){
@@ -346,7 +367,8 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
   const y=co(j)+offset
   for(let i=1;i<n-1;i++){
    const x=co(i),p=j*n+i
-   const v=field(x,y,shape)
+   if(s.layer==='eyes'&&(Math.abs(y-eyeline)>.36||Math.abs(x)>.57))continue
+   const v=s.layer==='eyes'?0:field(x,y,shape)
    surface[p]=v
    parts[p]=hit(x,y,v)
    z[p]=hitDepth
@@ -371,7 +393,7 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
     const dx=(x-(x<0?-space:space))/size-s.lookX*.24
     const dy=(y-eyeline-.016)/size-s.lookY*.29
     const dist=s.face===0||s.face===4?Math.sqrt(sq(dx/.65)+(dy/1.19)**4):Math.hypot(dx,dy)
-    if(s.face!==3&&s.face!==2&&!(s.face===4&&x>0))ao-=.36*Math.exp(-Math.max(0,dist-1)*5)
+    if(s.layer!=='base'&&s.face!==3&&s.face!==2&&!(s.face===4&&x>0))ao-=.36*Math.exp(-Math.max(0,dist-1)*5)
     if(extra===1)ao-=.19*Math.exp(-sq((y+.29*x-.31*Math.sqrt(Math.max(0,.9-x*x)))/.055))
     if(extra===2)ao-=.34*Math.exp(-sq(x/.34)-sq((y+baseY-.16)/.065))
    }
@@ -538,8 +560,14 @@ function draw(){
  const edge=Math.min(canvas.clientWidth,canvas.clientHeight)
  const size=clamp(Math.ceil(edge*Math.max(2,devicePixelRatio)),768,1536)
  canvas.dataset.quality='editing'
- render(canvas,state,Math.max(640,Math.ceil(edge)))
- refreshTimer=setTimeout(()=>renderAsync(canvas,state,size,()=>canvas.dataset.quality='final'),80)
+ const base={...state,layer:'base'}
+ render(bodyLayer,base,Math.max(640,Math.ceil(edge)))
+ thumbnail(bodyLayer,$('#miniBody'))
+ paintEyes()
+ refreshTimer=setTimeout(()=>renderAsync(bodyLayer,base,size,()=>{
+  thumbnail(bodyLayer,$('#miniBody'))
+  canvas.dataset.quality='final'
+ }),80)
 }
 function remember(previous){
  historyBack.push(previous)
@@ -559,7 +587,7 @@ $('#undo').onclick=()=>travel(historyBack,historyNext)
 $('#redo').onclick=()=>travel(historyNext,historyBack)
 const labels={shape:'Shape',face:'Eyes',extra:'Extras'}
 for(const [key,name] of Object.entries(labels)){
- const b=button($('nav'),name,()=>{tab=key;panel()})
+ const b=button($('#traits'),name,()=>{tab=key;panel()})
  b.textContent=name;b.dataset.key=key
 }
 const backgrounds=['#151517','#ececf0','repeating-conic-gradient(#777 0 25%,#ddd 0 50%) center/10px 10px']
@@ -603,7 +631,7 @@ function lockButtons(){
  $('#shuffle').disabled=locks.size===4
 }
 function panel(){
- for(const b of $('nav').children)active(b,b.dataset.key===tab)
+ for(const b of $('#traits').children)active(b,b.dataset.key===tab)
  $('#heading').textContent=labels[tab]
  $('#heading').parentNode.querySelector('button').dataset.key=tab
  const list={shape:shapes,face:faces,extra:extras}[tab]
@@ -618,6 +646,7 @@ function panel(){
  lockButtons()
 }
 function update(){
+ if(behavior!=='idle'&&behaviorFace!==state.face)play(behavior)
  const focused=document.activeElement
  const focusInPanel=focused.closest('#detail')
  const index=focusInPanel?[...focusInPanel.querySelectorAll('button,input')].indexOf(focused):-1
@@ -641,12 +670,20 @@ function update(){
 }
 let previous=null,queued=false
 function preview(patch){
- invalidate()
+ if(!('lookX' in patch))invalidate()
  previous??=state
  state={...state,...patch}
  if(!queued){
   queued=true
-  requestAnimationFrame(()=>{queued=false;if(previous)render($('#art'),state,576)})
+  requestAnimationFrame(()=>{
+   queued=false
+   if(previous){
+    if(previous.second!==state.second||previous.color!==state.color||previous.material!==state.material){
+     render(bodyLayer,{...state,layer:'base'},576)
+     thumbnail(bodyLayer,$('#miniBody'))
+    }else paintEyes()
+   }
+  })
  }
 }
 function finish(){
@@ -695,7 +732,23 @@ $('#shuffle').onclick=()=>{
  set(patch)
 }
 const art=$('#art')
+const bodyLayer=$('#bodyLayer')
+const gaze=$('#gaze')
+function thumbnail(src,dst){
+ dst.width=dst.height=102
+ const ctx=dst.getContext('2d')
+ ctx.imageSmoothingQuality='high'
+ ctx.drawImage(src,0,0,102,102)
+}
+function paintEyes(){
+ render(gaze,{...state,layer:'eyes'},Math.max(960,bodyLayer.width))
+ thumbnail(gaze,$('#miniGaze'))
+ const origin=50+100*(heights[state.shape]-lift[state.extra])/extent[state.extra]
+ for(const node of document.querySelectorAll('.gaze'))node.style.transformOrigin='50% '+origin+'%'
+}
+
 function look(e){
+ if(behavior!=='idle')play('idle')
  const rect=art.getBoundingClientRect()
  const radius=Math.min(rect.width,rect.height)*.28
  const x=(e.clientX-rect.left-rect.width/2)/radius,y=(e.clientY-rect.top-rect.height/2)/radius
@@ -740,6 +793,134 @@ $('#save').onclick=()=>{
   }),true)
  })
 }
+const behaviors={
+ idle:{label:'Idle',duration:0},
+ thinking:{label:'Thinking',duration:5,repeat:true},
+ working:{label:'Working',duration:5.6,repeat:true},
+ question:{label:'Question',duration:1.8},
+ done:{label:'Done',duration:1.32},
+ sleep:{label:'Sleep',duration:5.6,repeat:true}
+}
+const ease=x=>clamp(x)**2*(3-2*clamp(x))
+const pulse=(t,start,length)=>Math.sin(Math.PI*clamp((t-start)/length))**2
+const arc=(t,start,length)=>{
+ const x=clamp((t-start)/length)
+ return 4*x*(1-x)
+}
+function pose(mode,t){
+ let x=0,y=0,angle=0,squash=0,dx=0,dy=0,lids=1
+ if(mode==='working'){
+  const left=pulse(t,.16,.98),right=pulse(t,1.02,.98)
+  const beat=left+right
+  x=2.4*(right-left)
+  y=-2.95*beat-.76*pulse(t,2.25,2.85)
+  angle=6.4*(right-left)
+  squash=.029*(pulse(t,0,.34)+pulse(t,.89,.39)+pulse(t,1.82,.4))-.012*beat
+  dx=1.65*(pulse(t,.85,1.07)-pulse(t,.02,1.03))
+  lids=1-.92*pulse(t,2.04,.19)
+ }else if(mode==='thinking'){
+  const lean=ease(t/.65)-ease((t-4.35)/.65)
+  angle=-7*lean
+  dx=-2.2*lean+3.9*(ease((t-1.9)/.25)-ease((t-3.95)/.28))
+  dy=-2.4*lean
+  y=-1.5*pulse(t,0,5)
+  lids=1-.94*pulse(t,1.82,.21)
+ }else if(mode==='question'){
+  const lean=ease((t-.27)/.51)-.16*ease((t-.78)/.36)
+  angle=14*lean-4*pulse(t,0,.31)
+  y=-3.6*arc(t,.22,.54)-1.15*arc(t,.84,.34)
+  squash=.051*pulse(t,0,.31)+.03*pulse(t,.69,.22)+.014*pulse(t,1.13,.22)
+  dx=1.55*lean
+  dy=-1.28*lean
+  lids=1-.92*pulse(t,1.29,.2)
+ }else if(mode==='done'){
+  const jump=arc(t,.19,.72)
+  y=-7.1*jump-1.6*arc(t,1,.25)
+  angle=-13*pulse(t,0,.32)+360*ease((t-.19)/.715)+6*pulse(t,.79,.3)
+  squash=.089*pulse(t,0,.27)-.026*jump+.071*pulse(t,.83,.21)+.026*pulse(t,1.18,.14)
+  lids=1-.93*pulse(t,.8,.21)
+ }else if(mode==='sleep'){
+  const breath=pulse(t,0,5.6)
+  y=3-1.3*breath
+  squash=.033-.019*breath
+  angle=-6-1.3*breath
+  dy=1.9
+  lids=.105
+ }
+ if(state.face===2||state.face===3)lids=1
+ y+=squash*30
+ return {
+  body:'translate('+x+'%,'+y+'%) rotate('+angle+'deg) scale('+(1+squash*.56)+','+(1-squash)+')',
+  eyes:'translate('+dx+'%,'+dy+'%) scaleY('+lids+')',
+  shadow:'translateX('+x+'%) scale('+(1+y*.035)+')',
+  opacity:clamp(1+y*.062)
+ }
+}
+let behavior='idle',behaviorFace=state.face,animations=[],transition=[],settleTimer
+function settle(){
+ for(const a of transition)a.cancel()
+ transition=[]
+ clearTimeout(settleTimer)
+}
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+function play(mode){
+ if(typeof mode!=='string'||!Object.hasOwn(behaviors,mode))return
+ const previousPose=animations.length&&!reduced.matches&&behavior!=='done'&&mode!==behavior
+ const nodes=[...document.querySelectorAll('.avatar,.gaze,.shadow')]
+ const start=(previousPose||mode==='sleep')?nodes.map(node=>{
+  const style=getComputedStyle(node)
+  return {transform:style.transform,opacity:style.opacity}
+ }):null
+ settle()
+ for(const a of animations)a.cancel()
+ animations=[]
+ behavior=mode
+ behaviorFace=state.face
+ const config=behaviors[mode]
+ $('#status').textContent=config.label
+ for(const b of $('#poses').children)active(b,b.dataset.mode===mode)
+ function blend(){
+  if(!start||reduced.matches||document.hidden)return
+  const end=nodes.map(node=>{
+   const style=getComputedStyle(node)
+   return {transform:style.transform,opacity:style.opacity}
+  })
+  transition=nodes.map((node,i)=>node.animate([start[i],end[i]],{duration:180,easing:'ease-out'}))
+  settleTimer=setTimeout(settle,220)
+ }
+ if(mode==='idle'||reduced.matches){
+  blend()
+  return
+ }
+ const count=Math.ceil(config.duration*60)
+ const frames=Array.from({length:count+1},(_,i)=>pose(mode,config.duration*i/count))
+ const settings={duration:config.duration*1000,delay:start?180:0,iterations:config.repeat?Infinity:1,fill:'both'}
+ const animate=(selector,keyframes)=>{
+  for(const node of document.querySelectorAll(selector))animations.push(node.animate(keyframes,settings))
+ }
+ animate('.avatar',frames.map(f=>({transform:f.body})))
+ animate('.gaze',frames.map(f=>({transform:f.eyes})))
+ animate('.shadow',frames.map(f=>({transform:f.shadow,opacity:f.opacity})))
+ blend()
+ if(mode==='done'){
+  const spin=animations[0]
+  spin.onfinish=()=>{if(animations[0]===spin)play('idle')}
+ }
+ if(document.hidden)for(const a of animations)a.pause()
+}
+for(const [mode,config] of Object.entries(behaviors)){
+ const b=button($('#poses'),config.label,()=>play(mode))
+ b.textContent=config.label
+ b.dataset.mode=mode
+}
+window.addEventListener('daemon-behavior',e=>{
+ if(e.detail!==behavior)play(e.detail)
+})
+document.addEventListener('visibilitychange',()=>{
+ for(const a of [...animations,...transition])if(a.playState!=='finished')document.hidden?a.pause():a.play()
+})
+reduced.onchange=()=>play(behavior)
+play('idle')
 const params=new URLSearchParams(location.hash.slice(1))
 for(const [k,[lo,hi]] of Object.entries({shape:[0,11],face:[0,5],extra:[0,5],material:[0,materials.length-1],lookX:[-1,1],lookY:[-1,1]})){
  const v=Number(params.get(k))
