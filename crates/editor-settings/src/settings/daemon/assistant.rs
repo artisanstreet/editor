@@ -88,9 +88,22 @@ fn quiet(panel: &Panel<'_>, hours: Option<QuietHours>) -> Vec<Setting> {
             );
         })
         .build();
+    let shared = panel.form.scope.as_ref().is_some_and(|project| {
+        panel
+            .host
+            .settings
+            .daemon_profile()
+            .projects
+            .get(project)
+            .is_none_or(|options| options.quiet.is_none())
+    });
     let mut rows = vec![row(
         "Quiet hours",
-        "Hold reminders and background work during these hours.",
+        if shared {
+            "Uses shared hours. Change this switch or the times to override them here."
+        } else {
+            "Hold reminders and background work during these hours."
+        },
         Some(enabled),
     )];
     if let Some(current) = hours {
@@ -209,7 +222,18 @@ pub(in crate::settings) fn assistant(
                     .map_or_else(String::new, |limit| limit.to_string()),
             ),
         );
-        rows.extend(quiet(&panel, options.and_then(|rules| rules.quiet)));
+        rows.extend(quiet(&panel, profile.quiet_hours(&project)));
+        if options.is_some_and(|options| options.quiet.is_some()) {
+            rows.push(row(
+                "Use shared hours",
+                "Keep the other project settings.",
+                Some(panel.button(
+                    "daemon-inherit-hours",
+                    "Reset",
+                    Action::Select(OptionValue::Change(Change::SharedHours)),
+                )),
+            ));
+        }
         if options.is_some() {
             rows.push(row(
                 "Use shared settings",

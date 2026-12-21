@@ -172,13 +172,31 @@ impl QuietHours {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectHours {
+    Off,
+    #[serde(untagged)]
+    Window(QuietHours),
+}
+
+impl ProjectHours {
+    #[must_use]
+    pub const fn hours(self) -> Option<QuietHours> {
+        match self {
+            Self::Off => None,
+            Self::Window(hours) => Some(hours),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectOptions {
     pub instructions: String,
     pub initiative: Option<Initiative>,
     pub concurrency: Option<u8>,
-    pub quiet: Option<QuietHours>,
+    pub quiet: Option<ProjectHours>,
     pub daily_limit: Option<u16>,
     pub roles: BTreeMap<Role, Assignment>,
 }
@@ -269,7 +287,7 @@ impl Profile {
             validate_options(
                 &options.instructions,
                 options.concurrency.unwrap_or(self.concurrency),
-                options.quiet,
+                options.quiet.and_then(ProjectHours::hours),
                 &options.roles,
             )?;
         }
@@ -302,11 +320,16 @@ impl Profile {
     }
 
     #[must_use]
-    pub fn quiet(&self, project: &ProjectId, now: Timestamp) -> bool {
+    pub fn quiet_hours(&self, project: &ProjectId) -> Option<QuietHours> {
         self.projects
             .get(project)
             .and_then(|options| options.quiet)
-            .or(self.quiet)
+            .map_or(self.quiet, ProjectHours::hours)
+    }
+
+    #[must_use]
+    pub fn quiet(&self, project: &ProjectId, now: Timestamp) -> bool {
+        self.quiet_hours(project)
             .is_some_and(|hours| hours.contains(now))
     }
 

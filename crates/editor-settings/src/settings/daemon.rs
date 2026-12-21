@@ -12,7 +12,7 @@ use super::view::ViewAction;
 use artisan_api::daemon::control::{Manage, Report};
 use artisan_api::daemon::workspace;
 use artisan_api::daemon::{
-    Assignment, Avatar, Choice, Initiative, PROFILE, Profile, QuietHours, Role,
+    Assignment, Avatar, Choice, Initiative, PROFILE, Profile, ProjectHours, QuietHours, Role,
 };
 use artisan_api::{ProjectId, ThreadId};
 use editor_core::{Core, HostData, HostId, HostInstance, Problem, SettingsPage};
@@ -42,6 +42,7 @@ pub enum Change {
     Avatar(Avatar),
     Initiative(Initiative),
     Quiet(Option<QuietHours>),
+    SharedHours,
     Concurrency(u8),
     Pause(bool),
     Preferred(Option<Choice>),
@@ -306,8 +307,16 @@ fn change_profile(
         },
         Change::Quiet(hours) => match scope {
             None => profile.quiet = hours,
-            Some(id) => profile.projects.entry(id.clone()).or_default().quiet = hours,
+            Some(id) => {
+                profile.projects.entry(id.clone()).or_default().quiet =
+                    Some(hours.map_or(ProjectHours::Off, ProjectHours::Window));
+            }
         },
+        Change::SharedHours => {
+            if let Some(options) = scope.and_then(|id| profile.projects.get_mut(id)) {
+                options.quiet = None;
+            }
+        }
         Change::Concurrency(value) => match scope {
             None => profile.concurrency = value,
             Some(id) => profile.projects.entry(id.clone()).or_default().concurrency = Some(value),

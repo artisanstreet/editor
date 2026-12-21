@@ -184,3 +184,33 @@ fn automatic_routes_consider_compatible_models_and_hide_resting_accounts_from_re
         EngineId::Claude
     );
 }
+
+#[test]
+fn project_quiet_hours_can_override_or_disable_a_shared_schedule_and_resume_inheriting_it() {
+    let mut profile = Profile::read(Some(&json!({
+        "quiet":{"start_utc":22,"end_utc":8},
+        "projects":{
+            "editor":{"quiet":"off"},
+            "cloud":{"quiet":{"start_utc":10,"end_utc":12}},
+            "workshop":{"instructions":"Keep changes local."}
+        }
+    })))
+    .unwrap();
+    let editor = ProjectId::from("editor");
+    let cloud = ProjectId::from("cloud");
+    let workshop = ProjectId::from("workshop");
+    assert!(!profile.quiet(&editor, HOUR));
+    assert!(profile.quiet(&workshop, HOUR));
+    assert!(!profile.quiet(&cloud, HOUR));
+    assert!(profile.quiet(&cloud, 11 * HOUR));
+    assert_eq!(
+        Profile::read(Some(&serde_json::to_value(&profile).unwrap())).unwrap(),
+        profile
+    );
+    let settings = profile.projects.get_mut(&editor).unwrap();
+    settings.quiet = None;
+    assert!(profile.quiet(&editor, HOUR));
+    profile.quiet = None;
+    assert!(!profile.quiet(&editor, HOUR));
+    assert!(profile.quiet(&cloud, 11 * HOUR));
+}
