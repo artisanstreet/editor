@@ -164,14 +164,26 @@ async fn coalesces_failures_and_withdraws_recovered_tests_before_using_any_model
 
 #[tokio::test(flavor = "multi_thread")]
 async fn changing_projects_updates_the_brief_once_and_creates_a_scoped_checkpoint() {
+    let mut engines = EngineId::ALL;
+    for memory in EngineId::ALL {
+        engines.rotate_left(1);
+        update_project(memory, engines[0]).await;
+    }
+}
+
+async fn update_project(memory: EngineId, summary: EngineId) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let fixture = setup_with(Arc::new(Asking {
         run: Arc::new(|_, _| panic!("unexpected foreground work")),
-        side: Arc::new(|turn| {
+        side: Arc::new(move |turn| {
             assert!(turn.launch.mcp_servers.is_empty() && turn.session_id.is_none());
             if turn.input.text.contains("Home briefing") {
+                assert_eq!(turn.engine, summary);
+                assert!(!turn.input.text.contains("Write notes in French"));
                 r#"[{"source":0,"text":"The editor build passed."}]"#.to_owned()
             } else {
+                assert_eq!(turn.engine, memory);
+                assert!(turn.input.text.contains("Write notes in French"));
                 assert!(turn.input.text.contains("New messages"));
                 "Build verified on Linux.".to_owned()
             }
@@ -181,6 +193,10 @@ async fn changing_projects_updates_the_brief_once_and_creates_a_scoped_checkpoin
     .await;
     let project = ready(&fixture).await;
     let store = fixture.hub.store();
+    store.set_setting(PROFILE.into(), json!({"roles":{
+        "summary":{"preferred":{"engine":summary,"model":"ollama/local"}},
+        "memory":{"preferred":{"engine":memory,"model":"ollama/local"},"instructions":"Write notes in French"}
+    }})).await.unwrap();
     for text in ["Earlier status".to_owned(), "Build passed. ".repeat(170)] {
         store
             .daemon_post(fixture.thread_id.clone(), ItemId::new(), text)
@@ -381,11 +397,18 @@ async fn repair_with(failure: &str, checks: &'static [(&'static str, bool)]) -> 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn proactive_classifies_a_burst_once_in_a_read_only_query_then_asks_before_repair() {
+    for engine in EngineId::ALL {
+        triage_burst(engine).await;
+    }
+}
+
+async fn triage_burst(engine: EngineId) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let fixture = setup_with(Arc::new(Asking {
         run: Arc::new(|_, _| panic!("a repair needs the user's agreement")),
-        side: Arc::new(|turn| {
+        side: Arc::new(move |turn| {
             assert!(turn.launch.gateway_mcp.is_empty() && turn.session_id.is_none());
+            assert_eq!(turn.engine, engine);
             "ALERT".to_owned()
         }),
         asked: Arc::clone(&asked),
@@ -394,7 +417,12 @@ async fn proactive_classifies_a_burst_once_in_a_read_only_query_then_asks_before
     ready(&fixture).await;
     let store = fixture.hub.store();
     store
-        .set_setting(PROFILE.into(), json!({"initiative":"proactive"}))
+        .set_setting(
+            PROFILE.into(),
+            json!({"initiative":"proactive","roles":{
+                "stimuli":{"preferred":{"engine":engine,"model":"ollama/local"}}
+            }}),
+        )
         .await
         .unwrap();
     for _ in 0..4 {
