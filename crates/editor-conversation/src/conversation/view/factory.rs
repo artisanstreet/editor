@@ -26,7 +26,7 @@ mod requests;
 mod source_fields;
 mod stored_rows;
 pub(crate) use self::bubbles::message_author;
-use self::bubbles::{authored, media_width, truncate, user_bubble};
+use self::bubbles::{authored, truncate, user_bubble};
 use self::stored_rows::plain_block;
 
 type HeldByRow = (

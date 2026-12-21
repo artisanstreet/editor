@@ -26,32 +26,33 @@ pub(super) fn truncate(
         .build()
 }
 
-pub(super) fn media_width(reading: f32, slot: Slot, lists: usize) -> f32 {
-    use editor_ui::chat_bubble::{ChatBubbleSegment, SURFACE};
-    let width = match (slot.is_bubble(), slot.is_card()) {
-        (true, _) => 2.0f32.mul_add(
-            -SURFACE.padding_px(),
-            reading.min(ChatBubbleSegment::MAX_WIDTH),
-        ),
-        (false, true) => reading - super::super::CHAIN_INDENT.px(),
-        (false, false) => reading,
-    };
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "list nesting depth is a handful of levels"
-    )]
-    let lists = lists as f32;
-    lists.mul_add(-editor_ui::markdown::LIST_INDENT, width)
+impl RowFactory {
+    pub(super) fn assistant_bubble(&self, slot: Slot) -> bool {
+        slot == Slot::Prose && self.scope.thread.is_daemon() && self.scope.agent.is_none()
+    }
+
+    pub(super) fn media_width(
+        &self,
+        viewport: f32,
+        slot: Slot,
+        lists: usize,
+        quotes: usize,
+    ) -> f32 {
+        let reading = super::super::reading_width(viewport, self.theme.form);
+        let width = if slot.is_bubble() || self.assistant_bubble(slot) {
+            editor_ui::chat_bubble::ChatBubbleSegment::content_width(reading)
+        } else if slot.is_card() {
+            reading - super::super::CHAIN_INDENT.px()
+        } else {
+            reading
+        };
+        editor_ui::markdown::content_width(width, lists, quotes)
+    }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a bubble segment needs its content, place in the message, attachments, item, arrival and theme together"
-)]
 pub(super) fn user_bubble(
     content: aqua_ui::element::Element,
-    index: usize,
-    count: usize,
+    position: editor_ui::chat_bubble::SegmentPosition,
     empty: bool,
     attachments: Option<aqua_ui::element::Element>,
     item: &artisan_api::Item,
@@ -60,12 +61,12 @@ pub(super) fn user_bubble(
 ) -> aqua_ui::element::Element {
     use aqua_ui::element::Container;
     use aqua_ui::style::{Length, Style};
-    use editor_ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
+    use editor_ui::chat_bubble::ChatBubbleSegment;
     let mut root = Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(aqua_ui::AlignItems::END));
-    if let Some(origin) = bubble_origin(item).filter(|_| index == 0) {
+    if let Some(origin) = bubble_origin(item).filter(|_| position.first()) {
         root = root.child(
             editor_ui::kit::TextRole::Caption
                 .text(theme, origin)
@@ -80,8 +81,8 @@ pub(super) fn user_bubble(
         ItemKind::UserMessage {
             sender: Some(sender),
             ..
-        } if index == 0 => Some(sender_badge(theme, sender.engine)),
-        ItemKind::UserMessage { steer: true, .. } if index == 0 => Some(steer_badge(theme)),
+        } if position.first() => Some(sender_badge(theme, sender.engine)),
+        ItemKind::UserMessage { steer: true, .. } if position.first() => Some(steer_badge(theme)),
         ItemKind::UserMessage { .. }
         | ItemKind::AssistantMessage { .. }
         | ItemKind::Tool { .. }
@@ -98,6 +99,7 @@ pub(super) fn user_bubble(
             .spaced(Space::S8)
             .style(
                 Style::new()
+                    .min_width(Length::Px(0.0))
                     .max_width(Length::Px(ChatBubbleSegment::MAX_WIDTH))
                     .align(aqua_ui::AlignItems::CENTER)
                     .justify(aqua_ui::JustifyContent::END)
@@ -108,7 +110,6 @@ pub(super) fn user_bubble(
             .build();
         root = root.child(header);
     }
-    let position = SegmentPosition::for_index(index, count);
     let bubble = ChatBubbleSegment::new(*theme, position, content).arrival(arrival);
     let bubble = if outgoing(item) {
         bubble.outgoing()

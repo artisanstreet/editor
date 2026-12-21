@@ -25,6 +25,7 @@ impl MarkdownPresenter {
         Some(ProjectedLeafInfo {
             source_range: projected.range(row)?,
             list_depth: projected.depth(row)?,
+            quote_depth: projected.quotes(row)?,
             proof: self.leaf_proof(row)?,
         })
     }
@@ -40,6 +41,7 @@ impl MarkdownPresenter {
             && self.projected.as_ref().is_some_and(|projected| {
                 projected.range(row).as_ref() == Some(&info.source_range)
                     && projected.depth(row) == Some(info.list_depth)
+                    && projected.quotes(row) == Some(info.quote_depth)
             })
     }
 

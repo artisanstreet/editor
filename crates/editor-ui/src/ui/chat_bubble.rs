@@ -50,7 +50,8 @@ impl SegmentPosition {
         }
     }
 
-    const fn first(self) -> bool {
+    #[must_use]
+    pub const fn first(self) -> bool {
         matches!(
             self,
             Self::Single | Self::Stacked(StackRow { index: 0, .. })
@@ -104,6 +105,12 @@ pub struct ChatBubbleSegment {
 
 impl ChatBubbleSegment {
     pub const MAX_WIDTH: f32 = 576.0;
+    const SIDE: f32 = 16.0;
+
+    #[must_use]
+    pub fn content_width(available: f32) -> f32 {
+        available.min(Self::MAX_WIDTH) - 2.0 * Self::SIDE
+    }
 
     #[expect(
         clippy::large_types_passed_by_value,
@@ -157,7 +164,9 @@ impl ChatBubbleSegment {
                 .min_width(Length::Px(0.0))
                 .max_width(Length::Px(Self::MAX_WIDTH))
         } else {
-            Style::new().max_width(Length::Pct(100.0))
+            Style::new()
+                .min_width(Length::Px(0.0))
+                .max_width(Length::Pct(100.0))
         };
         let column = Container::column()
             .style(width.align(aqua_ui::AlignItems::STRETCH))
@@ -175,11 +184,12 @@ impl ChatBubbleSegment {
             bottom_right: if last { MESSAGE_RADIUS } else { 0.0 },
         };
         let mut style = Style::new()
+            .min_width(Length::Px(0.0))
             .max_width(Length::Px(Self::MAX_WIDTH))
             .corners(corners)
             .padding_insets(Insets {
-                left: 16.0,
-                right: 16.0,
+                left: Self::SIDE,
+                right: Self::SIDE,
                 top: if first { pad } else { 0.0 },
                 bottom: if last { pad + tail_height } else { 0.0 },
             })

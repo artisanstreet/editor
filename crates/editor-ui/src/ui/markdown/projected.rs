@@ -378,6 +378,9 @@ impl ProjectedDocument {
     pub(super) fn signature(&self, row: usize) -> Option<u64> {
         Some(self.leaves.get(row)?.signature)
     }
+    pub(super) fn quotes(&self, row: usize) -> Option<usize> {
+        Some(self.leaves.get(row)?.context.quote_depth)
+    }
     pub(super) fn depth(&self, row: usize) -> Option<usize> {
         Some(self.leaves.get(row)?.context.lists.len())
     }
@@ -595,6 +598,18 @@ impl ProjectedDocument {
 
 const PROSE_MEASURE_PX: f32 = 672.0;
 
+pub fn content_width(width: f32, lists: usize, quotes: usize) -> f32 {
+    width.min(PROSE_MEASURE_PX) - inset(lists, quotes)
+}
+
+fn inset(lists: usize, quotes: usize) -> f32 {
+    use crate::ui::rich::charts::scale::f32_of_count;
+    f32_of_count(lists).mul_add(
+        ProseTypography::LIST_INDENT_PX,
+        f32_of_count(quotes) * ProseTypography::QUOTE_INDENT_PX,
+    )
+}
+
 fn prose_measure(is_code_block: bool) -> Length {
     if is_code_block {
         Length::Auto
@@ -793,12 +808,14 @@ fn render_leaf(
     let mut frame = ui::Container::column()
         .width(Length::Pct(100.0))
         .style(
-            Style::new().max_width(measure).padding_insets(Insets {
-                left: crate::ui::rich::charts::scale::f32_of_count(indent)
-                    .mul_add(ProseTypography::LIST_INDENT_PX, quote_inset),
-                top: gap,
-                ..Insets::default()
-            }),
+            Style::new()
+                .min_width(Length::Px(0.0))
+                .max_width(measure)
+                .padding_insets(Insets {
+                    left: inset(indent, quote_depth),
+                    top: gap,
+                    ..Insets::default()
+                }),
         )
         .child(content);
     for depth in 0..quote_depth {

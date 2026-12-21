@@ -1,5 +1,5 @@
 use super::realize::{RowContext, RowOutput};
-use super::{Part, RealizeRowError, RowFactory, Staleness, media_width, user_bubble};
+use super::{Part, RealizeRowError, RowFactory, Staleness, user_bubble};
 use crate::conversation::fold::{self, Slot};
 use crate::conversation::live::LiveBinding;
 use crate::conversation::presentation::{
@@ -187,31 +187,28 @@ impl RowFactory {
         }
     }
 
-    fn prose_frame(
+    pub(super) fn message_frame(
         &self,
         cx: &RowContext<'_>,
-        body: &ProseBody<'_>,
+        item: &Item,
+        slot: Slot,
         element: Element,
-        count: usize,
+        position: editor_ui::chat_bubble::SegmentPosition,
+        empty: bool,
     ) -> Element {
         let RowContext {
             row,
             owner: row_owner,
             ..
         } = *cx;
-        let (item, block) = (body.item, body.block);
-        let preview_notice = (block + 1 == count)
-            .then(|| body.live.as_ref().and_then(LiveBinding::preview_notice))
-            .flatten();
-        if body.key.slot.is_bubble() {
+        if slot.is_bubble() {
             let arrived = row.model.ui.get(&item.id).and_then(|ui| ui.arrived);
             user_bubble(
                 element,
-                block,
-                count,
-                body.source.as_str().is_empty(),
-                if block == 0 {
-                    self.user_attachments(row_owner, item)
+                position,
+                empty,
+                if position.first() {
+                    self.user_attachments(cx, item)
                 } else {
                     None
                 },
@@ -219,26 +216,44 @@ impl RowFactory {
                 self.bubble_arrival(row_owner, arrived),
                 &self.theme,
             )
-        } else if body.key.slot == Slot::Prose
-            && self.scope.thread.is_daemon()
-            && self.scope.agent.is_none()
-        {
-            use editor_ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
-            let segment = ChatBubbleSegment::new(
-                self.theme,
-                SegmentPosition::for_index(block, count),
-                element,
-            )
-            .assistant()
-            .arrival(self.bubble_arrival(
-                row_owner,
-                row.model.ui.get(&item.id).and_then(|ui| ui.arrived),
-            ));
+        } else if self.assistant_bubble(slot) {
+            use editor_ui::chat_bubble::ChatBubbleSegment;
+            let segment = ChatBubbleSegment::new(self.theme, position, element)
+                .assistant()
+                .arrival(self.bubble_arrival(
+                    row_owner,
+                    row.model.ui.get(&item.id).and_then(|ui| ui.arrived),
+                ));
             aqua_ui::element::Container::column()
                 .width(aqua_ui::style::Length::Pct(100.0))
                 .style(aqua_ui::style::Style::new().align(aqua_ui::AlignItems::START))
                 .child(segment.build())
                 .build()
+        } else {
+            element
+        }
+    }
+
+    fn prose_frame(
+        &self,
+        cx: &RowContext<'_>,
+        body: &ProseBody<'_>,
+        element: Element,
+        count: usize,
+    ) -> Element {
+        let (item, block) = (body.item, body.block);
+        let preview_notice = (block + 1 == count)
+            .then(|| body.live.as_ref().and_then(LiveBinding::preview_notice))
+            .flatten();
+        if body.key.slot.is_bubble() || self.assistant_bubble(body.key.slot) {
+            self.message_frame(
+                cx,
+                item,
+                body.key.slot,
+                element,
+                editor_ui::chat_bubble::SegmentPosition::for_index(block, count),
+                body.source.as_str().is_empty(),
+            )
         } else if let Some(notice) = preview_notice {
             aqua_ui::element::Container::new()
                 .width(aqua_ui::style::Length::Pct(100.0))
@@ -369,11 +384,7 @@ impl RowFactory {
         if !owners.projected_leaf_is_current(&self.scope, body_key, block, &info) {
             return Err(RealizeRowError::Stale(Staleness::LeafGeometry));
         }
-        let width = media_width(
-            super::super::reading_width(width, self.theme.form),
-            slot,
-            info.list_depth,
-        );
+        let width = self.media_width(width, slot, info.list_depth, info.quote_depth);
         if width.is_nan() || width <= 0.0 {
             return Err(RealizeRowError::Unmeasured);
         }

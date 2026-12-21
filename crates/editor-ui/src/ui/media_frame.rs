@@ -56,7 +56,7 @@ enum FrameSize {
     Attachment,
     SentAttachment { width: f32 },
     Transcript { aspect: f32, width: f32 },
-    Message { aspect: f32 },
+    Message { aspect: f32, width: f32 },
 }
 
 impl FrameSize {
@@ -228,9 +228,10 @@ impl MediaFrame {
         clippy::large_types_passed_by_value,
         reason = "the media frame stores this theme copy and paints from it when built"
     )]
-    pub fn message_image(theme: ArtisanTheme, aspect: f32, content: Element) -> Self {
+    pub fn message_image(theme: ArtisanTheme, aspect: f32, width: f32, content: Element) -> Self {
         Self {
             size: FrameSize::Message {
+                width: width.clamp(1.0, MESSAGE_WIDTH),
                 aspect: if aspect.is_finite() && aspect > 0.0 {
                     aspect
                 } else {
@@ -469,8 +470,8 @@ impl MediaFrame {
                 let width = width.min(576.0).min(480.0 * aspect);
                 (width, width / aspect)
             }
-            FrameSize::Message { aspect } => {
-                let width = MESSAGE_WIDTH.min(320.0 * aspect);
+            FrameSize::Message { aspect, width } => {
+                let width = width.min(320.0 * aspect);
                 (width, width / aspect)
             }
         }

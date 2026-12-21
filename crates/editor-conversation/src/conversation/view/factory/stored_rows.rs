@@ -1,5 +1,5 @@
 use super::realize::RowContext;
-use super::{RealizeRowError, RowFactory, Staleness, StoredResources, media_width};
+use super::{RealizeRowError, RowFactory, Staleness, StoredResources};
 use crate::conversation::fold::{self, Slot};
 use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::{StoredLeafServices, StoredLeafTarget};
@@ -154,10 +154,11 @@ impl RowFactory {
         let mut order = fold::selection_order(self.scope.agent.is_some(), item.position, slot);
         order.push(block as u64);
         let media = if let (Some(width), Some(factory)) = (content_width, &self.media) {
-            let width = media_width(
-                super::super::reading_width(width, self.theme.form),
+            let width = self.media_width(
+                width,
                 slot,
                 leaf.context().lists.len(),
+                leaf.context().quote_depth,
             );
             if width.is_nan() || width <= 0.0 {
                 return Err(RealizeRowError::Unmeasured);

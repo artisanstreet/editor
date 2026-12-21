@@ -1,7 +1,7 @@
 use super::stored_rows::StoredBlock;
 use super::{
     HeldByRow, Part, RealizeRowError, RealizedRow, RowFactory, RowSource, Staleness, authored,
-    message_author, plain_block, row_settles_statically, truncate, user_bubble,
+    message_author, plain_block, row_settles_statically, truncate,
 };
 use crate::conversation::activity;
 use crate::conversation::fold::{self, ActivityChain, PlainSection, Row, RowKey, Slot};
@@ -456,11 +456,7 @@ impl RowFactory {
         slot: Slot,
         block: usize,
     ) -> Result<Option<Element>, RealizeRowError> {
-        let RowContext {
-            row,
-            owner: row_owner,
-            ..
-        } = *cx;
+        let RowContext { row, .. } = *cx;
         Ok({
             let item = row
                 .model
@@ -481,7 +477,7 @@ impl RowFactory {
                 &mut out.batches,
             )?;
             out.stored_proof = proof;
-            Some(if slot.is_bubble() {
+            Some(if slot.is_bubble() || self.assistant_bubble(slot) {
                 let count = self
                     .stored
                     .owner
@@ -491,21 +487,13 @@ impl RowFactory {
                         slot,
                     })
                     .unwrap_or(1);
-                let arrival =
-                    self.bubble_arrival(row_owner, row.model.ui.get(id).and_then(|ui| ui.arrived));
-                user_bubble(
-                    element,
-                    block,
-                    count,
-                    false,
-                    if block == 0 {
-                        self.user_attachments(row_owner, item)
-                    } else {
-                        None
-                    },
+                self.message_frame(
+                    cx,
                     item,
-                    arrival,
-                    &self.theme,
+                    slot,
+                    element,
+                    editor_ui::chat_bubble::SegmentPosition::for_index(block, count),
+                    false,
                 )
             } else {
                 element
@@ -518,11 +506,7 @@ impl RowFactory {
         cx: &RowContext<'_>,
         id: &ItemId,
     ) -> Result<Option<Element>, RealizeRowError> {
-        let RowContext {
-            row,
-            owner: row_owner,
-            ..
-        } = *cx;
+        let RowContext { row, .. } = *cx;
         Ok({
             use aqua_ui::element::Container;
             use aqua_ui::style::{Length, Style};
@@ -535,7 +519,7 @@ impl RowFactory {
                 Container::column()
                     .width(Length::Pct(100.0))
                     .style(Style::new().align(aqua_ui::AlignItems::END))
-                    .children(self.user_attachments(row_owner, item))
+                    .children(self.user_attachments(cx, item))
                     .build(),
             )
         })

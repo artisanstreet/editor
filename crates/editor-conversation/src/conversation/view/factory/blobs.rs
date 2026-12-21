@@ -7,7 +7,7 @@ use std::rc::Rc;
 pub(super) enum Placement {
     Transcript { width: f32 },
     Attached { index: usize, edge: f32 },
-    Message,
+    Message { width: f32 },
 }
 
 impl Placement {
@@ -15,7 +15,7 @@ impl Placement {
         match self {
             Self::Transcript { .. } => None,
             Self::Attached { index, .. } => Some(index),
-            Self::Message => Some(0),
+            Self::Message { .. } => Some(0),
         }
     }
 }
@@ -61,7 +61,7 @@ impl RowFactory {
 
     pub(super) fn user_attachments(
         &self,
-        owner: &super::super::row_cache::RowOwner,
+        cx: &super::realize::RowContext<'_>,
         item: &artisan_api::Item,
     ) -> Option<aqua_ui::element::Element> {
         use aqua_ui::element::Container;
@@ -73,16 +73,25 @@ impl RowFactory {
         if images.is_empty() {
             return None;
         }
+        let owner = cx.owner;
+        let maximum = editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH;
+        let available = cx.content_width.map_or(maximum, |viewport| {
+            super::super::reading_width(viewport, self.theme.form).clamp(1.0, maximum)
+        });
         if let ([hash], true) = (images.as_slice(), text.byte_len() == 0) {
-            return Some(self.blob_frame(owner, item, hash, Placement::Message));
+            return Some(self.blob_frame(
+                owner,
+                item,
+                hash,
+                Placement::Message { width: available },
+            ));
         }
         let width = MediaFrame::sent_attachment_edge(text.byte_len() != 0, images.len());
         let mut row = Container::row().spaced(Space::S2).style(
             Style::new()
                 .wrap(true)
-                .max_width(Length::Px(
-                    editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,
-                ))
+                .min_width(Length::Px(0.0))
+                .max_width(Length::Px(available))
                 .justify(aqua_ui::JustifyContent::END),
         );
         for (index, hash) in images.iter().enumerate() {
@@ -90,7 +99,10 @@ impl RowFactory {
                 owner,
                 item,
                 hash,
-                Placement::Attached { index, edge: width },
+                Placement::Attached {
+                    index,
+                    edge: width.min(available),
+                },
             ));
         }
         Some(row.build())
@@ -117,10 +129,12 @@ impl RowFactory {
             Placement::Attached { edge, .. } => {
                 artisan_api::Edge::covering(edge * 2.0, resources.scale)
             }
-            Placement::Transcript { .. } | Placement::Message => artisan_api::Edge::covering(
-                editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,
-                resources.scale,
-            ),
+            Placement::Transcript { .. } | Placement::Message { .. } => {
+                artisan_api::Edge::covering(
+                    editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,
+                    resources.scale,
+                )
+            }
         };
         let view = resources.images.observe(hash, edge);
         let state = view.current();
@@ -133,7 +147,9 @@ impl RowFactory {
             }
             None | Some(BlobImage::Loading | BlobImage::Ready(_)) => match placement {
                 Placement::Attached { .. } => super::Preparation::Paint,
-                Placement::Message | Placement::Transcript { .. } => super::Preparation::Layout,
+                Placement::Message { .. } | Placement::Transcript { .. } => {
+                    super::Preparation::Layout
+                }
             },
         };
         self.preparation
@@ -181,7 +197,7 @@ impl RowFactory {
                     Placement::Attached { edge, .. } => {
                         MediaFrame::sent_attachment_retry(&self.theme, retry_id, edge, load)
                     }
-                    Placement::Message | Placement::Transcript { .. } => {
+                    Placement::Message { .. } | Placement::Transcript { .. } => {
                         Button::text(retry_id, self.theme, ButtonTone::Neutral, "Try again")
                             .on_activate(load)
                             .build()
@@ -197,7 +213,7 @@ impl RowFactory {
                     );
                 match placement {
                     Placement::Attached { .. } => column.child(retry).build(),
-                    Placement::Message => column
+                    Placement::Message { .. } => column
                         .padded(Space::S8)
                         .child(
                             TextRole::Caption
@@ -245,9 +261,10 @@ impl RowFactory {
             Placement::Attached { edge, .. } => MediaFrame::sent_attachment(self.theme, content)
                 .sent_attachment_width(edge)
                 .error(matches!(state, Some(BlobImage::Failed(_)))),
-            Placement::Message => MediaFrame::message_image(
+            Placement::Message { width } => MediaFrame::message_image(
                 self.theme,
                 image.as_ref().map_or(1.0, |_| aspect),
+                width,
                 content,
             )
             .surface(surface),
@@ -319,7 +336,7 @@ impl RowFactory {
                     Style::new().transform(MediaFrame::sent_attachment_tilt(index, count, edge)),
                 )
             }
-            Placement::Message => frame,
+            Placement::Message { .. } => frame,
             Placement::Transcript { .. } => Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().max_width(Length::Px(

@@ -448,3 +448,38 @@ fn a_long_project_title_keeps_the_assistant_inside_the_window() {
         });
     }
 }
+
+#[test]
+fn embedded_video_tracks_the_padded_chat_width_after_resize() {
+    let film = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../evidence/daemon-chat/chat.mp4")
+        .canonicalize()
+        .unwrap();
+    let response = format!("Preview\n\n[Film]({})\n\nReady", film.display());
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("daemon-project", "Project")
+        .exchange("daemon-project", "Review", &response)
+        .open(Opening::Thread("daemon-project"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    for width in [1600., 510., 1600.] {
+        editor.resize(width, 1000.);
+        editor.settle("video within the message", |view| {
+            view.all(Role::Button).into_iter().any(|b| {
+                b.label
+                    .as_deref()
+                    .is_some_and(|name| name.starts_with("Play "))
+                    && b.bounds.is_some_and(|r| {
+                        let w = r.x1 - r.x0;
+                        let h = r.y1 - r.y0;
+                        w > 400.
+                            && w <= 544.
+                            && r.x1 <= width - 28.
+                            && (w / h - 1620. / 426.).abs() < 0.05
+                            && (width < 600. || w > 540.)
+                    })
+            })
+        });
+    }
+}

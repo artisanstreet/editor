@@ -27,7 +27,7 @@ mod table;
 mod table_view;
 pub use crate::ui::rich::kit::GlyphFactory;
 pub use mentions::MessageMarks;
-pub use projected::ShapedSource;
+pub use projected::{ShapedSource, content_width};
 use source_index::normalize_record;
 pub use source_index::{
     BlockShape, IndexedLeaf, IndexedLeafContent, LeafContext, LeafSpacing, ListLevel,

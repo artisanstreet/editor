@@ -59,6 +59,7 @@ pub struct ProjectedRevealText {
 pub struct ProjectedLeafInfo {
     pub source_range: std::ops::Range<usize>,
     pub list_depth: usize,
+    pub quote_depth: usize,
     pub proof: PreparationProof,
 }
 
