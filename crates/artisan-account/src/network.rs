@@ -194,8 +194,19 @@ pub struct Jwk {
     pub x: String,
 }
 
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreviewRoute {
+    #[default]
+    Individual,
+    Shared,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineEntry {
+    #[cfg(target_arch = "wasm32")]
+    #[serde(skip)]
+    pub preview: PreviewRoute,
     pub id: String,
     pub label: String,
     pub public_key: Jwk,
@@ -604,9 +615,24 @@ impl CoreSessionClient {
     }
 
     pub async fn me(&self, session: &SessionToken) -> Result<AccountProfile, NetworkError> {
-        let mut profile: AccountProfile = self
-            .get("/v1/me", Some(session), "load the account")
-            .await?;
+        let action = "load the account";
+        let request = Self::authorize(self.http.get(self.url("/v1/me")), Some(session));
+        let response = Self::send(request, action).await?;
+        #[cfg(target_arch = "wasm32")]
+        let headers = response.headers().clone();
+        let mut profile: AccountProfile = Self::read(response, action).await?;
+        #[cfg(target_arch = "wasm32")]
+        if headers
+            .get("x-artisan-fleet")
+            .is_some_and(|version| version == "1")
+        {
+            let local = headers.get("x-artisan-local-machine");
+            for machine in &mut profile.machines {
+                if local.is_none_or(|id| id.as_bytes() != machine.id.as_bytes()) {
+                    machine.preview = PreviewRoute::Shared;
+                }
+            }
+        }
         match self
             .get::<AccountDetails>("/v1/account/profile", Some(session), "load the profile")
             .await

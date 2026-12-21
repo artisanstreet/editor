@@ -413,7 +413,6 @@ impl EventStreamError {
 
 #[derive(Clone, Debug)]
 pub struct RelayDialContext {
-    pub fleet: Option<Fleet>,
     pub relay_base_url: String,
     pub core: CoreSessionClient,
     pub session: SessionToken,

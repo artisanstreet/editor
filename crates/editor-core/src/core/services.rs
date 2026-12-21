@@ -42,13 +42,13 @@ pub trait DialRelay: Send + Sync {
 
 #[derive(Debug, Clone)]
 pub struct HostedRelay {
-    fleet: Option<artisan_account::relay_client::Fleet>,
+    fleet: artisan_account::relay_client::Fleet,
     url: String,
 }
 
 impl DialRelay for HostedRelay {
     fn fleet(&self) -> Option<(&str, &artisan_account::relay_client::Fleet)> {
-        self.fleet.as_ref().map(|fleet| (self.url.as_str(), fleet))
+        Some((&self.url, &self.fleet))
     }
 
     fn dial(
@@ -58,7 +58,6 @@ impl DialRelay for HostedRelay {
         session: SessionToken,
     ) -> BoxFuture<'static, Result<ForgeClient, RelayClientError>> {
         let context = artisan_account::relay_client::RelayDialContext {
-            fleet: self.fleet.clone(),
             relay_base_url: self.url.clone(),
             core,
             session,
@@ -84,9 +83,7 @@ impl Services {
     pub(crate) fn installed() -> Self {
         #[cfg(target_arch = "wasm32")]
         let relay = RelayRoute::dial(HostedRelay {
-            fleet: crate::core::account::loopback_origin()
-                .is_none()
-                .then(artisan_account::relay_client::Fleet::default),
+            fleet: artisan_account::relay_client::Fleet::default(),
             url: crate::core::account::loopback_origin()
                 .unwrap_or_else(|| RELAY_URL_DEFAULT.to_owned()),
         });
@@ -94,11 +91,11 @@ impl Services {
         let relay = match std::env::var("AST_RELAY_URL") {
             Ok(url) if url.trim().is_empty() => RelayRoute::Off,
             Ok(url) => RelayRoute::dial(HostedRelay {
-                fleet: Some(artisan_account::relay_client::Fleet::default()),
+                fleet: artisan_account::relay_client::Fleet::default(),
                 url: url.trim().to_owned(),
             }),
             Err(_) => RelayRoute::dial(HostedRelay {
-                fleet: Some(artisan_account::relay_client::Fleet::default()),
+                fleet: artisan_account::relay_client::Fleet::default(),
                 url: RELAY_URL_DEFAULT.to_owned(),
             }),
         };
@@ -218,7 +215,13 @@ pub(crate) async fn open_relay(
             machine: machine_id,
         });
     }
-    if let RelayRoute::Dial(dial) = &route
+    #[cfg(target_arch = "wasm32")]
+    let shared = crate::core::account::loopback_origin().is_none()
+        || machine.preview == artisan_account::network::PreviewRoute::Shared;
+    #[cfg(not(target_arch = "wasm32"))]
+    let shared = true;
+    if shared
+        && let RelayRoute::Dial(dial) = &route
         && let Some((url, fleet)) = dial.fleet()
     {
         return ForgeClient::hosted(url, fleet, core, session, &account_id, &machine).map_err(

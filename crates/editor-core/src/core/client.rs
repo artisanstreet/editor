@@ -1449,16 +1449,9 @@ impl ForgeClient {
                 &request.machine_id,
                 admission.take(),
                 &request.forge_ed25519_b64u,
-                match &ctx.fleet {
-                    Some(fleet) => artisan_account::relay_client::TicketIssuer::Editor {
-                        core: ctx.core.clone(),
-                        session: ctx.session.clone(),
-                        fleet: fleet.clone(),
-                    },
-                    None => artisan_account::relay_client::TicketIssuer::Person {
-                        core: ctx.core.clone(),
-                        session: ctx.session.clone(),
-                    },
+                artisan_account::relay_client::TicketIssuer::Person {
+                    core: ctx.core.clone(),
+                    session: ctx.session.clone(),
                 },
             )
         })

@@ -203,7 +203,9 @@ impl Page {
         };
         let asks = [ask("pointerup")?, ask("keydown")?];
         let navigator = window.navigator();
-        let worker = has(&navigator, "serviceWorker").then(|| navigator.service_worker());
+        let worker = (window.location().hostname()? != "127.0.0.1"
+            && has(&navigator, "serviceWorker"))
+        .then(|| navigator.service_worker());
         let subscription = Rc::new(Cell::new(0_u64));
         let reading = Reading::default();
         let answers = worker
