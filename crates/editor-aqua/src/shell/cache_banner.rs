@@ -17,7 +17,7 @@ use std::time::Duration;
 pub const MIN_CONTEXT_TOKENS: u64 = 100_000;
 pub const DEFAULT_TTL_SECONDS: u64 = 3_600;
 
-const BANNER_KEY: &str = "uncached-thread-banner";
+pub(super) const BANNER_KEY: &str = "uncached-thread-banner";
 const DISMISS_KEY: &str = "uncached-thread-banner-dismiss";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

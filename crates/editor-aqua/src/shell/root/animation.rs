@@ -245,6 +245,24 @@ impl RootViews {
         false
     }
 
+    fn tick_reveal(
+        &mut self,
+        shell: &mut Shell,
+        ui: &mut UiApp,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+    ) -> reveal::Progress {
+        let revealing = self.advance_reveal(shell, ui);
+        if revealing != reveal::Progress::Idle {
+            ctx.request_animation_deadline(window, ctx.now() + reveal::POLL);
+        }
+        if revealing == reveal::Progress::Acted {
+            self.transcript.conversation_invalidated.set(true);
+            ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
+        }
+        revealing
+    }
+
     pub(super) fn step_animation(
         &mut self,
         shell: &mut Shell,
@@ -278,7 +296,8 @@ impl RootViews {
             .mounted_reveals
             .borrow()
             .animating(ui.tree());
-        if disclosing || row_motion || text_motion {
+        let sliding = self.restart.tick(now, reduced);
+        if disclosing || row_motion || text_motion || sliding {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         let signing_in = shell.entry.setup.signing_in();
@@ -291,14 +310,7 @@ impl RootViews {
         let introducing = Self::play_intro(shell, ctx, window, reduced);
         let turning = Self::turn_downloads(shell, ctx, window, now, reduced);
         let sidebar_resizing = self.sidebar_views.sidebar.resizing();
-        let revealing = self.advance_reveal(shell, ui);
-        if revealing != reveal::Progress::Idle {
-            ctx.request_animation_deadline(window, ctx.now() + reveal::POLL);
-        }
-        if revealing == reveal::Progress::Acted {
-            self.transcript.conversation_invalidated.set(true);
-            ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
-        }
+        let revealing = self.tick_reveal(shell, ui, ctx, window);
         let sidebar_events = self.sidebar_views.sidebar.take_events(now, reduced);
         let clock = self.tick_work_clock(shell, ctx, window, now);
         let cache_expired = self.tick_cache_expiry(shell, ctx, window);
@@ -321,7 +333,7 @@ impl RootViews {
             (Cause::RevealActed, revealing == reveal::Progress::Acted),
             (Cause::SidebarEvents, sidebar_events),
             (Cause::WorkClock, clock),
-            (Cause::CacheExpiry, cache_expired),
+            (Cause::CacheExpiry, cache_expired || sliding),
             (sidebar, sidebar_moved),
             (Cause::Signing, signing),
             (Cause::Introduction, introducing),

@@ -323,7 +323,7 @@ impl RootViews {
                 .threads
                 .get(&scope.thread)
                 .and_then(|thread| thread.parked_until);
-            self.restart.view(&theme, warned, due, cache)
+            self.restart.view(&theme, warned, due, cache, ui, now)
         });
         self.context_reading = titlebar_scope.and_then(|scope| {
             let host = shell.core.host_if_instance(&scope.host, scope.instance)?;
