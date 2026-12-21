@@ -173,6 +173,8 @@ pub const SUBAGENT_LIMIT_KEY: &str = "subagent_limit";
 
 pub const THREAD_RETENTION_DAYS_KEY: &str = "thread_retention_days";
 
+pub const CURATED_MODELS_KEY: &str = "curated_models";
+
 pub const SHOW_ALL_MODELS_KEY: &str = "show_all_models";
 
 pub const ZOOM_KEY: &str = "zoom";
@@ -279,7 +281,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         kind: SettingKind::Bool,
         default: "true",
         label: "Hide bad model options",
-        description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. Existing selections remain visible.",
+        description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. Existing selections remain visible. An explicit curated_models value takes priority.",
         needs_approval: false,
     },
     SettingDecl {
@@ -366,12 +368,12 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: true,
     },
     SettingDecl {
-        key: "curated_models",
+        key: CURATED_MODELS_KEY,
         owner: SettingOwner::Editor,
         kind: SettingKind::SystemSwitch,
         default: "null",
         label: "Curated models",
-        description: "Only show recommended models and model options.",
+        description: "Turn on to show recommended models and options, or off to show all. Set to null to resume the separate show_all_models and hide_bad_model_options choices. Reads reflect the switch in Settings.",
         needs_approval: false,
     },
     SettingDecl {
@@ -380,7 +382,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         kind: SettingKind::Bool,
         default: "false",
         label: "Show all models",
-        description: "List every Claude and ChatGPT model in the model picker, not only the latest of each class.",
+        description: "List every Claude and ChatGPT model in the picker. An explicit curated_models value takes priority.",
         needs_approval: false,
     },
     SettingDecl {

@@ -203,6 +203,11 @@ pub struct EditorPreferences {
 }
 
 impl EditorPreferences {
+    #[must_use]
+    pub const fn curated_models(&self) -> bool {
+        !self.show_all_models.on() && self.hide_bad_model_options.on()
+    }
+
     fn decode<'a>(stored: impl Fn(&str) -> Option<&'a Value>) -> Self {
         let switch = |key: &str| artisan_api::switch_decl(key).switch(stored(key));
         let declared = |key: &str| {
@@ -228,7 +233,7 @@ impl EditorPreferences {
             | Value::Array(_)
             | Value::Object(_) => accepted(key),
         };
-        let curated = stored("curated_models").and_then(Value::as_bool);
+        let curated = system_switch(artisan_api::CURATED_MODELS_KEY);
         Self {
             remote_desktops: serde_json::from_value(declared(artisan_api::desktop::SETTINGS_KEY))
                 .expect("invariant: validated remote desktop preferences decode"),
