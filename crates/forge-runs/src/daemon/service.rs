@@ -24,6 +24,8 @@ enum ServiceError {
     #[error(transparent)]
     Projects(#[from] forge_store::ReadProjectsError),
     #[error(transparent)]
+    Conversations(#[from] forge_store::daemon::ConversationsError),
+    #[error(transparent)]
     Thread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
     Create(#[from] forge_store::CreateThreadError),
@@ -279,9 +281,10 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
         .default_config()
         .await?
         .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
+    let conversations = store.daemon_conversations().await?;
     for project in projects.iter().filter(|project| !project.removed) {
-        let id = project.id.conversation();
-        if store.thread(&id).await?.is_none() {
+        if !conversations.contains_key(&project.id) {
+            let id = project.id.conversation();
             store
                 .create_thread(CreateThread {
                     id,
@@ -304,6 +307,11 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
                 board.pending.clear();
                 board.activation = since;
                 board.cursor = since;
+            }
+            for (project, last) in conversations {
+                if let Some(at) = last {
+                    board.observe_message(&project, at);
+                }
             }
             board.retain_projects(|id| {
                 projects

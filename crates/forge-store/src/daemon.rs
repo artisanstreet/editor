@@ -16,6 +16,10 @@ operation_error!(
 );
 operation_error!(RepairChecksError(StorageError), "read test commands from repair {thread}",thread:ThreadId);
 operation_error!(ReadBoardError(StorageError), "read Daemon activity");
+operation_error!(
+    ConversationsError(StorageError),
+    "load Daemon conversations"
+);
 operation_error!(UpdateBoardError(WriteFailure), "save Daemon activity");
 operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {project}", project: ProjectId);
 operation_error!(ChangesError(StorageError), "read Daemon events from {after} through {through}", after: Seq, through: Seq);
@@ -142,6 +146,28 @@ impl Store {
             .map_err(|cause| PreferencesError {
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn daemon_conversations(
+        &self,
+    ) -> Result<
+        std::collections::BTreeMap<ProjectId, Option<artisan_api::Timestamp>>,
+        ConversationsError,
+    > {
+        self.read(|conn| {
+            let step = "daemon/conversations.sql";
+            let mut stmt = conn
+                .prepare_cached(include_str!("sql/daemon/conversations.sql"))
+                .at(step)?;
+            let rows = stmt
+                .query_map([], |row| Ok((ProjectId(row.get(0)?), row.get(1)?)))
+                .at(step)?;
+            rows.map(|row| row.at(step)).collect()
+        })
+        .await
+        .map_err(|cause| ConversationsError {
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn daemon_start(&self) -> Result<Seq, ReadBoardError> {
@@ -459,8 +485,9 @@ impl Tx<'_> {
     pub(crate) fn answered_daemon(&mut self, input: &Item) -> Result<(), WriteFailure> {
         let thread = read::thread(self, &input.thread_id)?
             .expect("invariant: a new input belongs to an existing thread");
-        if thread.is_daemon() && !thread.project_id.is_scratch() {
+        if thread.is_daemon() {
             let mut board = read_board(self)?;
+            board.observe_message(&thread.project_id, input.updated_at);
             board.answered(thread.project_id, input.seq);
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
         }

@@ -401,9 +401,11 @@ fn recent(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> Option<Element> {
     projects.sort_by_key(|item| {
         std::cmp::Reverse(
             item.host
-                .threads
-                .get(&item.id.conversation())
-                .map(|thread| thread.activity_at),
+                .settings
+                .daemon_board()
+                .last_message
+                .get(item.id)
+                .copied(),
         )
     });
     let rows = projects

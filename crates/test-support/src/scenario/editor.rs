@@ -118,11 +118,16 @@ impl Scenario {
     }
 
     #[must_use]
-    pub fn thread(mut self, id: &str, title: &str) -> Self {
+    pub fn thread(self, id: &str, title: &str) -> Self {
+        self.thread_in(PROJECT.into(), id, title)
+    }
+
+    #[must_use]
+    pub fn thread_in(mut self, project_id: artisan_api::ProjectId, id: &str, title: &str) -> Self {
         let config = EngineConfig::new(self.engine);
         self.seed().threads.push(CreateThread {
             id: ThreadId::from(id),
-            project_id: PROJECT.into(),
+            project_id,
             config,
             title: Some(title.to_owned()),
             parent_thread_id: None,
@@ -308,13 +313,32 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
         let forge = runtime
             .block_on(ForgeServer::start(forge_data, loopback))
             .unwrap_or_else(|error| panic!("start the Forge {}: {}", seed.name, causes(&error)));
+        let mut projects = vec![CreateProject {
+            id: PROJECT.into(),
+            path: work.display().to_string(),
+            name: Some("Project".to_owned()),
+        }];
+        if seed
+            .threads
+            .iter()
+            .any(|thread| thread.project_id.is_scratch())
+        {
+            projects.push(CreateProject {
+                id: artisan_api::ProjectId::scratch(),
+                path: forge
+                    .store()
+                    .blob_dir()
+                    .parent()
+                    .expect("a Forge data directory")
+                    .join("scratch")
+                    .display()
+                    .to_string(),
+                name: Some("No project".to_owned()),
+            });
+        }
         let fixture = Fixture {
             version: 1,
-            projects: vec![CreateProject {
-                id: PROJECT.into(),
-                path: work.display().to_string(),
-                name: Some("Project".to_owned()),
-            }],
+            projects,
             threads: seed.threads,
             runs: Vec::new(),
             items: seed.items,
@@ -323,7 +347,7 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
         };
         runtime
             .block_on(fixture.seed(forge.store()))
-            .unwrap_or_else(|error| panic!("seed the Forge {}: {error}", seed.name));
+            .unwrap_or_else(|error| panic!("seed the Forge {}: {}", seed.name, causes(&error)));
         let pairing = runtime
             .block_on(forge.pairing_input())
             .unwrap_or_else(|error| panic!("invite the Editor to {}: {error}", seed.name));

@@ -215,3 +215,33 @@ fn a_restarted_forge_reopens_saved_activity_and_the_same_chat_without_replaying_
     });
     assert_eq!(editor.engine().launches(), 1);
 }
+
+#[test]
+fn adding_a_computer_with_empty_conversations_keeps_the_personal_and_project_history() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("new", "On this computer")
+        .exchange("new", "Greet me", "Welcome here.")
+        .forge("Studio")
+        .thread_in(artisan_api::ProjectId::scratch(), "daemon-scratch", "Bev")
+        .exchange("daemon-scratch", "Any news?", "We shipped the editor.")
+        .thread("daemon-project", "Project")
+        .exchange("daemon-project", "Next step?", "Finish the timeline.")
+        .open(Opening::Thread("new"));
+    editor.shows("Welcome here.");
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.settle("both chats ready", |view| {
+        view.shows("Message Bev") && !view.shows("Preparing conversations…")
+    });
+    editor.click(Role::Button, "Bev");
+    editor.shows("We shipped the editor.");
+    editor.click(Role::Button, "Project");
+    editor.shows("Finish the timeline.");
+    editor.stop_forge();
+    editor.shows("Finish the timeline.");
+    editor.start_forge_again();
+    editor.click(Role::Button, "Bev");
+    editor.shows("We shipped the editor.");
+    assert_eq!(editor.engine().launches(), 0);
+}

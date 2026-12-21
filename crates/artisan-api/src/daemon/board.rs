@@ -54,6 +54,7 @@ pub struct Board {
     pub reset: Seq,
     pub project_reset: BTreeMap<ProjectId, Seq>,
     pub answered_through: BTreeMap<ProjectId, Seq>,
+    pub last_message: BTreeMap<ProjectId, Timestamp>,
     pub recent: BTreeMap<ProjectId, Entry>,
     pub briefing: Option<Briefing>,
     pub summary_due: Option<Timestamp>,
@@ -290,6 +291,13 @@ impl Board {
         }
     }
 
+    pub fn observe_message(&mut self, project: &ProjectId, at: Timestamp) {
+        self.last_message
+            .entry(project.clone())
+            .and_modify(|last| *last = (*last).max(at))
+            .or_insert(at);
+    }
+
     pub fn answered(&mut self, project: ProjectId, seq: Seq) {
         if project.is_scratch() {
             return;
@@ -331,6 +339,7 @@ impl Board {
             return;
         }
         self.answered_through.remove(&project);
+        self.observe_message(&project, entry.at);
         self.recent.insert(project.clone(), entry);
         let due = now.saturating_add(300_000);
         if !project.is_scratch() {
@@ -361,6 +370,7 @@ impl Board {
     pub fn retain_projects(&mut self, keep: impl Fn(&ProjectId) -> bool) {
         self.recent.retain(|project, _| keep(project));
         self.answered_through.retain(|project, _| keep(project));
+        self.last_message.retain(|project, _| keep(project));
         self.poll_due.retain(|project, _| keep(project));
         self.memory_due.retain(|project, _| keep(project));
         self.pending.retain(|incident| keep(&incident.project));

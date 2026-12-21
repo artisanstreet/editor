@@ -663,15 +663,45 @@ impl Core {
         self.relay_configs.contains_key(id)
             || self.hosts_file.hosts.iter().any(|host| &host.id == id)
     }
+    pub fn conversation_priority<'h>(
+        &self,
+        host: &'h HostData,
+        project: &artisan_api::ProjectId,
+    ) -> impl Ord + use<'h> {
+        let id = &project.conversation();
+        let selected = matches!(
+            self.workspace_screen(),
+            Screen::Thread {host: current, thread} if current == &host.id && thread == id
+        );
+        let history = host
+            .settings
+            .daemon_board()
+            .last_message
+            .get(project)
+            .copied();
+        (
+            selected,
+            history.is_some(),
+            host.is_live(),
+            host.is_waiting(id) || host.pending_worker(id).is_some(),
+            host.is_working(id),
+            history,
+            host.can_open_conversation(id),
+            std::cmp::Reverse(&host.id),
+        )
+    }
+
     pub fn daemon_host(&self) -> Option<&HostData> {
+        let personal = artisan_api::ProjectId::scratch();
         self.hosts()
             .map(|(_, host)| host)
             .filter(|host| host.switch(super::HostSwitch::Daemon))
-            .min_by_key(|host| !host.is_live())
+            .max_by_key(|host| self.conversation_priority(host, &personal))
     }
 
     pub fn daemon_enabled(&self) -> bool {
-        self.daemon_host().is_some()
+        self.hosts()
+            .any(|(_, host)| host.switch(super::HostSwitch::Daemon))
     }
 
     pub fn reconcile_daemon(&mut self) -> bool {
@@ -739,11 +769,20 @@ impl Core {
     }
 
     pub fn active_host(&self) -> Option<&HostData> {
-        self.workspace_host
+        let active = self
+            .workspace_host
             .as_ref()
             .and_then(|id| self.host(id))
             .or_else(|| self.hosts_file.last.as_ref().and_then(|id| self.host(id)))
-            .or_else(|| self.hosts().next().map(|(_, host)| host))
+            .or_else(|| self.hosts().next().map(|(_, host)| host));
+        if self.daemon_enabled()
+            && (matches!(self.workspace_screen(), Screen::Home)
+                || active.is_none_or(|host| !host.switch(super::HostSwitch::Daemon)))
+        {
+            self.daemon_host()
+        } else {
+            active
+        }
     }
     fn show(&mut self, screen: Screen) -> Screen {
         if matches!(self.screen, Screen::Settings(_)) && self.screen != screen {

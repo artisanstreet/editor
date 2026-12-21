@@ -196,17 +196,8 @@ pub struct Conversation<'a> {
 }
 
 impl Conversation<'_> {
-    fn priority(&self, core: &editor_core::Core) -> (bool, bool, bool, bool, i64) {
-        let id = self.id.conversation();
-        let thread = self.host.threads.get(&id);
-        let selected = matches!(core.workspace_screen(),editor_core::Screen::Thread{host,thread} if *host==self.host.id && *thread==id);
-        (
-            selected,
-            self.host.is_live() && thread.is_some(),
-            self.host.is_waiting(&id),
-            self.host.is_working(&id),
-            thread.map_or(0, |thread| thread.activity_at),
-        )
+    fn priority(&self, core: &editor_core::Core) -> impl Ord {
+        core.conversation_priority(self.host, self.id)
     }
 }
 
