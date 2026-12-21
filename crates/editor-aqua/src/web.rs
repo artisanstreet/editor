@@ -1,6 +1,6 @@
-use crate::core::{ConnectionStatus, Core, EditorFiles, EntryGate};
+use crate::core::{Core, EditorFiles, EntryGate};
 use crate::gallery::GalleryViews;
-use crate::shell::application::ShellApplication;
+use crate::shell::application::{ShellApplication, browser_startup::Presentation};
 use crate::shell::host::{ShellResources, WINDOW_NAME};
 use crate::shell::root::RootViews;
 use aqua::web::BrowserApp;
@@ -78,24 +78,23 @@ pub(crate) fn finish_startup(canvas: &HtmlCanvasElement, core: &Core, ui: &aqua:
     if core.account().browser_session_pending() {
         return false;
     }
-    let state = match core.entry_gate() {
-        EntryGate::Restoring => return false,
-        EntryGate::SignedOut => "fallback",
-        EntryGate::Ready { .. } | EntryGate::Local => {
-            match core.active_host().map(|host| &host.status) {
-                Some(ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. }) => {
-                    return false;
-                }
-                Some(ConnectionStatus::Live)
-                    if ui.find_debug_selector(crate::frame::seam::SHEET).is_some() =>
-                {
-                    "live"
-                }
-                Some(ConnectionStatus::Live) => return false,
-                None if core.opening_forge() => return false,
-                Some(ConnectionStatus::Offline { .. }) | None => "fallback",
-            }
-        }
+    let presentation = match core.entry_gate() {
+        EntryGate::Restoring => Presentation::Wait,
+        EntryGate::SignedOut => Presentation::Fallback,
+        EntryGate::Ready { .. } | EntryGate::Local => match core.active_host() {
+            Some(host) => Presentation::for_computer(
+                &host.status,
+                host.has_cached_workspace(),
+                ui.find_debug_selector(crate::frame::seam::SHEET).is_some(),
+            ),
+            None if core.opening_forge() => Presentation::Wait,
+            None => Presentation::Fallback,
+        },
+    };
+    let state = match presentation {
+        Presentation::Wait => return false,
+        Presentation::Workspace => "live",
+        Presentation::Fallback => "fallback",
     };
     if let Err(error) = canvas.set_attribute("data-startup-ready", state) {
         web_sys::console::error_1(&error);

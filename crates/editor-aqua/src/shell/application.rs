@@ -19,7 +19,7 @@ pub(in crate::shell) mod browser_input;
 #[cfg(target_arch = "wasm32")]
 mod browser_paste;
 #[cfg(any(test, target_arch = "wasm32"))]
-mod browser_startup;
+pub(crate) mod browser_startup;
 #[cfg(test)]
 #[path = "../../tests/shell/application/browser_startup.rs"]
 mod browser_startup_tests;
