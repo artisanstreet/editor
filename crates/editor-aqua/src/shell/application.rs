@@ -1159,7 +1159,7 @@ impl<V: SectionViews> ShellApplication<V> {
             let menus = settings.desktops.popups(
                 &self.shell.core.settings().preferences().remote_desktops,
                 &theme,
-                emit(),
+                &emit(),
             );
             for (popup, (key, content)) in self.desktop_popups.iter_mut().zip(menus) {
                 sync_popup(ui, popup, key, content, now);
