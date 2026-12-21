@@ -116,7 +116,7 @@ impl Follower {
                 .expect("the connection keeps running")
             {
                 Update::Status(status) => return status,
-                Update::State(_) | Update::Event(..) => {}
+                Update::State(_) | Update::Sidebar(_) | Update::Event(..) => {}
             }
         }
     }
@@ -359,7 +359,7 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
                     "an unsequenced setting never reaches the host"
                 ),
                 Update::Status(ConnectionStatus::Offline { reason, .. }) => break reason,
-                Update::Status(_) | Update::State(_) => {}
+                Update::Status(_) | Update::State(_) | Update::Sidebar(_) => {}
             }
         };
         assert!(
@@ -378,7 +378,7 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
             {
                 Update::State(_) => break true,
                 Update::Status(ConnectionStatus::Offline { .. }) => break false,
-                Update::Status(_) | Update::Event(..) => {}
+                Update::Status(_) | Update::Sidebar(_) | Update::Event(..) => {}
             }
         };
         assert!(
@@ -455,4 +455,98 @@ fn only_ordinary_drops_redial_on_the_short_backoff() {
             );
         }
     }
+}
+
+#[test]
+fn a_second_computer_only_sends_details_when_its_sidebar_or_thread_is_visible() {
+    use editor_core::{HostConfig, Screen, runtime::runtime};
+    use test_support::editor::core::{connect, remote_host, test_core};
+    use test_support::wait::wait_until;
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_core(directory.path());
+    let first = runtime().block_on(TlsServer::serve(
+        axum::Router::new()
+            .route("/state", axum::routing::get(state))
+            .route("/events", axum::routing::get(hello_then_silence)),
+    ));
+    let config = |name, server: &TlsServer| HostConfig {
+        address: server.address().into(),
+        fingerprint: server.fingerprint().into(),
+        ..remote_host(name)
+    };
+    let one = config("one", &first);
+    connect(&mut core, &one);
+    core.navigate(Screen::NewThread {
+        host: one.id,
+        project: None,
+    });
+    let (tx, requests) = std::sync::mpsc::channel();
+    let state_queries = tx.clone();
+    let second = runtime().block_on(TlsServer::serve(
+        axum::Router::new()
+            .route(
+                "/state",
+                axum::routing::get(move |uri: axum::http::Uri| async move {
+                    state_queries.send(uri).unwrap();
+                    state().await
+                }),
+            )
+            .route(
+                "/events",
+                axum::routing::get(move |uri: axum::http::Uri| async move {
+                    tx.send(uri).unwrap();
+                    let mut response = hello_then_silence().await;
+                    response
+                        .headers_mut()
+                        .insert("x-artisan-event-views", "1".parse().unwrap());
+                    response
+                }),
+            ),
+    ));
+    let two = config("two", &second);
+    connect(&mut core, &two);
+    let next = || {
+        requests
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .path_and_query()
+            .unwrap()
+            .to_string()
+    };
+    let idle = next();
+    assert!(
+        idle.starts_with("/events?") && idle.contains("view=activity"),
+        "first request was {idle}"
+    );
+    wait_until(
+        "the idle machine becomes available",
+        Duration::from_secs(5),
+        || {
+            core.drain_with(|_, _| {});
+            core.machine_live("two")
+        },
+    );
+    core.set_sidebar_visible(true);
+    assert!(next().starts_with("/state?compact=true&view=sidebar"));
+    let expanded = next();
+    assert!(expanded.starts_with("/events?") && expanded.contains("view=sidebar"));
+    core.set_sidebar_visible(false);
+    assert!(next().contains("view=activity"));
+    core.set_sidebar_visible(true);
+    assert!(next().starts_with("/events?since=0&summary=true&deltas=true&view=sidebar"));
+    let thread = artisan_api::ThreadId("a&b".into());
+    core.host_mut(&two.id)
+        .unwrap()
+        .observe_thread(Some(thread.clone()));
+    core.navigate(Screen::Thread {
+        host: two.id,
+        thread,
+    });
+    let promoted = next();
+    assert!(
+        promoted.starts_with("/state?compact=true&desktop_approval=true"),
+        "promotion sent {promoted}"
+    );
+    let active = next();
+    assert!(active.contains("thread=a%26b") && !active.contains("view=sidebar"));
 }

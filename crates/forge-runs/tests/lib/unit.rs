@@ -3505,6 +3505,7 @@ fn previewed(fixture: &Fixture, target: &LiveTarget) -> String {
             | Event::EngineDiscovery { .. }
             | Event::EngineSignIn { .. }
             | Event::Browsers { .. }
+            | Event::Activity { .. }
             | Event::SettledThreads { .. }
             | Event::EditorCall { .. }
             | Event::Reset => None,

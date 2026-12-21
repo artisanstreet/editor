@@ -112,16 +112,16 @@ pub use sources::{
 };
 pub use text_search::TextSearchError;
 pub use threads::{
-    AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget, AgentThreadsError, AwaitsUserError,
-    ChangesSinceError, ChildStateSnapshot, CreateProjectError, CreateProjectFailure,
-    InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot, LookupAgentItemsError,
-    MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES, MarkUnreadError,
-    ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError, ReadThreadError,
-    ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError, RemoveProjectError,
-    ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError,
-    StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError,
-    UpdateThreadError, UpsertRunError, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot,
-    WorkingAgentsError,
+    ActivityError, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget, AgentThreadsError,
+    AwaitsUserError, ChangesSinceError, ChildStateSnapshot, CreateProjectError,
+    CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot,
+    LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES,
+    MarkUnreadError, ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError,
+    ReadThreadError, ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError,
+    RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError,
+    SettledThreadsError, StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError,
+    TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedLocalAgentSnapshot,
+    WatchedRemoteAgentSnapshot, WorkingAgentsError,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{

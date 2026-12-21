@@ -25,6 +25,7 @@ const _: () = assert!(
 #[derive(Debug)]
 pub enum Update {
     State(Box<artisan_api::State>),
+    Sidebar(Box<artisan_api::State>),
     Event(Box<Envelope>, tokio::sync::OwnedSemaphorePermit),
     Status(ConnectionStatus),
 }
@@ -179,6 +180,16 @@ impl SessionError {
         }
     }
 
+    async fn diagnose(&self, client: &ForgeClient) -> Option<ForgeFault> {
+        if !self.timed_out() {
+            self.fault()
+        } else if client.accepts_connections().await {
+            Some(ForgeFault::Unresponsive)
+        } else {
+            Some(ForgeFault::Unreachable)
+        }
+    }
+
     fn fault(&self) -> Option<ForgeFault> {
         match self {
             Self::State(error) => Some(error.fault()),
@@ -238,16 +249,34 @@ impl UpdateSink for tokio::sync::mpsc::Sender<Update> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Demand {
+    Paused,
+    Activity,
+    Sidebar,
+    Workspace,
+    #[default]
+    Conversation,
+    Desktop,
+}
+
+impl Demand {
+    pub(super) const fn active(self) -> bool {
+        matches!(self, Self::Workspace | Self::Conversation | Self::Desktop)
+    }
+}
+
 pub(super) fn follow(
     host: &HostId,
     client: ForgeClient,
     updates: MappedSender<Update, HostMessage>,
     retry: Arc<Notify>,
     observed: watch::Receiver<Option<ThreadId>>,
+    demand: watch::Receiver<Demand>,
 ) -> AbortOnDropHandle<()> {
     let span = tracing::info_span!("host_events", %host);
     AbortOnDropHandle::new(runtime().spawn(tracing::Instrument::instrument(
-        run(client, updates, retry, observed, Deadlines::FORGE),
+        run_scoped(client, updates, retry, observed, demand, Deadlines::FORGE),
         span,
     )))
 }
@@ -256,29 +285,58 @@ pub async fn run(
     client: ForgeClient,
     updates: impl UpdateSink,
     retry: Arc<Notify>,
+    observed: watch::Receiver<Option<ThreadId>>,
+    deadlines: Deadlines,
+) {
+    let (_fixed, demand) = watch::channel(Demand::Conversation);
+    run_scoped(client, updates, retry, observed, demand, deadlines).await;
+}
+
+async fn run_scoped(
+    client: ForgeClient,
+    updates: impl UpdateSink,
+    retry: Arc<Notify>,
     mut observed: watch::Receiver<Option<ThreadId>>,
+    mut demand: watch::Receiver<Demand>,
     deadlines: Deadlines,
 ) {
     let budget = Arc::new(tokio::sync::Semaphore::new(EVENT_BUDGET));
     let mut cursor = Cursor::default();
     let mut opening = Opening::Fresh;
     loop {
+        let requested = *demand.borrow_and_update();
+        if requested == Demand::Paused {
+            cursor.stream = None;
+            if demand.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        cursor.select(requested);
         if let Some(status) = opening.status()
             && !updates.deliver(Update::Status(status)).await
         {
             return;
         }
         cursor.live_since = None;
-        let result = session(
-            &client,
-            &mut cursor,
-            &updates,
-            &retry,
-            &mut observed,
-            &budget,
-            deadlines,
-        )
-        .await;
+        let route = client.relay();
+        let result = tokio::select! {
+            biased;
+            changed = demand.changed() => {
+                if changed.is_err() { return; }
+                Ok(End::Observation)
+            }
+            result = session(&client, &mut cursor, &updates, &retry, &mut observed, &budget, deadlines) => result,
+        };
+        if !matches!(result, Ok(End::Observation)) {
+            cursor.stream = None;
+        }
+        if matches!(result, Err(_) | Ok(End::Closed)) && client.fallback(route.as_ref()) {
+            opening = Opening::Observed {
+                failures: opening.failures(),
+            };
+            continue;
+        }
         if updates.receiver_gone() {
             return;
         }
@@ -303,15 +361,7 @@ pub async fn run(
                 None,
             ),
             Err(error) => {
-                let fault = if error.timed_out() {
-                    Some(if client.accepts_connections().await {
-                        ForgeFault::Unresponsive
-                    } else {
-                        ForgeFault::Unreachable
-                    })
-                } else {
-                    error.fault()
-                };
+                let fault = error.diagnose(&client).await;
                 (
                     crate::core::Problem::caused_by(
                         fault.map_or("Lost the connection to Forge.", ForgeFault::sentence),
@@ -342,19 +392,38 @@ pub async fn run(
         {
             return;
         }
-        if let Some(wait) = redial_wait(attempt.get(), close) {
-            tokio::select! {
-                Ok(()) = artisan_runtime::sleep(wait) => {},
-                () = retry.notified() => {},
-                _ = observed.changed() => {},
-            }
-        } else {
-            tracing::warn!(
-                close = close.as_ref().map(tracing::field::display),
-                "the Relay turned this computer away for good; waiting to be asked before reconnecting"
-            );
-            retry.notified().await;
+        let presence = route.as_ref().and_then(|client| client.take_presence());
+        tokio::select! {
+            () = retry.notified() => {},
+            () = wait_for_redial(attempt, close, presence, &mut demand) => {},
         }
+    }
+}
+
+async fn wait_for_redial(
+    attempt: NonZeroU32,
+    close: Option<RelayClose>,
+    presence: Option<artisan_account::relay_client::Presence>,
+    demand: &mut watch::Receiver<Demand>,
+) {
+    let Some(wait) = redial_wait(attempt.get(), close) else {
+        tracing::warn!(
+            close = close.as_ref().map(tracing::field::display),
+            "the Relay turned this computer away for good; waiting to be asked before reconnecting"
+        );
+        return std::future::pending().await;
+    };
+    if let Some(presence) = presence {
+        tokio::select! {
+            online = presence.online() => match online {
+                Ok(()) => return,
+                Err(error) => tracing::debug!(error = %::diagnostics::chain(&error), "lost the Forge presence subscription"),
+            },
+            _ = demand.wait_for(|current| *current == Demand::Paused) => return,
+        }
+    }
+    if let Err(error) = artisan_runtime::sleep(wait).await {
+        tracing::warn!(%error, "could not wait to resume the Forge subscription");
     }
 }
 
@@ -389,8 +458,18 @@ impl Opening {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Sidebar,
+    Workspace,
+}
+
 #[derive(Debug, Default)]
 struct Cursor {
+    scope: Demand,
+    snapshot: Option<Coverage>,
+    legacy: bool,
+    stream: Option<artisan_account::relay_client::RelayEventStream>,
     since: Option<Seq>,
     engines_revision: Option<u64>,
     browsers_revision: Option<u64>,
@@ -398,6 +477,57 @@ struct Cursor {
 }
 
 impl Cursor {
+    fn select(&mut self, requested: Demand) {
+        self.scope = if self.legacy && !requested.active() {
+            Demand::Workspace
+        } else {
+            requested
+        };
+        if self.scope.active() && self.snapshot == Some(Coverage::Sidebar) {
+            self.since = None;
+        }
+        if self.scope == Demand::Sidebar && self.since.is_some() {
+            self.snapshot = Some(Coverage::Sidebar);
+        }
+    }
+
+    fn events_path(&self, head: Seq, observed: Option<&ThreadId>) -> String {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query
+            .append_pair("since", &head.to_string())
+            .append_pair("summary", "true")
+            .append_pair("deltas", "true");
+        match self.scope {
+            Demand::Paused => unreachable!("invariant: a paused Forge never opens a stream"),
+            Demand::Activity => {
+                query.append_pair("view", "activity");
+            }
+            Demand::Sidebar => {
+                query.append_pair("view", "sidebar");
+            }
+            Demand::Workspace | Demand::Conversation | Demand::Desktop => {
+                query.append_pair("browsers", "true");
+                if self.scope == Demand::Conversation
+                    && let Some(thread) = observed
+                {
+                    query.append_pair("thread", &thread.to_string());
+                }
+                if let Some(revision) = self.engines_revision {
+                    query.append_pair("engines_since", &revision.to_string());
+                }
+                if let Some(revision) = self.browsers_revision {
+                    query.append_pair("browsers_since", &revision.to_string());
+                }
+            }
+        }
+        format!("/events?{}", query.finish())
+    }
+
+    fn needs_fallback(&mut self, supports_views: bool) -> bool {
+        self.legacy = !supports_views;
+        self.legacy && !self.scope.active()
+    }
+
     fn note_revisions(&mut self, event: &Event) {
         if let Some(revision) = event.engines_revision() {
             self.engines_revision = Some(revision);
@@ -420,24 +550,11 @@ async fn open_events(
     deadlines: Deadlines,
 ) -> Result<reqwest::Response, SessionError> {
     let observation = observed.borrow_and_update().clone();
-    let mut query = vec![
-        ("summary", "true".to_owned()),
-        ("deltas", "true".to_owned()),
-    ];
-    if let Some(thread) = observation {
-        query.push(("thread", thread.to_string()));
-    }
-    if let Some(revision) = cursor.engines_revision {
-        query.push(("engines_since", revision.to_string()));
-    }
-    if let Some(revision) = cursor.browsers_revision {
-        query.push(("browsers_since", revision.to_string()));
-    }
+    let path = cursor.events_path(head, observation.as_ref());
     artisan_runtime::timeout(deadlines.open, async {
         let response = client
             .raw()
-            .get(client.events_url(head))
-            .query(&query)
+            .get(client.url(&path))
             .header("accept", "text/event-stream")
             .send()
             .await
@@ -452,6 +569,46 @@ async fn open_events(
     })?
 }
 
+async fn load_snapshot(
+    client: &ForgeClient,
+    cursor: &mut Cursor,
+    updates: &impl UpdateSink,
+) -> Result<Option<Seq>, SessionError> {
+    let head = if cursor.scope == Demand::Activity {
+        Seq::MAX
+    } else if let Some(head) = cursor.since {
+        head
+    } else {
+        let state = if cursor.scope == Demand::Sidebar {
+            client.sidebar_state().await
+        } else {
+            client.state().await
+        }
+        .map_err(SessionError::State)?;
+        let head = state.head;
+        let engines_revision = state.engines_revision;
+        let browsers_revision = state.browsers_revision;
+        let update = if cursor.scope == Demand::Sidebar {
+            Update::Sidebar(Box::new(state))
+        } else {
+            Update::State(Box::new(state))
+        };
+        if !updates.deliver(update).await {
+            return Ok(None);
+        }
+        cursor.snapshot = Some(if cursor.scope == Demand::Sidebar {
+            Coverage::Sidebar
+        } else {
+            Coverage::Workspace
+        });
+        cursor.since = Some(head);
+        cursor.engines_revision = engines_revision;
+        cursor.browsers_revision = browsers_revision;
+        head
+    };
+    Ok(Some(head))
+}
+
 async fn session(
     client: &ForgeClient,
     cursor: &mut Cursor,
@@ -461,20 +618,8 @@ async fn session(
     budget: &Arc<tokio::sync::Semaphore>,
     deadlines: Deadlines,
 ) -> Result<End, SessionError> {
-    let head = if let Some(head) = cursor.since {
-        head
-    } else {
-        let state = client.state().await.map_err(SessionError::State)?;
-        let head = state.head;
-        let engines_revision = state.engines_revision;
-        let browsers_revision = state.browsers_revision;
-        if !updates.deliver(Update::State(Box::new(state))).await {
-            return Ok(End::Dropped);
-        }
-        cursor.since = Some(head);
-        cursor.engines_revision = engines_revision;
-        cursor.browsers_revision = browsers_revision;
-        head
+    let Some(head) = load_snapshot(client, cursor, updates).await? else {
+        return Ok(End::Dropped);
     };
     if client.is_relay() {
         return relay_session(
@@ -483,6 +628,9 @@ async fn session(
         .await;
     }
     let response = open_events(client, head, cursor, observed, deadlines).await?;
+    if cursor.needs_fallback(response.headers().contains_key("x-artisan-event-views")) {
+        return Ok(End::Reset);
+    }
     if !updates
         .deliver(Update::Status(ConnectionStatus::Live))
         .await
@@ -497,7 +645,7 @@ async fn session(
         let event = tokio::select! {
             event = stream.next() => event,
             () = retry.notified() => return Ok(End::Observation),
-            _ = observed.changed() => return Ok(End::Observation),
+            _ = observed.changed(), if cursor.scope == Demand::Conversation => return Ok(End::Observation),
         };
         let Some(event) = event else {
             return Ok(End::Closed);
@@ -527,7 +675,7 @@ async fn session(
         let Some(admitted) = admit(
             envelope,
             message.data.len(),
-            &mut cursor.since,
+            cursor,
             budget,
             retry,
             observed,
@@ -624,7 +772,7 @@ pub fn admission_bytes(bytes: usize) -> Result<u32, SessionError> {
 async fn admit(
     envelope: Envelope,
     bytes: usize,
-    since: &mut Option<Seq>,
+    cursor: &mut Cursor,
     budget: &Arc<tokio::sync::Semaphore>,
     retry: &Notify,
     observed: &mut watch::Receiver<Option<ThreadId>>,
@@ -635,22 +783,22 @@ async fn admit(
     if let Event::Hello { protocol, .. } = &envelope.event
         && *protocol != artisan_api::PROTOCOL_VERSION
     {
-        *since = None;
+        cursor.since = None;
         return Err(SessionError::ProtocolChanged {
             protocol: *protocol,
         });
     }
     if let (Event::Setting { key, .. }, None) = (&envelope.event, envelope.seq) {
-        *since = None;
+        cursor.since = None;
         return Err(SessionError::UnsequencedSetting { key: key.clone() });
     }
-    let permits = admission_bytes(bytes).inspect_err(|_too_large| *since = None)?;
+    let permits = admission_bytes(bytes).inspect_err(|_too_large| cursor.since = None)?;
     let permit = tokio::select! {
         permit = Arc::clone(budget).acquire_many_owned(permits) => {
             permit.expect("invariant: the event budget semaphore is never closed")
         }
         () = retry.notified() => return Ok(None),
-        _ = observed.changed() => return Ok(None),
+        _ = observed.changed(), if cursor.scope == Demand::Conversation => return Ok(None),
     };
     Ok(Some(Admitted::Event(Box::new(envelope), permit)))
 }
@@ -669,29 +817,19 @@ async fn relay_session(
     budget: &Arc<tokio::sync::Semaphore>,
     deadlines: Deadlines,
 ) -> Result<End, SessionError> {
-    let relay = Arc::clone(
-        client
-            .relay()
-            .expect("invariant: a relay session runs only for a Relay client"),
-    );
+    let relay = client
+        .relay()
+        .expect("invariant: a relay session runs only for a Relay client");
     let observation = observed.borrow_and_update().clone();
-    let mut path = format!("/events?since={head}&summary=true&browsers=true&deltas=true");
-    if let Some(thread) = observation {
-        path.push_str("&thread=");
-        path.push_str(&thread.to_string());
-    }
-    if let Some(revision) = cursor.engines_revision {
-        path.push_str("&engines_since=");
-        path.push_str(&revision.to_string());
-    }
-    if let Some(revision) = cursor.browsers_revision {
-        path.push_str("&browsers_since=");
-        path.push_str(&revision.to_string());
-    }
-    let mut stream = relay
-        .subscribe(&path)
+    let path = cursor.events_path(*head, observation.as_ref());
+    let stream = relay
+        .subscribe_reusing(&path, cursor.stream.take())
         .await
         .map_err(SessionError::Subscribe)?;
+    if cursor.needs_fallback(stream.supports_views()) {
+        return Ok(End::Reset);
+    }
+    cursor.stream = Some(stream);
     if !updates
         .deliver(Update::Status(ConnectionStatus::Live))
         .await
@@ -702,13 +840,11 @@ async fn relay_session(
     let silence = Silence::new(deadlines.unannounced_silence);
     loop {
         let next = tokio::select! {
-            next = stream.next_event(silence.cutoff()) => next,
+            next = cursor.stream.as_mut().expect("invariant: a live session has an open stream").next_event(silence.cutoff()) => next,
             () = retry.notified() => {
-                unsubscribe(&mut stream).await;
                 return Ok(End::Observation);
             },
-            _ = observed.changed() => {
-                unsubscribe(&mut stream).await;
+            _ = observed.changed(), if cursor.scope == Demand::Conversation => {
                 return Ok(End::Observation);
             },
         };
@@ -719,10 +855,7 @@ async fn relay_session(
         let bytes = serde_json::to_vec(&envelope)
             .map_err(SessionError::Encode)?
             .len();
-        let Some(admitted) =
-            admit(envelope, bytes, &mut cursor.since, budget, retry, observed).await?
-        else {
-            unsubscribe(&mut stream).await;
+        let Some(admitted) = admit(envelope, bytes, cursor, budget, retry, observed).await? else {
             return Ok(End::Observation);
         };
         match admitted {
@@ -741,18 +874,13 @@ async fn relay_session(
     }
 }
 
-async fn unsubscribe(stream: &mut artisan_account::relay_client::RelayEventStream) {
-    if let Err(error) = stream.unsubscribe().await {
-        tracing::debug!(
-            error = %::diagnostics::chain(&error),
-            "unsubscribe from Forge's events through the Relay"
-        );
-    }
-}
-
 fn decode_envelope(data: &str, since: &mut Option<Seq>) -> Result<Envelope, SessionError> {
     serde_json::from_str(data).map_err(|error| {
         *since = None;
         SessionError::InvalidEvent(error)
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/core/connection/subscriptions.rs"]
+mod subscriptions;

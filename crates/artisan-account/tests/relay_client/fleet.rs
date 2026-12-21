@@ -142,3 +142,81 @@ async fn dropping_one_subscription_leaves_its_sibling_live_until_sign_out() {
     .await
     .expect("sign-out closes the shared socket while the client handle still exists");
 }
+
+#[tokio::test]
+async fn a_sleeping_forge_holds_only_a_presence_subscription_until_it_returns() {
+    use crate::relay_client::{
+        Carrier, ConnectRelayError, InitialTicket, OpenChannelError, RelayClient, TicketIssuer,
+    };
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let message = ws.next().await.unwrap().unwrap();
+            let open: serde_json::Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            assert_eq!(open["_tag"], "Open");
+            ws.send(control_packet(1, &ServerFrame::Ready {
+                role: RelayRole::Client,
+                hop: crate::RelayHop::Hosted,
+                forge_online: false,
+                quota_remaining_bytes: 1024,
+            })).await.unwrap();
+            tokio::select! {
+                () = async { resumed.await.unwrap() } => {}
+                frame = ws.next() => panic!("an offline Forge should receive no handshake or retry: {frame:?}"),
+            }
+            ws.send(control_packet(1, &ServerFrame::Presence { forge_online: true })).await.unwrap();
+            drop(ws.next().await);
+        });
+        let mut client = RelayClient::prepare(
+            Carrier::Relay { base_url: url },
+            "acct_00000000000000000000000000",
+            "mch_11111111111111111111111111",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            TicketIssuer::Editor {
+                core: crate::CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
+                session: crate::SessionToken::new("test".into()),
+                fleet: Fleet::default(),
+            }
+        ).unwrap();
+        let failure = client.establish(InitialTicket::Issued { ticket: "test", cnf_secret: &[1; 32] }).await.unwrap_err();
+        assert!(matches!(failure, ConnectRelayError::Open(OpenChannelError { failure: OpenFailure::Socket(SocketError::Offline), .. })));
+        let watching = client.take_presence().unwrap();
+        resume.send(()).unwrap();
+        watching.online().await.unwrap();
+        server.await.unwrap();
+    }).await.expect("an offline machine can announce it is back on its parked route");
+}
+
+#[tokio::test]
+async fn a_missing_pong_releases_every_route_on_a_half_open_connection() {
+    use crate::relay_client::{PING_INTERVAL, RELAY_PING};
+    timeout(PING_INTERVAL * 2 + WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/fleet/test", listener.local_addr().unwrap());
+        let fleet = Fleet::default();
+        let (sockets, accepted) = tokio::join!(
+            try_join_all(["one", "two"].into_iter().map(|machine| fleet.open(&url, machine, "ticket", CancellationToken::new()))),
+            async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
+        );
+        let mut ws = accepted.unwrap();
+        let sockets = sockets.unwrap();
+        for _ in 0..2 {
+            assert!(ws.next().await.unwrap().unwrap().is_text());
+        }
+        tokio::time::pause();
+        tokio::time::advance(PING_INTERVAL + Duration::from_millis(1)).await;
+        tokio::time::resume();
+        let ping = timeout(WAIT, ws.next()).await.unwrap().unwrap().unwrap();
+        assert_eq!(ping.to_text().unwrap(), RELAY_PING);
+        tokio::time::pause();
+        tokio::time::advance(PING_INTERVAL + Duration::from_millis(1)).await;
+        tokio::time::resume();
+        for mut socket in sockets {
+            assert!(matches!(socket.recv().await, Err(SocketError::Fleet(failure)) if matches!(*failure, SocketError::NoPong { .. })));
+        }
+    }).await.expect("a silent connection should not leave any Forge waiting");
+}

@@ -1,6 +1,14 @@
 use crate::{EngineStatus, Item, ItemId, Project, Run, RunId, Seq, Status, Thread, ThreadId};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub unread: usize,
+    pub running: usize,
+    pub questions: usize,
+    pub stopped: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +110,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<u64>,
     },
+    Activity {
+        activity: Activity,
+    },
     SettledThreads {
         count: u32,
     },
@@ -153,6 +164,7 @@ impl Event {
             | Self::EngineSignIn { .. }
             | Self::EditorCall { .. }
             | Self::Browsers { .. }
+            | Self::Activity { .. }
             | Self::SettledThreads { .. }
             | Self::Reset => None,
         }
@@ -179,6 +191,7 @@ impl Event {
             | Self::Suggestion { .. }
             | Self::EditorCall { .. }
             | Self::Browsers { .. }
+            | Self::Activity { .. }
             | Self::SettledThreads { .. }
             | Self::Reset => None,
         }
@@ -205,6 +218,7 @@ impl Event {
             | Self::EngineDiscovery { .. }
             | Self::EngineSignIn { .. }
             | Self::EditorCall { .. }
+            | Self::Activity { .. }
             | Self::SettledThreads { .. }
             | Self::Reset => None,
         }

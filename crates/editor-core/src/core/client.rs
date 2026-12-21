@@ -1,5 +1,6 @@
 mod error;
 mod resource;
+mod routes;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::AbortOnDropHandle;
@@ -51,7 +52,7 @@ pub enum ForgePath {
 enum Transport {
     #[cfg(not(target_arch = "wasm32"))]
     Direct(String),
-    Relay(Arc<artisan_account::relay_client::RelayClient>),
+    Relay(Arc<routes::Routes>),
 }
 
 impl std::fmt::Debug for Transport {
@@ -151,19 +152,24 @@ impl ForgeClient {
         match &self.transport {
             #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(_) => ForgePath::SameMachine,
-            Transport::Relay(relay) => match relay.carrier() {
-                Carrier::Relay { .. } if relay.hop() == Some(artisan_account::RelayHop::Local) => {
-                    ForgePath::SameMachine
+            Transport::Relay(routes) => {
+                let relay = routes.current();
+                match relay.carrier() {
+                    Carrier::Relay { .. }
+                        if relay.hop() == Some(artisan_account::RelayHop::Local) =>
+                    {
+                        ForgePath::SameMachine
+                    }
+                    Carrier::Relay { .. } => ForgePath::Relay,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Carrier::Punched { .. } => ForgePath::Public,
+                    Carrier::Direct { endpoint } => match endpoint.kind {
+                        EndpointKind::Lan => ForgePath::Lan,
+                        EndpointKind::Overlay => ForgePath::Overlay,
+                        EndpointKind::Public => ForgePath::Public,
+                    },
                 }
-                Carrier::Relay { .. } => ForgePath::Relay,
-                #[cfg(not(target_arch = "wasm32"))]
-                Carrier::Punched { .. } => ForgePath::Public,
-                Carrier::Direct { endpoint } => match endpoint.kind {
-                    EndpointKind::Lan => ForgePath::Lan,
-                    EndpointKind::Overlay => ForgePath::Overlay,
-                    EndpointKind::Public => ForgePath::Public,
-                },
-            },
+            }
         }
     }
 
@@ -173,9 +179,9 @@ impl ForgeClient {
     }
 
     #[must_use]
-    pub(crate) const fn relay(&self) -> Option<&Arc<artisan_account::relay_client::RelayClient>> {
+    pub(crate) fn relay(&self) -> Option<Arc<artisan_account::relay_client::RelayClient>> {
         match &self.transport {
-            Transport::Relay(relay) => Some(relay),
+            Transport::Relay(routes) => Some(routes.current()),
             #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(_) => None,
         }
@@ -199,12 +205,14 @@ impl ForgeClient {
     }
 
     pub(crate) fn close_relay(&self) {
-        if let Some(relay) = self.relay() {
-            relay.close_all();
+        match &self.transport {
+            Transport::Relay(routes) => routes.pause(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Transport::Direct(_) => {}
         }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         let origin = match &self.transport {
             #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(base) => base.as_str(),
@@ -215,10 +223,6 @@ impl ForgeClient {
 
     pub(crate) const fn raw(&self) -> &reqwest::Client {
         &self.http
-    }
-
-    pub(crate) fn events_url(&self, since: artisan_api::Seq) -> String {
-        self.url(&format!("/events?since={since}&browsers=true"))
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> Request {
@@ -286,6 +290,7 @@ impl ForgeClient {
                     Transport::Relay(relay) => {
                         let (method, path, body) = relay_parts(builder)?;
                         relay
+                            .current()
                             .raw_bytes(&method, &path, body, limit.0)
                             .await
                             .map_err(CallFailure::Relay)?
@@ -344,6 +349,17 @@ impl ForgeClient {
                 tracing::debug!("startup state prefetch completed after the client dropped");
             }
         });
+    }
+
+    pub(crate) async fn sidebar_state(&self) -> Result<State, CallError> {
+        self.call_decoded(
+            self.request(reqwest::Method::GET, "/state")
+                .query(&[("compact", "true"), ("view", "sidebar")]),
+            BodyLimit::ANSWER,
+            None,
+            |bytes| decode_state(&bytes),
+        )
+        .await
     }
 
     async fn fetch_state(&self) -> Result<State, CallError> {
@@ -1438,7 +1454,7 @@ impl ForgeClient {
         }
         Ok(Self {
             http: reqwest::Client::new(),
-            transport: Transport::Relay(relay),
+            transport: Transport::Relay(Arc::new(routes::Routes::new(relay, None))),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
     }

@@ -59,6 +59,10 @@ operation_error!(
     "read the newest seq to prove reads get through"
 );
 operation_error!(
+    ActivityError(StorageError),
+    "summarize the activity of visible threads"
+);
+operation_error!(
     SettledThreadsError(StorageError),
     "count the settled threads"
 );
@@ -385,6 +389,24 @@ impl Store {
             .map_err(|cause| ReadsGetThroughError {
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn activity(&self) -> Result<artisan_api::Activity, ActivityError> {
+        self.read(|conn| {
+            conn.query_row(include_str!("sql/state/activity.sql"), [], |row| {
+                Ok(artisan_api::Activity {
+                    unread: row.get(0)?,
+                    running: row.get(1)?,
+                    questions: row.get(2)?,
+                    stopped: row.get(3)?,
+                })
+            })
+            .at("state/activity.sql")
+        })
+        .await
+        .map_err(|cause| ActivityError {
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn settled_threads(&self) -> Result<u32, SettledThreadsError> {

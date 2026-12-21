@@ -77,7 +77,7 @@ impl Router {
     pub(super) fn text(&self, text: &str) -> Result<(), SocketError> {
         match serde_json::from_str(text).map_err(SocketError::Control)? {
             Reply::Control { route, text } => {
-                if let Some(frame) = control(&text).transpose() {
+                if let Some(frame) = control(&text, true).transpose() {
                     self.route(route, frame);
                 }
             }

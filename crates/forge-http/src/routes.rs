@@ -831,6 +831,8 @@ pub(crate) type Result<T> = std::result::Result<T, Failure>;
 #[derive(Default, Deserialize)]
 struct WireMode {
     #[serde(default)]
+    view: events::View,
+    #[serde(default)]
     compact: bool,
     #[serde(default)]
     desktop_approval: bool,
@@ -894,6 +896,29 @@ fn default_engine_model(
 }
 
 async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Result<Json<State>> {
+    if wire.view == events::View::Sidebar {
+        let mut snapshot = app.hub.store().state_compact().await?;
+        strip_wire_runs(&mut snapshot.runs);
+        return Ok(Json(State {
+            head: snapshot.head,
+            protocol: artisan_api::PROTOCOL_VERSION,
+            forge_version: app.forge_version.clone(),
+            desktop: artisan_api::desktop::Support::Unreported,
+            projects: snapshot.projects,
+            threads: snapshot.threads,
+            threads_next: snapshot.threads_next,
+            runs: snapshot.runs,
+            waiting: app.hub.store().items_awaiting_user().await?,
+            turn_holders: app.hub.store().items_holding_the_turn().await?,
+            settings: serde_json::Map::new(),
+            engines: Vec::new(),
+            engines_revision: None,
+            browsers: None,
+            browsers_revision: None,
+            account: None,
+            database_rollback: None,
+        }));
+    }
     let mut snapshot = if wire.compact {
         app.hub.store().state_compact().await?
     } else {

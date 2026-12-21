@@ -1227,6 +1227,24 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
             .unwrap()
             .is_array()
     );
+    tokio::time::timeout(WAIT, async {
+        let mut stream = client.subscribe("/events?view=sidebar").await.unwrap();
+        drop(core);
+        for view in ["activity", "sidebar", "activity"] {
+            stream = client
+                .subscribe_reusing(&format!("/events?view={view}"), Some(stream))
+                .await
+                .unwrap();
+            let hello = stream.next_event(WAIT).await.unwrap().unwrap();
+            assert!(matches!(hello.event, artisan_api::Event::Hello { .. }));
+            if view == "activity" {
+                let summary = stream.next_event(WAIT).await.unwrap().unwrap();
+                assert!(matches!(summary.event, artisan_api::Event::Activity { .. }));
+            }
+        }
+    })
+    .await
+    .expect("changing views keeps the authenticated channel, even without Core");
     client.close_all();
     shutdown.cancel();
     serving

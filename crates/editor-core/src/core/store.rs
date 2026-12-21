@@ -230,6 +230,7 @@ pub struct Core {
     hosts_file: HostsFile,
     relay_configs: HashMap<HostId, HostConfig>,
     screen: Screen,
+    sidebar_visible: bool,
     workspace_host: Option<HostId>,
     back: Vec<Screen>,
     pending_screen: Option<Screen>,
@@ -524,6 +525,7 @@ impl Core {
             hosts_file,
             relay_configs: HashMap::new(),
             screen: Screen::Home,
+            sidebar_visible: false,
             workspace_host: None,
             back: Vec::new(),
             pending_screen: None,
@@ -687,6 +689,49 @@ impl Core {
             .or_else(|| self.hosts_file.last.as_ref().and_then(|id| self.host(id)))
             .or_else(|| self.hosts().next().map(|(_, host)| host))
     }
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        if self.sidebar_visible != visible {
+            self.sidebar_visible = visible;
+            self.refresh_subscriptions();
+            self.events.push(CoreEvent::HostsChanged);
+            self.opened.wake();
+        }
+    }
+
+    #[must_use]
+    pub const fn sidebar_visible(&self) -> bool {
+        self.sidebar_visible || matches!(self.screen, Screen::Settings(_))
+    }
+
+    fn refresh_subscriptions(&self) {
+        use super::connection::Demand;
+        let selected = self
+            .screen
+            .host()
+            .or_else(|| self.active_host().map(|host| &host.id));
+        self.hosts.values().for_each(|host| {
+            let demand = if !self.gate.open() {
+                Demand::Paused
+            } else if selected == Some(&host.id) {
+                match self.screen {
+                    Screen::Thread { .. } => Demand::Conversation,
+                    Screen::RemoteDesktop { .. } => Demand::Desktop,
+                    Screen::Home
+                    | Screen::NewThread { .. }
+                    | Screen::Settings(_)
+                    | Screen::Marketplace
+                    | Screen::Usage
+                    | Screen::Computers => Demand::Workspace,
+                }
+            } else if self.sidebar_visible() {
+                Demand::Sidebar
+            } else {
+                Demand::Activity
+            };
+            host.set_demand(demand);
+        });
+    }
+
     fn show(&mut self, screen: Screen) -> Screen {
         if matches!(self.screen, Screen::Settings(_)) && self.screen != screen {
             self.hosts
@@ -708,7 +753,9 @@ impl Core {
             }
         }
         self.account.pace_machine_watch(WatchPace::on(&screen));
-        std::mem::replace(&mut self.screen, screen)
+        let previous = std::mem::replace(&mut self.screen, screen);
+        self.refresh_subscriptions();
+        previous
     }
     fn landing(&self, screen: Screen) -> Screen {
         if self.gate == EntryGate::Local
@@ -1289,6 +1336,7 @@ impl Core {
         if self.hosts.insert(id.clone(), host).is_some() {
             self.mcp_sign_ins.end_host(&id);
         }
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
     }
     fn save_snapshot(
@@ -1364,6 +1412,7 @@ impl Core {
             self.dials.remove(id);
         }
         self.forget_navigation_to(ids);
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
     }
     fn forget_navigation_to(&mut self, ids: &[HostId]) {
@@ -1464,6 +1513,7 @@ impl Core {
         {
             self.navigate(screen);
         }
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::AccessChanged);
     }
     pub fn drain_with(&mut self, receive: impl FnMut(&mut Self, CoreEvent)) {

@@ -386,6 +386,7 @@ pub struct HostData {
     pub forge_version: Option<String>,
     pub desktop: artisan_api::desktop::Support,
     cached_snapshot: bool,
+    activity: Option<artisan_api::Activity>,
     rollback_notice: RollbackNotice,
     forge_update: ForgeUpdate,
     pub projects: BTreeMap<ProjectId, Project>,
@@ -432,6 +433,7 @@ pub struct HostData {
     live_streams: u64,
     suggestions: HashMap<ThreadId, String>,
     observed: watch::Sender<Option<ThreadId>>,
+    demand: watch::Sender<connection::Demand>,
     permission_written: watch::Sender<BTreeMap<ThreadId, u64>>,
     permission_queue: HashMap<ThreadId, VecDeque<u64>>,
     permission_serial: u64,
@@ -479,12 +481,14 @@ impl HostData {
         );
         let retry = Arc::new(Notify::new());
         let (observed, observation) = watch::channel(None);
+        let (demand, requested) = watch::channel(connection::Demand::Paused);
         let connection = connection::follow(
             &id,
             client.clone(),
             delivery.sender().map(HostMessage::Update),
             Arc::clone(&retry),
             observation,
+            requested,
         );
         let instance =
             HostInstance(NEXT_HOST_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -505,6 +509,7 @@ impl HostData {
             forge_version: None,
             desktop: artisan_api::desktop::Support::Unreported,
             cached_snapshot: false,
+            activity: None,
             rollback_notice: RollbackNotice::Hidden,
             forge_update: ForgeUpdate::Idle,
             projects: BTreeMap::new(),
@@ -551,6 +556,7 @@ impl HostData {
             live_streams: 0,
             suggestions: HashMap::new(),
             observed,
+            demand,
             permission_written: watch::Sender::new(BTreeMap::new()),
             permission_queue: HashMap::new(),
             permission_serial: 0,
@@ -618,10 +624,34 @@ impl HostData {
         self.connection.abort();
         self.client.close_relay();
     }
+    pub(super) fn set_demand(&self, demand: connection::Demand) {
+        if *self.demand.borrow() == demand {
+            return;
+        }
+        if demand == connection::Demand::Paused {
+            self.client.close_relay();
+        } else if self.demand.borrow().active() != demand.active()
+            || *self.demand.borrow() == connection::Demand::Paused
+        {
+            self.client
+                .route_demand(demand.active(), Arc::clone(&self.retry));
+        }
+        self.demand.send_replace(demand);
+    }
     pub(crate) fn retry_now(&self) {
         self.retry.notify_one();
     }
+    pub const fn fleet_activity(&self) -> Option<artisan_api::Activity> {
+        self.activity
+    }
+    #[must_use]
     pub fn attention(&self) -> Attention {
+        if let Some(activity) = self.activity {
+            return Attention {
+                questions: activity.questions,
+                stopped: activity.stopped,
+            };
+        }
         self.threads
             .values()
             .filter(|thread| {
@@ -980,6 +1010,7 @@ impl HostData {
             | Event::EngineSignIn { .. }
             | Event::EditorCall { .. }
             | Event::Browsers { .. }
+            | Event::Activity { .. }
             | Event::SettledThreads { .. }
             | Event::Reset => false,
         };
@@ -1203,14 +1234,16 @@ impl HostData {
                     events.push(HostEvent::Changed);
                 }
             }
-            Update::State(state) => self.reset_to_state(*state, events),
+            Update::State(state) => self.reset_to_state(*state, events, true),
+            Update::Sidebar(state) => self.reset_to_state(*state, events, false),
             Update::Event(envelope, _permit) => {
                 self.invalidate_thread_summary(&envelope.event, envelope.seq);
                 self.apply_event(envelope.event, envelope.seq, events);
             }
         }
     }
-    fn reset_to_state(&mut self, state: artisan_api::State, events: &HostEffects) {
+    fn reset_to_state(&mut self, state: artisan_api::State, events: &HostEffects, workspace: bool) {
+        self.activity = None;
         self.repositories.clear();
         self.repository_reads.clear();
         self.repository_order.clear();
@@ -1226,8 +1259,10 @@ impl HostData {
                 .is_some_and(|old| paths.get(id) == Some(&old.path))
         });
         self.forge_version = Some(state.forge_version);
-        self.desktop = state.desktop;
-        self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
+        if workspace {
+            self.desktop = state.desktop;
+            self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
+        }
         self.projects = state
             .projects
             .into_iter()
@@ -1257,27 +1292,29 @@ impl HostData {
         for run in state.runs {
             self.remember_run(run);
         }
-        self.settings.replace(state.settings, state.head);
-        self.invalidate_prompt();
-        self.refresh_skill_catalog();
-        self.learn_wsl_distro(
-            state
-                .account
-                .as_ref()
-                .and_then(|account| account.wsl_distro.as_deref()),
-        );
-        self.account = state.account;
-        self.wsl_connection_changed();
-        self.engine_models_load = None;
-        self.engine_commands_reads.clear();
-        self.engines = state
-            .engines
-            .into_iter()
-            .map(|status| (status.engine, status))
-            .collect();
-        match state.browsers {
-            Some(browsers) => self.learn_browsers(browsers),
-            None => self.forget_browsers(),
+        if workspace {
+            self.settings.replace(state.settings, state.head);
+            self.invalidate_prompt();
+            self.refresh_skill_catalog();
+            self.learn_wsl_distro(
+                state
+                    .account
+                    .as_ref()
+                    .and_then(|account| account.wsl_distro.as_deref()),
+            );
+            self.account = state.account;
+            self.wsl_connection_changed();
+            self.engine_models_load = None;
+            self.engine_commands_reads.clear();
+            self.engines = state
+                .engines
+                .into_iter()
+                .map(|status| (status.engine, status))
+                .collect();
+            match state.browsers {
+                Some(browsers) => self.learn_browsers(browsers),
+                None => self.forget_browsers(),
+            }
         }
         self.waiting = by_thread(state.waiting);
         self.turn_holders = by_thread(state.turn_holders);
@@ -1674,9 +1711,28 @@ impl HostData {
         );
     }
 
+    fn remove_thread(&mut self, thread_id: ThreadId, events: &HostEffects) {
+        self.forget_thread(&thread_id);
+        self.waiting.remove(&thread_id);
+        self.turn_holders.remove(&thread_id);
+        self.live.remove(&thread_id);
+        self.suggestions.remove(&thread_id);
+        events.push(HostEvent::ThreadChanged { thread_id });
+        events.push(HostEvent::Changed);
+    }
+
     fn apply_event(&mut self, event: Event, seq: Option<artisan_api::Seq>, events: &HostEffects) {
         match event {
-            Event::Hello { forge_version, .. } => self.forge_version = Some(forge_version),
+            Event::Hello { forge_version, .. } => {
+                self.forge_version = Some(forge_version);
+                if self.activity.take().is_some() {
+                    events.push(HostEvent::Changed);
+                }
+            }
+            Event::Activity { activity } => {
+                self.activity = Some(activity);
+                events.push(HostEvent::Changed);
+            }
             Event::Project { project } => self.apply_project(project, events),
             Event::Thread { thread } => {
                 let thread_id = thread.id.clone();
@@ -1685,13 +1741,7 @@ impl HostData {
                 }
             }
             Event::ThreadRemoved { thread_id } => {
-                self.forget_thread(&thread_id);
-                self.waiting.remove(&thread_id);
-                self.turn_holders.remove(&thread_id);
-                self.live.remove(&thread_id);
-                self.suggestions.remove(&thread_id);
-                events.push(HostEvent::ThreadChanged { thread_id });
-                events.push(HostEvent::Changed);
+                self.remove_thread(thread_id, events);
             }
             Event::Run { run } => {
                 if !run.status().is_live() {

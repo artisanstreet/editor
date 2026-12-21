@@ -1892,7 +1892,11 @@ impl Workspace {
         }
         let now = self.clock.timestamp();
         let revision = self.sidebar.picker_revision();
-        let sidebar = self.sidebar.drain(core, now);
+        let sidebar = if core.sidebar_visible() {
+            self.sidebar.drain(core, now)
+        } else {
+            self.sidebar.drain_hidden(core)
+        };
         let picker_changed = revision != self.sidebar.picker_revision();
         let settings_sidebar = if matches!(core.screen(), Screen::Settings(_)) {
             self.settings_sidebar.drain(core, now)

@@ -19,7 +19,6 @@ type WsSink = std::pin::Pin<Box<dyn futures::Sink<Ws, Error = WsError> + Send>>;
 type WsSource = std::pin::Pin<Box<dyn futures::Stream<Item = Result<Ws, WsError>> + Send>>;
 
 const QUEUED_BYTES: usize = 64 * 1024 * 1024;
-const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
 const RELAY_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
 const DIRECT_CONNECTIONS: usize = 64;
 const DIRECT_UPGRADE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -300,8 +299,14 @@ struct Charged {
 
 enum StreamMsg {
     Unary(Charged),
-    Event(Charged),
-    End { reason: &'static str },
+    Event {
+        generation: u64,
+        frame: Charged,
+    },
+    End {
+        generation: u64,
+        reason: &'static str,
+    },
 }
 
 #[derive(Clone)]
@@ -332,16 +337,23 @@ impl Outbound {
             .is_ok()
     }
 
-    async fn send_event(&self, channel: ChannelId, bytes: Vec<u8>) -> bool {
+    async fn send_event(&self, channel: ChannelId, generation: u64, bytes: Vec<u8>) -> bool {
         let charged = self.charge(bytes).await;
         self.tx
-            .send((channel, StreamMsg::Event(charged)))
+            .send((
+                channel,
+                StreamMsg::Event {
+                    generation,
+                    frame: charged,
+                },
+            ))
             .await
             .is_ok()
     }
 }
 
 struct TunnelSink {
+    generation: u64,
     channel: ChannelId,
     outbound: Outbound,
 }
@@ -351,16 +363,16 @@ impl TunnelSink {
         self.channel.to_string()
     }
 
-    async fn beat(&self) {
+    async fn beat(&self, interval: std::time::Duration) {
         let heartbeat = serde_json::to_vec(&serde_json::json!({"$event": {"stream": self.name()}}))
             .expect("invariant: a stream heartbeat encodes");
-        let mut ticks = tokio::time::interval(STREAM_HEARTBEAT);
+        let mut ticks = tokio::time::interval(interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
             if !self
                 .outbound
-                .send_event(self.channel, heartbeat.clone())
+                .send_event(self.channel, self.generation, heartbeat.clone())
                 .await
             {
                 return;
@@ -386,7 +398,11 @@ impl crate::events::EnvelopeSink for TunnelSink {
                 event: artisan_api::Event::Reset,
             })?;
         }
-        if self.outbound.send_event(self.channel, bytes).await {
+        if self
+            .outbound
+            .send_event(self.channel, self.generation, bytes)
+            .await
+        {
             Ok(())
         } else {
             Err(crate::events::SinkError::Gone)
@@ -395,6 +411,7 @@ impl crate::events::EnvelopeSink for TunnelSink {
 }
 
 struct Stream {
+    generation: u64,
     _pump: tokio_util::task::AbortOnDropHandle<()>,
 }
 
@@ -1224,10 +1241,12 @@ async fn subscribe(
     }
     let response = artisan_api::TunnelResponse::ok(
         &request.id,
-        serde_json::json!({"$stream": {"stream": id.to_string()}}),
+        serde_json::json!({"$stream": {"stream": id.to_string()}, "views": true}),
     );
     send_response(id, &response, channels, sink).await?;
+    let generation = next_transfer_id();
     let events = TunnelSink {
+        generation,
         channel: id,
         outbound: connection.outbound.clone(),
     };
@@ -1240,10 +1259,16 @@ async fn subscribe(
                     tracing::debug!(channel = %id, error = diagnostics::chain(&error), "tunneled event stream ended");
                 }
             }
-            () = events.beat() => {}
+            () = events.beat(since.heartbeat()) => {}
         }
         if tx
-            .send((id, StreamMsg::End { reason: "closed" }))
+            .send((
+                id,
+                StreamMsg::End {
+                    generation,
+                    reason: "closed",
+                },
+            ))
             .await
             .is_err()
         {
@@ -1254,6 +1279,7 @@ async fn subscribe(
         .get_mut(&id)
         .ok_or(ChannelError::Unknown { channel: id })?;
     channel.stream = Some(Stream {
+        generation,
         _pump: tokio_util::task::AbortOnDropHandle::new(pump),
     });
     channel.stream_encoder = compress.then(|| {
@@ -1281,10 +1307,20 @@ async fn handle_stream_msg(
     };
     match msg {
         StreamMsg::Unary(Charged { bytes, .. }) => send_payload(id, &bytes, channel, sink).await,
-        StreamMsg::Event(Charged { bytes, .. }) => {
-            send_stream_frame(id, &bytes, channel, sink).await
+        StreamMsg::Event { generation, .. } | StreamMsg::End { generation, .. }
+            if channel
+                .stream
+                .as_ref()
+                .is_none_or(|stream| stream.generation != generation) =>
+        {
+            tracing::trace!(%id, generation, "discarding output from a replaced subscription");
+            Ok(())
         }
-        StreamMsg::End { reason } => {
+        StreamMsg::Event {
+            frame: Charged { bytes, .. },
+            ..
+        } => send_stream_frame(id, &bytes, channel, sink).await,
+        StreamMsg::End { reason, .. } => {
             let bytes = serde_json::to_vec(
                 &serde_json::json!({"$event": {"stream": id.to_string(), "end": reason}}),
             )

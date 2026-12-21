@@ -125,6 +125,7 @@ impl BrowserSocket {
         mut outgoing: mpsc::Receiver<Outbound>,
         frames: &super::Incoming,
     ) -> Result<(), SocketError> {
+        let mut awaiting_pong = false;
         loop {
             let heartbeat = sleep(PING_INTERVAL);
             tokio::pin!(heartbeat);
@@ -132,6 +133,10 @@ impl BrowserSocket {
                 tokio::select! {
                     tick = &mut heartbeat => {
                         tick.map_err(SocketCause::Heartbeat).map_err(SocketError::Send)?;
+                        if awaiting_pong {
+                            return Err(SocketError::NoPong { within: PING_INTERVAL });
+                        }
+                        awaiting_pong = matches!(frames, super::Incoming::Fleet(_));
                         self.socket.send_with_str(RELAY_PING).map_err(dom).map_err(SocketError::Send)?;
                         break;
                     }
@@ -141,7 +146,7 @@ impl BrowserSocket {
                     }
                     event = self.incoming.recv() => {
                         match event {
-                            Some(Incoming::Text(text)) if text == RELAY_PONG => continue,
+                            Some(Incoming::Text(text)) if text == RELAY_PONG => awaiting_pong = false,
                             Some(Incoming::Text(text)) => frames.text(&text)?,
                             Some(Incoming::Binary(bytes)) => frames.binary(&bytes)?,
                             Some(Incoming::Open) => continue,

@@ -111,18 +111,31 @@ pub(crate) enum ForwardError {
     Snapshot(#[from] forge_runs::runtime::SnapshotError),
     #[error(transparent)]
     SettledThreads(#[from] forge_store::SettledThreadsError),
+    #[error(transparent)]
+    Activity(#[from] forge_store::ActivityError),
 }
 
 fn sent(step: &'static str) -> impl FnOnce(SinkError) -> ForwardError {
     move |source| ForwardError::Send { step, source }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum View {
+    Activity,
+    Sidebar,
+    #[default]
+    Workspace,
+}
+
+#[derive(Clone, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is an independent opt-in query parameter"
 )]
 pub(crate) struct Since {
+    #[serde(default)]
+    view: View,
     #[serde(default)]
     #[expect(
         clippy::struct_field_names,
@@ -145,6 +158,37 @@ pub(crate) struct Since {
 }
 
 impl Since {
+    fn sidebar(&self) -> Option<Self> {
+        (self.view == View::Sidebar).then(|| Self {
+            summary: true,
+            thread: None,
+            browsers: false,
+            settled: false,
+            deltas: true,
+            ..self.clone()
+        })
+    }
+
+    fn hello(&self, app: &App) -> Event {
+        Event::Hello {
+            head: app.hub.store().head(),
+            protocol: artisan_api::PROTOCOL_VERSION,
+            forge_version: app.forge_version.clone(),
+            heartbeat_ms: Some(
+                u64::try_from(self.heartbeat().as_millis())
+                    .expect("invariant: the heartbeat interval fits in u64 milliseconds"),
+            ),
+        }
+    }
+
+    pub(crate) const fn heartbeat(&self) -> Duration {
+        match self.view {
+            View::Activity => Duration::from_secs(90),
+            View::Sidebar => Duration::from_secs(30),
+            View::Workspace => HEARTBEAT,
+        }
+    }
+
     pub(crate) fn from_events_path(path: &str) -> Option<Self> {
         let uri: axum::http::Uri = path.parse().ok()?;
         (uri.path() == "/events")
@@ -337,6 +381,7 @@ pub(crate) async fn stream(
     let stream_stop = stop.clone();
     let heartbeat_stop = stop.clone();
     let heartbeat_store = app.hub.store().clone();
+    let interval = scope.heartbeat();
     let heartbeat_device = device.clone();
     let tasks = app.tasks.clone();
     tasks.spawn(async move {
@@ -379,12 +424,12 @@ pub(crate) async fn stream(
         });
     let heartbeats = futures::stream::unfold(
         (heartbeat_store, heartbeat_stop, heartbeat_device),
-        |(store, stop, device)| async move {
+        move |(store, stop, device)| async move {
             loop {
                 tokio::select! {
                     biased;
                     () = stop.cancelled() => return None,
-                    () = tokio::time::sleep(HEARTBEAT) => {},
+                    () = tokio::time::sleep(interval) => {},
                 }
                 match tokio::time::timeout(HEARTBEAT_READ, store.reads_get_through()).await {
                     Ok(Ok(())) => {
@@ -405,10 +450,15 @@ pub(crate) async fn stream(
         },
     );
     let frames = futures::stream::select(events, heartbeats);
-    if wants_zstd(&headers) {
-        return zstd_sse_response(frames);
-    }
-    plain_sse_response(frames)
+    let mut response = if wants_zstd(&headers) {
+        zstd_sse_response(frames)
+    } else {
+        plain_sse_response(frames)
+    };
+    response
+        .headers_mut()
+        .insert("x-artisan-event-views", HeaderValue::from_static("1"));
+    response
 }
 
 fn plain_sse_response(frames: impl Stream<Item = StreamFrame> + Send + 'static) -> Response {
@@ -516,29 +566,22 @@ pub(crate) async fn forward(
     scope: &Since,
     sender: &impl EnvelopeSink,
 ) -> Result<(), ForwardError> {
+    let narrow = scope.sidebar();
+    let scope = narrow.as_ref().unwrap_or(scope);
     let since = scope.since;
     let store = app.hub.store();
     let mut changes = store.subscribe();
+    send(sender, None, scope.hello(app))
+        .await
+        .map_err(sent("hello"))?;
+    if scope.view == View::Activity {
+        return activity(store, changes, sender).await;
+    }
     let mut filter = if scope.deltas {
         StreamFilter::seed(store.stream_seed().await?, since)
     } else {
         StreamFilter::empty()
     };
-    send(
-        sender,
-        None,
-        Event::Hello {
-            head: store.head(),
-            protocol: artisan_api::PROTOCOL_VERSION,
-            forge_version: app.forge_version.clone(),
-            heartbeat_ms: Some(
-                u64::try_from(HEARTBEAT.as_millis())
-                    .expect("invariant: the heartbeat interval fits in u64 milliseconds"),
-            ),
-        },
-    )
-    .await
-    .map_err(sent("hello"))?;
     let mut last = since;
     let (mut completed_items, mut completed_runs) = (HashSet::new(), HashSet::new());
     if let Some(backlog) = store
@@ -558,11 +601,16 @@ pub(crate) async fn forward(
             .map_err(sent("reset"))?;
         return Ok(());
     }
-    let mut cursor =
-        send_live_snapshot(app, scope, sender, last, &completed_items, &completed_runs).await?;
-    send_engine_statuses(app, scope, sender)
-        .await
-        .map_err(sent("engine statuses"))?;
+    let mut cursor = if scope.view == View::Sidebar {
+        Cursor::after_snapshot(last, 0, &[])
+    } else {
+        let cursor =
+            send_live_snapshot(app, scope, sender, last, &completed_items, &completed_runs).await?;
+        send_engine_statuses(app, scope, sender)
+            .await
+            .map_err(sent("engine statuses"))?;
+        cursor
+    };
     let mut settled = if scope.settled {
         Some(subscribe_settled(app, sender).await?)
     } else {
@@ -574,7 +622,9 @@ pub(crate) async fn forward(
                 if !cursor.accept(&envelope) {
                     continue;
                 }
-                refresh_live_event(app, scope, &mut envelope.event);
+                if scope.view == View::Workspace {
+                    refresh_live_event(app, scope, &mut envelope.event);
+                }
                 let reset = matches!(envelope.event, Event::Reset);
                 let recount = (settled.is_some()
                     && matches!(
@@ -605,6 +655,56 @@ pub(crate) async fn forward(
                 return Ok(());
             }
             Err(RecvError::Closed) => return Ok(()),
+        }
+    }
+}
+
+async fn activity(
+    store: &forge_store::Store,
+    mut changes: forge_store::Subscription,
+    sender: &impl EnvelopeSink,
+) -> Result<(), ForwardError> {
+    let mut current = store.activity().await?;
+    send(sender, None, Event::Activity { activity: current })
+        .await
+        .map_err(sent("activity"))?;
+    let mut recount = None;
+    loop {
+        tokio::select! {
+            () = async {
+                if let Some(at) = recount {
+                    tokio::time::sleep_until(at).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                recount = None;
+                let activity = store.activity().await?;
+                if current != activity {
+                    send(sender, None, Event::Activity { activity }).await.map_err(sent("activity"))?;
+                    current = activity;
+                }
+            }
+            received = changes.recv() => match received {
+                Ok(envelope) => match envelope.event {
+                    Event::EditorCall { .. } => sender.send(envelope).await.map_err(sent("editor call"))?,
+                    Event::Reset => {
+                        send(sender, None, Event::Reset).await.map_err(sent("reset"))?;
+                        return Ok(());
+                    }
+                    Event::Thread { .. } | Event::ThreadRemoved { .. } | Event::Run { .. }
+                    | Event::Project { .. } | Event::ItemState { .. } | Event::Item { .. } => {
+                        recount.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(250));
+                    }
+                    Event::Hello { .. } | Event::Activity { .. } | Event::RunUsage { .. }
+                    | Event::Setting { .. } | Event::Live { .. } | Event::Suggestion { .. }
+                    | Event::Engine { .. } | Event::EngineInstall { .. } | Event::EngineUsage { .. }
+                    | Event::EngineDiscovery { .. } | Event::EngineSignIn { .. }
+                    | Event::Browsers { .. } | Event::SettledThreads { .. } => {}
+                },
+                Err(RecvError::Lagged(_)) => recount = Some(tokio::time::Instant::now()),
+                Err(RecvError::Closed) => return Ok(()),
+            },
         }
     }
 }
@@ -654,6 +754,7 @@ fn record_completed(
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::Activity { .. }
         | Event::SettledThreads { .. }
         | Event::EditorCall { .. }
         | Event::Reset => {}
@@ -784,6 +885,7 @@ fn refresh_live_event(app: &App, scope: &Since, event: &mut Event) {
         | Event::RunUsage { .. }
         | Event::ItemState { .. }
         | Event::Setting { .. }
+        | Event::Activity { .. }
         | Event::SettledThreads { .. }
         | Event::Live { .. }
         | Event::Suggestion { .. }
@@ -861,6 +963,7 @@ impl Cursor {
                 | Event::EngineDiscovery { .. }
                 | Event::EngineSignIn { .. }
                 | Event::Browsers { .. }
+                | Event::Activity { .. }
                 | Event::SettledThreads { .. }
                 | Event::EditorCall { .. }
                 | Event::Reset => None,
@@ -919,6 +1022,7 @@ impl Cursor {
             | Event::EngineDiscovery { .. }
             | Event::EngineSignIn { .. }
             | Event::Browsers { .. }
+            | Event::Activity { .. }
             | Event::SettledThreads { .. }
             | Event::EditorCall { .. }
             | Event::Reset => true,
@@ -1122,6 +1226,7 @@ impl StreamFilter {
             | Event::EngineSignIn { .. }
             | Event::EditorCall { .. }
             | Event::Browsers { .. }
+            | Event::Activity { .. }
             | Event::SettledThreads { .. }
             | Event::Reset => Some(envelope),
         }
@@ -1173,6 +1278,21 @@ impl StreamFilter {
 }
 
 fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
+    if scope.view == View::Sidebar
+        && !matches!(
+            envelope.event,
+            Event::Project { .. }
+                | Event::Thread { .. }
+                | Event::ThreadRemoved { .. }
+                | Event::Item { .. }
+                | Event::ItemState { .. }
+                | Event::Run { .. }
+                | Event::EditorCall { .. }
+                | Event::Reset
+        )
+    {
+        return None;
+    }
     if matches!(envelope.event, Event::Browsers { .. }) && !scope.browsers {
         return None;
     }
@@ -1206,6 +1326,7 @@ fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::Activity { .. }
         | Event::SettledThreads { .. }
         | Event::EditorCall { .. }
         | Event::Reset => {}

@@ -27,6 +27,10 @@ pub struct Services {
 }
 
 pub trait DialRelay: Send + Sync {
+    fn fleet(&self) -> Option<(&str, &artisan_account::relay_client::Fleet)> {
+        None
+    }
+
     fn dial(
         &self,
         request: RelayDialRequest,
@@ -42,6 +46,10 @@ pub struct HostedRelay {
 }
 
 impl DialRelay for HostedRelay {
+    fn fleet(&self) -> Option<(&str, &artisan_account::relay_client::Fleet)> {
+        self.fleet.as_ref().map(|fleet| (self.url.as_str(), fleet))
+    }
+
     fn dial(
         &self,
         request: RelayDialRequest,
@@ -206,6 +214,16 @@ pub(crate) async fn open_relay(
         return Err(OpenRelayError::Off {
             machine: machine_id,
         });
+    }
+    if let RelayRoute::Dial(dial) = &route
+        && let Some((url, fleet)) = dial.fleet()
+    {
+        return ForgeClient::hosted(url, fleet, core, session, &account_id, &machine).map_err(
+            |source| OpenRelayError::Dial {
+                machine: machine_id,
+                source: Box::new(source),
+            },
+        );
     }
     let keypair =
         artisan_account::MachineKeypair::generate().map_err(|source| OpenRelayError::Key {
