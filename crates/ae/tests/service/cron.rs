@@ -3,10 +3,6 @@ use super::*;
 const FORGE: &str = "/home/a/.local/share/artisan-street/forge/forge";
 const LOG: &str = "/home/a/.local/state/artisan-street/forge/forge.log";
 
-fn forges() -> [PathBuf; 1] {
-    [PathBuf::from(FORGE)]
-}
-
 fn plain_entry() -> String {
     entry(Path::new(FORGE), Path::new(LOG), &[]).expect("a plain path fits a crontab line")
 }
@@ -16,7 +12,7 @@ fn forge_joins_a_crontab_without_disturbing_the_jobs_already_there() {
     let table = "MAILTO=a@example.com\n0 3 * * * /usr/local/bin/backup";
 
     assert_eq!(
-        with_entry(table, &plain_entry(), &forges()),
+        with_entry(table, &plain_entry(), None),
         format!(
             "MAILTO=a@example.com\n0 3 * * * /usr/local/bin/backup\n@reboot '{FORGE}' --log '{LOG}'\n"
         )
@@ -25,12 +21,12 @@ fn forge_joins_a_crontab_without_disturbing_the_jobs_already_there() {
 
 #[test]
 fn installing_again_replaces_the_line_instead_of_starting_forge_twice() {
-    let once = with_entry("", &plain_entry(), &forges());
+    let once = with_entry("", &plain_entry(), None);
     let moved_log = entry(Path::new(FORGE), Path::new("/var/log/forge.log"), &[])
         .expect("a plain path fits a crontab line");
 
     assert_eq!(
-        with_entry(&once, &moved_log, &forges()),
+        with_entry(&once, &moved_log, Some(&plain_entry())),
         format!("@reboot '{FORGE}' --log '/var/log/forge.log'\n")
     );
 }
@@ -41,10 +37,10 @@ fn uninstalling_removes_only_the_line_that_starts_this_forge() {
     let table = format!("{other}{}\n# keep me\n", plain_entry());
 
     assert_eq!(
-        without_entries(&table, &forges()),
+        without_entry(&table, &plain_entry()),
         Some(format!("{other}# keep me\n"))
     );
-    assert_eq!(without_entries(other, &forges()), None);
+    assert_eq!(without_entry(other, &plain_entry()), None);
 }
 
 #[test]
@@ -67,7 +63,7 @@ fn the_line_keeps_the_folders_the_installer_chose_and_survives_crons_percent_sig
         )
     );
     assert_eq!(
-        without_entries(&format!("{line}\n"), &[forge.to_owned()]),
+        without_entry(&format!("{line}\n"), &line),
         Some(String::new())
     );
 }
