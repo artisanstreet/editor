@@ -2,6 +2,8 @@ pub mod access;
 pub mod account;
 pub mod ae;
 mod agent_calls;
+#[cfg(target_arch = "wasm32")]
+pub mod browser_download;
 pub mod client;
 pub mod clock;
 pub mod completion;

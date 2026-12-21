@@ -936,10 +936,36 @@ impl ForgeClient {
     #[cfg(target_arch = "wasm32")]
     pub async fn export_content(
         &self,
-        _source: &artisan_api::ContentRef,
+        source: &artisan_api::ContentRef,
         path: std::path::PathBuf,
     ) -> Result<(), ExportContentError> {
-        Err(ExportContentError::BrowserPath { path })
+        let source_id = source.id.clone();
+        let name = path.file_name().map_or_else(
+            || path.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let parts = web_sys::js_sys::Array::new();
+        let mut offset = 0;
+        while offset < source.bytes {
+            let range = self
+                .content_range(source, offset, artisan_api::CONTENT_RANGE_BYTES)
+                .await
+                .map_err(|source| ExportContentError::Range {
+                    source_id: source_id.clone(),
+                    source,
+                })?;
+            if range.start != offset {
+                return Err(ExportContentError::Noncontiguous {
+                    source_id,
+                    offset,
+                    start: range.start,
+                });
+            }
+            parts.push(&web_sys::wasm_bindgen::JsValue::from_str(&range.text));
+            offset = range.end;
+        }
+        super::browser_download::text(&name, &parts)
+            .map_err(|source| ExportContentError::Download { name, source })
     }
 
     pub async fn item(&self, id: &ItemId) -> Result<Item, CallError> {

@@ -64,9 +64,8 @@ impl SourceView {
         let before = content.view_state();
         let (changed, effect) = crate::sources::dispatch_content_changed(content, core, action);
         if let Some(ContentEffect::SavePath(generation)) = effect {
-            let request = ctx.dialog(window, editor_ui::dialogs::save_file_spec("source.txt"));
             let sender = self.picked.sender();
-            routes.route(request, move |outcome| {
+            editor_ui::dialogs::save_file(ctx, window, routes, "source.txt", move |outcome| {
                 let result = editor_ui::dialogs::chosen_path(outcome);
                 editor_core::runtime::runtime().spawn(async move {
                     sender.offer((generation, result)).await;

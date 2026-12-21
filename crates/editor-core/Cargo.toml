@@ -46,12 +46,14 @@ js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "AbortController", "AbortSignal", "AuthenticatorAssertionResponse", "AuthenticatorAttestationResponse",
-    "AuthenticatorResponse", "AuthenticatorSelectionCriteria", "BroadcastChannel", "MessageEvent", "Credential", "CredentialCreationOptions",
-    "CredentialRequestOptions", "CredentialsContainer", "DomException", "Location", "MediaQueryList", "Navigator",
+    "AuthenticatorResponse", "AuthenticatorSelectionCriteria", "Blob", "BlobPropertyBag", "BroadcastChannel",
+    "MessageEvent", "Credential", "CredentialCreationOptions",
+    "CredentialRequestOptions", "CredentialsContainer", "Document", "DomException", "Element",
+    "HtmlAnchorElement", "HtmlElement", "Location", "MediaQueryList", "Navigator",
     "PublicKeyCredential", "PublicKeyCredentialCreationOptions", "PublicKeyCredentialDescriptor",
     "PublicKeyCredentialParameters", "PublicKeyCredentialRequestOptions", "PublicKeyCredentialRpEntity",
     "PublicKeyCredentialType", "PublicKeyCredentialUserEntity", "Screen", "Storage", "UserVerificationRequirement",
-    "Window", "console",
+    "Url", "Window", "console",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
