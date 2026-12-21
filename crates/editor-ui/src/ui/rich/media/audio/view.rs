@@ -329,9 +329,6 @@ fn track_path(source: &MediaSource, fetcher: Option<&MediaFetcher>, id: &str) ->
             )))
         }
         Parsed::Url(url) => {
-            if fetcher?.waits_for_consent(source) {
-                return None;
-            }
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             url.hash(&mut hasher);
             Some(PathBuf::from(format!("remote/{}.audio", hasher.finish())))
@@ -607,22 +604,6 @@ impl TrackView<'_> {
     }
 
     fn load_error(&self, error: &AudioLoadError) -> Element {
-        if matches!(error, AudioLoadError::Remote) {
-            let scope = self.media.fetcher.clone();
-            let redraw = Rc::clone(self.invalidate);
-            return Button::text(
-                format!("{}-allow", self.id),
-                *self.theme,
-                ButtonTone::Neutral,
-                "Load remote audio",
-            )
-            .size(ButtonSize::Sm)
-            .on_activate(move |_| {
-                scope.allow_remote();
-                redraw();
-            })
-            .build();
-        }
         let problem = Problem::caused_by(format!("Couldn't load {}.", self.name), error);
         let retryable = matches!(error, AudioLoadError::Load(MediaLoadError::Fetch(_)));
         self.notice(&problem, retryable)

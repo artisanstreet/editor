@@ -315,8 +315,6 @@ fn remote_images_start_loading_in_each_message_without_a_click() {
                 )
                 .is_none()
         );
-        let audio = MediaSource::from("https://192.0.2.1/audio.mp3".to_owned());
-        assert!(message.waits_for_consent(&audio));
     }
     assert_eq!(loader.state.borrow().jobs.len(), 2);
     loader.clear();

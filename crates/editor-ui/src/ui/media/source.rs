@@ -1,6 +1,5 @@
-use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock};
 
 use super::resource_cache::ResourceCache;
 use serde::Deserialize;
@@ -131,25 +130,6 @@ impl PreviewInput {
     }
 }
 
-#[derive(Default)]
-struct RemoteConsent(Mutex<HashSet<Arc<str>>>);
-
-impl RemoteConsent {
-    fn allows(&self, item: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(item)
-    }
-
-    fn allow(&self, item: Arc<str>) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(item);
-    }
-}
-
 enum Loader {
     Forge {
         client: editor_core::client::ForgeClient,
@@ -191,7 +171,6 @@ pub struct MediaFetcher {
     revision: u64,
     loader: Arc<Loader>,
     resources: Arc<ResourceCache>,
-    remote: Arc<RemoteConsent>,
 }
 
 impl std::fmt::Debug for MediaFetcher {
@@ -225,21 +204,6 @@ impl MediaFetcher {
             revision: 0,
             loader: Arc::new(loader),
             resources: ResourceCache::new(),
-            remote: Arc::default(),
-        }
-    }
-
-    pub(crate) fn waits_for_consent(&self, source: &MediaSource) -> bool {
-        matches!(source.parsed(), Parsed::Url(_))
-            && !self
-                .item
-                .as_deref()
-                .is_some_and(|item| self.remote.allows(item))
-    }
-
-    pub(crate) fn allow_remote(&self) {
-        if let Some(item) = &self.item {
-            self.remote.allow(Arc::clone(item));
         }
     }
 

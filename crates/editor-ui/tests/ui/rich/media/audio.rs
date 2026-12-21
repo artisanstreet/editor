@@ -621,12 +621,14 @@ fn unnamed_sources_keep_data_and_url_parameters_out_of_titles() {
 }
 
 #[test]
-fn data_identity_uses_payload_bytes_and_rejects_remote_url() {
+fn track_identity_uses_payload_bytes_or_remote_url() {
     let track = |source: &str| track_path(&MediaSource::from(source.to_owned()), None, "test");
     let first = track("data:audio/wav;base64,SGVsbG8=").expect("a data track has an identity");
     assert_eq!(Some(first.clone()), track("data:audio/wav;base64,SGVsbG8="));
     assert_ne!(Some(first), track("data:audio/wav;base64,V29ybGQ="));
-    assert_eq!(track("https://example.invalid/a.wav"), None);
+    let remote = track("https://example.invalid/a.wav").expect("a URL identifies a track");
+    assert_eq!(Some(remote.clone()), track("https://example.invalid/a.wav"));
+    assert_ne!(Some(remote), track("https://example.invalid/b.wav"));
 }
 
 #[test]
