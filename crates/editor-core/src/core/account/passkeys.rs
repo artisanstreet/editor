@@ -8,6 +8,8 @@ use std::{error::Error, sync::Arc};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod desktop;
 #[cfg(target_os = "ios")]
 mod system;
 
@@ -56,7 +58,18 @@ impl PasskeyPrompt {
         browser::installed()
     }
 
-    #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn installed() -> Self {
+        Self::available(desktop::Desktop::system())
+    }
+
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        windows,
+        target_arch = "wasm32"
+    )))]
     pub(crate) const fn installed() -> Self {
         Self::Unsupported
     }

@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[path = "passkeys/desktop.rs"]
+mod desktop;
 use artisan_account::network::{
     passkeys::{Assertion, Bytes, CreationChallenge, Registration, SignInChallenge},
     settings::Change,

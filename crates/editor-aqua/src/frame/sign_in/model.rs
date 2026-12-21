@@ -140,6 +140,9 @@ pub fn feedback_of(view: &View) -> Feedback {
             "Continue in your browser to sign in with {}.",
             provider.name()
         )),
+        View::Passkey if cfg!(any(target_os = "linux", target_os = "macos", windows)) => {
+            Feedback::Success("Continue in your browser to use your passkey.".into())
+        }
         View::Approved => Feedback::Success("Approved. Finish signing in.".into()),
         View::SecondFactor {
             step: Step::Rejected(Factor::Authenticator),

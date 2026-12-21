@@ -33,6 +33,9 @@ diagnostics.workspace = true
 thiserror.workspace = true
 getrandom.workspace = true
 
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))'.dependencies]
+axum.workspace = true
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
 keyring = { version = "=3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
