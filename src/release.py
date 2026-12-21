@@ -2,6 +2,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,25 @@ STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 LATEST = "releases/latest/download/release.json"
 NOTES_LIMIT = 125000
 DISK_IMAGE = "Artisan-Editor-macos-aarch64.dmg"
+LINUX_INSTALLER = "Artisan-Editor-linux-x86_64.tar.gz"
+LINUX_FOLDER = "Artisan-Editor-linux-x86_64"
+LINUX_STEPS = b"""Install Artisan Editor on Linux
+
+Use a Wayland desktop on an x86-64-v3 computer (Intel or AMD with AVX2).
+Extract the entire archive into a folder where you can run programs.
+
+Open a terminal in the extracted folder and run
+
+    ./artisan-editor
+
+Choose where to install Artisan Editor and Forge, then follow the prompts.
+Use your regular account. If the file manager removed the executable bit,
+run chmod +x artisan-editor first.
+
+To install from a terminal without opening the setup window, run
+
+    ./artisan-editor --install --yes
+"""
 BUNDLE = "Artisan Editor.app"
 EXECUTABLE = "artisan-editor"
 IDENTIFIER = "com.artisanstreet.editor"
@@ -250,6 +270,22 @@ def archive(app, path):
         tar.add(app, arcname=BUNDLE, filter=owned_by_nobody)
 
 
+def linux_installer(output):
+    editor = output / filename("editor", "linux", "x86_64")
+    target = output / LINUX_INSTALLER
+    with target.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as tar:
+            program = tarfile.TarInfo(f"{LINUX_FOLDER}/{EXECUTABLE}")
+            program.size = editor.stat().st_size
+            program.mode = 0o755
+            with editor.open("rb") as source:
+                tar.addfile(program, source)
+            instructions = tarfile.TarInfo(f"{LINUX_FOLDER}/INSTALL.txt")
+            instructions.size = len(LINUX_STEPS)
+            tar.addfile(instructions, io.BytesIO(LINUX_STEPS))
+    return {"file": LINUX_INSTALLER, "sha256": digest(target)}
+
+
 def package(binaries, output, app, system, arch):
     if (app, system, arch) not in EXPECTED:
         raise ValueError("unsupported release artifact")
@@ -307,10 +343,11 @@ def assemble(root, source, output, version, sha, anchor):
         raise ValueError("expected one macOS disk image")
     shutil.copyfile(images[0], output / DISK_IMAGE)
     installer_image = json.dumps({"file": DISK_IMAGE, "sha256": digest(output / DISK_IMAGE)}, separators=(",", ":"))
+    linux = json.dumps(linux_installer(output), separators=(",", ":"))
     bills = [bill(root, output, crate, version) for crate in SBOMS]
     lines = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in entries)
     sboms = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in bills)
-    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","macos_installer":{installer_image},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
+    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","macos_installer":{installer_image},"linux_installer":{linux},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
     installer = (root / "scripts/install.sh").read_text(encoding="utf-8")
     if LATEST not in installer:
         raise ValueError("install.sh does not name the release feed")
@@ -342,6 +379,7 @@ def web(root, bundle, output, version):
 def assets(output):
     manifest_data = json.loads((output / "release.json").read_text(encoding="utf-8"))
     labelled = [(entry["file"], label(entry["app"], entry["os"], entry["arch"])) for entry in manifest_data["artifacts"]]
+    labelled.insert(0, (LINUX_INSTALLER, "Artisan Editor and installation instructions for Linux (x86_64)"))
     labelled.insert(0, (DISK_IMAGE, "Artisan Editor for macOS (Apple Silicon)"))
     labelled += [(entry["file"], f"Software bill of materials for {SBOMS[entry['sbom']]} (CycloneDX)") for entry in manifest_data["sboms"]]
     return [f"{output / name}#{text}" for name, text in labelled + list(SUPPORT.items())]
@@ -361,6 +399,8 @@ def validate(output, sha=None):
         raise ValueError("signed release is incomplete")
     if manifest_data.get("macos_installer") != {"file": DISK_IMAGE, "sha256": digest(output / DISK_IMAGE)}:
         raise ValueError("macOS disk image changed before signing")
+    if manifest_data.get("linux_installer") != {"file": LINUX_INSTALLER, "sha256": digest(output / LINUX_INSTALLER)}:
+        raise ValueError("Linux installer changed before signing")
     bills = manifest_data.get("sboms", [])
     if sorted(entry["sbom"] for entry in bills) != sorted(SBOMS) or any(entry["file"] != f"{entry['sbom']}.cdx.json" for entry in bills):
         raise ValueError("signed release does not carry one SBOM per shipped binary")

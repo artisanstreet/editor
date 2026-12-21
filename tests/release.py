@@ -234,6 +234,28 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "artifact changed"):
                 release.verify(root / "dist", public, "a" * 40)
 
+    def test_linux_download_includes_the_update_binary_and_instructions_under_the_signature(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            dist = root / "dist"
+            manifest = release.verify(dist, public, "a" * 40)
+            archive = dist / manifest["linux_installer"]["file"]
+            self.assertIn(str(archive), {line.rsplit("#", 1)[0] for line in release.assets(dist)})
+            update = dist / "Artisan-Editor-linux-x86_64"
+            with tarfile.open(archive) as tar:
+                tar.extractall(root / "extracted", filter="data")
+            instructions, = (root / "extracted").rglob("INSTALL.txt")
+            program = instructions.with_name("artisan-editor")
+            self.assertTrue(os.access(program, os.X_OK))
+            self.assertEqual(program.read_bytes(), update.read_bytes())
+            self.assertIn(f"./{program.name}", instructions.read_text())
+            update.chmod(0o644)
+            self.assertEqual(release.linux_installer(dist), manifest["linux_installer"])
+            archive.write_bytes(b"different archive")
+            with self.assertRaisesRegex(ValueError, "Linux installer changed"):
+                release.verify(dist, public, "a" * 40)
+
     def test_the_linux_editor_is_required_and_covered_by_the_release_signature(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
