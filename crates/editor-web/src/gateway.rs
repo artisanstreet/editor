@@ -39,6 +39,7 @@ fn access(method: &Method, path: &str) -> Option<Access> {
         (
             &Method::GET,
             "/v1/me"
+            | "/v1/machines"
             | "/v1/account/profile"
             | "/v1/account/passkeys"
             | "/v1/account/sign-in-methods"
@@ -50,17 +51,34 @@ fn access(method: &Method, path: &str) -> Option<Access> {
         | (
             &Method::POST,
             "/v1/machines/enrollments/claim"
+            | "/v1/account/profile/name"
+            | "/v1/account/profile/username"
+            | "/v1/account/profile/phone"
+            | "/v1/account/profile/avatar"
+            | "/v1/account/sign-in-methods/email"
+            | "/v1/account/sign-in-methods/email/remove"
+            | "/v1/account/sign-in-methods/google/remove"
+            | "/v1/account/sign-in-methods/github/remove"
+            | "/v1/account/deletion/request"
+            | "/v1/account/deletion/cancel"
+            | "/v1/auth/totp/enroll"
+            | "/v1/auth/totp/verify"
+            | "/v1/auth/totp/disable"
             | "/v1/relay/ticket"
             | "/v1/config/fleet"
             | "/v1/account/passkeys"
             | "/v1/account/passkeys/options",
         ) => Some(Access::Session),
-        (&Method::POST, "/v1/sessions/current/revoke" | "/v1/sessions/revoke-all") => {
-            Some(Access::EndSession)
-        }
         (
             &Method::POST,
-            "/v1/auth/magic/request" | "/v1/auth/magic/status" | "/v1/auth/passkey/options",
+            "/v1/sessions/current/revoke" | "/v1/sessions/revoke-all" | "/v1/account/disable",
+        ) => Some(Access::EndSession),
+        (
+            &Method::POST,
+            "/v1/auth/magic/request"
+            | "/v1/auth/magic/status"
+            | "/v1/auth/phone"
+            | "/v1/auth/passkey/options",
         ) => Some(Access::Public),
         (&Method::POST, "/v1/auth/magic/finalize" | "/v1/auth/passkey/finish") => {
             Some(Access::Finalize)
