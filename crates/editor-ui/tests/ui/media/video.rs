@@ -208,7 +208,7 @@ fn a_seek_into_the_sound_after_the_last_picture_starts_at_the_playhead() {
         audio: editor_audio::Player::new(),
         decode,
         speaker: SpeakerState::default(),
-        playback: Playback::Consent,
+        playback: Playback::Dormant(Poster::default()),
     };
     let next = |session: &mut Session| {
         wait_for("the next frame", LIVENESS, || session.drain().then_some(()));

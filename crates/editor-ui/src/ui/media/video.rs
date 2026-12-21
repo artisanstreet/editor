@@ -128,7 +128,6 @@ impl Default for Poster {
 
 enum Playback {
     Dormant(Poster),
-    Consent,
     Loading(Job, Poster),
     Ready(Frame),
     Failed(&'static str),
@@ -235,7 +234,7 @@ impl Session {
                     position,
                 });
             }
-            (Playback::Consent | Playback::Failed(_), _)
+            (Playback::Failed(_), _)
             | (Playback::Dormant(_), false)
             | (Playback::Ready(_) | Playback::Loading(..), true) => return false,
         }
@@ -259,10 +258,7 @@ impl Session {
     fn drag(&self) -> Option<Drag> {
         match &self.playback {
             Playback::Ready(frame) => frame.drag(),
-            Playback::Dormant(_)
-            | Playback::Consent
-            | Playback::Loading(..)
-            | Playback::Failed(_) => None,
+            Playback::Dormant(_) | Playback::Loading(..) | Playback::Failed(_) => None,
         }
     }
 
@@ -322,10 +318,6 @@ impl Session {
 
     fn toggle(&mut self) {
         match &mut self.playback {
-            Playback::Consent => {
-                self.fetcher.allow_remote();
-                self.load(Poster::default());
-            }
             Playback::Failed(_) => self.load(Poster::default()),
             Playback::Dormant(_) | Playback::Loading(..) => {}
             Playback::Ready(frame) => match frame.transport {
@@ -457,7 +449,7 @@ impl Session {
                     },
                 ..
             }) => job,
-            Playback::Dormant(_) | Playback::Ready(_) | Playback::Consent | Playback::Failed(_) => {
+            Playback::Dormant(_) | Playback::Ready(_) | Playback::Failed(_) => {
                 return false;
             }
         };
@@ -539,7 +531,7 @@ impl Video {
         match &self.session.borrow().playback {
             Playback::Ready(frame) => frame.clip.aspect(),
             Playback::Dormant(poster) | Playback::Loading(_, poster) => poster.aspect,
-            Playback::Consent | Playback::Failed(_) => 16.0 / 9.0,
+            Playback::Failed(_) => 16.0 / 9.0,
         }
     }
 }
@@ -584,7 +576,7 @@ impl Videos {
             sessions.remove(&key);
         }
         let session = sessions.entry(key.clone()).or_insert_with(|| {
-            let mut session = Session {
+            let session = Session {
                 demand: PreviewDemand::default(),
                 expanded: 0,
                 source,
@@ -594,11 +586,8 @@ impl Videos {
                 audio: editor_audio::Player::new(),
                 decode,
                 speaker: SpeakerState::default(),
-                playback: Playback::Consent,
+                playback: Playback::Dormant(Poster::default()),
             };
-            if !session.fetcher.waits_for_consent(&session.source) {
-                session.playback = Playback::Dormant(Poster::default());
-            }
             Rc::new(RefCell::new(session))
         });
         let video = Video {
