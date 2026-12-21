@@ -110,7 +110,17 @@ pub(super) fn user_bubble(
     }
     let position = SegmentPosition::for_index(index, count);
     let bubble = ChatBubbleSegment::new(*theme, position, content).arrival(arrival);
+    let bubble = if outgoing(item) {
+        bubble.outgoing()
+    } else {
+        bubble
+    };
     root.child(bubble.build()).build()
+}
+
+pub(super) fn outgoing(item: &artisan_api::Item) -> bool {
+    editor_ui::chat_bubble::daemon_enabled()
+        && matches!(item.kind, ItemKind::UserMessage { sender: None, .. })
 }
 
 fn message_badge(

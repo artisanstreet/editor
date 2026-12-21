@@ -2086,7 +2086,7 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
                     slot: Slot::Prose | Slot::Text(TextSection::User),
                     ..
                 },
-            ) if editor_ui::chat_bubble::daemon_enabled() => 8.0,
+            ) if editor_ui::chat_bubble::daemon_enabled() => 12.0,
             (
                 Row::Work { .. }
                 | Row::WorkHeader(_)

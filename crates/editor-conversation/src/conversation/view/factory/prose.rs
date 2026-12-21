@@ -412,7 +412,7 @@ impl RowFactory {
         let id = item.id.to_string();
         let services = HeatmapServices::new(self.theme);
         let mut theme = self.theme;
-        if slot == Slot::Prose && editor_ui::chat_bubble::daemon_enabled() {
+        if slot.is_bubble() && super::bubbles::outgoing(item) {
             theme.colors.text = theme.colors.action_text;
             theme.colors.link = theme.colors.action_text;
         }
