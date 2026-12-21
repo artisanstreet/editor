@@ -456,6 +456,7 @@ async fn postpone(
                     (incident.project, Role::Stimuli)
                 }
             };
+            let detail = artisan_api::daemon::board::Detail::Note(detail);
             if !board.activity.front().is_some_and(|event| {
                 event.detail == detail && event.project == project && event.role == role
             }) {

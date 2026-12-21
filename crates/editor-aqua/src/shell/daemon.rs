@@ -202,7 +202,10 @@ pub(super) fn history(
 ) -> Element {
     let id = thread.project_id.conversation();
     let title = thread.title.as_deref().unwrap_or("Conversation");
-    let topic = format!("{title} (thread {})", thread.id);
+    let topic = match &thread.spawned_by {
+        Some(task) if thread.is_drone() => format!("{title} (task {task}, thread {})", thread.id),
+        Some(_) | None => format!("{title} (thread {})", thread.id),
+    };
     let ready = host.can_open_conversation(&id);
     let chat = ui::button(
         theme,

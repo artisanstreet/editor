@@ -169,8 +169,20 @@ pub struct Activity {
     pub at: Timestamp,
     pub project: ProjectId,
     pub role: Role,
-    pub detail: String,
+    pub detail: Detail,
     pub thread: Option<ThreadId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Detail {
+    Note(String),
+    Run {
+        engine: EngineId,
+        model: Option<String>,
+        outcome: crate::RunOutcome,
+        usage: Tokens,
+    },
 }
 
 impl Tokens {

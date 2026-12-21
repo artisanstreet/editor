@@ -237,7 +237,27 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
 }
 
 async fn verify_delegated_usage_and_replies(fixture: &Fixture) {
-    let ledger = fixture.hub.store().daemon_board().await.unwrap().ledger;
+    use artisan_api::daemon::board::Detail;
+    let board = fixture.hub.store().daemon_board().await.unwrap();
+    let mut workers = board
+        .activity
+        .iter()
+        .filter(|entry| entry.role == Role::Drone);
+    let completion = workers.next().expect("completed task");
+    let worker = fixture
+        .hub
+        .store()
+        .thread(completion.thread.as_ref().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(worker.is_drone());
+    assert_eq!(worker.title.as_deref(), Some("Correct palette"));
+    assert!(
+        matches!(&completion.detail,Detail::Run{outcome:artisan_api::RunOutcome::Done,usage,..} if usage.cached==24)
+    );
+    assert!(workers.next().is_none());
+    let ledger = board.ledger;
     let thread = fixture
         .hub
         .store()

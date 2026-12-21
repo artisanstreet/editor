@@ -92,7 +92,9 @@ impl Request {
                 at: self.now,
                 project: self.project,
                 role,
-                detail: format!("Using {model}. {reason}"),
+                detail: artisan_api::daemon::board::Detail::Note(format!(
+                    "Using {model}. {reason}"
+                )),
                 thread,
             });
         }
@@ -333,7 +335,9 @@ impl Recovery {
                     at: now,
                     project: project.clone(),
                     role: *role,
-                    detail: format!("No fallback available. {reason}"),
+                    detail: artisan_api::daemon::board::Detail::Note(format!(
+                        "No fallback available. {reason}"
+                    )),
                     thread: Some(run.thread_id.clone()),
                 };
                 hub.store()

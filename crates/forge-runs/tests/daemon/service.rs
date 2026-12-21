@@ -1,6 +1,6 @@
 use super::daemon_route::{setup, setup_with};
 use super::*;
-use artisan_api::daemon::board::{Board, Condition, Watch};
+use artisan_api::daemon::board::{Board, Condition, Detail, Watch};
 use artisan_api::daemon::{ENABLED, PROFILE};
 use serde_json::json;
 use test_support::wait::{LIVENESS, while_progressing};
@@ -451,11 +451,26 @@ async fn answering_while_home_is_being_written_withdraws_the_question_and_cancel
             .recent
             .get(&project)
             .is_some_and(|entry| entry.text == "Blue it is.")
+            && board.activity.iter().any(|entry| {
+                entry.role == artisan_api::daemon::Role::Summary
+                    && matches!(
+                        entry.detail,
+                        Detail::Run {
+                            outcome: artisan_api::RunOutcome::Cancelled,
+                            ..
+                        }
+                    )
+            })
     })
     .await;
     assert_eq!(board.home().len(), 1);
     assert_eq!(board.home()[0].text, "Blue it is.");
-    assert!(board.activity.is_empty());
+    assert!(
+        board
+            .activity
+            .iter()
+            .all(|entry| matches!(entry.detail, Detail::Run { .. }))
+    );
 }
 
 struct BackgroundQuery {

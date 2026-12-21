@@ -3,7 +3,7 @@ use crate::writer::{Tx, WriteFailure};
 use crate::{NewItem, Store, read};
 use artisan_api::daemon::{
     BOARD, ENABLED, PROFILE, Profile,
-    board::{Board, Condition, Tokens, Watch},
+    board::{Activity, Board, Condition, Detail, Tokens, Watch},
 };
 use artisan_api::{
     EngineConfig, EngineId, Item, ItemId, ItemKind, Phase, ProjectId, RunId, Seq, Status, Thread,
@@ -405,14 +405,34 @@ impl Tx<'_> {
             cached: run.usage.cache_read,
             output: run.usage.output,
         };
-        if usage != Tokens::default()
-            && let Some(thread) = read::thread(self, &run.thread_id)?
+        if let Some(thread) = read::thread(self, &run.thread_id)?
             && let Some(role) = thread.daemon_role()
         {
+            let artisan_api::RunState::Finished {
+                outcome, ended_at, ..
+            } = run.state
+            else {
+                unreachable!(
+                    "invariant: only a settled run {} records Daemon activity",
+                    run.id
+                );
+            };
             let mut board = read_board(self)?;
             board
                 .ledger
                 .record_usage(&thread.project_id, role, run.started_at, usage);
+            board.record(Activity {
+                at: ended_at,
+                project: thread.project_id,
+                role,
+                detail: Detail::Run {
+                    engine: run.engine,
+                    model: run.model.clone(),
+                    outcome,
+                    usage,
+                },
+                thread: Some(thread.id),
+            });
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
         }
         Ok(())

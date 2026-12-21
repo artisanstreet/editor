@@ -1,7 +1,10 @@
 use super::controls::{Group, Panel, Setting, row};
 use super::{Action, Emit, HostData, Manage, SettingsController, project_name, workspace};
 use crate::settings::ui;
-use artisan_api::daemon::{board::Condition, control::WatchRequest};
+use artisan_api::daemon::{
+    board::{Condition, Detail, Tokens},
+    control::WatchRequest,
+};
 use artisan_api::{ThreadId, Timestamp};
 use editor_core::Core;
 use editor_ui::{local_time, theme::ArtisanTheme};
@@ -213,6 +216,36 @@ fn workspace_rows(panel: &Panel<'_>) -> Group {
     Group::rows("Workspace", rows)
 }
 
+fn details(detail: &Detail) -> String {
+    use artisan_api::RunOutcome;
+    match detail {
+        Detail::Note(text) => text.clone(),
+        Detail::Run {
+            engine,
+            model,
+            outcome,
+            usage,
+        } => {
+            let outcome = match outcome {
+                RunOutcome::Done => "Finished",
+                RunOutcome::Failed => "Failed",
+                RunOutcome::Refused => "Declined",
+                RunOutcome::Interrupted => "Interrupted",
+                RunOutcome::Cancelled => "Stopped",
+            };
+            let mut parts = vec![outcome.to_owned(), engine.display_name().to_owned()];
+            parts.extend(model.iter().cloned());
+            if *usage != Tokens::default() {
+                parts.push(format!(
+                    "{} input · {} cached · {} output",
+                    usage.input, usage.cached, usage.output
+                ));
+            }
+            parts.join(" · ")
+        }
+    }
+}
+
 fn history(panel: &Panel<'_>, core: &Core) -> Group {
     let host = panel.host;
     let scope = panel.form.scope.as_ref();
@@ -227,13 +260,22 @@ fn history(panel: &Panel<'_>, core: &Core) -> Group {
         .map(|(index, entry)| {
             let name = project_name(host, &entry.project);
             let time = date(entry.at);
-            let role = entry.role.label();
-            let inspect = entry
+            let thread = entry
                 .thread
                 .as_ref()
-                .filter(|thread| host.threads.contains_key(thread))
-                .map(|thread| inspect(panel, format!("daemon-activity-{index}"), thread));
-            row(format!("{name} · {role} · {time}"), &entry.detail, inspect)
+                .filter(|id| host.thread_unavailable(id).is_none());
+            let title = thread
+                .and_then(|id| host.threads.get(id))
+                .filter(|thread| thread.is_drone())
+                .and_then(|thread| thread.title.as_deref())
+                .unwrap_or_else(|| entry.role.label());
+            let inspect =
+                thread.map(|thread| inspect(panel, format!("daemon-activity-{index}"), thread));
+            row(
+                format!("{name} · {title} · {time}"),
+                details(&entry.detail),
+                inspect,
+            )
         })
         .collect::<Vec<Setting>>();
     if rows.is_empty() {

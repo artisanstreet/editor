@@ -173,3 +173,45 @@ fn home_offers_setup_before_the_first_send_and_can_resume_a_project() {
         "exploring setup and projects uses no model calls"
     );
 }
+
+#[test]
+fn a_restarted_forge_reopens_saved_activity_and_the_same_chat_without_replaying_work() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "daemon-reply")
+        .signed_in_claude("claude-haiku-5-5")
+        .thread("old", "Old")
+        .open(Opening::Thread("old"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Message Bev");
+    editor.click(Role::Button, "Project");
+    editor.click(Role::TextInput, "Message");
+    editor.type_text("Say hello");
+    editor.click(Role::Button, "Send message");
+    editor.settle("a completed reply in the project", |view| {
+        view.shows("Hello from the replay.") && view.find(Role::Button, "Stop").is_none()
+    });
+    editor.click(Role::Button, "Home");
+    editor.shows("Latest updates");
+    editor.stop_forge();
+    editor.settle("the editor to lose the only connection", |view| {
+        view.find(Role::ProgressIndicator, "Artisan").is_some()
+    });
+    editor.start_forge_again();
+    editor.settle("the saved briefing and both conversations", |view| {
+        view.shows("Hello from the replay.")
+            && view.find(Role::Button, "Bev").is_some()
+            && view.find(Role::Button, "Project").is_some()
+    });
+    editor.click(Role::Button, "Project");
+    editor.click(Role::Button, "Activity for Project");
+    editor.shows("Finished · Claude Code");
+    editor.activate(Role::Button, "Open");
+    editor.settle("the original messages in the same project", |view| {
+        view.shows("Hello from the replay.")
+            && view.shows("Say hello")
+            && view.find(Role::TextInput, "Message").is_some()
+            && view.find(Role::Dialog, "Settings").is_none()
+    });
+    assert_eq!(editor.engine().launches(), 1);
+}

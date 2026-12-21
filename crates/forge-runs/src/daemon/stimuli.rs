@@ -298,7 +298,7 @@ async fn finish(
                 at: now,
                 project,
                 role: Role::Stimuli,
-                detail,
+                detail: artisan_api::daemon::board::Detail::Note(detail),
                 thread,
             });
         })
