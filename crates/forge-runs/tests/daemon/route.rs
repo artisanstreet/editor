@@ -449,9 +449,7 @@ async fn delegate_on_another_engine(personal: EngineId, worker: EngineId) {
                 return Outcome::done();
             }
             assert_eq!(turn.engine, worker);
-            if worker == EngineId::OpenCode {
-                assert_eq!(turn.launch.session_title.as_deref(), Some(task_name));
-            }
+            assert_eq!(turn.launch.session_title.as_deref(), Some(task_name));
             assert!(!turn.input.text.contains("private preference"));
             assert_eq!(turn.config.permissions, Permissions::Auto);
             assert!(turn.input.text.ends_with("Verify the build"));

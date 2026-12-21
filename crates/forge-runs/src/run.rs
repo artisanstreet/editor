@@ -1421,7 +1421,7 @@ pub(crate) async fn prepare(
         launch.readable.extend(image_folder(hub, &thread.id).await?);
         (launch, mcp_issues, gateway)
     };
-    if engine == EngineId::OpenCode && thread.daemon_role().is_some() {
+    if thread.daemon_role().is_some() {
         launch.session_title = Some(
             thread
                 .title

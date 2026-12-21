@@ -281,7 +281,7 @@ async fn run_claude_code(
     }
     let mut decoder = ClaudeDecoder::default();
     let mut session = turn.session_id.clone();
-    let fresh = session.is_none() && adopted.is_none();
+    let needs_title = session.is_none() && adopted.is_none() && turn.launch.session_title.is_none();
     let mut next: VecDeque<(UserInput, bool)> = match opening {
         Opening::Prompt => VecDeque::from([(turn.input.clone(), false)]),
         Opening::Woken => VecDeque::new(),
@@ -319,7 +319,7 @@ async fn run_claude_code(
             }
             delivered += 1;
         }
-        if fresh && session.is_none() && delivered > 0 {
+        if needs_title && session.is_none() && delivered > 0 {
             request_title(&mut engine, &mut decoder, &turn.input.text).await;
         }
 
@@ -380,7 +380,8 @@ async fn run_claude_code(
                     std::sync::Arc::clone(&grace),
                     &io.residency,
                 );
-                return titled_outcome(&turn, fresh, titled, session.as_deref(), &io, parked).await;
+                return titled_outcome(&turn, needs_title, titled, session.as_deref(), &io, parked)
+                    .await;
             }
             Finished::Ended { cancelled } => cancelled,
         };
@@ -411,7 +412,7 @@ async fn run_claude_code(
     let outcome = outcome.unwrap_or_else(|| Outcome::failed("Claude produced no result"));
     titled_outcome(
         &turn,
-        fresh,
+        needs_title,
         decoder.titled(),
         session.as_deref(),
         &io,
@@ -422,13 +423,13 @@ async fn run_claude_code(
 
 async fn titled_outcome(
     turn: &Turn,
-    fresh: bool,
+    needs_title: bool,
     titled: bool,
     session: Option<&str>,
     io: &RunIo,
     outcome: Outcome,
 ) -> Outcome {
-    if fresh
+    if needs_title
         && !titled
         && let Some(title) = session.and_then(|id| transcript_title(turn, id))
     {
