@@ -490,6 +490,15 @@ async fn run(
     }
 }
 
+fn agent_config(env: &mut Vec<(String, String)>, dir: &Path, inherited_file: bool) {
+    let (key, path) = if inherited_file || env.iter().any(|(name, _)| name == "OPENCODE_CONFIG") {
+        ("OPENCODE_CONFIG_DIR", dir.to_path_buf())
+    } else {
+        ("OPENCODE_CONFIG", dir.join("opencode.json"))
+    };
+    env.push((key.to_owned(), path.to_string_lossy().into_owned()));
+}
+
 async fn spawn(
     turn: &Turn,
     password: &str,
@@ -497,10 +506,14 @@ async fn spawn(
 ) -> Result<EngineProcess, ServerError> {
     let mut launch = turn.clone();
     let mut env = turn.launch.env.clone();
+    agent_config(
+        &mut env,
+        config_dir,
+        std::env::var_os("OPENCODE_CONFIG").is_some(),
+    );
     env.extend(
         [
             ("OPENCODE_SERVER_PASSWORD", password),
-            ("OPENCODE_CONFIG_DIR", &config_dir.to_string_lossy()),
             ("OPENCODE_ENABLE_QUESTION_TOOL", "1"),
             ("OPENCODE_DISABLE_AUTOUPDATE", "1"),
             ("OPENCODE_CLIENT", "artisan-editor"),

@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn a_server_keeps_its_provider_configuration_when_adding_the_approval_policy() {
+    let root = tempfile::tempdir().unwrap();
+    let agents = write_agents(root.path(), &[], None).unwrap();
+    for (source, inherited) in [
+        ("XDG_CONFIG_HOME", false),
+        ("OPENCODE_CONFIG_DIR", false),
+        ("OPENCODE_CONFIG", false),
+        ("XDG_CONFIG_HOME", true),
+    ] {
+        let mut env = vec![(source.to_owned(), "providers".to_owned())];
+        agent_config(&mut env, agents.path(), inherited);
+        let entries: std::collections::BTreeMap<_, _> = env.into_iter().collect();
+        assert_eq!(entries[source], "providers");
+        let file = if source == "OPENCODE_CONFIG" || inherited {
+            Path::new(&entries["OPENCODE_CONFIG_DIR"]).join("opencode.json")
+        } else {
+            assert_eq!(
+                entries.contains_key("OPENCODE_CONFIG_DIR"),
+                source == "OPENCODE_CONFIG_DIR"
+            );
+            PathBuf::from(&entries["OPENCODE_CONFIG"])
+        };
+        assert_eq!(file, agents.path().join("opencode.json"));
+        assert!(file.is_file());
+    }
+}
+
+#[test]
 fn each_server_reads_its_own_agents_and_they_go_with_it() {
     let home = tempfile::tempdir().unwrap();
     let first = home.path().join("run-images/first");
