@@ -158,7 +158,12 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     )
     .body(content)
     .build();
-    let area = HitArea::new(format!("artisan-tab-{}", tab.id), theme, Role::Group, label)
+    let (role, label) = if daemon {
+        (Role::Button, format!("Activity for {label}"))
+    } else {
+        (Role::Group, label)
+    };
+    let area = HitArea::new(format!("artisan-tab-{}", tab.id), theme, role, label)
         .child(
             Container::column()
                 .height(height(theme))

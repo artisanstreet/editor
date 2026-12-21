@@ -101,6 +101,25 @@ pub(super) struct Form {
     generation: u64,
 }
 
+impl SettingsController {
+    pub fn show_daemon_activity(&mut self, core: &mut Core, chat: &ThreadId) {
+        if core.workspace_screen().thread() != Some(chat) {
+            return;
+        }
+        let Some(thread) = core
+            .active_host()
+            .and_then(|host| host.threads.get(chat))
+            .filter(|thread| thread.is_daemon())
+        else {
+            return;
+        };
+        let scope = (!thread.project_id.is_scratch()).then(|| thread.project_id.clone());
+        core.navigate(editor_core::Screen::Settings(SettingsPage::DaemonActivity));
+        self.daemon.sync(core);
+        self.daemon.scope = scope;
+    }
+}
+
 impl Form {
     pub(super) fn sync(&mut self, core: &Core) {
         let target = core.active_host().and_then(|host| match core.screen() {

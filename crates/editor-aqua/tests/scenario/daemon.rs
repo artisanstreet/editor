@@ -1,5 +1,5 @@
 use artisan_api::EngineId;
-use test_support::scenario::{Key, Modifiers, Opening, Role, Scenario};
+use test_support::scenario::{Key, Modifiers, NamedKey, Opening, Role, Scenario};
 
 #[test]
 fn returning_to_daemon_restores_the_project_draft_and_keeps_old_history_separate() {
@@ -85,4 +85,27 @@ fn a_project_can_reopen_its_chat_after_it_leaves_the_latest_threads_page() {
     editor.click(Role::TextInput, "Message");
     editor.type_text("Let's continue");
     editor.shows("Let's continue");
+}
+
+#[test]
+fn the_chat_name_opens_the_right_activity_and_keeps_the_draft_when_returning() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("old", "Old")
+        .open(Opening::Thread("old"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Message Bev");
+    editor.click(Role::Button, "Project");
+    editor.click(Role::TextInput, "Message");
+    editor.type_text("Hold this draft");
+    editor.click(Role::Button, "Activity for Project");
+    editor.shows("Tell me when local tests fail");
+    editor.click(Role::Button, "Assistant");
+    editor.shows("Project instructions");
+    editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
+    editor.shows("Hold this draft");
+    editor.click(Role::Button, "Bev");
+    editor.click(Role::Button, "Activity for Bev");
+    editor.shows("Add a watch");
 }

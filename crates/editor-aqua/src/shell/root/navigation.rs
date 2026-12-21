@@ -31,6 +31,9 @@ impl RootViews {
         let core = &mut shell.core;
         for command in self.sidebar_views.sidebar.take_commands() {
             match command {
+                Command::Open(thread) if core.daemon_enabled() && thread.is_daemon() => {
+                    workspace.settings.show_daemon_activity(core, &thread);
+                }
                 Command::Open(thread) => workspace.sidebar.open_thread(core, thread),
                 Command::Marketplace => core.navigate(crate::core::Screen::Marketplace),
                 Command::Computers => core.navigate(crate::core::Screen::Computers),
