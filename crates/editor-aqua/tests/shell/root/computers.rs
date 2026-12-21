@@ -559,7 +559,14 @@ fn a_clipboard_failure_can_be_dismissed_and_resumed_without_another_share_reques
         let mut state = empty_state();
         state.desktop = Support::Wayland;
         let forge = runtime().block_on(StubForge::serve(state, axum::Router::new()));
-        let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
+        let clock = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
+        let opened = ThreadShell::open_stubbed_at(
+            &forge,
+            "studio",
+            "thread",
+            Motion::Reduced,
+            clock.clock(),
+        );
         let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
         click(&mut aqua, &mut app, "artisan-sidebar-computers");
         click(&mut aqua, &mut app, "computer-desktop-studio");
@@ -577,10 +584,9 @@ fn a_clipboard_failure_can_be_dismissed_and_resumed_without_another_share_reques
             app.ui.ui_mut().layout().unwrap();
             keyed(app.ui.ui(), "desktop-fetch").is_some()
         });
-        let pending = forge.take("POST", "/desktop");
         click(&mut aqua, &mut app, "desktop-fetch");
-        pending.respond(frame());
-        assert!(matches!(next(&forge,Reply::ClipboardFailed(reason)),
+        assert!(matches!(
+            next(&forge, Reply::ClipboardFailed(reason)),
             Request::Update { poll, .. } if matches!(poll.events.as_slice(), [Input::ReadClipboard])
         ));
         wait_until("the viewer to offer to resume sharing", LIVENESS, || {
@@ -588,17 +594,24 @@ fn a_clipboard_failure_can_be_dismissed_and_resumed_without_another_share_reques
             app.ui.ui_mut().layout().unwrap();
             keyed(app.ui.ui(), "desktop-connect").is_some()
         });
-        let pending = forge.take("POST", "/desktop");
+        let paused = forge.take("POST", "/desktop");
+        assert!(matches!(
+            paused.json::<Request>(),
+            Request::Update { session, poll, .. }
+                if session == "approved" && !poll.capture && matches!(poll.events.as_slice(), [Input::Reset])
+        ));
         click(&mut aqua, &mut app, "desktop-connect");
-        pending.respond(frame());
+        paused.respond(frame());
         let resumed = forge.take("POST", "/desktop");
-        assert!(matches!(resumed.json::<Request>(),
-            Request::Update { session, poll, .. } if session=="approved" && poll.capture
+        assert!(matches!(
+            resumed.json::<Request>(),
+            Request::Update { session, poll, .. }
+                if session == "approved" && poll.capture && matches!(poll.events.as_slice(), [Input::Reset])
         ));
         click(&mut aqua, &mut app, "desktop-disconnect");
         resumed.respond(frame());
         assert!(
-            matches!(next(&forge,Reply::Closed), Request::Close { session } if session=="approved")
+            matches!(next(&forge, Reply::Closed), Request::Close { session } if session == "approved")
         );
     }
 }
