@@ -37,6 +37,7 @@ pub enum EditorEvent {
 pub struct EditorController {
     state: Rc<RefCell<Editor>>,
     event: Rc<dyn Fn(EditorEvent)>,
+    clipboard_text: Rc<dyn Fn(&str) -> String>,
     text_key: Rc<RefCell<Option<aqua_ui::element::Key>>>,
     theme: Rc<RefCell<Option<ArtisanTheme>>>,
     native_follow_caret: Rc<std::cell::Cell<bool>>,
@@ -60,6 +61,7 @@ struct Framing {
 struct NativeEditorModel {
     state: std::rc::Weak<RefCell<Editor>>,
     event: Rc<dyn Fn(EditorEvent)>,
+    clipboard_text: Rc<dyn Fn(&str) -> String>,
     follow_caret: Rc<std::cell::Cell<bool>>,
 }
 
@@ -80,6 +82,10 @@ impl aqua_ui::tree::NativeTextModel for NativeEditorModel {
         let state = self.state.upgrade()?;
         let state = state.borrow();
         (!state.is_disabled()).then(|| state.selection())
+    }
+
+    fn clipboard_text(&self, selected: &str) -> String {
+        (self.clipboard_text)(selected)
     }
 
     fn replace_utf16(&self, text: &str, selected: Option<std::ops::Range<usize>>) {
@@ -132,12 +138,19 @@ impl EditorController {
         Self {
             state,
             event: Rc::new(event),
+            clipboard_text: Rc::new(str::to_owned),
             text_key: Rc::new(RefCell::new(None)),
             theme: Rc::new(RefCell::new(None)),
             native_follow_caret: Rc::new(std::cell::Cell::new(false)),
             password: false,
             purpose: aqua_core::TextPurpose::default(),
         }
+    }
+
+    #[must_use]
+    pub fn clipboard_text(mut self, plain: impl Fn(&str) -> String + 'static) -> Self {
+        self.clipboard_text = Rc::new(plain);
+        self
     }
 
     #[must_use]
@@ -741,6 +754,7 @@ impl EditorController {
             .native_text_model(Rc::new(NativeEditorModel {
                 state: Rc::downgrade(&self.state),
                 event: Rc::clone(&self.event),
+                clipboard_text: Rc::clone(&self.clipboard_text),
                 follow_caret: Rc::clone(&self.native_follow_caret),
             }))
             .initial_external_selection(selection, marked)

@@ -599,6 +599,64 @@ fn a_refused_permission_change_keeps_a_newer_choice_of_the_same_mode() {
 }
 
 #[test]
+fn copying_and_cutting_pasted_images_uses_the_current_attachment_numbers() {
+    use crate::composer::attachment::Source;
+    use editor_ui::text::editor::Mode;
+    use editor_ui::theme::ArtisanTheme;
+
+    let mut setup = thread_composer();
+    let composer = &mut setup.composer;
+    let field = composer.mount_editor(|_| {});
+    composer.editor.borrow_mut().set_text("Café ");
+    for index in [1, 2] {
+        composer.add_image(
+            Source::Bytes(test_support::editor::forge::png(index)),
+            "Pasted image".into(),
+        );
+    }
+    let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
+    app.mount(|_| field.element(Mode::Prompt, &ArtisanTheme::resolved(), ""))
+        .unwrap();
+    app.set_viewport(420.0, 220.0, 1.0);
+    app.build_frame().unwrap();
+    let node = app
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| app.tree().editor_snapshot(*node).is_some())
+        .unwrap();
+    app.tree_mut().set_focused(Some(node));
+    let copy = |app: &mut aqua::UiApp| {
+        field.sync(app.tree_mut(), node);
+        app.selected_text().unwrap()
+    };
+    composer.editor.borrow_mut().select_all();
+    assert_eq!(copy(&mut app), "Café [Image 1] [Image 2]");
+    let original = composer.editor.borrow().text().to_owned();
+    let first = "Café ".len();
+    let second = original.char_indices().next_back().unwrap().0;
+    composer
+        .editor
+        .borrow_mut()
+        .set_selection(second..original.len(), true);
+    assert_eq!(copy(&mut app), "[Image 2]");
+    composer
+        .editor
+        .borrow_mut()
+        .set_selection(first..second, false);
+    assert_eq!(copy(&mut app), "[Image 1]");
+    assert_eq!(app.cut_external_selection(), Some(true));
+    composer.edited();
+    composer.editor.borrow_mut().select_all();
+    assert_eq!(copy(&mut app), "Café [Image 1]");
+    assert!(composer.editor.borrow_mut().undo());
+    composer.edited();
+    composer.editor.borrow_mut().select_all();
+    assert_eq!(copy(&mut app), "Café [Image 1] [Image 2]");
+    assert_eq!(composer.editor.borrow().text(), original);
+}
+
+#[test]
 fn an_image_pasted_while_the_last_message_is_sending_joins_the_next_one() {
     use crate::composer::attachment::Source;
     use crate::composer::draft_session::DraftSession;

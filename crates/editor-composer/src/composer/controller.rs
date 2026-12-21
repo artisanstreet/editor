@@ -366,7 +366,16 @@ impl Composer {
         &self,
         event: impl Fn(editor_ui::text::mount::EditorEvent) + 'static,
     ) -> editor_ui::text::mount::EditorController {
+        let thumbnails = self.live_thumbnails();
         editor_ui::text::mount::EditorController::from_shared(Rc::clone(&self.editor), event)
+            .clipboard_text(move |selected| {
+                let marks = thumbnails
+                    .borrow()
+                    .iter()
+                    .map(|image| image.mark)
+                    .collect::<Vec<_>>();
+                image_marks::written(selected, &marks)
+            })
     }
 
     pub fn turn_wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
