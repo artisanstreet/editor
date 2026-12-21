@@ -48,7 +48,7 @@ struct Request {
 }
 
 impl Request {
-    fn select(&mut self, board: &Board) -> Result<Selection, Availability> {
+    fn select(&self, board: &Board) -> Result<Selection, Availability> {
         let profile = &self.profile;
         let background = self.automatic || self.role.maintenance() || self.role == Role::Drone;
         if (self.automatic || self.role.maintenance())
@@ -56,10 +56,9 @@ impl Request {
         {
             return Err(Availability::Paused);
         }
-        for status in &mut self.engines {
-            board.exclude_resting(status, self.now);
-        }
         let catalog = Catalog {
+            resting: &board.resting,
+            cooling: &board.cooling,
             engines: self.engines.iter().collect(),
             now: self.now,
             reserve: if background { profile.reserve } else { 0 },
@@ -71,11 +70,10 @@ impl Request {
         catalog.choose(
             &profile.assignment(&self.project, self.role),
             self.default.as_ref(),
-            |choice| board.cooling(choice, self.now),
         )
     }
 
-    fn admit(mut self, board: &mut Board, thread: Option<ThreadId>) -> Result<Route, Availability> {
+    fn admit(self, board: &mut Board, thread: Option<ThreadId>) -> Result<Route, Availability> {
         let selection = self.select(board)?;
         let reset = board.reset_after(&self.project);
         let role = self.role;

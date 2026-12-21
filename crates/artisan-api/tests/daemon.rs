@@ -59,6 +59,8 @@ fn exhaustion_skips_shared_capacity_and_recovers_at_reset_without_enrolling_sugg
     let ready = engine(EngineId::Codex, 0);
     let mut catalog = Catalog {
         engines: vec![&full, &ready],
+        resting: &[],
+        cooling: &[],
         now: 50,
         reserve: 25,
         images: false,
@@ -69,7 +71,7 @@ fn exhaustion_skips_shared_capacity_and_recovers_at_reset_without_enrolling_sugg
         ..Assignment::default()
     };
     assert_eq!(
-        catalog.choose(&assignment, None, |_| false),
+        catalog.choose(&assignment, None),
         Err(Availability::Exhausted)
     );
     assert_eq!(catalog.suggestions(&assignment).len(), 2);
@@ -79,7 +81,7 @@ fn exhaustion_skips_shared_capacity_and_recovers_at_reset_without_enrolling_sugg
     ];
     assert_eq!(
         catalog
-            .choose(&assignment, None, |_| false)
+            .choose(&assignment, None)
             .expect("approved fallback")
             .config
             .engine,
@@ -88,7 +90,7 @@ fn exhaustion_skips_shared_capacity_and_recovers_at_reset_without_enrolling_sugg
     catalog.now = 100;
     assert_eq!(
         catalog
-            .choose(&assignment, None, |_| false)
+            .choose(&assignment, None)
             .expect("recovered primary")
             .config
             .engine,
@@ -97,7 +99,7 @@ fn exhaustion_skips_shared_capacity_and_recovers_at_reset_without_enrolling_sugg
     catalog.images = true;
     assert_eq!(
         catalog
-            .choose(&assignment, None, |_| false)
+            .choose(&assignment, None)
             .expect("image-capable fallback")
             .config
             .model
@@ -109,6 +111,8 @@ fn exhaustion_skips_shared_capacity_and_recovers_at_reset_without_enrolling_sugg
 fn catalog(engine: &EngineStatus) -> Catalog<'_> {
     Catalog {
         engines: vec![engine],
+        resting: &[],
+        cooling: &[],
         now: 50,
         reserve: 20,
         images: false,
@@ -136,5 +140,47 @@ fn a_pooled_account_can_take_over_but_background_capacity_and_api_keys_are_prote
             Seat::Pooled { .. }
         ),
         "the primary account must retain its reserve"
+    );
+}
+
+#[test]
+fn automatic_routes_consider_compatible_models_and_hide_resting_accounts_from_recommendations() {
+    let first = engine(EngineId::Claude, 0);
+    let second = engine(EngineId::Codex, 0);
+    let assignment = Assignment::default();
+    let mut board = artisan_api::daemon::board::Board::default();
+    board.rest(EngineId::Claude, Seat::Primary, 30, 60);
+    let mut catalog = Catalog {
+        engines: vec![&first, &second],
+        resting: &board.resting,
+        images: true,
+        ..catalog(&first)
+    };
+    let eligible = pick(EngineId::Codex, "second");
+    assert_eq!(catalog.primary(&assignment, None), Some(eligible.clone()));
+    assert_eq!(catalog.suggestions(&assignment), vec![eligible.clone()]);
+    let mut configured = assignment;
+    configured.preferred = Some(pick(EngineId::Claude, "second"));
+    assert_eq!(
+        catalog.choose(&configured, None),
+        Err(Availability::CoolingDown)
+    );
+    configured.fallbacks.push(eligible);
+    assert_eq!(
+        catalog
+            .choose(&configured, None)
+            .expect("permitted fallback")
+            .config
+            .engine,
+        EngineId::Codex
+    );
+    catalog.now = 60;
+    assert_eq!(
+        catalog
+            .choose(&configured, None)
+            .expect("preferred model available again")
+            .config
+            .engine,
+        EngineId::Claude
     );
 }

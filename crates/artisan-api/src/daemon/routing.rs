@@ -1,3 +1,4 @@
+use super::board::{Allowance, Cooldown};
 use super::{Assignment, Choice};
 use crate::{
     EngineConfig, EngineId, EngineStatus, InstallState, Model, Plan, PlanReading, Seat,
@@ -6,13 +7,13 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Availability {
-    #[error("Choose an installed model in Settings → Daemon.")]
+    #[error("Choose an installed model in Settings → Models.")]
     Missing,
-    #[error("Sign in to {engine} in Settings → Engines.")]
+    #[error("Sign in under Settings → {engine}.")]
     SignedOut { engine: EngineId },
     #[error("This message needs a model with image support.")]
     Images,
-    #[error("This model requires metered usage. Check the daily limit in Settings → Daemon.")]
+    #[error("This model requires metered usage. Check the daily limit in Settings → Models.")]
     Metered,
     #[error("The remaining allowance is reserved for conversation.")]
     Reserved,
@@ -37,6 +38,8 @@ pub struct Selection {
 #[derive(Debug)]
 pub struct Catalog<'a> {
     pub engines: Vec<&'a EngineStatus>,
+    pub resting: &'a [Allowance],
+    pub cooling: &'a [Cooldown],
     pub now: Timestamp,
     pub reserve: u8,
     pub images: bool,
@@ -85,35 +88,60 @@ impl Choice {
 }
 
 impl Catalog<'_> {
+    #[must_use]
+    pub fn primary(
+        &self,
+        assignment: &Assignment,
+        default: Option<&EngineConfig>,
+    ) -> Option<Choice> {
+        if let Some(choice) = assignment
+            .preferred
+            .clone()
+            .or_else(|| default.and_then(Choice::from_config))
+        {
+            return Some(choice);
+        }
+        let options = self
+            .engines
+            .iter()
+            .flat_map(|status| {
+                let preferred = status
+                    .models
+                    .iter()
+                    .find(|model| Some(&model.id) == status.default_model.as_ref());
+                preferred
+                    .into_iter()
+                    .chain(
+                        status
+                            .models
+                            .iter()
+                            .filter(|model| Some(&model.id) != status.default_model.as_ref()),
+                    )
+                    .map(|model| Choice::of(status.engine, model))
+            })
+            .filter_map(|choice| {
+                self.select(&choice).ok().map(|selection| {
+                    (
+                        selection.metered,
+                        default.is_some_and(|config| config.engine != choice.engine),
+                        choice,
+                    )
+                })
+            });
+        options
+            .min_by_key(|(paid, different, _)| (*paid, *different))
+            .map(|(_, _, choice)| choice)
+    }
+
     pub fn choose(
         &self,
         assignment: &Assignment,
         default: Option<&EngineConfig>,
-        cooling: impl Fn(&Choice) -> bool,
     ) -> Result<Selection, Availability> {
-        let first = assignment
-            .preferred
-            .clone()
-            .or_else(|| default.and_then(Choice::from_config))
-            .or_else(|| {
-                self.engines.iter().find_map(|status| {
-                    let model = status
-                        .models
-                        .iter()
-                        .find(|m| Some(&m.id) == status.default_model.as_ref())
-                        .or_else(|| status.models.first())?;
-                    self.select(&Choice::of(status.engine, model))
-                        .is_ok()
-                        .then(|| Choice::of(status.engine, model))
-                })
-            });
+        let first = self.primary(assignment, default);
         let mut failure = None;
         for choice in first.iter().chain(&assignment.fallbacks) {
-            let result = if cooling(choice) {
-                Err(Availability::CoolingDown)
-            } else {
-                self.select(choice)
-            };
+            let result = self.select(choice);
             match result {
                 Ok(mut selection) => {
                     selection.fallback = failure;
@@ -128,6 +156,13 @@ impl Catalog<'_> {
     }
 
     pub fn select(&self, choice: &Choice) -> Result<Selection, Availability> {
+        if self
+            .cooling
+            .iter()
+            .any(|entry| entry.choice.same_model(choice) && entry.until > self.now)
+        {
+            return Err(Availability::CoolingDown);
+        }
         let engine = choice.engine;
         let status = self
             .engines
@@ -169,6 +204,14 @@ impl Catalog<'_> {
                 || engine == EngineId::OpenCode
                     && matches!(sign_in, SignInState::Unknown | SignInState::SignedOut))
             {
+                continue;
+            }
+            if self
+                .resting
+                .iter()
+                .any(|entry| entry.engine == engine && entry.seat == seat && entry.until > self.now)
+            {
+                problem = Availability::CoolingDown;
                 continue;
             }
             let metered = metered(sign_in, choice);
@@ -245,11 +288,11 @@ impl Catalog<'_> {
             .collect::<Vec<_>>();
         choices.sort_by_key(|choice| {
             (
+                self.select(choice).is_ok_and(|selected| selected.metered),
                 assignment
                     .preferred
                     .as_ref()
                     .is_some_and(|picked| picked.engine == choice.engine),
-                self.select(choice).is_ok_and(|selected| selected.metered),
             )
         });
         choices

@@ -282,21 +282,6 @@ impl Board {
         });
     }
 
-    pub fn exclude_resting(&self, status: &mut crate::EngineStatus, now: Timestamp) {
-        for entry in self
-            .resting
-            .iter()
-            .filter(|entry| entry.engine == status.engine && entry.until > now)
-        {
-            match &entry.seat {
-                crate::Seat::Primary => status.primary_pooling = crate::Pooling::Excluded,
-                crate::Seat::Pooled { account } => {
-                    status.accounts.retain(|candidate| candidate.id != *account);
-                }
-            }
-        }
-    }
-
     pub fn cool(&mut self, engine: EngineId, model: String, now: Timestamp, until: Timestamp) {
         let choice = Choice {
             engine,
@@ -306,12 +291,5 @@ impl Board {
         self.cooling
             .retain(|entry| !entry.choice.same_model(&choice) && entry.until > now);
         self.cooling.push(Cooldown { choice, until });
-    }
-
-    #[must_use]
-    pub fn cooling(&self, choice: &Choice, now: Timestamp) -> bool {
-        self.cooling
-            .iter()
-            .any(|entry| entry.choice.same_model(choice) && entry.until > now)
     }
 }

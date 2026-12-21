@@ -39,9 +39,9 @@ fn label(host: &HostData, choice: &Choice) -> String {
 fn catalog(host: &HostData, role: Role, now: Timestamp) -> Catalog<'_> {
     let profile = host.settings.daemon_profile();
     let board = host.settings.daemon_board();
-    let engines = host
-        .engines
-        .values()
+    let engines = EngineId::ALL
+        .into_iter()
+        .filter_map(|id| host.engines.get(&id))
         .filter(|status| {
             let key = status.engine.enabled_setting();
             artisan_api::switch_decl(key).switch(host.setting(key)).on()
@@ -49,6 +49,8 @@ fn catalog(host: &HostData, role: Role, now: Timestamp) -> Catalog<'_> {
         .collect();
     Catalog {
         engines,
+        resting: &board.resting,
+        cooling: &board.cooling,
         now,
         reserve: if role.maintenance() || role == Role::Drone {
             profile.reserve
@@ -63,9 +65,6 @@ fn catalog(host: &HostData, role: Role, now: Timestamp) -> Catalog<'_> {
 }
 
 fn available(host: &HostData, catalog: &Catalog<'_>, choice: &Choice) -> String {
-    if host.settings.daemon_board().cooling(choice, catalog.now) {
-        return "Cooling down after a provider error.".into();
-    }
     let selected = match catalog.select(choice) {
         Ok(selected) => selected,
         Err(error) => return error.to_string(),
@@ -188,20 +187,18 @@ fn model_entries(
 fn choice_rows(panel: &Panel<'_>, catalog: &Catalog<'_>, assignment: &Assignment) -> Vec<Setting> {
     let host = panel.host;
     let preferred = |choice| OptionValue::Change(Change::Preferred(choice));
-    let (choices, additions) = model_entries(host, catalog, assignment);
+    let mut chosen = assignment.clone();
+    chosen.preferred = catalog.primary(assignment, host.settings.default_engine_config());
+    let (choices, additions) = model_entries(host, catalog, &chosen);
     let model = panel.select(
         "daemon-model",
         "Select model",
         Some(preferred(assignment.preferred.clone())),
         choices,
     );
-    let default = host
-        .settings
-        .default_engine_config()
-        .and_then(Choice::from_config);
-    let active = assignment.preferred.as_ref().or(default.as_ref());
+    let active = chosen.preferred.as_ref();
     let detail = active.map_or_else(
-        || "Uses an available model from an enabled engine.".to_owned(),
+        || "No model available. Check sign-in, limits and enabled engines.".to_owned(),
         |choice| {
             format!(
                 "{} · {}",
@@ -243,15 +240,7 @@ fn choice_rows(panel: &Panel<'_>, catalog: &Catalog<'_>, assignment: &Assignment
             "Tried in order before a task starts. Only models you add can take over.",
             Some(control),
         ));
-        let mut chosen = assignment.clone();
-        if chosen.preferred.is_none() {
-            chosen.preferred = default;
-        }
-        if let Some(suggestion) = catalog
-            .suggestions(&chosen)
-            .into_iter()
-            .find(|choice| !host.settings.daemon_board().cooling(choice, catalog.now))
-        {
+        if let Some(suggestion) = catalog.suggestions(&chosen).into_iter().next() {
             let why = if chosen
                 .preferred
                 .as_ref()
