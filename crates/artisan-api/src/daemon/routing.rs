@@ -184,7 +184,15 @@ impl<'a> Catalog<'a> {
                     return Ok(selection);
                 }
                 Err(error) => {
-                    failure.get_or_insert(error);
+                    if matches!(failure, None | Some(Availability::Missing))
+                        || matches!(failure, Some(Availability::SignedOut { .. }))
+                            && !matches!(
+                                error,
+                                Availability::Missing | Availability::SignedOut { .. }
+                            )
+                    {
+                        failure = Some(error);
+                    }
                 }
             }
         }
@@ -198,6 +206,17 @@ impl<'a> Catalog<'a> {
             .iter()
             .find(|status| status.engine == engine)
             .ok_or(Availability::Missing)?;
+        if status.models.is_empty()
+            && engine != EngineId::OpenCode
+            && matches!(status.install, InstallState::Installed { .. })
+            && matches!(status.sign_in, SignInState::SignedOut)
+            && !status.accounts.iter().any(|account| {
+                account.pooling.is_included()
+                    && matches!(account.sign_in, SignInState::SignedIn { .. })
+            })
+        {
+            return Err(Availability::SignedOut { engine });
+        }
         let model = status
             .models
             .iter()

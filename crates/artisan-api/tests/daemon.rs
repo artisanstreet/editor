@@ -144,6 +144,34 @@ fn a_pooled_account_can_take_over_but_background_capacity_and_api_keys_are_prote
 }
 
 #[test]
+fn a_disconnected_primary_does_not_hide_a_connected_fallbacks_spending_limit() {
+    let mut preferred = engine(EngineId::Antigravity, 0);
+    preferred.sign_in = artisan_api::SignInState::SignedOut;
+    preferred.models = [].into();
+    let mut fallback = engine(EngineId::Claude, 0);
+    fallback.sign_in = serde_json::from_value(
+        json!({"state":"signed_in","plan":{"kind":"known","plan":"api_key"}}),
+    )
+    .expect("paid fallback");
+    let mut routes = catalog(&preferred);
+    routes.engines.push(&fallback);
+    let mut assignment = Assignment {
+        preferred: Some(pick(EngineId::Antigravity, "first")),
+        ..Assignment::default()
+    };
+    let sign_in = Availability::SignedOut {
+        engine: EngineId::Antigravity,
+    };
+    assert_eq!(routes.choose(&assignment, None), Err(sign_in));
+    assignment.fallbacks.push(pick(EngineId::Claude, "second"));
+    assert_eq!(routes.choose(&assignment, None), Err(Availability::Metered));
+    routes.metered = true;
+    let selected = routes.choose(&assignment, None).expect("approved fallback");
+    assert_eq!(selected.fallback, Some(sign_in));
+    assert_eq!(selected.config.engine, EngineId::Claude);
+}
+
+#[test]
 fn an_automatic_route_keeps_the_reason_no_connected_model_can_run() {
     let mut status = engine(EngineId::Codex, 100);
     let assignment = Assignment::default();
