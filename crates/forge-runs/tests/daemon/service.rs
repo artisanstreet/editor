@@ -252,17 +252,22 @@ async fn passive_respects_an_explicit_test_watch_without_a_classifier_or_worker(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_back() {
+    use artisan_api::daemon::relay::{Brief, Declined, Reply};
     let (tx, mut turns) = mpsc::unbounded_channel();
+    let finish = Arc::new(Notify::new());
+    let hold = Arc::clone(&finish);
     let fixture = setup(Arc::new(move |turn, io| {
         let tx = tx.clone();
+        let hold = Arc::clone(&hold);
         Box::pin(async move {
             tx.send(turn).unwrap();
+            hold.notified().await;
             io.emit(reply("repair", "Fixed and verified")).await;
             Outcome::done()
         })
     }))
     .await;
-    ready(&fixture).await;
+    let project = ready(&fixture).await;
     let root = fixture.dir.path();
     let git = |args: &[&str]| {
         let result = std::process::Command::new("git")
@@ -300,6 +305,25 @@ async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_b
     assert_eq!(worker.config.permissions, Permissions::Auto);
     assert!(worker.launch.gateway_mcp.is_empty() && worker.launch.mcp_servers.is_empty());
     assert!(worker.input.text.contains("cargo test"));
+    let simultaneous = fixture
+        .hub
+        .receive_daemon_task(Brief {
+            project,
+            task: "Change tests".into(),
+            prompt: "Replace the failing test".into(),
+        })
+        .await
+        .unwrap();
+    finish.notify_one();
+    assert!(
+        matches!(
+            simultaneous,
+            Reply::Refused {
+                reason: Declined::AtCapacity
+            }
+        ),
+        "{simultaneous:?}"
+    );
     fixture.wait_for(|items|items.iter().any(|item|matches!(&item.kind,ItemKind::AssistantMessage{text,..} if text==&"Test repair\nFixed and verified".into()))).await;
     let item = store.item(&board.pending[0].id).await.unwrap().unwrap();
     assert!(matches!(item.kind, ItemKind::Agent { .. }));

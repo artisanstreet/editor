@@ -53,20 +53,35 @@ fn check_daemon_capacity(
     conn: &rusqlite::Connection,
     project: &artisan_api::ProjectId,
     parent: &ThreadId,
+    agent: &ItemId,
 ) -> Result<(), SpawnFailure> {
     let profile: artisan_api::daemon::Profile = read::setting(conn, artisan_api::daemon::PROFILE)?
         .map_or_else(
             || Ok(artisan_api::daemon::Profile::default()),
             read::from_value,
         )?;
-    let count: usize = conn
-        .query_row(
-            include_str!("sql/daemon/worker_count.sql"),
-            [project.as_str()],
-            |row| row.get(0),
-        )
-        .at("daemon/worker_count.sql")?;
-    let limit = profile.concurrency(project);
+    let mut active = conn
+        .prepare_cached(include_str!("sql/daemon/active_workers.sql"))
+        .at("daemon/active_workers.sql")?;
+    let workers = active
+        .query_map([project.as_str()], |row| {
+            row.get::<_, String>(0).map(ItemId)
+        })
+        .at("daemon/active_workers.sql")?;
+    let repair =
+        |id: &ItemId| id.announcement() == Some(artisan_api::daemon::board::Announcement::Incident);
+    let mut exclusive = repair(agent);
+    let mut count = 0;
+    for worker in workers {
+        let worker = worker.at("daemon/active_workers.sql")?;
+        count += 1;
+        exclusive |= repair(&worker);
+    }
+    let limit = if exclusive {
+        1
+    } else {
+        profile.concurrency(project)
+    };
     if count >= limit {
         return Err(SpawnFailure::AtCapacity {
             parent: parent.clone(),
@@ -326,7 +341,7 @@ impl Store {
                 if read::item(tx, &agent.id)?.is_some() {
                     return Err(SpawnFailure::Accepted { agent: agent.id });
                 }
-                check_daemon_capacity(tx, &child.project_id, &agent.thread_id)?;
+                check_daemon_capacity(tx, &child.project_id, &agent.thread_id, &agent.id)?;
             }
             check_capacity(tx, &agent.thread_id)?;
             let agent = tx.upsert_item(agent)?;
