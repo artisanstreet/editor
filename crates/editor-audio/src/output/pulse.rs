@@ -1,25 +1,21 @@
-use std::ffi::{CString, OsStr};
-use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::ffi::CString;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use futures::executor::block_on;
+use pulseaudio::AsPlaybackSource as _;
 use pulseaudio::protocol::stream::BufferAttr;
 use pulseaudio::protocol::{
     self, ChannelMap, ChannelVolume, PlaybackStreamParams, Prop, SampleFormat, SampleSpec,
 };
-use pulseaudio::{AsPlaybackSource as _, Client};
 
 use super::{Command, Format, control};
+use crate::pulse::{ConnectError, connect};
 use crate::state::Shared;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RunError {
-    #[error(transparent)]
+    #[error("No audio output")]
     Connect(#[from] ConnectError),
     #[error("No audio output: {channels} channels")]
     Channels {
@@ -31,32 +27,6 @@ pub(super) enum RunError {
     Stream(#[source] pulseaudio::ClientError),
     #[error("Audio output stopped")]
     Stopped(#[source] pulseaudio::ClientError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum ConnectError {
-    #[error("No audio output: PulseAudio is not running")]
-    NotRunning,
-    #[error("No audio output: couldn't connect to PulseAudio at {}", socket.display())]
-    Socket {
-        socket: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("No audio output: PulseAudio refused the connection")]
-    Refused(#[source] pulseaudio::ClientError),
-    #[error("No audio output: PulseAudio refused the connection (no auth cookie found)")]
-    NoCookie(#[source] pulseaudio::ClientError),
-    #[error(
-        "No audio output: PulseAudio refused the connection without the auth cookie at {}",
-        cookie.display()
-    )]
-    UnreadableCookie {
-        cookie: PathBuf,
-        #[source]
-        source: std::io::Error,
-        refused: pulseaudio::ClientError,
-    },
 }
 
 const SAMPLE_BYTES: usize = 4;
@@ -151,59 +121,4 @@ pub(super) fn run(
     drop(client);
     drop(stream);
     result
-}
-
-enum Cookie {
-    Read(Vec<u8>),
-    Missing,
-    Unreadable(PathBuf, std::io::Error),
-}
-
-fn connect() -> Result<Client, ConnectError> {
-    let socket = server_socket().ok_or(ConnectError::NotRunning)?;
-    let connection =
-        UnixStream::connect(&socket).map_err(|source| ConnectError::Socket { socket, source })?;
-    let cookie = pulseaudio::cookie_path_from_env().map_or(Cookie::Missing, |path| {
-        match std::fs::read(&path) {
-            Ok(bytes) => Cookie::Read(bytes),
-            Err(error) if error.kind() == ErrorKind::NotFound => Cookie::Missing,
-            Err(error) => Cookie::Unreadable(path, error),
-        }
-    });
-    match cookie {
-        Cookie::Read(bytes) => Client::new_unix(c"Artisan Editor", connection, Some(bytes))
-            .map_err(ConnectError::Refused),
-        Cookie::Missing => Client::new_unix(c"Artisan Editor", connection, None::<Vec<u8>>)
-            .map_err(ConnectError::NoCookie),
-        Cookie::Unreadable(cookie, source) => {
-            Client::new_unix(c"Artisan Editor", connection, None::<Vec<u8>>).map_err(|refused| {
-                ConnectError::UnreadableCookie {
-                    cookie,
-                    source,
-                    refused,
-                }
-            })
-        }
-    }
-}
-
-fn server_socket() -> Option<PathBuf> {
-    let configured = std::env::var_os("PULSE_SERVER").and_then(|server| {
-        let bytes = server.as_bytes();
-        let path = bytes.strip_prefix(b"unix:").unwrap_or(bytes);
-        path.starts_with(b"/")
-            .then(|| PathBuf::from(OsStr::from_bytes(path)))
-    });
-    let runtime =
-        std::env::var_os("PULSE_RUNTIME_PATH").map(|path| PathBuf::from(path).join("native"));
-    let session =
-        std::env::var_os("XDG_RUNTIME_DIR").map(|path| PathBuf::from(path).join("pulse/native"));
-    let user = std::fs::metadata("/proc/self")
-        .ok()
-        .map(|own| PathBuf::from(format!("/run/user/{}/pulse/native", own.uid())));
-    let wslg = Some(PathBuf::from("/mnt/wslg/PulseServer"));
-    [configured, runtime, session, user, wslg]
-        .into_iter()
-        .flatten()
-        .find(|path| path.exists())
 }

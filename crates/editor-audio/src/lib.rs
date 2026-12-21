@@ -6,6 +6,8 @@ mod desktop;
 mod mix;
 #[cfg(not(target_arch = "wasm32"))]
 mod output;
+#[cfg(all(unix, not(target_vendor = "apple")))]
+pub mod pulse;
 #[cfg(target_os = "ios")]
 #[expect(
     unsafe_code,

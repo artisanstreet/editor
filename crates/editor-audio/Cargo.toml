@@ -39,6 +39,10 @@ test-support.workspace = true
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 futures.workspace = true
 pulseaudio.workspace = true
+rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dev-dependencies]
+tempfile.workspace = true
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(all(unix, not(target_vendor = "apple")))))'.dependencies]
 cpal.workspace = true
