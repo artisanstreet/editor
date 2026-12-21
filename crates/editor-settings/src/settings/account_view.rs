@@ -156,19 +156,11 @@ fn sign_in(
                 .child(ui::actions().child(start()).build());
         }
         AccountPhase::EmailApproved { approval, .. } => {
-            let (email, totp_required) = (&approval.email, &approval.totp_required);
+            let (email, challenge) = (&approval.email, &approval.challenge);
             body = body
                 .child(text(theme, format!("Approved for {email}"), false))
-                .child(text(
-                    theme,
-                    if *totp_required {
-                        "Enter the 6-digit code from your authenticator app, or a recovery code."
-                    } else {
-                        "Finish signing in on this device."
-                    },
-                    true,
-                ));
-            if *totp_required {
+                .child(text(theme, challenge.instruction(), true));
+            if challenge.needs_code() {
                 body = body.child(editor(
                     false,
                     Rc::clone(&controller.sign_in.second_factor),

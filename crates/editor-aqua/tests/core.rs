@@ -4,6 +4,8 @@ mod dial;
 mod open_timing;
 #[path = "core/ordering.rs"]
 mod ordering;
+#[path = "core/phone_approval.rs"]
+mod phone_approval;
 #[path = "core/stopping.rs"]
 mod stopping;
 

@@ -1,5 +1,5 @@
 pub use crate::core::account::Provider;
-use crate::core::account::{AccountPhase, Factor};
+use crate::core::account::{AccountPhase, Challenge, Factor};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EmailProblem {
@@ -23,7 +23,7 @@ pub enum View {
     Passkey,
     Waiting,
     Approved,
-    SecondFactor { step: Step },
+    SecondFactor { step: Step, challenge: Challenge },
     Finishing,
     Failed { message: String },
 }
@@ -55,25 +55,24 @@ pub fn view_of(phase: &AccountPhase, problem: Option<EmailProblem>) -> View {
         AccountPhase::Passkey => View::Passkey,
         AccountPhase::Pending { .. } => View::Waiting,
         AccountPhase::EmailApproved { approval, rejected } => {
-            match (approval.totp_required, rejected) {
-                (true, Some(factor)) => View::SecondFactor {
-                    step: Step::Rejected(*factor),
-                },
-                (true, None) => View::SecondFactor {
-                    step: Step::Entering,
-                },
-                (false, _) => View::Approved,
-            }
-        }
-        AccountPhase::Finalizing { approval, .. } => {
-            if approval.totp_required {
-                View::SecondFactor {
-                    step: Step::Verifying,
+            let step = rejected.map_or(Step::Entering, Step::Rejected);
+            match &approval.challenge {
+                Challenge::None => View::Approved,
+                challenge @ (Challenge::Authenticator | Challenge::Phone(_)) => {
+                    View::SecondFactor {
+                        step,
+                        challenge: challenge.clone(),
+                    }
                 }
-            } else {
-                View::Finishing
             }
         }
+        AccountPhase::Finalizing { approval, .. } => match &approval.challenge {
+            Challenge::None => View::Finishing,
+            challenge @ (Challenge::Authenticator | Challenge::Phone(_)) => View::SecondFactor {
+                step: Step::Verifying,
+                challenge: challenge.clone(),
+            },
+        },
         AccountPhase::Error { message } => View::Failed {
             message: message.clone(),
         },
@@ -100,7 +99,7 @@ pub const fn page_of(view: &View) -> Page {
 pub const fn locked(view: &View) -> bool {
     match view {
         View::Form { .. } | View::Browser { .. } | View::Failed { .. } => false,
-        View::SecondFactor { step } => matches!(step, Step::Verifying),
+        View::SecondFactor { step, .. } => matches!(step, Step::Verifying),
         View::Restoring
         | View::Sending
         | View::Passkey
@@ -146,11 +145,13 @@ pub fn feedback_of(view: &View) -> Feedback {
         View::Approved => Feedback::Success("Approved. Finish signing in.".into()),
         View::SecondFactor {
             step: Step::Rejected(Factor::Authenticator),
+            ..
         } => Feedback::Error(
             "That code didn't match. Codes refresh every 30 seconds, so try the latest one.".into(),
         ),
         View::SecondFactor {
             step: Step::Rejected(Factor::Recovery),
+            ..
         } => Feedback::Error(
             "That recovery code didn't work. Each one only works once, so try another.".into(),
         ),
@@ -161,6 +162,22 @@ pub fn feedback_of(view: &View) -> Feedback {
         | View::Passkey
         | View::SecondFactor { .. }
         | View::Finishing => Feedback::None,
+    }
+}
+
+#[must_use]
+pub fn instruction_of(view: &View) -> Option<String> {
+    match view {
+        View::SecondFactor { challenge, .. } => Some(challenge.instruction()),
+        View::Restoring
+        | View::Form { .. }
+        | View::Sending
+        | View::Browser { .. }
+        | View::Passkey
+        | View::Waiting
+        | View::Approved
+        | View::Finishing
+        | View::Failed { .. } => None,
     }
 }
 

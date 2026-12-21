@@ -34,7 +34,7 @@ pub(super) fn finish_approved_upgrade(core: &mut editor_core::Core) -> bool {
         && matches!(
             core.account().phase(),
             editor_core::AccountPhase::EmailApproved { approval, rejected: None }
-                if !approval.totp_required
+                if !approval.challenge.needs_code()
         );
     if approved {
         core.account_mut().finish_sign_in(None);

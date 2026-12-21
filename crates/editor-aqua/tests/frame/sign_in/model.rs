@@ -1,15 +1,17 @@
-use editor_aqua::core::account::{AccountPhase, Approval, Factor, SecondFactor};
+use editor_aqua::core::account::{
+    AccountPhase, Approval, Challenge, Factor, PhoneWait, SecondFactor,
+};
 use editor_aqua::frame::sign_in::model::{
-    EmailProblem, Feedback, Page, Provider, Step, View, checked_email, feedback_of, locked,
-    page_of, view_of,
+    EmailProblem, Feedback, Page, Provider, Step, View, checked_email, feedback_of, instruction_of,
+    locked, page_of, view_of,
 };
 
-fn approval(totp_required: bool) -> Approval {
+fn approval(challenge: Challenge) -> Approval {
     Approval {
         request_id: "request".into(),
         request_secret: "secret".into(),
         email: "you@artisan.email".into(),
-        totp_required,
+        challenge,
     }
 }
 
@@ -40,16 +42,16 @@ fn emails_are_trimmed_and_checked_for_shape() {
 #[test]
 fn second_factor_codes_split_into_authenticator_and_recovery() {
     assert_eq!(
-        SecondFactor::parse(" 123456 ").map(|factor| factor.kind()),
-        Some(Factor::Authenticator)
+        SecondFactor::parse(" 123456 "),
+        Some(SecondFactor::Authenticator("123456".into()))
     );
     assert_eq!(
-        SecondFactor::parse("12345").map(|factor| factor.kind()),
-        Some(Factor::Recovery)
+        SecondFactor::parse("12345"),
+        Some(SecondFactor::Recovery("12345".into()))
     );
     assert_eq!(
-        SecondFactor::parse("abcd-efgh").map(|factor| factor.kind()),
-        Some(Factor::Recovery)
+        SecondFactor::parse("abcd-efgh"),
+        Some(SecondFactor::Recovery("abcd-efgh".into()))
     );
     assert_eq!(SecondFactor::parse("  "), None);
 }
@@ -58,7 +60,7 @@ fn second_factor_codes_split_into_authenticator_and_recovery() {
 fn approval_without_two_step_finishes_on_the_email_page() {
     let view = view_of(
         &AccountPhase::EmailApproved {
-            approval: approval(false),
+            approval: approval(Challenge::None),
             rejected: None,
         },
         None,
@@ -72,7 +74,7 @@ fn approval_without_two_step_finishes_on_the_email_page() {
 fn a_rejected_code_returns_to_the_code_page_with_a_factor_specific_error() {
     let view = view_of(
         &AccountPhase::EmailApproved {
-            approval: approval(true),
+            approval: approval(Challenge::Authenticator),
             rejected: Some(Factor::Recovery),
         },
         None,
@@ -80,7 +82,8 @@ fn a_rejected_code_returns_to_the_code_page_with_a_factor_specific_error() {
     assert_eq!(
         view,
         View::SecondFactor {
-            step: Step::Rejected(Factor::Recovery)
+            step: Step::Rejected(Factor::Recovery),
+            challenge: Challenge::Authenticator,
         }
     );
     assert_eq!(page_of(&view), Page::Code);
@@ -94,7 +97,7 @@ fn a_rejected_code_returns_to_the_code_page_with_a_factor_specific_error() {
 fn verifying_a_code_locks_the_code_page() {
     let view = view_of(
         &AccountPhase::Finalizing {
-            approval: approval(true),
+            approval: approval(Challenge::Authenticator),
             factor: SecondFactor::parse("123456"),
         },
         None,
@@ -102,7 +105,8 @@ fn verifying_a_code_locks_the_code_page() {
     assert_eq!(
         view,
         View::SecondFactor {
-            step: Step::Verifying
+            step: Step::Verifying,
+            challenge: Challenge::Authenticator,
         }
     );
     assert!(locked(&view));
@@ -149,6 +153,7 @@ fn locked_sign_in_attempts_keep_cancellation_available() {
         View::Finishing,
         View::SecondFactor {
             step: Step::Verifying,
+            challenge: Challenge::Authenticator,
         },
     ] {
         assert!(locked(&view));
@@ -159,4 +164,40 @@ fn locked_sign_in_attempts_keep_cancellation_available() {
     }));
     assert!(!cancellable(&View::Form { problem: None }));
     assert!(!cancellable(&View::Restoring));
+}
+
+#[test]
+fn a_phone_approval_opens_the_code_page_with_its_own_instruction() {
+    let waiting = Challenge::Phone(PhoneWait::Showing {
+        label: "Pixel".into(),
+        code: "abcdef123456".into(),
+        authenticator: false,
+    });
+    let view = view_of(
+        &AccountPhase::EmailApproved {
+            approval: approval(waiting),
+            rejected: None,
+        },
+        None,
+    );
+    assert_eq!(page_of(&view), Page::Code);
+    assert!(
+        !locked(&view),
+        "a recovery code can be entered while waiting"
+    );
+    let instruction = instruction_of(&view).expect("the code page has an instruction");
+    assert!(instruction.contains("Pixel"), "{instruction}");
+    assert!(instruction.contains("abcdef123456"), "{instruction}");
+    assert!(instruction.contains("recovery code"), "{instruction}");
+    assert!(!instruction.contains("authenticator"), "{instruction}");
+    assert_ne!(
+        Some(instruction),
+        instruction_of(&view_of(
+            &AccountPhase::EmailApproved {
+                approval: approval(Challenge::Phone(PhoneWait::Declined)),
+                rejected: None,
+            },
+            None,
+        ))
+    );
 }
