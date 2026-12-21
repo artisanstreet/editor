@@ -433,11 +433,16 @@ fn worker(hub: &Hub, worker: &discovery::Worker) -> Value {
     json!({"agent":worker.thread.spawned_by.as_ref().map_or_else(||worker.thread.id.to_string(),ToString::to_string),"thread":worker.thread.id,"title":worker.thread.title,"parent_thread":worker.thread.parent_thread_id,"harness":worker.thread.config.engine,"model":worker.thread.config.model,"execution_state":state,"latest_run":worker.latest_run,"last_activity_at":worker.thread.activity_at,"archived":worker.thread.archived,"unread":worker.thread.is_unread(),"project":worker.project,"follow_up":{"inspect":"get_agent","read":"read_thread"}})
 }
 
-pub(crate) async fn resolve_agent(hub: &Hub, target: &str) -> Result<ThreadId> {
+pub(crate) async fn resolve_agent(
+    hub: &Hub,
+    target: &str,
+    project: Option<&ProjectId>,
+) -> Result<ThreadId> {
     let page = hub
         .store()
         .discover_workers(discovery::Query {
             target: Some(target.to_owned()),
+            project: project.cloned(),
             include_agents: true,
             limit: 2,
             ..Default::default()
@@ -456,6 +461,7 @@ pub(crate) async fn resolve_agent(hub: &Hub, target: &str) -> Result<ThreadId> {
 pub(crate) async fn call(
     hub: &Hub,
     caller: &ThreadId,
+    project: Option<&ProjectId>,
     raw_name: &str,
     arguments: Value,
 ) -> Result<Option<Value>> {
@@ -465,7 +471,7 @@ pub(crate) async fn call(
         "list_active_agents" | "list_active_threads" | "list_agents" | "list_threads" => {
             list_workers(hub, caller, name, raw_name, arguments).await
         }
-        "get_agent" | "get_thread" => get_worker(hub, caller, name, raw_name, arguments).await,
+        "get_agent" | "get_thread" => get_worker(hub, project, name, arguments).await,
         "list_harnesses" if raw_name != "harnesses" => Ok(Some(
             json!({"harnesses":EngineId::ALL.into_iter().map(|engine| { let status=hub.engines().status(engine); json!({"harness":engine,"installation":status.install,"sign_in":status.sign_in,"default_model":status.default_model,"discovery":status.discovery,"model_count":status.models.len()}) }).collect::<Vec<_>>()}),
         )),
@@ -587,9 +593,8 @@ async fn list_workers(
 
 async fn get_worker(
     hub: &Hub,
-    _caller: &ThreadId,
+    project: Option<&ProjectId>,
     name: &str,
-    _raw_name: &str,
     arguments: Value,
 ) -> Result<Option<Value>> {
     let key = match name {
@@ -597,7 +602,7 @@ async fn get_worker(
         _ => "thread",
     };
     let target = required(&arguments, key)?;
-    let target = resolve_agent(hub, &target).await?;
+    let target = resolve_agent(hub, &target, project).await?;
     let page = hub
         .store()
         .discover_workers(discovery::Query {

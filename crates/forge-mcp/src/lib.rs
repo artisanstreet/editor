@@ -23,7 +23,7 @@ use serde_json::Value;
 
 const INSTRUCTIONS: &str = "Artisan provides access to this workspace. \
 Use search_threads and read_thread for past decisions. Discovery defaults to \
-the caller's project on this Forge; scope=host explicitly broadens it. Top-level and child workers \
+the caller's project on this Forge. Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
 asked for. navigate_user is false unless navigation was requested. User questions and approvals \
 can only be answered by the user. Memory is shared by every harness: call recall at the start \
@@ -73,12 +73,7 @@ impl ArtisanMcp {
         Self { hub, machines }
     }
 
-    async fn invoke(
-        &self,
-        caller: &ThreadId,
-        name: &str,
-        mut arguments: Value,
-    ) -> Result<ToolResult, ArtisanError> {
+    async fn calling_thread(&self, caller: &ThreadId) -> Result<artisan_api::Thread, ArtisanError> {
         let found =
             self.hub
                 .store()
@@ -88,39 +83,29 @@ impl ArtisanMcp {
                     thread: caller.clone(),
                     source,
                 })?;
-        let thread = found.ok_or_else(|| {
-            Refused("The thread this MCP address was issued to no longer exists.".to_owned())
-        })?;
+        found.ok_or_else(|| {
+            Refused("The thread this MCP address was issued to no longer exists.".to_owned()).into()
+        })
+    }
+
+    async fn invoke(
+        &self,
+        caller: &ThreadId,
+        name: &str,
+        mut arguments: Value,
+    ) -> Result<ToolResult, ArtisanError> {
+        let thread = self.calling_thread(caller).await?;
         let canonical = names::canonical(name);
-        if thread.is_drone()
-            && matches!(
-                canonical,
-                "spawn_agent"
-                    | "create_thread"
-                    | "set_setting"
-                    | "set_global_prompt"
-                    | "set_harness_default_model"
-            )
-        {
-            return Err(Refused(
-                "Report back to the assistant instead of starting or configuring other work."
-                    .into(),
-            )
-            .into());
-        }
-        if thread.is_daemon()
-            && (canonical == "create_thread"
-                || canonical == "spawn_agent"
-                    && arguments.get("host").and_then(Value::as_str) != Some("here"))
-        {
-            return Err(Refused("Use daemon_task to delegate to another project.".into()).into());
-        }
+        let project =
+            daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await?;
         if let Some(value) =
             daemon::call(&self.hub, &self.machines, &thread, name, &arguments).await?
         {
             return Ok(ToolResult::structured(value)?);
         }
-        if let Some(value) = awareness::call(&self.hub, caller, name, arguments.clone()).await? {
+        if let Some(value) =
+            awareness::call(&self.hub, caller, project, name, arguments.clone()).await?
+        {
             return Ok(ToolResult::structured(value)?);
         }
         if canonical == "read_agent" && name != "agent_read" {
@@ -128,7 +113,7 @@ impl ArtisanMcp {
                 .get("agent")
                 .and_then(Value::as_str)
                 .ok_or(ArtisanError::Missing { field: "agent" })?;
-            let thread = awareness::resolve_agent(&self.hub, agent).await?;
+            let thread = awareness::resolve_agent(&self.hub, agent, project).await?;
             arguments
                 .as_object_mut()
                 .expect("invariant: arguments with an agent field are an object")
@@ -187,15 +172,28 @@ impl ToolSet for ArtisanMcp {
     fn tools_for(&self, caller: &ThreadId) -> Vec<Tool> {
         let mut tools = self.tools();
         if caller.is_daemon() {
-            tools.retain(|tool| names::canonical(tool.name) != "create_thread");
-            let personal = *caller == artisan_api::ProjectId::scratch().conversation();
-            tools.extend(
-                daemon::tools()
-                    .into_iter()
-                    .filter(|tool| personal || tool.name != "daemon_projects"),
-            );
+            let role = if *caller == artisan_api::ProjectId::scratch().conversation() {
+                artisan_api::daemon::Role::Personal
+            } else {
+                artisan_api::daemon::Role::Project
+            };
+            tools.extend(daemon::tools());
+            tools.retain(|tool| daemon::scope::visible(role, names::canonical(tool.name)));
         }
         tools
+    }
+
+    async fn listed_tools(&self, caller: &ThreadId) -> Result<Vec<Tool>, Self::Error> {
+        let mut tools = self.tools_for(caller);
+        if !caller.is_daemon() && self.calling_thread(caller).await?.is_drone() {
+            tools.retain(|tool| {
+                daemon::scope::visible(
+                    artisan_api::daemon::Role::Drone,
+                    names::canonical(tool.name),
+                )
+            });
+        }
+        Ok(tools)
     }
 
     async fn call(

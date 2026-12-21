@@ -1,4 +1,5 @@
 mod relay;
+pub(crate) mod scope;
 use crate::Tool;
 use crate::machines::Machines;
 use crate::tools::{CallToolError, approve, forge};

@@ -139,3 +139,133 @@ async fn reminders_are_scoped_idempotent_and_can_be_snoozed_and_cancelled() {
     let (failed, _) = fixture.call(3, name, json!({"action":"list"})).await;
     assert!(failed);
 }
+
+async fn with_worker() -> (
+    Fixture,
+    artisan_api::Thread,
+    artisan_api::Thread,
+    artisan_api::Item,
+) {
+    use artisan_api::{CreateThread, ItemId, ItemKind, ProjectId, Status, ThreadId};
+    use forge_store::NewItem;
+    let mut fixture = active().await;
+    let store = fixture.hub.store();
+    let own = store.thread(&fixture.threads[0]).await.unwrap().unwrap();
+    let outside = store.thread(&fixture.threads[2]).await.unwrap().unwrap();
+    let private = store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: outside.id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::UserMessage {
+                text: "Confidential storyboard".into(),
+                images: vec![],
+                steer: false,
+                from_agent: None,
+                sender: None,
+            },
+        })
+        .await
+        .unwrap();
+    let id = ThreadId::new();
+    let agent = store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: ProjectId::scratch().conversation(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::Agent {
+                name: None,
+                description: "Check Editor".into(),
+                prompt: None,
+                agent_id: None,
+                context_used: None,
+                model: None,
+                background: true,
+                result: None,
+                label: None,
+                engine: Some(own.config.engine),
+                thread: Some(id.clone()),
+                machine: None,
+            },
+        })
+        .await
+        .unwrap();
+    let worker = store
+        .create_thread(CreateThread {
+            id,
+            project_id: own.project_id.clone(),
+            config: own.config.clone(),
+            title: None,
+            parent_thread_id: Some(ProjectId::scratch().conversation()),
+            spawned_by: Some(agent.id),
+        })
+        .await
+        .unwrap();
+    fixture
+        .threads
+        .extend([worker.id, ProjectId::scratch().conversation()]);
+    (fixture, own, outside, private)
+}
+
+#[tokio::test]
+async fn project_tools_cannot_follow_a_reference_into_a_different_conversation_scope() {
+    let (fixture, own, outside, private) = with_worker().await;
+    for who in [3, 5] {
+        let listed = tool(&fixture, who, "list_threads", json!({"scope":"host"})).await;
+        assert_eq!(listed["scope"]["project"], json!(own.project_id));
+        let accessible = tool(&fixture, who, "get_thread", json!({"thread":own.id})).await;
+        assert_eq!(accessible["worker"]["thread"], json!(own.id));
+        for (name, args) in [
+            ("read_thread", json!({"thread":outside.id})),
+            ("read_thread_item", json!({"item":private.id})),
+            ("thread_read", json!({"item":private.id})),
+            ("get_thread", json!({"thread":outside.id})),
+            ("read_agent", json!({"agent":outside.id})),
+            ("get_agent", json!({"agent":outside.id})),
+            (
+                "threads_grep",
+                json!({"project":outside.project_id,"pattern":"storyboard"}),
+            ),
+            (
+                "search_threads",
+                json!({"project":outside.project_id,"query":"storyboard"}),
+            ),
+        ] {
+            let (denied, message) = fixture.call(who, name, args).await;
+            assert!(
+                denied && !message.contains("Confidential"),
+                "{name}: {message}"
+            );
+        }
+    }
+    assert!(
+        fixture
+            .call(
+                3,
+                "get_setting",
+                json!({"key":artisan_api::daemon::PROFILE})
+            )
+            .await
+            .0
+    );
+    let read = fixture
+        .ok(6, "read_thread", json!({"thread":outside.id}))
+        .await;
+    assert!(read.contains("Confidential storyboard"));
+    assert!(
+        fixture
+            .call(
+                5,
+                "settings_set",
+                json!({"key":"daemon_enabled","value":false})
+            )
+            .await
+            .0
+    );
+}

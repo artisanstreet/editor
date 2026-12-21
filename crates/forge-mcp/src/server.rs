@@ -100,6 +100,12 @@ pub trait ToolSet: Send + Sync {
     fn tools_for(&self, _caller: &ThreadId) -> Vec<Tool> {
         self.tools()
     }
+    fn listed_tools(
+        &self,
+        caller: &ThreadId,
+    ) -> impl Future<Output = Result<Vec<Tool>, Self::Error>> + Send {
+        async { Ok(self.tools_for(caller)) }
+    }
     fn call(
         &self,
         caller: &ThreadId,
@@ -334,7 +340,13 @@ async fn dispatch<T: ToolSet>(
     match method {
         "initialize" => Ok(initialize(set, params)),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": list(&set.tools_for(caller)) })),
+        "tools/list" => {
+            let tools = set.listed_tools(caller).await.map_err(|error| {
+                tracing::error!(thread = %caller, server = set.name(), "list MCP tools: {}", diagnostics::chain(&error));
+                (-32603, "Forge couldn't list the tools for this conversation.".to_owned())
+            })?;
+            Ok(json!({ "tools": list(&tools) }))
+        }
         "tools/call" => call(set, caller, params).await,
         _ => Err((-32601, format!("Unknown method {method}"))),
     }
