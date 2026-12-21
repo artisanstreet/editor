@@ -52,7 +52,7 @@ pub fn trigger(
         theme,
         current,
         model,
-        &[],
+        host.settings.model_customizations(),
         "Default model",
         Some(dispatch),
         true,
