@@ -214,3 +214,70 @@ fn project_quiet_hours_can_override_or_disable_a_shared_schedule_and_resume_inhe
     assert!(!profile.quiet(&editor, HOUR));
     assert!(profile.quiet(&cloud, 11 * HOUR));
 }
+
+#[test]
+fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_together() {
+    use artisan_api::daemon::{
+        DAY,
+        board::{Board, Tokens},
+    };
+    let status = engine(EngineId::Claude, 0);
+    let catalog = Catalog {
+        engines: vec![&status],
+        resting: &[],
+        cooling: &[],
+        now: 1,
+        reserve: 25,
+        images: false,
+        metered: false,
+    };
+    let selection = catalog.select(&pick(EngineId::Claude, "first")).unwrap();
+    let profile = Profile::read(Some(&json!({
+        "roles":{"drone":{"daily_limit":3}},
+        "projects":{
+            "editor":{"roles":{"drone":{"daily_limit":1}}},
+            "forge":{"roles":{"drone":{"daily_limit":5}}}
+        }
+    })))
+    .unwrap();
+    let editor = ProjectId::from("editor");
+    let forge = ProjectId::from("forge");
+    let mut board = Board::default();
+    let spend = |board: &mut Board, project: &ProjectId, when| {
+        board.reserve(&profile, project, Role::Drone, when, true, &selection)
+    };
+    spend(&mut board, &forge, HOUR).unwrap();
+    spend(&mut board, &editor, HOUR).unwrap();
+    assert_eq!(
+        spend(&mut board, &editor, HOUR),
+        Err(Availability::DailyLimit)
+    );
+    spend(&mut board, &forge, HOUR).unwrap();
+    assert_eq!(
+        spend(&mut board, &forge, HOUR),
+        Err(Availability::DailyLimit)
+    );
+    let usage = Tokens {
+        input: 120,
+        cached: 86,
+        output: 22,
+    };
+    board.ledger.record_usage(&editor, Role::Drone, HOUR, usage);
+    assert_eq!(
+        board.ledger.totals(Some(&editor), Role::Drone).tokens,
+        usage
+    );
+    assert_eq!(
+        board.ledger.totals(Some(&forge), Role::Drone).tokens,
+        Tokens::default()
+    );
+    assert_eq!(board.ledger.background, 3);
+    spend(&mut board, &editor, DAY).unwrap();
+    board.ledger.record_usage(&forge, Role::Drone, HOUR, usage);
+    assert_eq!(board.ledger.background, 1);
+    assert_eq!(
+        board.ledger.totals(None, Role::Drone).tokens,
+        Tokens::default()
+    );
+    assert_eq!(board.ledger.totals(Some(&forge), Role::Drone).requests, 0);
+}

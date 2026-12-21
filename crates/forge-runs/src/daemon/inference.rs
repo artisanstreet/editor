@@ -207,7 +207,7 @@ async fn execute(
                 role,
                 source: Box::new(source),
             })?;
-            record(hub,role,started_at,&reply).await?;
+            record(hub,project,role,started_at,&reply).await?;
             return Ok(reply)
         },
         ()=tokio::time::sleep(Duration::from_secs(90))=>InferenceError::TimedOut {project:project.clone(),engine,role},
@@ -217,7 +217,7 @@ async fn execute(
         Ok(Err(error)) => {
             tracing::debug!(%engine,%project,"background cleanup: {}",diagnostics::chain(&error));
         }
-        Ok(Ok(reply)) => record(hub, role, started_at, &reply).await?,
+        Ok(Ok(reply)) => record(hub, project, role, started_at, &reply).await?,
         Err(timeout) => tracing::warn!(%engine,%project,%timeout,"background cleanup timed out"),
     }
     Err(error)
@@ -225,14 +225,17 @@ async fn execute(
 
 async fn record(
     hub: &Hub,
+    project: &ProjectId,
     role: Role,
     started_at: artisan_api::Timestamp,
     reply: &SideReply,
 ) -> Result<(), forge_store::daemon::UpdateBoardError> {
+    let project = project.clone();
     let usage = reply.usage;
     hub.store()
         .update_daemon(move |board| {
             board.ledger.record_usage(
+                &project,
                 role,
                 started_at,
                 Tokens {

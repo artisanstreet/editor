@@ -234,7 +234,10 @@ fn assignment<'a>(
 ) -> &'a mut Assignment {
     match scope {
         Some(id) => {
-            let inherited = profile.assignment(id, role);
+            let inherited = Assignment {
+                daily_limit: None,
+                ..profile.assignment(id, role)
+            };
             profile
                 .projects
                 .entry(id.clone())

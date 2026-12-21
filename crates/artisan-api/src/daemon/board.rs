@@ -115,6 +115,14 @@ pub struct Ledger {
     pub roles: BTreeMap<Role, u32>,
     pub usage: BTreeMap<Role, Tokens>,
     pub projects: BTreeMap<ProjectId, u32>,
+    #[serde(default)]
+    per_project: BTreeMap<ProjectId, BTreeMap<Role, RoleUsage>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleUsage {
+    pub requests: u32,
+    pub tokens: Tokens,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,13 +141,49 @@ pub struct Activity {
     pub thread: Option<ThreadId>,
 }
 
+impl Tokens {
+    fn add(&mut self, usage: Self) {
+        self.input = self.input.saturating_add(usage.input);
+        self.cached = self.cached.saturating_add(usage.cached);
+        self.output = self.output.saturating_add(usage.output);
+    }
+}
+
 impl Ledger {
-    pub fn record_usage(&mut self, role: Role, started_at: Timestamp, usage: Tokens) {
+    #[must_use]
+    pub fn totals(&self, project: Option<&ProjectId>, role: Role) -> RoleUsage {
+        match project {
+            Some(project) => self
+                .per_project
+                .get(project)
+                .and_then(|roles| roles.get(&role))
+                .copied()
+                .unwrap_or_default(),
+            None => RoleUsage {
+                requests: self.roles.get(&role).copied().unwrap_or(0),
+                tokens: self.usage.get(&role).copied().unwrap_or_default(),
+            },
+        }
+    }
+
+    fn for_role(&mut self, project: &ProjectId, role: Role) -> &mut RoleUsage {
+        self.per_project
+            .entry(project.clone())
+            .or_default()
+            .entry(role)
+            .or_default()
+    }
+
+    pub fn record_usage(
+        &mut self,
+        project: &ProjectId,
+        role: Role,
+        started_at: Timestamp,
+        usage: Tokens,
+    ) {
         if self.day == started_at.div_euclid(DAY) && usage != Tokens::default() {
-            let total = self.usage.entry(role).or_default();
-            total.input = total.input.saturating_add(usage.input);
-            total.cached = total.cached.saturating_add(usage.cached);
-            total.output = total.output.saturating_add(usage.output);
+            self.usage.entry(role).or_default().add(usage);
+            self.for_role(project, role).tokens.add(usage);
         }
     }
 }
@@ -285,16 +329,23 @@ impl Board {
             };
         }
         let ledger = &mut self.ledger;
-        let role_limit = profile.assignment(project, role).daily_limit;
-        let project_limit = profile
-            .projects
-            .get(project)
-            .and_then(|rules| rules.daily_limit);
+        let role_limit = profile
+            .roles
+            .get(&role)
+            .and_then(|assignment| assignment.daily_limit);
+        let options = profile.projects.get(project);
+        let scoped = options
+            .and_then(|options| options.roles.get(&role))
+            .and_then(|assignment| assignment.daily_limit);
+        let project_limit = options.and_then(|rules| rules.daily_limit);
         if selection.metered && ledger.metered >= u32::from(profile.metered_limit) {
             return Err(Availability::Metered);
         }
         if role_limit
             .is_some_and(|limit| ledger.roles.get(&role).copied().unwrap_or(0) >= u32::from(limit))
+            || scoped.is_some_and(|limit| {
+                ledger.totals(Some(project), role).requests >= u32::from(limit)
+            })
             || background
                 && (ledger.background >= u32::from(profile.background_limit)
                     || project_limit.is_some_and(|limit| {
@@ -304,6 +355,7 @@ impl Board {
             return Err(Availability::DailyLimit);
         }
         *ledger.roles.entry(role).or_default() += 1;
+        ledger.for_role(project, role).requests += 1;
         ledger.metered += u32::from(selection.metered);
         if background {
             ledger.background += 1;

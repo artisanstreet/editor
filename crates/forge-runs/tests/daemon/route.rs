@@ -233,7 +233,24 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
         })
         .await;
     fixture.settled().await;
+    verify_delegated_usage_and_replies(&fixture).await;
+}
+
+async fn verify_delegated_usage_and_replies(fixture: &Fixture) {
     let ledger = fixture.hub.store().daemon_board().await.unwrap().ledger;
+    let thread = fixture
+        .hub
+        .store()
+        .thread(&fixture.thread_id)
+        .await
+        .unwrap()
+        .unwrap();
+    for role in [Role::Project, Role::Drone] {
+        assert_eq!(
+            ledger.totals(None, role),
+            ledger.totals(Some(&thread.project_id), role)
+        );
+    }
     let project = &ledger.usage[&Role::Project];
     let worker = &ledger.usage[&Role::Drone];
     assert_eq!(

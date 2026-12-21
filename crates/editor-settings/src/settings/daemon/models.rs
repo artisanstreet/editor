@@ -350,24 +350,37 @@ pub(in crate::settings) fn models(
     groups.push(Group::rows("Model routing", which));
     let mut rows = choice_rows(&panel, &catalog(host, role, now), &assignment);
     let ledger = &host.settings.daemon_board().ledger;
-    let used = if ledger.day == now.div_euclid(DAY) {
-        ledger.roles.get(&role).copied().unwrap_or(0)
+    let total = if ledger.day == now.div_euclid(DAY) {
+        ledger.totals(panel.form.scope.as_ref(), role)
     } else {
-        0
+        artisan_api::daemon::board::RoleUsage::default()
     };
-    rows.push(
-        panel.edit(
-            Field::Limit,
-            "Daily role limit",
-            &format!("{used} requests today. Leave blank for no extra limit."),
-            &assignment
-                .daily_limit
-                .map_or_else(String::new, |n| n.to_string()),
-        ),
-    );
-    if ledger.day == now.div_euclid(DAY)
-        && let Some(tokens) = ledger.usage.get(&role)
-    {
+    let used = total.requests;
+    let detail = if panel.form.scope.is_some() {
+        profile
+            .roles
+            .get(&role)
+            .and_then(|global| global.daily_limit)
+            .map_or_else(
+                || format!("{used} here today. Leave blank for no project limit."),
+                |limit| format!("{used} here today. The shared limit of {limit} still applies."),
+            )
+    } else {
+        format!("{used} requests today across all projects. Leave blank for no extra limit.")
+    };
+    let limit = if configured {
+        assignment.daily_limit
+    } else {
+        None
+    };
+    rows.push(panel.edit(
+        Field::Limit,
+        "Daily role limit",
+        &detail,
+        &limit.map_or_else(String::new, |n| n.to_string()),
+    ));
+    let tokens = total.tokens;
+    if tokens != artisan_api::daemon::board::Tokens::default() {
         let input = editor_ui::locale::integer(tokens.input);
         let cached = editor_ui::locale::integer(tokens.cached);
         let output = editor_ui::locale::integer(tokens.output);

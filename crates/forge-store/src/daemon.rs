@@ -328,7 +328,9 @@ impl Tx<'_> {
             && let Some(role) = thread.daemon_role()
         {
             let mut board = read_board(self)?;
-            board.ledger.record_usage(role, run.started_at, usage);
+            board
+                .ledger
+                .record_usage(&thread.project_id, role, run.started_at, usage);
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
         }
         Ok(())
