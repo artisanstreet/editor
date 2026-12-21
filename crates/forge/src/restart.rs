@@ -28,6 +28,12 @@ pub(crate) enum WatchError {
         #[source]
         source: std::io::Error,
     },
+    #[error("read the Forge process ID in {}", path.display())]
+    ProcessId {
+        path: PathBuf,
+        #[source]
+        source: std::num::ParseIntError,
+    },
     #[error("start Forge again after Forge (pid {forge}) stopped unexpectedly")]
     Restart {
         forge: u32,
@@ -99,7 +105,14 @@ pub(crate) fn watch(forge: u32, options: &Options) -> Result<Watcher, WatchError
 
 fn recorded(path: &Path) -> Result<Option<u32>, WatchError> {
     match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text.trim().parse().ok()),
+        Ok(text) => text
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|source| WatchError::ProcessId {
+                path: path.to_owned(),
+                source,
+            }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(WatchError::Read {
             path: path.to_owned(),

@@ -167,12 +167,22 @@ fn restart_after_a_crash(
     cli: &Cli,
     paths: &artisan_paths::Paths,
 ) -> std::process::ExitCode {
-    match restart::ended(forge, paths.data()) {
-        Ok(restart::Verdict::Leave) => return std::process::ExitCode::SUCCESS,
-        Ok(restart::Verdict::Restart) => {}
-        Err(error) => return failed(&error),
+    let decision = restart::ended(forge, paths.data());
+    if matches!(decision, Ok(restart::Verdict::Leave)) {
+        return std::process::ExitCode::SUCCESS;
     }
     if let Err(error) = init_tracing(cli.log.as_deref()) {
+        if let Err(cause) = decision {
+            report(format_args!("{}", diagnostics::chain(&cause)));
+        }
+        return failed(&error);
+    }
+    if let Err(error) = decision {
+        tracing::error!(
+            forge,
+            error = diagnostics::chain(&error),
+            "check whether to restart Forge"
+        );
         return failed(&error);
     }
     tracing::warn!(
@@ -409,21 +419,7 @@ async fn serve_recorded(
     let pid_file = config.data_dir.join("forge.pid");
     let own = std::process::id();
     let forge = forge_http::start(config).await?;
-    artisan_paths::Listening {
-        pid: own,
-        address: forge.local_addr().map_err(PlatformError::Address)?,
-    }
-    .record(
-        stop_file
-            .parent()
-            .expect("invariant: the stop file is in the data folder"),
-    )
-    .map_err(PlatformError::Record)?;
     let stop_watch = StopWatch::start(&stop_file)?;
-    std::fs::write(&pid_file, own.to_string()).map_err(|source| PlatformError::WritePid {
-        path: pid_file.clone(),
-        source,
-    })?;
     let watcher = match restart::watch(own, restart) {
         Ok(watcher) => Some(watcher),
         Err(error) => {
@@ -434,6 +430,20 @@ async fn serve_recorded(
             None
         }
     };
+    artisan_paths::Listening {
+        pid: own,
+        address: forge.local_addr().map_err(PlatformError::Address)?,
+    }
+    .record(
+        stop_file
+            .parent()
+            .expect("invariant: the stop file is in the data folder"),
+    )
+    .map_err(PlatformError::Record)?;
+    std::fs::write(&pid_file, own.to_string()).map_err(|source| PlatformError::WritePid {
+        path: pid_file.clone(),
+        source,
+    })?;
     forge.maintain_engines();
     forge
         .run_until(async {

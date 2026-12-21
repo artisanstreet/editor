@@ -112,11 +112,14 @@ fn serving(data: &std::path::Path, other_than: Option<u32>) -> u32 {
     test_support::wait::wait_for(
         "Forge to record that it serves",
         test_support::wait::LIVENESS,
-        || {
-            std::fs::read_to_string(data.join("forge.pid"))
-                .ok()
-                .and_then(|pid| pid.trim().parse::<u32>().ok())
-                .filter(|pid| Some(*pid) != other_than)
+        || match std::fs::read_to_string(data.join("forge.pid")) {
+            Ok(text) if text.trim().is_empty() => None,
+            Ok(text) => {
+                let pid = text.trim().parse::<u32>().expect("read a Forge process ID");
+                (Some(pid) != other_than).then_some(pid)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("read the serving Forge in {}: {error}", data.display()),
         },
     )
 }
@@ -149,6 +152,39 @@ fn a_forge_that_is_killed_while_serving_comes_back_and_then_stops_when_asked() {
 }
 
 #[cfg(windows)]
+fn watch_exit(dir: &std::path::Path, data: &std::path::Path) -> std::process::ExitStatus {
+    let mut watching = sandboxed(dir, data)
+        .args(["--restart-after", "4242"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the Forge watcher");
+    drop(watching.stdin.take());
+    test_support::wait::wait_for(
+        "the watching process to decide",
+        test_support::wait::LIVENESS,
+        || watching.try_wait().expect("check the Forge watcher"),
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn the_watcher_reports_damaged_process_records_instead_of_guessing_whether_to_restart() {
+    for damaged in ["forge.pid", "forge.stop"] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("forge.pid"), "4242").unwrap();
+        std::fs::write(data.join(damaged), "partial").unwrap();
+
+        let status = watch_exit(dir.path(), &data);
+        assert!(!status.success(), "{damaged}");
+        let log = std::fs::read_to_string(data.join("forge.log")).unwrap();
+        assert!(log.contains(damaged), "{log}");
+        assert!(!log.contains("Forge stopped unexpectedly"), "{log}");
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn a_forge_that_stopped_on_purpose_is_not_started_again() {
     for (served, asked_to_stop) in [(None, None), (Some(4242), Some(4242))] {
@@ -161,19 +197,7 @@ fn a_forge_that_stopped_on_purpose_is_not_started_again() {
         if let Some(pid) = asked_to_stop {
             std::fs::write(data.join("forge.stop"), pid.to_string()).unwrap();
         }
-        let mut watching = sandboxed(dir.path(), &data)
-            .args(["--restart-after", "4242"])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-
-        drop(watching.stdin.take());
-
-        let status = test_support::wait::wait_for(
-            "the watching process to decide",
-            test_support::wait::LIVENESS,
-            || watching.try_wait().unwrap(),
-        );
+        let status = watch_exit(dir.path(), &data);
         assert!(status.success(), "{served:?} {asked_to_stop:?}");
         assert!(
             !data.join("forge.log").exists(),
