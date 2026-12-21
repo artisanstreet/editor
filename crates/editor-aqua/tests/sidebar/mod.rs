@@ -109,31 +109,31 @@ fn check_thread_visuals(selected: bool) {
         "the pulse should end after the working dot (selected = {selected})"
     );
 
-    let reduced = sidebar.thread_visual_factory(&ArtisanTheme::resolved(), true)(
-        &row,
-        None,
-        editor_ui::project_mark::Forge::Folder,
-    );
-    let mut reduced_app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    let dot = reduced.dot.expect("reduced motion keeps the working dot");
-    reduced_app
-        .mount(|_| Container::new().child(dot).build())
-        .expect("mount the reduced motion dot");
-    reduced_app.set_viewport(90.0, 100.0, 1.0);
-    reduced_app
-        .build_frame()
-        .expect("lay out the reduced motion dot");
-    assert!(
-        !reduced_app
-            .tree_mut()
-            .emit_scene()
-            .iter()
-            .any(|(_, item)| matches!(
+    for (policy, host_reduced) in [
+        (editor_ui::theme::Motion::Full, true),
+        (editor_ui::theme::Motion::Reduced, false),
+    ] {
+        let mut theme = ArtisanTheme::resolved();
+        theme.interaction.motion = policy;
+        let reduced = sidebar.thread_visual_factory(&theme, host_reduced)(
+            &row,
+            None,
+            editor_ui::project_mark::Forge::Folder,
+        );
+        let dot = reduced.dot.expect("reduced motion keeps the working dot");
+        let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+        app.set_viewport(90.0, 100.0, 1.0);
+        app.mount(|_| Container::new().child(dot).build())
+            .expect("replace the working row after a motion preference change");
+        app.build_frame().expect("lay out the reduced motion dot");
+        assert!(
+            !app.tree_mut().emit_scene().iter().any(|(_, item)| matches!(
                 item,
                 DisplayItem::PushQuadPulse(_) | DisplayItem::PopQuadPulse
             )),
-        "reduced motion should keep the working dot still (selected = {selected})"
-    );
+            "the working dot should stop for {policy:?}, host reduced = {host_reduced}, selected = {selected}"
+        );
+    }
 }
 
 #[test]

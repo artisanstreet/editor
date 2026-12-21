@@ -198,7 +198,6 @@ pub(crate) fn hit(
 
 pub(crate) fn visual_factory(
     theme: &editor_ui::theme::ArtisanTheme,
-    reduced_motion: bool,
     truncate: TruncatedText,
     pulse: WorkingPulse,
 ) -> super::view::ThreadVisualFactory {
@@ -254,7 +253,7 @@ pub(crate) fn visual_factory(
         };
         let dot = tone.map(|color| {
             let dot = state_dot(color);
-            if data.state == RowState::Working && !reduced_motion {
+            if data.state == RowState::Working {
                 pulse(dot)
             } else {
                 dot

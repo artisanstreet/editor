@@ -186,6 +186,8 @@ impl Sidebar {
         theme: &editor_ui::theme::ArtisanTheme,
         reduced_motion: bool,
     ) -> super::view::ThreadVisualFactory {
+        let reduced_motion =
+            reduced_motion || theme.interaction.motion == editor_ui::theme::Motion::Reduced;
         let pulses = std::rc::Rc::clone(&self.working_pulses);
         let theme = *theme;
         let truncate: super::row::TruncatedText = std::rc::Rc::new(
@@ -210,9 +212,9 @@ impl Sidebar {
                     .borrow_mut()
                     .entry(id.clone())
                     .or_default()
-                    .wrap(child, false)
+                    .wrap(child, reduced_motion)
             });
-            super::row::visual_factory(&theme, reduced_motion, std::rc::Rc::clone(&truncate), pulse)(
+            super::row::visual_factory(&theme, std::rc::Rc::clone(&truncate), pulse)(
                 row, image, host,
             )
         })
