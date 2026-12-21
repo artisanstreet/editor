@@ -732,9 +732,7 @@ fn legal(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
             ("Terms of Service", Some(Event::Open(Link::Terms))),
             (" and ", None),
             ("Privacy Policy", Some(Event::Open(Link::Privacy))),
-            (". Click ", None),
-            ("here", Some(Event::Open(Link::Recover))),
-            (" to recover accounts.", None),
+            (".", None),
         ],
         Rc::clone(emit),
     )
