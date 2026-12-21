@@ -1,4 +1,5 @@
-use editor_aqua::core::Screen;
+use artisan_api::EngineId;
+use editor_aqua::core::{Screen, SettingsPage, SettingsSection};
 use editor_aqua::gallery::{GalleryViews, inventory};
 use editor_aqua::shell::application::SectionViews;
 use editor_aqua::shell::root::RootViews;
@@ -40,8 +41,26 @@ fn the_panel_mounts_and_switches_representative_views() {
         ("view-usage", Some(Screen::Usage)),
         (
             "settings-appearance",
-            Some(Screen::Settings(editor_aqua::core::SettingsPage::Section(
-                editor_aqua::core::SettingsSection::Appearance,
+            Some(Screen::Settings(SettingsPage::Section(
+                SettingsSection::Appearance,
+            ))),
+        ),
+        (
+            "settings-model-options",
+            Some(Screen::Settings(SettingsPage::Section(
+                SettingsSection::ModelOptions,
+            ))),
+        ),
+        (
+            "settings-notifications",
+            Some(Screen::Settings(SettingsPage::Section(
+                SettingsSection::Notifications,
+            ))),
+        ),
+        (
+            "settings-antigravity",
+            Some(Screen::Settings(SettingsPage::Engine(
+                EngineId::Antigravity,
             ))),
         ),
         ("view-home", None),
