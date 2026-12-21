@@ -144,6 +144,25 @@ fn a_pooled_account_can_take_over_but_background_capacity_and_api_keys_are_prote
 }
 
 #[test]
+fn an_automatic_route_keeps_the_reason_no_connected_model_can_run() {
+    let mut status = engine(EngineId::Codex, 100);
+    let assignment = Assignment::default();
+    assert_eq!(
+        catalog(&status).choose(&assignment, None),
+        Err(Availability::Exhausted)
+    );
+    status.usage = None;
+    status.sign_in = serde_json::from_value(
+        json!({"state":"signed_in","plan":{"kind":"known","plan":"api_key"}}),
+    )
+    .expect("API key account");
+    assert_eq!(
+        catalog(&status).choose(&assignment, None),
+        Err(Availability::Metered)
+    );
+}
+
+#[test]
 fn automatic_routes_consider_compatible_models_and_hide_resting_accounts_from_recommendations() {
     let first = engine(EngineId::Claude, 0);
     let second = engine(EngineId::Codex, 0);
