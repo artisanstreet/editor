@@ -3,6 +3,7 @@ pub use super::browser_view::PairingDialog;
 pub use super::microphone::{KeptAction, VoiceSetup};
 #[cfg(not(target_arch = "wasm32"))]
 pub use super::speech_view::microphone_menu;
+#[cfg(not(target_arch = "wasm32"))]
 pub use super::speech_view::speech_menu;
 use std::rc::Rc;
 
@@ -106,6 +107,7 @@ pub enum ViewAction {
     PairBrowser(editor_core::HostInstance),
     DismissBrowserPairing(editor_core::HostInstance),
     RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
+    #[cfg(not(target_arch = "wasm32"))]
     DownloadSpeech(editor_speech::ModelId),
     #[cfg(not(target_arch = "wasm32"))]
     KeptSpeech(editor_speech::ModelId, KeptAction),
@@ -121,13 +123,16 @@ pub enum ViewAction {
     RetryPrompt,
     ResolvePrompt(artisan_api::ResolvePrompt),
     FontMenu(bool),
+    #[cfg(not(target_arch = "wasm32"))]
     SpeechMenu(bool),
     #[cfg(not(target_arch = "wasm32"))]
     MicrophoneMenu(bool),
     #[cfg(not(target_arch = "wasm32"))]
     ChooseMicrophone(editor_speech::input::Input),
+    #[cfg(not(target_arch = "wasm32"))]
     SetVoice(bool),
     SetSharing(&'static str, bool),
+    #[cfg(not(target_arch = "wasm32"))]
     Speak(editor_speech::Language),
     SetFont(&'static str),
     SetDarkMode(bool),
@@ -209,14 +214,10 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
     match action {
         #[cfg(not(target_arch = "wasm32"))]
         ViewAction::KeptSpeech(id, action) => return controller.kept_model(id, action),
+        #[cfg(not(target_arch = "wasm32"))]
         ViewAction::DownloadSpeech(id) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                controller.use_model(core, id);
-                return true;
-            }
-            #[cfg(target_arch = "wasm32")]
-            unreachable!("native model download {id:?} dispatched in a browser");
+            controller.use_model(core, id);
+            return true;
         }
         ViewAction::Navigate(screen) => {
             let cleared = controller.clear_search();
@@ -421,6 +422,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.choose_input(core, &input);
             return true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         ViewAction::SetVoice(enabled) => {
             controller.set_editor_setting(core, "voice_enabled", enabled.into());
             return true;
@@ -429,7 +431,9 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, key, enabled.into());
             return true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         ViewAction::SpeechMenu(open) => controller.reported_menus.report(Menu::Speech, open),
+        #[cfg(not(target_arch = "wasm32"))]
         ViewAction::Speak(language) => {
             let preference = if controller.speech.predicted(core) == Some(language) {
                 "auto"
@@ -679,6 +683,7 @@ impl Scene<'_> {
             (SettingsPage::Hosts, "machines forges"),
             #[cfg(not(target_arch = "wasm32"))]
             (SettingsPage::RemoteDesktops, "screen sharing"),
+            #[cfg(not(target_arch = "wasm32"))]
             (SettingsPage::Speech, "voice dictation"),
         ];
         let engines = self
@@ -792,7 +797,12 @@ impl Scene<'_> {
             }
             SettingsPage::About => about(controller, theme, self.build_info, emit),
             SettingsPage::RemoteDesktops => super::desktops::page(controller, core, theme, emit),
+            #[cfg(not(target_arch = "wasm32"))]
             SettingsPage::Speech => super::speech_view::page(controller, core, theme, emit),
+            #[cfg(target_arch = "wasm32")]
+            SettingsPage::Speech => {
+                unreachable!("invariant: the browser Editor offers no Speech settings")
+            }
             SettingsPage::Hosts => hosts(controller, theme, core, emit),
             SettingsPage::Section(_)
             | SettingsPage::Threads
@@ -2899,6 +2909,7 @@ pub fn engine_version_menu(
     ))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn setup_speech(
     controller: &SettingsController,
     core: &Core,

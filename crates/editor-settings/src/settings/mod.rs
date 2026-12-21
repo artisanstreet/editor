@@ -24,6 +24,7 @@ mod microphone;
 pub mod model_options;
 pub mod preferences;
 pub mod search;
+#[cfg(not(target_arch = "wasm32"))]
 mod speech_view;
 pub mod ui;
 pub mod view;

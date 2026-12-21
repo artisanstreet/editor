@@ -1121,9 +1121,9 @@ impl<V: SectionViews> ShellApplication<V> {
         let settings_open =
             setup || matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
         let font_open = settings_open && settings.font_select.borrow().is_open();
+        #[cfg(not(target_arch = "wasm32"))]
         let speech_visible = self.shell.entry.setup.speech()
             || settings.shows(&self.shell.core, editor_core::SettingsPage::Speech);
-        let speech_open = speech_visible && settings.speech_select.borrow().is_open();
         let streaming_open = settings_open && settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && settings.zoom_select.borrow().is_open();
         let subagent_open = settings_open && settings.subagent_select.borrow().is_open();
@@ -1139,9 +1139,12 @@ impl<V: SectionViews> ShellApplication<V> {
         });
         #[cfg(target_arch = "wasm32")]
         let microphone = None;
-        let speech = speech_open.then(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let speech = (speech_visible && settings.speech_select.borrow().is_open()).then(|| {
             crate::settings::view::speech_menu(settings, &self.shell.core, &theme, emit())
         });
+        #[cfg(target_arch = "wasm32")]
+        let speech = None;
         let streaming = streaming_open.then(|| {
             crate::settings::view::streaming_menu(settings, &self.shell.core, &theme, emit())
                 .into_parts()

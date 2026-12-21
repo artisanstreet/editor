@@ -49,11 +49,13 @@ impl SettingsPlatformEffect {
             #[cfg(not(target_arch = "wasm32"))]
             ViewAction::MicrophoneMenu(_)
             | ViewAction::ChooseMicrophone(_)
-            | ViewAction::KeptSpeech(..) => None,
-            ViewAction::Navigate(_)
+            | ViewAction::KeptSpeech(..)
             | ViewAction::SetVoice(_)
-            | ViewAction::SetSharing(..)
             | ViewAction::DownloadSpeech(_)
+            | ViewAction::Speak(_)
+            | ViewAction::SpeechMenu(_) => None,
+            ViewAction::Navigate(_)
+            | ViewAction::SetSharing(..)
             | ViewAction::SearchChanged
             | ViewAction::ShowAllFound(..)
             | ViewAction::ToggleLicence(_)
@@ -120,8 +122,6 @@ impl SettingsPlatformEffect {
             | ViewAction::RetryPrompt
             | ViewAction::ResolvePrompt(_)
             | ViewAction::FontMenu(_)
-            | ViewAction::Speak(_)
-            | ViewAction::SpeechMenu(_)
             | ViewAction::SetFont(_)
             | ViewAction::SetDarkMode(_)
             | ViewAction::SetTheme(_)

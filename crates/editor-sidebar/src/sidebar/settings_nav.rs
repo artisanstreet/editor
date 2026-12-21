@@ -31,7 +31,7 @@ const GROUP_GAP: f32 = 36.0;
 const INSET: f32 = 16.0;
 const LABEL: Type = Type::sans(14.4, 20.0, 400);
 
-const TOOLS: [(SettingsPage, Icon); 11] = [
+const TOOLS: &[(SettingsPage, Icon)] = &[
     (SettingsPage::General, Icon::Gear),
     (SettingsPage::Account, Icon::User),
     (SettingsPage::About, Icon::Info),
@@ -40,6 +40,7 @@ const TOOLS: [(SettingsPage, Icon); 11] = [
     (SettingsPage::Threads, Icon::Messages),
     (SettingsPage::GlobalPrompt, Icon::FileText),
     (SettingsPage::Memory, Icon::Brain),
+    #[cfg(not(target_arch = "wasm32"))]
     (SettingsPage::Speech, Icon::Microphone),
     (
         SettingsPage::Section(SettingsSection::McpServers),

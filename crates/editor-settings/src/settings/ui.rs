@@ -29,6 +29,7 @@ use editor_ui::{
 
 pub(crate) const CONTROL_WIDTH: f32 = 148.0;
 pub(crate) const COMPACT_CONTROL_WIDTH: f32 = 96.0;
+#[cfg(not(target_arch = "wasm32"))]
 const INPUT_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 64.0;
 pub(crate) use editor_ui::carved::tokens::{DESC, LABEL};
@@ -950,6 +951,7 @@ pub(crate) fn pressable_text(
         .focus_visible_style(editor_ui::carved::button::focus(theme))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> Button {
     let carve = Carve::of(theme);
     bare_button()
@@ -967,6 +969,7 @@ pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> Button {
         )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn language_card(
     theme: &ArtisanTheme,
     select: Element,

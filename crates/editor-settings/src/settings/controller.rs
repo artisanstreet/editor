@@ -136,6 +136,7 @@ impl Gear {
 pub(crate) enum Menu {
     Version,
     Font,
+    #[cfg(not(target_arch = "wasm32"))]
     Speech,
     #[cfg(not(target_arch = "wasm32"))]
     Microphone,
@@ -172,6 +173,7 @@ pub struct SettingsController {
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) microphone: super::microphone::Microphone,
+    #[cfg(not(target_arch = "wasm32"))]
     pub speech_select: Rc<RefCell<editor_ui::select::SelectState<editor_speech::Language>>>,
     pub desktops: super::desktops::Controls,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
@@ -216,6 +218,7 @@ pub struct SettingsController {
     tasks: Vec<runtime::AbortOnDropHandle<()>>,
     active_instance: Option<HostInstance>,
     pub display_rate: super::display::DisplayRate,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) speech: super::speech_view::SpeechCache,
 }
 
@@ -241,6 +244,7 @@ impl Default for SettingsController {
             ))),
             #[cfg(not(target_arch = "wasm32"))]
             microphone: super::microphone::Microphone::new(completion.mailbox().sender()),
+            #[cfg(not(target_arch = "wasm32"))]
             speech_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
@@ -303,6 +307,7 @@ impl Default for SettingsController {
             tasks: Vec::new(),
             active_instance: None,
             display_rate: super::display::DisplayRate::Unknown,
+            #[cfg(not(target_arch = "wasm32"))]
             speech: super::speech_view::SpeechCache::default(),
         }
     }
@@ -404,6 +409,7 @@ impl SettingsController {
                 .select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
+            #[cfg(not(target_arch = "wasm32"))]
             Menu::Speech => self
                 .speech_select
                 .borrow()

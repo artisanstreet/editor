@@ -45,7 +45,8 @@ enum Feature {
 }
 
 impl Feature {
-    const ALL: [Self; 6] = [
+    const ALL: &[Self] = &[
+        #[cfg(not(target_arch = "wasm32"))]
         Self::Voice,
         Self::Notifications,
         Self::Suggestions,
@@ -243,6 +244,10 @@ impl Setup {
             .unwrap_or_else(|| feature.read(core))
     }
 
+    fn dictates(&self, core: &Core) -> bool {
+        cfg!(not(target_arch = "wasm32")) && self.feature(core, Feature::Voice)
+    }
+
     fn signing_in_here(&self) -> impl Iterator<Item = EngineId> + '_ {
         self.selected
             .iter()
@@ -267,7 +272,7 @@ impl Setup {
         match self.page {
             Page::SignIn => Page::Choice,
             Page::Features => Page::Engines,
-            Page::Defaults if self.feature(core, Feature::Voice) => Page::Speech,
+            Page::Defaults if self.dictates(core) => Page::Speech,
             Page::Speech | Page::Defaults => Page::Features,
             Page::Engines
             | Page::Accounts
@@ -283,7 +288,7 @@ impl Setup {
         match self.page {
             Page::Choice => Page::SignIn,
             Page::Engines => Page::Features,
-            Page::Features if self.feature(core, Feature::Voice) => Page::Speech,
+            Page::Features if self.dictates(core) => Page::Speech,
             Page::Features | Page::Speech => Page::Defaults,
             Page::Accounts | Page::Defaults => Page::Workspace,
             Page::Start | Page::Welcome | Page::SignIn | Page::Connecting | Page::Workspace => {
