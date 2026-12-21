@@ -19,14 +19,55 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(not(target_arch = "wasm32"))]
 const PREFERRED_PORT: u16 = 33418;
-#[cfg(not(target_arch = "wasm32"))]
 const WAITS: Duration = Duration::from_mins(10);
+
+pub const RETURN_CHANNEL: &str = "artisan-mcp-sign-in";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Relayed {
+    Returned { query: String },
+    Settled { state: String, outcome: Settlement },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Settlement {
+    SignedIn,
+    Failed,
+}
+
+impl Relayed {
+    #[must_use]
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).expect("invariant: a relayed sign-in message is plain JSON")
+    }
+
+    pub fn decode(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+}
+
+#[must_use]
+pub fn returned_state(query: &str) -> Option<String> {
+    let pairs: HashMap<_, _> =
+        url::form_urlencoded::parse(query.trim_start_matches('?').as_bytes())
+            .into_owned()
+            .collect();
+    let answered = pairs.contains_key("code") || pairs.contains_key("error");
+    pairs
+        .get("state")
+        .filter(|state| answered && !state.is_empty())
+        .cloned()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type ListenFailure = std::io::Error;
+#[cfg(target_arch = "wasm32")]
+type ListenFailure = browser_return::OpenError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartMcpSignInError {
-    #[cfg(target_arch = "wasm32")]
-    #[error("Signing in to {server} on {host} requires the desktop Editor.")]
-    BrowserCallbackUnavailable { host: HostId, server: String },
     #[error("{host} is no longer connected, so {server} cannot sign in")]
     Disconnected { host: HostId, server: String },
     #[error("The sign-in for {server} is still starting; try again in a moment.")]
@@ -37,7 +78,7 @@ pub enum StartMcpSignInError {
     Listen {
         server: String,
         #[source]
-        source: std::io::Error,
+        source: ListenFailure,
     },
     #[error("start the sign-in for {server} on {host}")]
     Start {
@@ -71,6 +112,187 @@ pub enum CallbackError {
     Denied { code: Refusal },
     #[error("accepting the browser's redirect")]
     Accept(#[source] std::io::Error),
+    #[cfg(target_arch = "wasm32")]
+    #[error("waiting for the browser to come back")]
+    Clock(#[source] artisan_runtime::DeadlineError),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Listening(TcpListener);
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Answering(TcpStream);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Listening {
+    async fn open() -> Result<(Self, String), ListenFailure> {
+        bind()
+            .await
+            .map(|(listener, redirect_uri)| (Self(listener), redirect_uri))
+    }
+
+    async fn code(
+        self,
+        state: String,
+        cancel: CancellationToken,
+    ) -> Result<Option<(String, Answering)>, CallbackError> {
+        Ok(wait_for_code(self.0, state, cancel)
+            .await?
+            .map(|(code, stream)| (code, Answering(stream))))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Answering {
+    fn settle(self, server: &str, _state: &str, outcome: Result<(), String>) {
+        let page = match outcome {
+            Ok(()) => Page::signed_in(server),
+            Err(reason) => Page::failed(server, &reason),
+        };
+        runtime().spawn(respond(self.0, page));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+use browser_return::Listening;
+
+#[cfg(target_arch = "wasm32")]
+mod browser_return {
+    use super::{Callback, CallbackError, RETURN_CHANNEL, Relayed, Settlement, WAITS, callback};
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+    use web_sys::wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
+    use web_sys::{BroadcastChannel, MessageEvent};
+
+    #[derive(Debug, thiserror::Error)]
+    pub enum OpenError {
+        #[error("the page has no window")]
+        NoWindow,
+        #[error("read this page's address: {0}")]
+        Address(String),
+        #[error("open the channel between this page's tabs: {0}")]
+        Channel(String),
+    }
+
+    pub(super) struct Listening {
+        channel: BroadcastChannel,
+        received: mpsc::UnboundedReceiver<String>,
+        _listener: Closure<dyn FnMut(MessageEvent)>,
+    }
+
+    pub(super) struct Answering(BroadcastChannel);
+
+    fn described(error: &JsValue) -> String {
+        format!("{error:?}")
+    }
+
+    fn post(channel: &BroadcastChannel, message: &Relayed) {
+        if let Err(error) = channel.post_message(&JsValue::from_str(&message.encode())) {
+            web_sys::console::warn_1(&error);
+        }
+    }
+
+    impl Listening {
+        #[expect(
+            clippy::unused_async,
+            reason = "the desktop Editor binds its listener asynchronously"
+        )]
+        pub(super) async fn open() -> Result<(Self, String), OpenError> {
+            let location = web_sys::window().ok_or(OpenError::NoWindow)?.location();
+            let origin = location
+                .origin()
+                .map_err(|error| OpenError::Address(described(&error)))?;
+            let path = location
+                .pathname()
+                .map_err(|error| OpenError::Address(described(&error)))?;
+            let channel = BroadcastChannel::new(RETURN_CHANNEL)
+                .map_err(|error| OpenError::Channel(described(&error)))?;
+            let (sender, received) = mpsc::unbounded_channel();
+            let listener = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+                if let Some(text) = event.data().as_string()
+                    && sender.send(text).is_err()
+                {
+                    tracing::debug!("an MCP sign-in came back after its attempt ended");
+                }
+            });
+            channel.set_onmessage(Some(listener.as_ref().unchecked_ref()));
+            Ok((
+                Self {
+                    channel,
+                    received,
+                    _listener: listener,
+                },
+                format!("{origin}{path}"),
+            ))
+        }
+
+        pub(super) async fn code(
+            mut self,
+            state: String,
+            cancel: CancellationToken,
+        ) -> Result<Option<(String, Answering)>, CallbackError> {
+            let deadline = artisan_runtime::sleep(WAITS);
+            tokio::pin!(deadline);
+            loop {
+                let text = tokio::select! {
+                    () = cancel.cancelled() => return Ok(None),
+                    elapsed = &mut deadline => {
+                        return Err(elapsed.map_or_else(CallbackError::Clock, |()| CallbackError::TimedOut));
+                    }
+                    received = self.received.recv() => received
+                        .expect("invariant: the listener holding the sender lives as long as this wait"),
+                };
+                let query = match Relayed::decode(&text) {
+                    Ok(Relayed::Returned { query }) => query,
+                    Ok(Relayed::Settled { .. }) => continue,
+                    Err(error) => {
+                        tracing::debug!("ignoring an unreadable message between tabs: {error}");
+                        continue;
+                    }
+                };
+                let target = format!("/callback?{}", query.trim_start_matches('?'));
+                match callback(&target, &state) {
+                    Callback::Code(code) => {
+                        return Ok(Some((code, Answering(self.channel.clone()))));
+                    }
+                    Callback::Denied(code) => {
+                        Answering(self.channel.clone()).answer(&state, Settlement::Failed);
+                        return Err(CallbackError::Denied { code });
+                    }
+                    Callback::Other => {}
+                }
+            }
+        }
+    }
+
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            self.channel.set_onmessage(None);
+        }
+    }
+
+    impl Answering {
+        fn answer(self, state: &str, outcome: Settlement) {
+            post(
+                &self.0,
+                &Relayed::Settled {
+                    state: state.to_owned(),
+                    outcome,
+                },
+            );
+            self.0.close();
+        }
+
+        pub(super) fn settle(self, _server: &str, state: &str, outcome: Result<(), String>) {
+            self.answer(
+                state,
+                match outcome {
+                    Ok(()) => Settlement::SignedIn,
+                    Err(_reason) => Settlement::Failed,
+                },
+            );
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -199,12 +421,14 @@ fn callback(target: &str, state: &str) -> Callback {
         .map_or(Callback::Other, |code| Callback::Code(code.clone()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Page {
     status: &'static str,
     title: String,
     body: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Page {
     fn signed_in(server: &str) -> Self {
         Self {
@@ -263,6 +487,7 @@ async fn respond(mut stream: TcpStream, page: Page) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -348,15 +573,17 @@ pub(crate) struct McpSignIns {
     events: crate::core::store::Effects,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 async fn begin(
     client: &ForgeClient,
     key: &(HostId, String),
-) -> Result<(TcpListener, artisan_api::McpSignInStarted), StartMcpSignInError> {
-    let (listener, redirect_uri) = bind().await.map_err(|source| StartMcpSignInError::Listen {
-        server: key.1.clone(),
-        source,
-    })?;
+) -> Result<(Listening, artisan_api::McpSignInStarted), StartMcpSignInError> {
+    let (listener, redirect_uri) =
+        Listening::open()
+            .await
+            .map_err(|source| StartMcpSignInError::Listen {
+                server: key.1.clone(),
+                source,
+            })?;
     let started = client
         .mcp_sign_in_start(&McpSignInStart {
             server: key.1.clone(),
@@ -387,7 +614,6 @@ async fn fail(
     sender.offer(Message::Cleanup { key, id }).await;
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 async fn sign_in(
     task_key: (HostId, String),
     id: u64,
@@ -434,7 +660,7 @@ async fn sign_in(
     }
     reply(answer, &task_key, Ok(started.authorize_url));
     let state = started.state;
-    let (code, stream) = match wait_for_code(listener, state.clone(), cancel).await {
+    let (code, answering) = match listener.code(state.clone(), cancel).await {
         Ok(Some(found)) => found,
         Ok(None) => {
             sender.offer(Message::Finished { key: task_key, id }).await;
@@ -462,13 +688,19 @@ async fn sign_in(
         return;
     }
     let finished = client
-        .mcp_sign_in_finish(&McpSignInFinish { state, code })
+        .mcp_sign_in_finish(&McpSignInFinish {
+            state: state.clone(),
+            code,
+        })
         .await;
-    let page = match &finished {
-        Ok(_) => Page::signed_in(&task_key.1),
-        Err(error) => Page::failed(&task_key.1, &::diagnostics::chain(&error)),
-    };
-    runtime().spawn(respond(stream, page));
+    answering.settle(
+        &task_key.1,
+        &state,
+        match &finished {
+            Ok(_) => Ok(()),
+            Err(error) => Err(::diagnostics::chain(&error)),
+        },
+    );
     let message = match finished {
         Ok(_) => Message::Finished {
             key: task_key.clone(),
@@ -485,26 +717,6 @@ async fn sign_in(
     };
     sender.offer(message).await;
     sender.offer(Message::Cleanup { key: task_key, id }).await;
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn sign_in(
-    key: (HostId, String),
-    id: u64,
-    _client: ForgeClient,
-    _open: bool,
-    _cancel: CancellationToken,
-    answer: Answer,
-    sender: crate::core::delivery::DeliverySender<Message>,
-) {
-    let error = StartMcpSignInError::BrowserCallbackUnavailable {
-        host: key.0.clone(),
-        server: key.1.clone(),
-    };
-    let problem =
-        crate::core::Problem::caused_by("Couldn't start signing in to this MCP server.", &error);
-    reply(answer, &key, Err(error));
-    fail(&sender, key, id, problem).await;
 }
 
 impl McpSignIns {

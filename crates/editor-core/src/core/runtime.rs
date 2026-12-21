@@ -32,7 +32,7 @@ pub use futures::future::BoxFuture;
 #[cfg(target_arch = "wasm32")]
 pub use futures::future::LocalBoxFuture as BoxFuture;
 
-pub use artisan_runtime::{sleep, timeout};
+pub use artisan_runtime::{DeadlineError, sleep, timeout};
 
 #[cfg(target_arch = "wasm32")]
 pub use artisan_runtime::{
@@ -60,7 +60,7 @@ pub use web_time::Instant as TimerInstant;
 pub async fn timeout_at<F: Future>(
     deadline: TimerInstant,
     future: F,
-) -> Result<F::Output, artisan_runtime::DeadlineError> {
+) -> Result<F::Output, DeadlineError> {
     timeout(
         deadline.saturating_duration_since(TimerInstant::now()),
         future,
