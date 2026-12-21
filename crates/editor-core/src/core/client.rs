@@ -535,6 +535,11 @@ impl ForgeClient {
             .await
     }
 
+    pub async fn remove_project(&self, project: &ProjectId) -> Result<(), CallError> {
+        self.call_empty(self.request(reqwest::Method::DELETE, &format!("/projects/{project}")))
+            .await
+    }
+
     pub async fn create_thread(&self, request: &CreateThread) -> Result<Thread, CallError> {
         self.call(self.json(reqwest::Method::POST, "/threads", request))
             .await

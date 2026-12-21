@@ -33,6 +33,11 @@ enum Completion {
         picker: PickerIdentity,
         result: Result<Project, picker::OperationError>,
     },
+    RemoveProject {
+        key: CompletionKey,
+        project: ProjectId,
+        error: CallError,
+    },
     Search {
         key: CompletionKey,
         query: String,
@@ -109,8 +114,8 @@ pub struct Sidebar {
     >,
     thread_viewports: PaneViewports,
     pub error: Option<editor_core::Problem>,
-    pub(crate) menu: Option<ThreadMenu>,
-    pub(crate) menu_generation: u64,
+    pub(crate) menu: Option<RowMenu>,
+    pub menu_generation: u64,
     pub rename: Option<ThreadTarget>,
     pub rename_generation: u64,
     pub(super) drag: Option<(HostId, HostInstance, ThreadId)>,
@@ -156,6 +161,26 @@ impl ThreadTarget {
 pub struct ThreadMenu {
     pub(crate) target: ThreadTarget,
     pub(crate) position: aqua_core::Point,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectMenuStage {
+    Actions,
+    ConfirmingRemoval,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectMenu {
+    pub(crate) group: super::grouping::GroupKey,
+    pub(crate) label: String,
+    pub(crate) position: aqua_core::Point,
+    pub(crate) stage: ProjectMenuStage,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowMenu {
+    Thread(ThreadMenu),
+    Project(ProjectMenu),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -524,10 +549,24 @@ impl Sidebar {
                         }
                     }
                 }
+                Completion::RemoveProject {
+                    key,
+                    project,
+                    error,
+                } if self.actions.accepts(core, &key) => {
+                    accepted = true;
+                    let host = key.host();
+                    tracing::error!(%host, %project, error = %diagnostics::chain(&error), "removing a project failed");
+                    self.error = Some(editor_core::Problem::calling_forge(
+                        "Couldn't remove this project.",
+                        &error,
+                    ));
+                }
                 Completion::Action { .. }
                 | Completion::Browse { .. }
                 | Completion::Search { .. }
-                | Completion::Create { .. } => {}
+                | Completion::Create { .. }
+                | Completion::RemoveProject { .. } => {}
             }
         }
         if accepted {
@@ -611,6 +650,49 @@ impl Sidebar {
                 })
             }),
         );
+    }
+
+    pub(crate) fn project_members(
+        &self,
+        group: &super::grouping::GroupKey,
+    ) -> std::collections::BTreeSet<(HostId, ProjectId)> {
+        self.lists
+            .inbox
+            .iter()
+            .chain(self.lists.history.iter().flat_map(|age| age.rows.iter()))
+            .filter(|row| &row.group == group)
+            .map(|row| (row.host.clone(), row.project.clone()))
+            .collect()
+    }
+
+    pub fn remove_project(&mut self, core: &Core, group: &super::grouping::GroupKey) {
+        for (host, project) in self.project_members(group) {
+            if let Some(current) = core
+                .host(&host)
+                .filter(|current| !super::machines::offline(current))
+            {
+                let key = self.actions.key(&current.id, current.instance());
+                let client = current.client.clone();
+                let sender = self.completions.sender();
+                editor_core::runtime::runtime().spawn(async move {
+                    if let Err(error) = client.remove_project(&project).await {
+                        sender
+                            .offer(Completion::RemoveProject {
+                                key,
+                                project,
+                                error,
+                            })
+                            .await;
+                    }
+                });
+            } else {
+                tracing::error!(%host, %project, "a project cannot be removed from a computer that is not connected");
+                self.error = Some(editor_core::Problem::new(
+                    "Couldn't remove this project from a computer that isn't connected.",
+                ));
+            }
+        }
+        self.mark_dirty();
     }
 
     pub fn settle(&self, core: &mut Core, thread: &ThreadId, observed_seq: artisan_api::Seq) {

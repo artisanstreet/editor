@@ -10,7 +10,9 @@ use artisan_api::{ProjectId, ThreadId};
 use editor_assets::AssetId;
 
 use super::{
-    controller::{PickerIdentity, Sidebar, ThreadMenu, ThreadTarget},
+    controller::{
+        PickerIdentity, ProjectMenu, ProjectMenuStage, RowMenu, Sidebar, ThreadMenu, ThreadTarget,
+    },
     geometry::ThreadPane,
     row::{MenuAction, menu_actions},
 };
@@ -26,6 +28,12 @@ pub const FOLDER_SCROLL: &str = "sidebar-folder-list";
 mod folders;
 pub(crate) use folders::project_picker_dialog;
 const COLUMN_GAP: Space = Space::S12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectAction {
+    Remove,
+    ConfirmRemoval,
+}
 
 #[derive(Clone, Debug)]
 pub enum ViewAction {
@@ -60,6 +68,19 @@ pub enum ViewAction {
         thread: ThreadId,
         generation: u64,
         action: MenuAction,
+    },
+    OpenProjectMenu {
+        group: super::grouping::GroupKey,
+        label: String,
+        position: Point,
+    },
+    DismissProjectMenu {
+        generation: u64,
+    },
+    ProjectMenuAction {
+        group: super::grouping::GroupKey,
+        generation: u64,
+        action: ProjectAction,
     },
     SubmitRename(String),
     SubmitRenameFor {
@@ -250,6 +271,9 @@ pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> b
         | ViewAction::DismissThreadMenu
         | ViewAction::DismissThreadMenuFor { .. }
         | ViewAction::ThreadMenuAction { .. }
+        | ViewAction::OpenProjectMenu { .. }
+        | ViewAction::DismissProjectMenu { .. }
+        | ViewAction::ProjectMenuAction { .. }
         | ViewAction::SubmitRename(_)
         | ViewAction::SubmitRenameFor { .. }
         | ViewAction::DismissRename
@@ -327,14 +351,14 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
         } => {
             if editable(core, &host, instance) {
                 sidebar.menu_generation = sidebar.menu_generation.wrapping_add(1);
-                sidebar.menu = Some(ThreadMenu {
+                sidebar.menu = Some(RowMenu::Thread(ThreadMenu {
                     target: ThreadTarget {
                         host,
                         instance,
                         thread,
                     },
                     position,
-                });
+                }));
             }
         }
         ViewAction::DismissThreadMenu => sidebar.menu = None,
@@ -344,9 +368,11 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             generation,
         } => {
             if sidebar.menu_generation == generation
-                && sidebar.menu.as_ref().is_some_and(|menu| {
-                    menu.target.host == host && menu.target.instance == instance
-                })
+                && matches!(
+                    &sidebar.menu,
+                    Some(RowMenu::Thread(menu))
+                        if menu.target.host == host && menu.target.instance == instance
+                )
             {
                 sidebar.menu = None;
             }
@@ -365,7 +391,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                 thread,
             };
             if sidebar.menu_generation != generation
-                || sidebar.menu.as_ref().map(|menu| &menu.target) != Some(&target)
+                || !matches!(&sidebar.menu, Some(RowMenu::Thread(menu)) if menu.target == target)
                 || !editable(core, &target.host, instance)
             {
                 return false;
@@ -388,6 +414,51 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                     sidebar.edit(core, &target, ThreadEdit::Archive);
                     sidebar.mark_dirty();
                 }
+            }
+        }
+        ViewAction::OpenProjectMenu {
+            group,
+            label,
+            position,
+        } => {
+            if !sidebar.project_members(&group).is_empty() {
+                sidebar.menu_generation = sidebar.menu_generation.wrapping_add(1);
+                sidebar.menu = Some(RowMenu::Project(ProjectMenu {
+                    group,
+                    label,
+                    position,
+                    stage: ProjectMenuStage::Actions,
+                }));
+            }
+        }
+        ViewAction::DismissProjectMenu { generation } => {
+            if sidebar.menu_generation == generation
+                && matches!(sidebar.menu, Some(RowMenu::Project(_)))
+            {
+                sidebar.menu = None;
+            }
+        }
+        ViewAction::ProjectMenuAction {
+            group,
+            generation,
+            action,
+        } => {
+            let Some(RowMenu::Project(menu)) = &mut sidebar.menu else {
+                return false;
+            };
+            if sidebar.menu_generation != generation || menu.group != group {
+                return false;
+            }
+            match (menu.stage, action) {
+                (ProjectMenuStage::Actions, ProjectAction::Remove) => {
+                    menu.stage = ProjectMenuStage::ConfirmingRemoval;
+                }
+                (ProjectMenuStage::ConfirmingRemoval, ProjectAction::ConfirmRemoval) => {
+                    sidebar.menu = None;
+                    sidebar.remove_project(core, &group);
+                }
+                (ProjectMenuStage::Actions, ProjectAction::ConfirmRemoval)
+                | (ProjectMenuStage::ConfirmingRemoval, ProjectAction::Remove) => return false,
             }
         }
         ViewAction::SubmitRename(text) => sidebar.submit_rename(core, &text),
@@ -504,7 +575,9 @@ pub(crate) fn thread_menu(
     viewport: Size,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<(Element, PopupOptions)> {
-    let menu = sidebar.menu.as_ref()?;
+    let Some(RowMenu::Thread(menu)) = &sidebar.menu else {
+        return None;
+    };
     let host = menu.target.owner(core)?;
     let thread = host.threads.get(&menu.target.thread)?;
     let row = sidebar
@@ -598,6 +671,95 @@ pub(crate) fn thread_menu(
         )
         .into_parts(),
     )
+}
+
+pub(crate) fn project_menu(
+    sidebar: &Sidebar,
+    theme: &ArtisanTheme,
+    viewport: Size,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Option<(Element, PopupOptions)> {
+    let Some(RowMenu::Project(menu)) = &sidebar.menu else {
+        return None;
+    };
+    let generation = sidebar.menu_generation;
+    let (id, label, action) = match menu.stage {
+        ProjectMenuStage::Actions => (
+            "sidebar-menu-remove-project",
+            "Remove Project",
+            ProjectAction::Remove,
+        ),
+        ProjectMenuStage::ConfirmingRemoval => (
+            "sidebar-menu-confirm-remove-project",
+            "Remove",
+            ProjectAction::ConfirmRemoval,
+        ),
+    };
+    let selected_group = menu.group.clone();
+    let selected_emit = Rc::clone(emit);
+    let item = RowItem::new(id, *theme, Row::MenuItem, Surface::Menu, label)
+        .trailing(IconSize::Md.glyph(
+            AssetId::TABLER_TRASH,
+            theme.colors.destructive_text.to_reference_paint(),
+        ))
+        .on_activate(move || {
+            selected_emit(ViewAction::ProjectMenuAction {
+                group: selected_group.clone(),
+                generation,
+                action,
+            });
+        })
+        .destructive()
+        .build();
+    let content = Container::column()
+        .style(Style::new().width(Length::Px(THREAD_MENU_WIDTH)))
+        .children(match menu.stage {
+            ProjectMenuStage::Actions => None,
+            ProjectMenuStage::ConfirmingRemoval => Some(removal_notice(theme, &menu.label)),
+        })
+        .child(item);
+    let dismiss = Rc::clone(emit);
+    Some(
+        Popover::new(
+            "sidebar-menu",
+            "Project actions",
+            menu.position,
+            *theme,
+            content.build().with_key("thread-menu-hover-surface"),
+            viewport,
+            move || dismiss(ViewAction::DismissProjectMenu { generation }),
+        )
+        .into_parts(),
+    )
+}
+
+fn removal_notice(theme: &ArtisanTheme, label: &str) -> Element {
+    use editor_ui::kit::TextRole;
+    Container::column()
+        .child(
+            Container::column()
+                .spaced(Space::S4)
+                .padded(Space::S12)
+                .child(
+                    TextRole::Label
+                        .text(theme, format!("Remove {label}?"))
+                        .wrap(true)
+                        .build(),
+                )
+                .child(
+                    TextRole::Caption
+                        .text(
+                            theme,
+                            "Its threads disappear from the list. The folder and its files stay.",
+                        )
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                        .wrap(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .child(Divider::Rule.build(theme, Surface::Menu.padding_px()))
+        .build()
 }
 
 pub(crate) fn rename_editor(
@@ -904,18 +1066,56 @@ fn project_header(
     group: &super::grouping::GroupKey,
     label: String,
     mark: Option<Element>,
+    emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
+    use aqua_core::{InputEvent, PointerButton};
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
     let row = RowItem::new(
         format!("sidebar-project-{group}"),
         *theme,
         super::geometry::HEADING,
         super::geometry::LIST,
-        label,
+        label.clone(),
     );
+    let open = {
+        let emit = Rc::clone(emit);
+        let group = group.clone();
+        Rc::new(move |position: Point| {
+            emit(ViewAction::OpenProjectMenu {
+                group: group.clone(),
+                label: label.clone(),
+                position,
+            });
+            InputResponse {
+                stop_propagation: true,
+                ..InputResponse::handled()
+            }
+        })
+    };
+    let open_by_key = Rc::clone(&open);
     match mark {
         Some(mark) => row.leading(mark).build(),
         None => row.build(),
     }
+    .aria_description("Project actions: Shift+F10")
+    .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+        if let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input
+            && super::row::opens_aqua_keyboard_menu(key)
+        {
+            open_by_key(Point::new(event.bounds.x, event.bounds.bottom()))
+        } else {
+            InputResponse::default()
+        }
+    })
+    .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+        if let RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Secondary)) =
+            &event.input
+        {
+            open(pointer.position)
+        } else {
+            InputResponse::default()
+        }
+    })
 }
 
 pub type ThreadVisualFactory = Rc<
@@ -1106,6 +1306,7 @@ pub fn thread_entries_view(
                 project_marks
                     .get(&index)
                     .map(|mark| mark.view(theme.colors.text_muted)),
+                &row_emit,
             ),
             Entry::Gap(_) | Entry::Spacer => Container::new().build().aria_hidden(),
             Entry::Heading(label) => RowItem::new(

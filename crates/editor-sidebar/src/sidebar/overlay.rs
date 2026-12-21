@@ -5,7 +5,7 @@ use aqua_ui::overlay::OverlayId;
 use artisan_api::ThreadId;
 
 use super::{
-    controller::{PickerIdentity, Sidebar},
+    controller::{PickerIdentity, RowMenu, Sidebar},
     view::{self, ViewAction},
 };
 use editor_core::{Core, HostId, HostInstance};
@@ -18,15 +18,15 @@ use editor_ui::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncOverlaysError {
-    #[error("sync the thread menu for {thread}")]
+    #[error("sync the menu for {subject}")]
     Menu {
-        thread: ThreadId,
+        subject: MenuSubject,
         #[source]
         source: PopoverError,
     },
-    #[error("retire the thread menu for {thread}")]
+    #[error("retire the menu for {subject}")]
     RetireMenu {
-        thread: ThreadId,
+        subject: MenuSubject,
         #[source]
         source: PopoverError,
     },
@@ -54,8 +54,33 @@ struct Identity {
     generation: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuSubject {
+    Thread {
+        host: HostId,
+        instance: HostInstance,
+        thread: ThreadId,
+    },
+    Project(super::grouping::GroupKey),
+}
+
+impl std::fmt::Display for MenuSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Thread { host, thread, .. } => write!(f, "thread {thread} on {host}"),
+            Self::Project(group) => write!(f, "project {group}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MenuIdentity {
+    subject: MenuSubject,
+    generation: u64,
+}
+
 struct Menu {
-    identity: Identity,
+    identity: MenuIdentity,
     popup: AnimatedPickerHost,
 }
 
@@ -151,66 +176,7 @@ impl SidebarOverlays {
         if let Some(rename) = &self.rename {
             rename.dialog.sync(app);
         }
-        let host = sidebar
-            .menu
-            .as_ref()
-            .and_then(|menu| menu.target.owner(core));
-        let menu_identity = host
-            .zip(sidebar.menu.as_ref())
-            .map(|(host, menu)| Identity {
-                host: host.id.clone(),
-                instance: host.instance(),
-                thread: menu.target.thread.clone(),
-                generation: sidebar.menu_generation,
-            });
-        if self.menu.as_ref().is_some_and(|menu| {
-            Some(&menu.identity) != menu_identity.as_ref() || !menu.popup.is_open(app)
-        }) && let Some(mut menu) = self.menu.take()
-            && menu.popup.is_open(app)
-        {
-            menu.popup
-                .begin_close(app, now)
-                .map_err(|source| SyncOverlaysError::RetireMenu {
-                    thread: menu.identity.thread.clone(),
-                    source,
-                })?;
-            self.retiring.push(menu.popup);
-        }
-        if let Some(identity) = menu_identity {
-            if let Some((element, options)) = view::thread_menu(
-                sidebar,
-                core,
-                theme,
-                app.overlay_area().size(),
-                &Rc::clone(emit),
-            ) {
-                if let Some(menu) = &mut self.menu {
-                    menu.popup.refresh_content(app, element).map_err(|source| {
-                        SyncOverlaysError::Menu {
-                            thread: identity.thread.clone(),
-                            source,
-                        }
-                    })?;
-                } else {
-                    let popup = AnimatedPickerHost::open_options(app, owner, element, options, now)
-                        .map_err(|source| SyncOverlaysError::Menu {
-                            thread: identity.thread.clone(),
-                            source,
-                        })?;
-                    self.menu = Some(Menu { identity, popup });
-                }
-            } else if let Some(mut menu) = self.menu.take()
-                && menu.popup.is_open(app)
-            {
-                menu.popup.begin_close(app, now).map_err(|source| {
-                    SyncOverlaysError::RetireMenu {
-                        thread: menu.identity.thread.clone(),
-                        source,
-                    }
-                })?;
-                self.retiring.push(menu.popup);
-            }
-        }
+        self.sync_menu(app, owner, sidebar, core, theme, now, emit)?;
         let rename_identity = sidebar.rename.as_ref().and_then(|target| {
             target.owner(core).map(|host| Identity {
                 host: host.id.clone(),
@@ -248,6 +214,89 @@ impl SidebarOverlays {
             });
         }
         self.sync_picker(app, owner, sidebar.visible_picker(core), theme, emit)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the menu is reconciled from the same inputs as the other sidebar overlays"
+    )]
+    fn sync_menu(
+        &mut self,
+        app: &mut aqua::UiApp,
+        owner: NodeId,
+        sidebar: &Sidebar,
+        core: &Core,
+        theme: &ArtisanTheme,
+        now: f64,
+        emit: &Rc<dyn Fn(ViewAction)>,
+    ) -> Result<(), SyncOverlaysError> {
+        let menu_identity = match &sidebar.menu {
+            Some(RowMenu::Thread(menu)) => {
+                menu.target.owner(core).map(|host| MenuSubject::Thread {
+                    host: host.id.clone(),
+                    instance: host.instance(),
+                    thread: menu.target.thread.clone(),
+                })
+            }
+            Some(RowMenu::Project(menu)) => Some(MenuSubject::Project(menu.group.clone())),
+            None => None,
+        }
+        .map(|subject| MenuIdentity {
+            subject,
+            generation: sidebar.menu_generation,
+        });
+        if self.menu.as_ref().is_some_and(|menu| {
+            Some(&menu.identity) != menu_identity.as_ref() || !menu.popup.is_open(app)
+        }) && let Some(mut menu) = self.menu.take()
+            && menu.popup.is_open(app)
+        {
+            menu.popup
+                .begin_close(app, now)
+                .map_err(|source| SyncOverlaysError::RetireMenu {
+                    subject: menu.identity.subject.clone(),
+                    source,
+                })?;
+            self.retiring.push(menu.popup);
+        }
+        if let Some(identity) = menu_identity {
+            let viewport = app.overlay_area().size();
+            let built = match &identity.subject {
+                MenuSubject::Thread { .. } => {
+                    view::thread_menu(sidebar, core, theme, viewport, &Rc::clone(emit))
+                }
+                MenuSubject::Project(_) => {
+                    view::project_menu(sidebar, theme, viewport, &Rc::clone(emit))
+                }
+            };
+            if let Some((element, options)) = built {
+                if let Some(menu) = &mut self.menu {
+                    menu.popup.refresh_content(app, element).map_err(|source| {
+                        SyncOverlaysError::Menu {
+                            subject: identity.subject.clone(),
+                            source,
+                        }
+                    })?;
+                } else {
+                    let popup = AnimatedPickerHost::open_options(app, owner, element, options, now)
+                        .map_err(|source| SyncOverlaysError::Menu {
+                            subject: identity.subject.clone(),
+                            source,
+                        })?;
+                    self.menu = Some(Menu { identity, popup });
+                }
+            } else if let Some(mut menu) = self.menu.take()
+                && menu.popup.is_open(app)
+            {
+                menu.popup.begin_close(app, now).map_err(|source| {
+                    SyncOverlaysError::RetireMenu {
+                        subject: menu.identity.subject.clone(),
+                        source,
+                    }
+                })?;
+                self.retiring.push(menu.popup);
+            }
+        }
+        Ok(())
     }
 
     fn sync_picker(

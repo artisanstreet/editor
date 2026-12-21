@@ -1062,6 +1062,143 @@ fn a_rename_shows_in_the_sidebar_at_once_and_a_failure_restores_the_title() {
     );
 }
 
+fn work_project(id: &ProjectId, seq: u64, removed: bool) -> Project {
+    Project {
+        id: id.clone(),
+        path: "/work".into(),
+        name: "work".into(),
+        seq,
+        created_at: 0,
+        removed,
+    }
+}
+
+fn two_computers_sharing_a_folder(
+    core: &mut editor_aqua::core::Core,
+) -> (
+    [test_support::editor::forge::StubForge; 2],
+    [editor_aqua::core::HostConfig; 2],
+    [ProjectId; 2],
+) {
+    use test_support::editor::core::stub_host;
+    let forges = [stub_forge(), stub_forge()];
+    let configs = [
+        stub_host("desk", "Desk", &forges[0]),
+        stub_host("mini", "Mini", &forges[1]),
+    ];
+    let projects = [ProjectId::new(), ProjectId::new()];
+    for ((forge, config), id) in forges.iter().zip(&configs).zip(&projects) {
+        connect_live(core, config);
+        forge.publish(artisan_api::Event::Project {
+            project: work_project(id, 1, false),
+        });
+        forge.publish(artisan_api::Event::Thread {
+            thread: thread(id, 2, 0),
+        });
+    }
+    (forges, configs, projects)
+}
+
+#[test]
+fn removing_a_merged_project_asks_every_computer_only_after_confirmation() {
+    use axum::http::StatusCode;
+    use editor_aqua::core::Screen;
+    use editor_aqua::sidebar::controller::Sidebar;
+    use editor_aqua::sidebar::view::{ProjectAction, ViewAction, dispatch};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
+    let (forges, configs, projects) = two_computers_sharing_a_folder(&mut core);
+    core.navigate(Screen::NewThread {
+        host: configs[0].id.clone(),
+        project: None,
+    });
+    let mut sidebar = Sidebar::new(false);
+    let listed = |sidebar: &Sidebar| {
+        sidebar
+            .lists
+            .inbox
+            .iter()
+            .map(|row| row.host.clone())
+            .collect::<Vec<_>>()
+    };
+    test_support::wait::wait_until(
+        "both computers' threads",
+        std::time::Duration::from_secs(10),
+        || {
+            core.drain_with(|_, _| {});
+            sidebar.drain(&mut core, 0);
+            listed(&sidebar).len() == 2
+        },
+    );
+    let group = sidebar.lists.inbox[0].group.clone();
+    assert_eq!(
+        sidebar.lists.inbox[1].group, group,
+        "the two computers' folders show as one project"
+    );
+    dispatch(
+        &mut sidebar,
+        &mut core,
+        ViewAction::OpenProjectMenu {
+            group: group.clone(),
+            label: "work".into(),
+            position: aqua_core::Point::new(0.0, 0.0),
+        },
+    );
+    let act = |sidebar: &mut Sidebar, core: &mut editor_aqua::core::Core, action| {
+        let generation = sidebar.menu_generation;
+        dispatch(
+            sidebar,
+            core,
+            ViewAction::ProjectMenuAction {
+                group: group.clone(),
+                generation,
+                action,
+            },
+        );
+    };
+    act(&mut sidebar, &mut core, ProjectAction::ConfirmRemoval);
+    act(&mut sidebar, &mut core, ProjectAction::Remove);
+    assert!(
+        forges
+            .iter()
+            .zip(&projects)
+            .all(|(forge, id)| !forge.asked("DELETE", &format!("/projects/{id}"))),
+        "nothing is removed before the confirmation"
+    );
+    act(&mut sidebar, &mut core, ProjectAction::ConfirmRemoval);
+    forges[0]
+        .take("DELETE", &format!("/projects/{}", projects[0]))
+        .no_content();
+    forges[0].publish(artisan_api::Event::Project {
+        project: work_project(&projects[0], 3, true),
+    });
+    forges[1]
+        .take("DELETE", &format!("/projects/{}", projects[1]))
+        .fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", "disk full");
+    test_support::wait::wait_until(
+        "the removal to land on one computer and fail on the other",
+        std::time::Duration::from_secs(10),
+        || {
+            core.drain_with(|_, _| {});
+            sidebar.drain(&mut core, 0);
+            listed(&sidebar).len() == 1 && sidebar.error.is_some()
+        },
+    );
+    assert_eq!(
+        listed(&sidebar),
+        vec![configs[1].id.clone()],
+        "the threads leave the list only where the project was removed"
+    );
+    assert!(
+        sidebar.error.as_ref().is_some_and(|error| error
+            .headline()
+            .starts_with("Couldn't remove this project.")),
+        "the sidebar says what failed: {:?}",
+        sidebar.error
+    );
+}
+
 fn stub_forge() -> test_support::editor::forge::StubForge {
     editor_aqua::core::runtime::runtime().block_on(test_support::editor::forge::StubForge::serve(
         test_support::editor::forge::empty_state(),
