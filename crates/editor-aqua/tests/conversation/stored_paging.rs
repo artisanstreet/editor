@@ -422,7 +422,8 @@ mod reply {
             }
             reply.wait("the retried page loads");
         }
-        let LeafPreparation::Ready(leaf) = reply.stored.borrow_mut().leaf(&reply.key, &source, 0)
+        let LeafPreparation::Ready(leaf) =
+            reply.stored.borrow_mut().leaf(&reply.key, &source, 0, 0)
         else {
             panic!("the first block of the reply is prepared once its page loads")
         };
