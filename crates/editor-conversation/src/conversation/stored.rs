@@ -553,6 +553,7 @@ impl StoredConversation {
         key: &BodyKey,
         source: &StoredSource,
         ordinal: usize,
+        images: usize,
     ) -> LeafPreparation {
         let leaf_key = format!("{}:{}:leaf:{ordinal}", key.item, key.slot);
         self.leaf_keys
@@ -561,7 +562,7 @@ impl StoredConversation {
         match key.slot {
             Slot::Text(TextSection::User) => {
                 self.owner
-                    .message_leaf(&leaf_key, source, ordinal, &self.vocabulary)
+                    .message_leaf(&leaf_key, source, ordinal, &self.vocabulary, images)
             }
             Slot::Prose
             | Slot::Plain(_)
