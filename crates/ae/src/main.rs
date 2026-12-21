@@ -18,7 +18,7 @@ mod wsl;
 
 use artisan_api::EngineId;
 use artisan_paths::App;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 pub const LONG_VERSION: &str = concat!(
@@ -73,6 +73,11 @@ enum Command {
     Devices {
         #[command(subcommand)]
         command: Option<DevicesCommand>,
+    },
+    #[command(about = "Generate shell completions for ae")]
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
     },
     #[command(hide = true)]
     Maintain,
@@ -382,6 +387,18 @@ fn execute(command: Command, json: bool) -> Result<report::Reply, AeError> {
             return Ok(engine::run(command.unwrap_or(EngineCommand::List), json)?);
         }
         Command::Engine { command } => return Ok(engine::run(command, json)?),
+        Command::Completions { shell } => {
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "ae", &mut script);
+            let script = String::from_utf8(script)
+                .expect("invariant: generated shell completions are UTF-8");
+            if json {
+                report::write(&serde_json::json!({ "shell": shell.to_string(), "script": script }));
+            } else {
+                ui::print(script.trim_end_matches('\n'));
+            }
+            return Ok(Reply::Reported);
+        }
         Command::Maintain => install::automatic::check()?,
         Command::Status => {
             install::recover_before("showing the status anyway");

@@ -54,3 +54,28 @@ fn unpaired_status_and_logout_return_exactly_one_document_each() {
     let result = stdout_json(&run(home.path(), &["account", "logout", "--json"]).unwrap()).unwrap();
     assert_eq!(result["ok"], true);
 }
+
+#[test]
+fn shell_scripts_survive_json_transport_and_unknown_shells_fail_as_usage_errors() {
+    let home = tempfile::tempdir().unwrap();
+    for shell in ["bash", "zsh", "fish", "elvish", "powershell"] {
+        let generated = run(home.path(), &["completions", shell]).unwrap();
+        assert!(generated.status.success(), "{shell}");
+        let script = String::from_utf8(generated.stdout).unwrap();
+        let result =
+            stdout_json(&run(home.path(), &["completions", shell, "--json"]).unwrap()).unwrap();
+        assert_eq!(result["shell"], shell);
+        assert_eq!(
+            result["script"].as_str().unwrap().trim_end(),
+            script.trim_end()
+        );
+        assert!(
+            script.contains("computers") && script.contains("json"),
+            "{shell}"
+        );
+    }
+    let rejected = run(home.path(), &["completions", "unknown", "--json"]).unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    let result: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(result["error"]["code"], "invalid_arguments");
+}
