@@ -484,3 +484,84 @@ mod withdrawal {
         );
     }
 }
+
+#[test]
+fn daemon_reminders_notify_once_without_leaking_details_or_replaying_muted_updates() {
+    use artisan_api::daemon::{
+        BOARD, ENABLED, PROFILE,
+        board::{Board, Entry, Source},
+    };
+    use artisan_api::{Event, ProjectId};
+    use editor_aqua::shell::notifications::tag;
+    use test_support::editor::forge::{StubForge, empty_state};
+    use test_support::editor::shell::{Motion, ThreadShell};
+    let project = ProjectId::scratch();
+    let chat = project.conversation();
+    let update = |seq, item| {
+        let mut board = Board {
+            cursor: seq,
+            ..Board::default()
+        };
+        board.update(
+            Entry {
+                project: project.clone(),
+                source: Source {
+                    thread: chat.clone(),
+                    item,
+                    seq,
+                },
+                at: 1,
+                text: "Private meeting subject".into(),
+            },
+            1,
+        );
+        serde_json::to_value(board).unwrap()
+    };
+    let mut state = empty_state();
+    state.settings.insert(ENABLED.into(), true.into());
+    state.settings.insert(
+        PROFILE.into(),
+        serde_json::json!({"name":"Nora","notifications":false}),
+    );
+    state
+        .settings
+        .insert(BOARD.into(), update(1, ItemId::new().reminder()));
+    state.head = 1;
+    let forge = editor_aqua::core::runtime::runtime()
+        .block_on(StubForge::serve(state, axum::Router::new()));
+    let ThreadShell {
+        mut shell, host, ..
+    } = ThreadShell::open_stubbed(&forge, "daemon-host", chat.as_str(), Motion::Reduced);
+    let workspace = shell.entry.workspace_mut().expect("open workspace");
+    workspace.handle_event(&shell.core, &CoreEvent::HostsChanged, false);
+    let current = ItemId::new().reminder();
+    for value in [
+        update(2, ItemId::incident()),
+        update(3, current.clone()),
+        update(3, current),
+        update(4, ItemId::new()),
+    ] {
+        forge.publish(Event::Setting {
+            key: BOARD.to_owned(),
+            value,
+        });
+    }
+    let mut received = Vec::new();
+    test_support::wait::wait_until("private reminder", test_support::wait::LIVENESS, || {
+        shell.core.drain_with(|core, event| {
+            received.extend(workspace.handle_event(core, &event, false).show);
+        });
+        shell
+            .core
+            .host(&host.id)
+            .unwrap()
+            .settings
+            .daemon_board()
+            .cursor
+            == 4
+    });
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].tag, tag(&host.id, &chat));
+    assert_eq!(received[0].title, "Nora");
+    assert!(!received[0].body.contains("Private meeting subject"));
+}

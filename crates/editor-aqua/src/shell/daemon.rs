@@ -47,7 +47,7 @@ fn open(host: &HostData, thread: ThreadId) -> ViewAction {
     }
 }
 
-fn label(host: &HostData, project: &ProjectId) -> String {
+pub(super) fn label(host: &HostData, project: &ProjectId) -> String {
     if project.is_scratch() {
         return host.settings.daemon_profile().name.clone();
     }

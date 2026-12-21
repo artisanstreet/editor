@@ -1,6 +1,10 @@
 use crate::core::{HostId, HostSwitch};
 use aqua::prelude::Notification;
-use artisan_api::{Run, RunStatus, Thread, ThreadId};
+use artisan_api::daemon::{
+    Profile,
+    board::{Announcement, Board},
+};
+use artisan_api::{ProjectId, Run, RunStatus, Seq, Thread, ThreadId};
 use std::collections::{HashMap, HashSet};
 
 pub trait NotificationHost {
@@ -12,6 +16,12 @@ pub trait NotificationHost {
     fn is_waiting(&self, thread: &ThreadId) -> bool;
     fn is_deleted(&self, thread: &ThreadId) -> bool;
     fn switch(&self, switch: HostSwitch) -> bool;
+    fn daemon(&self) -> Option<(&Profile, &Board)> {
+        None
+    }
+    fn label(&self, project: &ProjectId) -> String {
+        project.to_string()
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -24,6 +34,7 @@ struct Mark {
 pub struct Notifications {
     marks: HashMap<HostId, Option<HashMap<ThreadId, Mark>>>,
     posted: HashMap<HostId, HashSet<ThreadId>>,
+    cursors: HashMap<HostId, Seq>,
 }
 
 impl std::fmt::Debug for Notifications {
@@ -44,16 +55,85 @@ impl Notifications {
                 .collect()
         });
         self.marks.insert(host.id().clone(), baseline);
+        if let Some((_, board)) = host.daemon() {
+            self.cursors.insert(host.id().clone(), board.cursor);
+        } else {
+            self.cursors.remove(host.id());
+        }
     }
 
-    pub(crate) fn sync_connection(&mut self, host: &impl NotificationHost) {
+    pub fn sync_connection(
+        &mut self,
+        host: &impl NotificationHost,
+        watching: Option<&ThreadId>,
+        enabled: bool,
+    ) -> Vec<Notification> {
         if !host.is_live() || !matches!(self.marks.get(host.id()), Some(Some(_))) {
             self.reset(host);
+            return Vec::new();
+        }
+        let Some((profile, board)) = host.daemon() else {
+            self.cursors.remove(host.id());
+            return Vec::new();
+        };
+        let cursor = self
+            .cursors
+            .entry(host.id().clone())
+            .or_insert(board.cursor);
+        let previous = std::mem::replace(cursor, board.cursor);
+        if !enabled || board.cursor <= previous {
+            return Vec::new();
+        }
+        board
+            .recent
+            .values()
+            .filter_map(|entry| {
+                let thread = &entry.source.thread;
+                if entry.source.seq <= previous
+                    || watching == Some(thread)
+                    || host.is_deleted(thread)
+                    || host
+                        .threads()
+                        .get(thread)
+                        .is_some_and(|info| info.archived || info.read_seq >= entry.source.seq)
+                    || profile.quiet(&entry.project, entry.at)
+                {
+                    return None;
+                }
+                let body = match entry.source.item.announcement()? {
+                    Announcement::Reminder => "You have a reminder.",
+                    Announcement::Incident if profile.notifications(&entry.project) => {
+                        "There’s a new project update."
+                    }
+                    Announcement::Incident => return None,
+                };
+                Some(self.post(host, thread, host.label(&entry.project), body.to_owned()))
+            })
+            .collect()
+    }
+
+    fn post(
+        &mut self,
+        host: &impl NotificationHost,
+        thread: &ThreadId,
+        title: String,
+        body: String,
+    ) -> Notification {
+        self.posted
+            .entry(host.id().clone())
+            .or_default()
+            .insert(thread.clone());
+        Notification {
+            tag: tag(host.id(), thread),
+            title,
+            body,
+            actions: Vec::new(),
         }
     }
 
     pub(crate) fn retain_hosts(&mut self, live: &[HostId]) -> Vec<String> {
         self.marks.retain(|id, _| live.contains(id));
+        self.cursors.retain(|id, _| live.contains(id));
         let mut gone = Vec::new();
         self.posted.retain(|host, threads| {
             let keep = live.contains(host);
@@ -120,7 +200,22 @@ impl Notifications {
         if info.parent_thread_id.is_some() {
             return None;
         }
-        let engine = info.config.engine.display_name();
+        let daemon = if info.is_daemon() {
+            let (profile, _) = host.daemon()?;
+            if !now.waiting
+                && (!profile.notifications(&info.project_id)
+                    || profile.quiet(&info.project_id, info.activity_at))
+            {
+                return None;
+            }
+            Some(profile)
+        } else {
+            None
+        };
+        let engine = daemon.map_or_else(
+            || info.config.engine.display_name(),
+            |profile| profile.name.as_str(),
+        );
         let body = if now.waiting && !previous.waiting {
             format!("{engine} asked you a question.")
         } else if previous.working && !now.working {
@@ -138,16 +233,12 @@ impl Notifications {
         } else {
             return None;
         };
-        self.posted
-            .entry(host.id().clone())
-            .or_default()
-            .insert(thread.clone());
-        Some(Notification {
-            tag: tag(host.id(), thread),
-            title: info.title.clone().unwrap_or_else(|| "A thread".into()),
-            body,
-            actions: Vec::new(),
-        })
+        let title = if daemon.is_some() {
+            host.label(&info.project_id)
+        } else {
+            info.title.clone().unwrap_or_else(|| "A thread".into())
+        };
+        Some(self.post(host, thread, title, body))
     }
 }
 
@@ -205,6 +296,14 @@ impl Notifications {
 }
 
 impl NotificationHost for crate::core::HostData {
+    fn daemon(&self) -> Option<(&Profile, &Board)> {
+        self.switch(HostSwitch::Daemon)
+            .then(|| (self.settings.daemon_profile(), self.settings.daemon_board()))
+    }
+
+    fn label(&self, project: &ProjectId) -> String {
+        super::daemon::label(self, project)
+    }
     fn id(&self) -> &HostId {
         &self.id
     }

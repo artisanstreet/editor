@@ -473,22 +473,22 @@ impl Workspace {
             CoreEvent::HostsChanged => effects = self.follow_hosts(core),
             CoreEvent::Host { host: id, event } => {
                 if let Some(host) = core.host(id) {
+                    let watching = match core.screen() {
+                        Screen::Thread { host, thread } if window_active && host == id => {
+                            Some(thread)
+                        }
+                        Screen::Home
+                        | Screen::Thread { .. }
+                        | Screen::NewThread { .. }
+                        | Screen::Settings(_)
+                        | Screen::Marketplace
+                        | Screen::Computers
+                        | Screen::RemoteDesktop { .. }
+                        | Screen::Usage => None,
+                    };
+                    let enabled = core.settings().preferences().notifications.on();
                     match event {
                         HostEvent::ThreadChanged { thread_id } => {
-                            let watching = match core.screen() {
-                                Screen::Thread { host, thread } if window_active && host == id => {
-                                    Some(thread)
-                                }
-                                Screen::Home
-                                | Screen::Thread { .. }
-                                | Screen::NewThread { .. }
-                                | Screen::Settings(_)
-                                | Screen::Marketplace
-                                | Screen::Computers
-                                | Screen::RemoteDesktop { .. }
-                                | Screen::Usage => None,
-                            };
-                            let enabled = core.settings().preferences().notifications.on();
                             let changes = self
                                 .notifications
                                 .thread_changed(host, thread_id, watching, enabled);
@@ -501,7 +501,8 @@ impl Workspace {
                             effects.badge = Some(Self::attention(core));
                         }
                         HostEvent::Changed => {
-                            self.notifications.sync_connection(host);
+                            effects.show =
+                                self.notifications.sync_connection(host, watching, enabled);
                             effects.badge = Some(Self::attention(core));
                         }
                         HostEvent::Item(item) => self.reclaim_cancelled(host, item),

@@ -3,6 +3,38 @@ use crate::{EngineId, ItemId, ProjectId, Seq, ThreadId, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
+const REMINDER: &str = "reminder-";
+const INCIDENT: &str = "incident-";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Announcement {
+    Reminder,
+    Incident,
+}
+
+impl ItemId {
+    #[must_use]
+    pub fn reminder(&self) -> Self {
+        Self(format!("{REMINDER}{self}"))
+    }
+
+    #[must_use]
+    pub fn incident() -> Self {
+        Self(format!("{INCIDENT}{}", Self::new()))
+    }
+
+    #[must_use]
+    pub fn announcement(&self) -> Option<Announcement> {
+        if self.as_str().starts_with(REMINDER) {
+            Some(Announcement::Reminder)
+        } else if self.as_str().starts_with(INCIDENT) {
+            Some(Announcement::Incident)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Board {

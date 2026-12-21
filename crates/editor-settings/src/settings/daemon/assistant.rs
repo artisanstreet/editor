@@ -75,6 +75,24 @@ fn initiative(panel: &Panel<'_>, value: Initiative) -> Setting {
     row("Initiative", detail, Some(control))
 }
 
+fn notifications(panel: &Panel<'_>, profile: &Profile) -> Setting {
+    let emit = Rc::clone(panel.emit);
+    let enabled = profile.notifications(&panel.form.project());
+    let control = Switch::new(
+        "daemon-notifications",
+        *panel.theme,
+        enabled,
+        "Chat notifications",
+    )
+    .on_change(move |on| send(&emit, Change::Notifications(on)))
+    .build();
+    row(
+        "Chat notifications",
+        "Notify for replies and project updates. Reminders and questions follow General settings.",
+        Some(control),
+    )
+}
+
 fn quiet(panel: &Panel<'_>, hours: Option<QuietHours>) -> Vec<Setting> {
     let emit = Rc::clone(panel.emit);
     let enabled = Switch::new("daemon-quiet", *panel.theme, hours.is_some(), "Quiet hours")
@@ -174,6 +192,7 @@ pub(in crate::settings) fn assistant(
         ));
     }
     rows.push(initiative(&panel, profile.initiative(&project)));
+    rows.push(notifications(&panel, profile));
     let entries = (1..=8)
         .map(|count| {
             SelectEntry::item(

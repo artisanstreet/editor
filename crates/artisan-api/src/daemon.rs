@@ -55,7 +55,7 @@ impl crate::Thread {
             && self
                 .spawned_by
                 .as_ref()
-                .is_some_and(|id| id.as_str().starts_with("incident-"))
+                .is_some_and(|id| id.announcement() == Some(board::Announcement::Incident))
     }
 
     #[must_use]
@@ -204,6 +204,7 @@ impl ProjectHours {
 pub struct ProjectOptions {
     pub instructions: String,
     pub initiative: Option<Initiative>,
+    pub notifications: Option<bool>,
     pub concurrency: Option<u8>,
     pub quiet: Option<ProjectHours>,
     pub daily_limit: Option<u16>,
@@ -217,6 +218,7 @@ pub struct Profile {
     pub avatar: Avatar,
     pub personality: String,
     pub initiative: Initiative,
+    pub notifications: bool,
     pub paused: bool,
     pub quiet: Option<QuietHours>,
     pub reserve: u8,
@@ -234,6 +236,7 @@ impl Default for Profile {
             avatar: Avatar::default(),
             personality: String::new(),
             initiative: Initiative::Passive,
+            notifications: true,
             paused: false,
             quiet: None,
             reserve: 25,
@@ -326,6 +329,14 @@ impl Profile {
             .get(project)
             .and_then(|options| options.initiative)
             .unwrap_or(self.initiative)
+    }
+
+    #[must_use]
+    pub fn notifications(&self, project: &ProjectId) -> bool {
+        self.projects
+            .get(project)
+            .and_then(|options| options.notifications)
+            .unwrap_or(self.notifications)
     }
 
     #[must_use]

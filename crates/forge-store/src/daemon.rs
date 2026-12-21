@@ -301,7 +301,7 @@ impl Store {
             }
             tx.post_daemon(
                 watch.project.conversation(),
-                ItemId(format!("reminder-{key}")),
+                key.reminder(),
                 None,
                 watch.purpose,
             )?;

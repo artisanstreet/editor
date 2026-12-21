@@ -1449,7 +1449,11 @@ fn notifications(
         vec![Row::described(
             "Notify me",
             "",
-            "Uses your system's notifications to tell you when a thread finishes, needs attention or fails.",
+            if core.daemon_enabled() {
+                "Show system notifications for messages, questions and reminders. Adjust each project in Assistant."
+            } else {
+                "Uses your system's notifications to tell you when a thread finishes, needs attention or fails."
+            },
             Detail::Shown,
             Some(control),
         )],

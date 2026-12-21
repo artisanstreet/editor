@@ -41,6 +41,7 @@ pub enum Field {
 pub enum Change {
     Avatar(Avatar),
     Initiative(Initiative),
+    Notifications(bool),
     Quiet(Option<QuietHours>),
     SharedHours,
     Concurrency(u8),
@@ -307,6 +308,16 @@ fn change_profile(
         Change::Initiative(value) => match scope {
             None => profile.initiative = value,
             Some(id) => profile.projects.entry(id.clone()).or_default().initiative = Some(value),
+        },
+        Change::Notifications(on) => match scope {
+            None => profile.notifications = on,
+            Some(id) => {
+                profile
+                    .projects
+                    .entry(id.clone())
+                    .or_default()
+                    .notifications = Some(on);
+            }
         },
         Change::Quiet(hours) => match scope {
             None => profile.quiet = hours,

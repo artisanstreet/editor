@@ -154,7 +154,7 @@ impl Signal {
                 } else {
                     now
                 };
-                let id = ItemId(format!("incident-{}", ItemId::new()));
+                let id = ItemId::incident();
                 board.pending.push_back(Incident {
                     id,
                     project,
