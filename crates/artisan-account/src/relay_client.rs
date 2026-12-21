@@ -1400,6 +1400,7 @@ enum Writer {
     Shared(fleet::Channel),
 }
 
+#[derive(Clone)]
 enum Incoming {
     Dedicated(mpsc::Sender<Result<Inbound, SocketError>>),
     Fleet(Arc<fleet::Router>),

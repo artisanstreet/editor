@@ -337,3 +337,42 @@ async fn a_socket_survives_subscription_replacement_and_retires_on_pause_or_idle
         .expect("the socket survives a change of request and closes once idle");
     }
 }
+
+#[tokio::test]
+async fn an_overloaded_reader_releases_only_its_route_and_the_foreground_keeps_receiving() {
+    timeout(WAIT, Box::pin(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/fleet/test", listener.local_addr().unwrap());
+        let fleet = Fleet::default();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            drop(listener);
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            for _ in 0..2 {
+                assert!(ws.next().await.unwrap().unwrap().is_text());
+            }
+            let flood = control_packet(1, &ServerFrame::Presence { forge_online: true });
+            for _ in 0..=crate::relay_client::INBOX {
+                ws.feed(flood.clone()).await.unwrap();
+            }
+            ws.flush().await.unwrap();
+            let closed = ws.next().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(closed.to_text().unwrap()).unwrap(),
+                serde_json::json!({"_tag":"Close","route":1})
+            );
+            ws.send(control_packet(2, &ServerFrame::Challenge { nonce: "foreground".to_owned() }))
+                .await.unwrap();
+            ws
+        });
+        let parent = CancellationToken::new();
+        let stopped = fleet.open(&url, "idle", "first", parent.child_token()).await.unwrap();
+        let mut active = fleet.open(&url, "active", "second", parent.child_token()).await.unwrap();
+        let server = server.await.unwrap();
+        assert!(stopped.token.is_cancelled());
+        assert!(!active.token.is_cancelled());
+        assert!(matches!(active.recv().await.unwrap(), Inbound::Challenge { nonce } if nonce == "foreground"));
+        parent.cancel();
+        drop(server);
+    })).await.expect("an idle computer cannot stall a busy sibling or force it to redial");
+}
