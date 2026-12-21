@@ -1,4 +1,5 @@
 mod awareness;
+mod daemon;
 mod forge;
 mod format;
 pub mod machines;
@@ -87,11 +88,11 @@ impl ArtisanMcp {
                     thread: caller.clone(),
                     source,
                 })?;
-        if found.is_none() {
-            return Err(Refused(
-                "The thread this MCP address was issued to no longer exists.".to_owned(),
-            )
-            .into());
+        let thread = found.ok_or_else(|| {
+            Refused("The thread this MCP address was issued to no longer exists.".to_owned())
+        })?;
+        if let Some(value) = daemon::call(&self.hub, &thread, name, &arguments).await? {
+            return Ok(ToolResult::structured(value)?);
         }
         if let Some(value) = awareness::call(&self.hub, caller, name, arguments.clone()).await? {
             return Ok(ToolResult::structured(value)?);
@@ -156,6 +157,14 @@ impl ToolSet for ArtisanMcp {
             .chain(memory::tools())
             .chain(tools)
             .collect()
+    }
+
+    fn tools_for(&self, caller: &ThreadId) -> Vec<Tool> {
+        let mut tools = self.tools();
+        if caller.is_daemon() {
+            tools.extend(daemon::tools());
+        }
+        tools
     }
 
     async fn call(

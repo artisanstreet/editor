@@ -97,6 +97,9 @@ pub trait ToolSet: Send + Sync {
     fn title(&self) -> &'static str;
     fn instructions(&self) -> &'static str;
     fn tools(&self) -> Vec<Tool>;
+    fn tools_for(&self, _caller: &ThreadId) -> Vec<Tool> {
+        self.tools()
+    }
     fn call(
         &self,
         caller: &ThreadId,
@@ -331,7 +334,7 @@ async fn dispatch<T: ToolSet>(
     match method {
         "initialize" => Ok(initialize(set, params)),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": list(&set.tools()) })),
+        "tools/list" => Ok(json!({ "tools": list(&set.tools_for(caller)) })),
         "tools/call" => call(set, caller, params).await,
         _ => Err((-32601, format!("Unknown method {method}"))),
     }
@@ -346,8 +349,8 @@ async fn call<T: ToolSet>(
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| (-32602, "tools/call needs a tool name".to_owned()))?;
-    if !set
-        .tools()
+    let tools = set.tools_for(caller);
+    if !tools
         .iter()
         .any(|tool| tool.name == set.canonical_name(name))
     {
@@ -359,7 +362,7 @@ async fn call<T: ToolSet>(
         .filter(|arguments| !arguments.is_null())
         .unwrap_or_else(|| json!({}));
     if name == set.canonical_name(name)
-        && let Some(tool) = set.tools().into_iter().find(|tool| tool.name == name)
+        && let Some(tool) = tools.into_iter().find(|tool| tool.name == name)
         && let Err(message) = crate::validation::validate(
             &json!({"type":"object","properties":(tool.properties)(),"required":tool.required,"additionalProperties":false}),
             &arguments,

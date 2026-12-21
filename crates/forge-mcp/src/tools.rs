@@ -886,7 +886,12 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
     Ok(out)
 }
 
-async fn approve(hub: &Hub, caller: &ThreadId, tool: &str, description: String) -> Result<()> {
+pub(crate) async fn approve(
+    hub: &Hub,
+    caller: &ThreadId,
+    tool: &str,
+    description: String,
+) -> Result<()> {
     hub.ask_approval(caller, tool, description)
         .await
         .map_err(forge("ask the user's approval"))
