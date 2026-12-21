@@ -168,7 +168,88 @@ function field(x,y,id){
  case 11:return union(oval(x,y-.112,.692,.657,.666),oval(x-.135+.25*(y+.528),y+.528,.275,.285,.256),.127)
  }
 }
-function render(canvas,s,n,bodyOnly=false){
+const conductors=[
+ null,null,
+ [.62,.66,.72,.16],
+ [1,.53,.095,.2],
+ [.48,.196,.75,.185],
+ [.83,.035,.057,.18],
+ [.115,.136,.17,.265]
+]
+function studio(x,y,z){
+ const floor=y+.21*x+.05*z
+ const sky=.061+.69*clamp(-floor*2.6)+.44*clamp((floor-.26)*3.1)
+ const front=clamp(1.9*z)
+ const ceiling=clamp(1.8-8*Math.abs(y+.61+.125*x))*clamp(1.8-2.4*Math.abs(x+.41))*front
+ const left=clamp(1.65-8.3*Math.abs(x+.81-.075*y))*clamp(1.9-3.2*Math.abs(y-.02))*front
+ const right=clamp(1.65-19*Math.abs(x-.79-.145*y))*clamp(1.65-2.8*Math.abs(y+.22))*front
+ const bounce=clamp(1.1-5*Math.abs(y-.68-.17*x))*clamp(1.45-1.9*Math.abs(x+.26))*front
+ const horizon=clamp(1.22-12*Math.abs(floor+.22))*clamp(1.24-1.95*Math.abs(x+.18))*front
+ const fill=clamp(1.4-1.35*Math.abs(x-.04))*clamp(1.3-3.5*Math.abs(floor-.013))*front
+ return sky+6.8*ceiling+2.9*left+6.5*right+1.4*bounce+1.9*horizon+.28*fill+.84*clamp(-z-.25)
+}
+const lighting=new Map()
+function ggxTable(roughness,quality){
+ const key=roughness+':'+quality
+ if(lighting.has(key))return lighting.get(key)
+ const resolution=quality?224:80
+ const count=quality?128:32
+ const scale=(resolution-3)/2
+ const center=(resolution-1)/2
+ const values=new Float32Array(resolution*resolution*2)
+ const alpha2=roughness**4
+ const samples=Array.from({length:count},(_,i)=>{
+  const t=(i+.5)/count,phi=i*2.399963229728653
+  const nh=Math.sqrt((1-t)/(1+(alpha2-1)*t))
+  const r=Math.sqrt(1-nh*nh)
+  return [r*Math.cos(phi),r*Math.sin(phi),nh]
+ })
+ for(let j=0;j<resolution;j++){
+  for(let i=0;i<resolution;i++){
+   const x=(i-center)/scale,y=(j-center)/scale,r2=x*x+y*y
+   if(r2>1.12)continue
+   const k=Math.sqrt(2-Math.min(1,r2))/Math.max(1,Math.sqrt(r2))
+   const nx=x*k,ny=y*k,nv=Math.max(.002,1-r2)
+   const gv=Math.sqrt(alpha2+(1-alpha2)*nv*nv)
+   let direct=0,fresnel=0
+   for(let m=0;m<count;m++){
+    const sample=samples[m],a=sample[0],b=sample[1],nh=sample[2]
+    const tilt=a*nx+b*ny
+    const vh=nh*nv-tilt
+    const nl=2*vh*nh-nv
+    if(nl<=0)continue
+    const axial=nh-tilt/(1+nv)
+    const radiance=studio(2*vh*(a+nx*axial),2*vh*(b+ny*axial),2*vh*vh-1)
+    const gl=Math.sqrt(alpha2+(1-alpha2)*nl*nl)
+    const weight=radiance*2*nl*vh/(nh*(nl*gv+nv*gl))
+    const f=(1-vh)**5
+    direct+=weight*(1-f)
+    fresnel+=weight*f
+   }
+   const index=2*(j*resolution+i)
+   values[index]=direct/count
+   values[index+1]=fresnel/count
+  }
+ }
+ const table={values,scale,center,stride:2*resolution}
+ lighting.set(key,table)
+ return table
+}
+function encode(linear){
+ const mapped=linear*(2.51*linear+.03)/(linear*(2.43*linear+.59)+.14)
+ return 255*(mapped<=.0031308?12.92*mapped:1.055*mapped**(1/2.4)-.055)
+}
+function reflectMetal(out,index,material,table,u,v,w,ao){
+ const {values,scale,center,stride}=table
+ const radius=scale/Math.sqrt(1+w)
+ const x=center+radius*u,y=center+radius*v
+ const i=Math.floor(x),j=Math.floor(y),p=j*stride+2*i,q=p+stride
+ const a=x-i,b=y-j
+ const base=mix(mix(values[p],values[p+2],a),mix(values[q],values[q+2],a),b)
+ const grazing=mix(mix(values[p+1],values[p+3],a),mix(values[q+1],values[q+3],a),b)
+ for(let c=0;c<3;c++)out[index+c]=encode(.87*ao*(material[c]*base+grazing))
+}
+function render(canvas,s,n,bodyOnly=false,quality=false){
  canvas.width=canvas.height=n
  const ctx=canvas.getContext("2d"),img=ctx.createImageData(n,n),out=img.data
  const unit=(bodyOnly?2.18:[2.18,2.18,2.44,2.72,2.63,2.46][s.extra])/n
@@ -189,12 +270,13 @@ function render(canvas,s,n,bodyOnly=false){
  const extra=bodyOnly?0:s.extra
  const shine=s.material===0?.76:.94
  const baseY=[.58,.75,.756,.674,.55,.602,.538,.8,.68,.754,.77,.73][shape]
- const metalColors=[[0,0,0],[0,0,0],[207,217,234],[255,177,47],[172,93,238],[244,21,44],[75,82,101]]
- for(let j=1;j<n-1;j++){
-  const y=co(j)+offset
-  for(let i=1;i<n-1;i++){
-   const x=co(i),a=Math.abs(x),p=j*n+i
-   const v=field(x,y,shape)
+ const bodyMetal=conductors[s.material]
+ const metalMap=bodyMetal?ggxTable(bodyMetal[3],quality):null
+ const crownMap=extra===2?ggxTable(conductors[3][3],quality):null
+ const surface=new Float32Array(n*n)
+ let hitDepth=0
+ function hit(x,y,v){
+   const a=Math.abs(x)
    let depth=v>0?Math.sqrt(v):0,kind=v>0?1:0
    if(!bodyOnly){
     const dx=a-space,dy=y-eyeline
@@ -257,8 +339,17 @@ function render(canvas,s,n,bodyOnly=false){
      if(leaf>0){kind=x>0?10:11;depth=.41+Math.sqrt(leaf)}
     }
    }
-   z[p]=depth
-   parts[p]=kind
+   hitDepth=depth
+   return kind
+ }
+ for(let j=1;j<n-1;j++){
+  const y=co(j)+offset
+  for(let i=1;i<n-1;i++){
+   const x=co(i),p=j*n+i
+   const v=field(x,y,shape)
+   surface[p]=v
+   parts[p]=hit(x,y,v)
+   z[p]=hitDepth
   }
  }
  const surf=(p,k)=>parts[p]===k||((k===3||k===2||k===4)&&(parts[p]>=2&&parts[p]<=4))
@@ -269,11 +360,26 @@ function render(canvas,s,n,bodyOnly=false){
    if(!k)continue
    const x=co(i),a=Math.abs(x),d=z[p]
    const slope=b=>(surf(p-b,k)?z[p-b]:parts[p-b]?d:0)-(surf(p+b,k)?z[p+b]:parts[p+b]?d:0)
-   let u=slope(1)/(2*unit),v=slope(n)/(2*unit)
+   const body=k===1
+   const factor=body?1/(4*unit*d):1/(2*unit)
+   let u=body?(surface[p-1]-surface[p+1])*factor:slope(1)*factor
+   let v=body?(surface[p-n]-surface[p+n])*factor:slope(n)*factor
    const w=1/Math.sqrt(1+u*u+v*v)
    u*=w;v*=w
-   const body=k===1
-
+   let ao=1
+   if(body&&!bodyOnly){
+    const dx=(x-(x<0?-space:space))/size-s.lookX*.24
+    const dy=(y-eyeline-.016)/size-s.lookY*.29
+    const dist=s.face===0||s.face===4?Math.sqrt(sq(dx/.65)+(dy/1.19)**4):Math.hypot(dx,dy)
+    if(s.face!==3&&s.face!==2&&!(s.face===4&&x>0))ao-=.36*Math.exp(-Math.max(0,dist-1)*5)
+    if(extra===1)ao-=.19*Math.exp(-sq((y+.29*x-.31*Math.sqrt(Math.max(0,.9-x*x)))/.055))
+    if(extra===2)ao-=.34*Math.exp(-sq(x/.34)-sq((y+baseY-.16)/.065))
+   }
+   if(k===7||body&&bodyMetal){
+    reflectMetal(out,p*4,k===7?conductors[3]:bodyMetal,k===7?crownMap:metalMap,u,v,w,ao)
+    out[p*4+3]=255
+    continue
+   }
    const gloss=body?shine:k===3?.29:k===2?.32:k===5?.28:.72
    const diffuse=clamp(-.42*u-.65*v+.63*w)
    const rim=(1-w)**2
@@ -286,40 +392,14 @@ function render(canvas,s,n,bodyOnly=false){
    const sheen=Math.exp(-sq((v+.62)/.31)-sq((u+.25)/.61))
    let spec=gloss*(1.12*key+.73*strip+.78*edge+.31*sheen+.3*rim)
    let shade=.59+.435*diffuse+.074*w-.15*rim
-   let ao=1
-   if(body&&!bodyOnly){
-    const dx=(x-(x<0?-space:space))/size-s.lookX*.24
-    const dy=(y-eyeline-.016)/size-s.lookY*.29
-    const dist=s.face===0||s.face===4?Math.sqrt(sq(dx/.65)+(dy/1.19)**4):Math.hypot(dx,dy)
-    if(s.face!==3&&s.face!==2&&!(s.face===4&&x>0))ao-=.36*Math.exp(-Math.max(0,dist-1)*5)
-    if(extra===1)ao-=.19*Math.exp(-sq((y+.29*x-.31*Math.sqrt(Math.max(0,.9-x*x)))/.055))
-    if(extra===2)ao-=.34*Math.exp(-sq(x/.34)-sq((y+baseY-.16)/.065))
-   }
    const nacre=clamp(.5+.34*x+.42*y+.14*u+.19*v+.105*Math.sin(5*w-3*v+2*u))
    const t=nacre*nacre*(3-2*nacre)
    if(body){
     shade=.72+.29*diffuse+.065*w
     spec=spec*.78+.125*sheen+.29*rim+gloss*.37*Math.exp(-sq((w-.43)/.14)-sq((v-.36)/.48))
    }
-   const metal=k===7?3:body&&s.material>=2?s.material:0
    const pigment=k===2?[171,240,255]:k===3?[12,14,33]:k===4?[255,255,255]:k===5?[32,34,52]:k===8?[241,29,65]:k===9?[238,244,255]:k===10?[96,235,138]:k===11?[158,246,86]:[194,203,233]
-   let light=0,glint=0
-   if(metal){
-    const h=ry+.18*rx+.09*Math.sin(rx*4+rz*2)
-    const band=Math.exp(-sq((h-.19)/.135))
-    light=.23+.79*clamp(.58-1.6*h)+.71*Math.exp(-sq((h-.58)/.23))-.21*band+.24*w
-    light*=1-.57*Math.exp(-sq((rx+.74)/.14))-.36*Math.exp(-sq((rx-.55)/.19))
-    glint=1.22*key+.89*strip+.71*edge+.38*rim+.42*Math.exp(-sq((h+.16)/.076))+.23*sheen
-    if(metal===5){light=.36+.85*light;glint*=.84}
-   }
    for(let channel=0;channel<3;channel++){
-    if(metal){
-     const gold=255-[0,73,188][channel]
-     const hue=metal===4?mix(metalColors[4][channel],gold,clamp(.24+1.25*ry-.52*rx)):metalColors[metal][channel]
-     const base=hue*light
-     out[p*4+channel]=ao*mix(base,255,clamp(glint))
-     continue
-    }
     const rainbow=body&&s.material===1
     const c=rainbow?166+80*Math.cos(6.7*w+2.4*u-2.9*v+2.094*channel):body?mix(tint[channel],second[channel],t):pigment[channel]
     const pearl=body?(1+Math.cos(7*w+channel*2+v*2-u*3))*(7+17*(1-w)):0
@@ -330,11 +410,57 @@ function render(canvas,s,n,bodyOnly=false){
    out[p*4+3]=255
   }
  }
+ const nearby=[0,1,-1,n,-n,n+1,n-1,1-n,-n-1]
+ const pixels=new Uint32Array(out.buffer)
+ const steps=quality?6:4
+ const weights=new Uint16Array(12)
+ const matched=new Int32Array(12)
+ const row=new Uint32Array(n)
+ const pending=new Uint32Array(n)
+ for(let j=1;j<n-1;j++){
+  const y=co(j)+offset
+  for(let i=1;i<n-1;i++){
+   const p=j*n+i,k=parts[p]
+   if(k===parts[p-1]&&k===parts[p+1]&&k===parts[p-n]&&k===parts[p+n]){
+    row[i]=pixels[p]
+    continue
+   }
+   const x=co(i)
+   weights.fill(0)
+   matched.fill(0)
+   for(let h=nearby.length-1;h>=0;h--){
+    const q=p+nearby[h]
+    matched[parts[q]]=q
+   }
+   for(let b=0;b<steps;b++){
+    const sy=y+unit*((b+.5)/steps-.5)
+    for(let a=0;a<steps;a++){
+     const sx=x+unit*((a+.5)/steps-.5)
+     const type=hit(sx,sy,field(sx,sy,shape))
+     weights[type&&!matched[type]?k:type]++
+    }
+   }
+   let r=0,g=0,b=0,total=0
+   for(let type=1;type<weights.length;type++){
+    const count=weights[type]
+    if(!count)continue
+    const q=matched[type]*4
+    total+=count
+    r+=count*out[q]
+    g+=count*out[q+1]
+    b+=count*out[q+2]
+   }
+   row[i]=total?Math.round(r/total)|(Math.round(g/total)<<8)|(Math.round(b/total)<<16)|(Math.round(255*total/(steps*steps))<<24):0
+  }
+  if(j>1)pixels.set(pending,(j-1)*n)
+  pending.set(row)
+ }
+ pixels.set(pending,(n-2)*n)
  ctx.putImageData(img,0,0)
 }
 const buffer=typeof OffscreenCanvas==='function'?new OffscreenCanvas(1,1):document.createElement('canvas')
 function sample(target,s,size){
- render(buffer,s,size*(size<=512?4:2))
+ render(buffer,s,size*(size<=512?4:2),false,true)
  target.width=target.height=size
  const ctx=target.getContext('2d')
  ctx.imageSmoothingEnabled=true
@@ -410,9 +536,9 @@ function draw(){
  invalidate()
  const canvas=$('#art')
  const edge=Math.min(canvas.clientWidth,canvas.clientHeight)
- const size=clamp(Math.ceil(edge*Math.max(1.6,devicePixelRatio)),600,1152)
+ const size=clamp(Math.ceil(edge*Math.max(2,devicePixelRatio)),768,1536)
  canvas.dataset.quality='editing'
- render(canvas,state,576)
+ render(canvas,state,Math.max(640,Math.ceil(edge)))
  refreshTimer=setTimeout(()=>renderAsync(canvas,state,size,()=>canvas.dataset.quality='final'),80)
 }
 function remember(previous){
