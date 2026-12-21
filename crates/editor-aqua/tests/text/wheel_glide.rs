@@ -30,7 +30,7 @@ fn wheel_units_distinguish_fractional_notches_and_whole_pixel_gestures() {
         panic!("fractional notches must keep their wheel units");
     };
     assert!(whole < -70.0);
-    assert!((whole - 4.0 * quarter).abs() < 0.001);
+    assert!(quarter.mul_add(-4.0, whole).abs() < 0.001);
     assert_eq!(pixels(16.0), Some(WheelInput::Precise(16.0)));
     assert_eq!(pixels(7.5), Some(WheelInput::Precise(7.5)));
     assert_eq!(pixels(0.0), None);
