@@ -154,6 +154,7 @@ impl ServeChannelError {
             | Self::LocalVersion { .. }
             | Self::LocalControl
             | Self::DirectControl
+            | Self::DirectTicket { .. }
             | Self::DirectAuthTimeout
             | Self::DirectPongTimeout
             | Self::Decode(_)
