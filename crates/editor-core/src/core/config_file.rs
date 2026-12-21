@@ -312,10 +312,18 @@ pub enum BrowserStorageError {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn browser_storage() -> Result<web_sys::Storage, BrowserStorageError> {
-    web_sys::window()
-        .ok_or(BrowserStorageError::NoWindow)?
-        .local_storage()
+fn browser_storage(path: &Path) -> Result<web_sys::Storage, BrowserStorageError> {
+    let window = web_sys::window().ok_or(BrowserStorageError::NoWindow)?;
+    let private = path.ends_with("last-conversation.json")
+        || path
+            .parent()
+            .is_some_and(|parent| parent.ends_with("snapshots"));
+    let storage = if private {
+        window.session_storage()
+    } else {
+        window.local_storage()
+    };
+    storage
         .map_err(|refusal| BrowserStorageError::Access {
             reason: format!("{refusal:?}"),
         })?
@@ -333,7 +341,7 @@ pub fn read<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Re
         path: path.to_owned(),
         source,
     };
-    let content = browser_storage()
+    let content = browser_storage(path)
         .map_err(storage)?
         .get_item(&storage_key(path))
         .map_err(|refusal| {
@@ -360,7 +368,7 @@ pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), WriteConfigErro
         path: path.to_owned(),
         source,
     };
-    browser_storage()
+    browser_storage(path)
         .map_err(storage)?
         .set_item(&storage_key(path), &content)
         .map_err(|refusal| {

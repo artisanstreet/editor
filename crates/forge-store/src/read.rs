@@ -838,6 +838,9 @@ pub(crate) fn changes_since(
     summary: bool,
     observed: Option<&ThreadId>,
 ) -> Result<Option<Vec<Envelope>>> {
+    if since > max_seq(conn)? {
+        return Ok(None);
+    }
     let mut statement = conn
         .prepare_cached(include_str!("sql/state/changes_since.sql"))
         .at("state/changes_since.sql")?;

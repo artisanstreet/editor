@@ -681,6 +681,12 @@ impl Account {
     pub fn relay_quota(&self) -> Option<&RelayQuota> {
         self.relay_quota.as_ref()
     }
+    pub(crate) fn trusts_machine_key(&self, machine: &str, presented: &str) -> bool {
+        self.machine_keys
+            .get(machine)
+            .is_none_or(|key| key == presented)
+    }
+
     pub(crate) fn pin_machine_key(
         &mut self,
         machine: &str,

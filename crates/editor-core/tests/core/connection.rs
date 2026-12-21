@@ -116,7 +116,7 @@ impl Follower {
                 .expect("the connection keeps running")
             {
                 Update::Status(status) => return status,
-                Update::State(_) | Update::Sidebar(_) | Update::Event(..) => {}
+                Update::State(_) | Update::Sidebar(_) | Update::Resume(_) | Update::Event(..) => {}
             }
         }
     }
@@ -359,7 +359,7 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
                     "an unsequenced setting never reaches the host"
                 ),
                 Update::Status(ConnectionStatus::Offline { reason, .. }) => break reason,
-                Update::Status(_) | Update::State(_) | Update::Sidebar(_) => {}
+                Update::Status(_) | Update::State(_) | Update::Sidebar(_) | Update::Resume(_) => {}
             }
         };
         assert!(
@@ -378,7 +378,7 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
             {
                 Update::State(_) => break true,
                 Update::Status(ConnectionStatus::Offline { .. }) => break false,
-                Update::Status(_) | Update::Sidebar(_) | Update::Event(..) => {}
+                Update::Status(_) | Update::Sidebar(_) | Update::Resume(_) | Update::Event(..) => {}
             }
         };
         assert!(

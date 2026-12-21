@@ -324,7 +324,8 @@ impl LostScreen {
         if matches!(
             core.workspace_screen(),
             Screen::Computers | Screen::RemoteDesktop { .. }
-        ) {
+        ) || (!self.ever_live && core.opening_saved_conversation())
+        {
             self.phase = Some(Phase::Connected);
             return Phase::Connected;
         }

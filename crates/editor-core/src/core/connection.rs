@@ -26,6 +26,7 @@ const _: () = assert!(
 pub enum Update {
     State(Box<artisan_api::State>),
     Sidebar(Box<artisan_api::State>),
+    Resume(Box<artisan_api::State>),
     Event(Box<Envelope>, tokio::sync::OwnedSemaphorePermit),
     Status(ConnectionStatus),
 }
@@ -273,10 +274,19 @@ pub(super) fn follow(
     retry: Arc<Notify>,
     observed: watch::Receiver<Option<ThreadId>>,
     demand: watch::Receiver<Demand>,
+    since: Option<Seq>,
 ) -> AbortOnDropHandle<()> {
     let span = tracing::info_span!("host_events", %host);
     AbortOnDropHandle::new(runtime().spawn(tracing::Instrument::instrument(
-        run_scoped(client, updates, retry, observed, demand, Deadlines::FORGE),
+        run_scoped(
+            client,
+            updates,
+            retry,
+            observed,
+            demand,
+            Deadlines::FORGE,
+            Cursor::restored(since),
+        ),
         span,
     )))
 }
@@ -289,7 +299,16 @@ pub async fn run(
     deadlines: Deadlines,
 ) {
     let (_fixed, demand) = watch::channel(Demand::Conversation);
-    run_scoped(client, updates, retry, observed, demand, deadlines).await;
+    run_scoped(
+        client,
+        updates,
+        retry,
+        observed,
+        demand,
+        deadlines,
+        Cursor::default(),
+    )
+    .await;
 }
 
 async fn run_scoped(
@@ -299,9 +318,9 @@ async fn run_scoped(
     mut observed: watch::Receiver<Option<ThreadId>>,
     mut demand: watch::Receiver<Demand>,
     deadlines: Deadlines,
+    mut cursor: Cursor,
 ) {
     let budget = Arc::new(tokio::sync::Semaphore::new(EVENT_BUDGET));
-    let mut cursor = Cursor::default();
     let mut opening = Opening::Fresh;
     loop {
         let requested = *demand.borrow_and_update();
@@ -477,15 +496,24 @@ struct Cursor {
 }
 
 impl Cursor {
+    fn restored(since: Option<Seq>) -> Self {
+        Self {
+            snapshot: since.map(|_| Coverage::Sidebar),
+            since,
+            ..Self::default()
+        }
+    }
+
+    fn needs_metadata(&self) -> bool {
+        self.scope.active() && self.snapshot == Some(Coverage::Sidebar)
+    }
+
     fn select(&mut self, requested: Demand) {
         self.scope = if self.legacy && !requested.active() {
             Demand::Workspace
         } else {
             requested
         };
-        if self.scope.active() && self.snapshot == Some(Coverage::Sidebar) {
-            self.since = None;
-        }
         if self.scope == Demand::Sidebar && self.since.is_some() {
             self.snapshot = Some(Coverage::Sidebar);
         }
@@ -574,38 +602,44 @@ async fn load_snapshot(
     cursor: &mut Cursor,
     updates: &impl UpdateSink,
 ) -> Result<Option<Seq>, SessionError> {
-    let head = if cursor.scope == Demand::Activity {
-        Seq::MAX
-    } else if let Some(head) = cursor.since {
-        head
-    } else {
-        let state = if cursor.scope == Demand::Sidebar {
-            client.sidebar_state().await
-        } else {
-            client.state().await
+    if cursor.scope == Demand::Activity {
+        return Ok(Some(Seq::MAX));
+    }
+    let (state, coverage, resume) = match cursor.since {
+        Some(since) if cursor.needs_metadata() => {
+            let (state, resumed) = client
+                .resume_state(since)
+                .await
+                .map_err(SessionError::State)?;
+            (state, Coverage::Workspace, resumed.then_some(since))
         }
-        .map_err(SessionError::State)?;
-        let head = state.head;
-        let engines_revision = state.engines_revision;
-        let browsers_revision = state.browsers_revision;
-        let update = if cursor.scope == Demand::Sidebar {
-            Update::Sidebar(Box::new(state))
-        } else {
-            Update::State(Box::new(state))
-        };
-        if !updates.deliver(update).await {
-            return Ok(None);
-        }
-        cursor.snapshot = Some(if cursor.scope == Demand::Sidebar {
-            Coverage::Sidebar
-        } else {
-            Coverage::Workspace
-        });
-        cursor.since = Some(head);
-        cursor.engines_revision = engines_revision;
-        cursor.browsers_revision = browsers_revision;
-        head
+        Some(head) => return Ok(Some(head)),
+        None if cursor.scope == Demand::Sidebar => (
+            client.sidebar_state().await.map_err(SessionError::State)?,
+            Coverage::Sidebar,
+            None,
+        ),
+        None => (
+            client.state().await.map_err(SessionError::State)?,
+            Coverage::Workspace,
+            None,
+        ),
     };
+    let head = resume.unwrap_or(state.head);
+    let engines_revision = state.engines_revision;
+    let browsers_revision = state.browsers_revision;
+    let update = match coverage {
+        Coverage::Sidebar => Update::Sidebar(Box::new(state)),
+        Coverage::Workspace if resume.is_some() => Update::Resume(Box::new(state)),
+        Coverage::Workspace => Update::State(Box::new(state)),
+    };
+    if !updates.deliver(update).await {
+        return Ok(None);
+    }
+    cursor.snapshot = Some(coverage);
+    cursor.since = Some(head);
+    cursor.engines_revision = engines_revision;
+    cursor.browsers_revision = browsers_revision;
     Ok(Some(head))
 }
 

@@ -62,11 +62,38 @@ fn test_core_with(
         dir: directory.to_owned(),
     };
     let (account, saved) = sign_in(&files);
+    restore(files, ae(&account), clock, wsl, &saved)
+}
+
+pub fn reopen_core(directory: &Path) -> Core {
+    let path = directory.join("account.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read the saved test account"))
+            .expect("decode the saved test account");
+    let session = saved["profile"]["account_id"]
+        .as_str()
+        .expect("an existing test session")
+        .to_owned();
+    saved["session_token"] = session.into();
+    std::fs::write(path, saved.to_string())
+        .expect("import the session into the fresh isolated vault");
+    restore(
+        EditorFiles {
+            dir: directory.to_owned(),
+        },
+        Ae::new(ScriptedAe(unenrolled_ae)),
+        Clock::system(),
+        RecordedWsl,
+        &[],
+    )
+}
+
+fn restore(files: EditorFiles, ae: Ae, clock: Clock, wsl: RecordedWsl, saved: &[HostId]) -> Core {
     let mut core = Core::with_services(
         files,
         Services::new(
             account_url(),
-            ae(&account),
+            ae,
             RelayRoute::dial(StubRelay),
             clock,
             Wsl::new(wsl),

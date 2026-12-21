@@ -351,6 +351,30 @@ impl ForgeClient {
         });
     }
 
+    pub(crate) async fn resume_state(
+        &self,
+        since: artisan_api::Seq,
+    ) -> Result<(State, bool), CallError> {
+        #[derive(serde::Deserialize)]
+        struct Coverage {
+            resumed_from: Option<artisan_api::Seq>,
+        }
+        self.call_decoded(
+            self.request(reqwest::Method::GET, "/state")
+                .query(&[("compact", "true"), ("desktop_approval", "true")])
+                .query(&[("resume", since)]),
+            BodyLimit::ANSWER,
+            None,
+            move |bytes| {
+                let state = decode_state(&bytes)?;
+                let coverage: Coverage =
+                    serde_json::from_slice(&bytes).map_err(CallFailure::Decode)?;
+                Ok((state, coverage.resumed_from == Some(since)))
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn sidebar_state(&self) -> Result<State, CallError> {
         self.call_decoded(
             self.request(reqwest::Method::GET, "/state")
@@ -388,6 +412,24 @@ impl ForgeClient {
             },
             InitialState::Empty => self.fetch_state().await,
         }
+    }
+
+    pub async fn refresh_transcript(
+        &self,
+        thread: &ThreadId,
+        query: &ItemsQuery,
+        since: artisan_api::Seq,
+    ) -> Result<Option<ItemsPage>, CallError> {
+        self.call(
+            self.request(
+                reqwest::Method::GET,
+                &format!("/threads/{thread}/transcript"),
+            )
+            .query(query)
+            .query(&[("compact", "true")])
+            .query(&[("resume", since)]),
+        )
+        .await
     }
 
     pub async fn transcript(

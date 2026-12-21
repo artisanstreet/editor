@@ -1,3 +1,4 @@
+mod cache;
 use crate::core::account::watch::WatchPace;
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{
@@ -247,7 +248,7 @@ pub struct Core {
     dial_generations: HashMap<HostId, u64>,
     events: Effects,
     draining: std::rc::Rc<std::cell::Cell<bool>>,
-    snapshots: tokio::sync::mpsc::UnboundedSender<SnapshotWrite>,
+    cache: cache::Cache,
     prefetched: StartupPrefetch,
     telemetry: Telemetry,
 }
@@ -352,42 +353,6 @@ impl StartupPrefetch {
             .then(|| guard.remove(id).map(|entry| entry.client))
             .flatten()
     }
-}
-
-struct SnapshotWrite {
-    path: std::path::PathBuf,
-    host: HostId,
-    snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
-}
-
-fn snapshot_writer() -> tokio::sync::mpsc::UnboundedSender<SnapshotWrite> {
-    let (sender, mut writes) = tokio::sync::mpsc::unbounded_channel::<SnapshotWrite>();
-    drop(runtime().spawn(async move {
-        while let Some(SnapshotWrite {
-            path,
-            host,
-            snapshot,
-        }) = writes.recv().await
-        {
-            let written = runtime()
-                .spawn_blocking(move || crate::core::config_file::write(&path, &*snapshot))
-                .await;
-            match written {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::warn!(
-                    host = %host,
-                    error = %::diagnostics::chain(&error),
-                    "couldn't save the host's thread list"
-                ),
-                Err(error) => tracing::warn!(
-                    host = %host,
-                    error = %error,
-                    "the host's thread list writer stopped before saving"
-                ),
-            }
-        }
-    }));
-    sender
 }
 
 struct DrainGuard(std::rc::Rc<std::cell::Cell<bool>>);
@@ -542,7 +507,7 @@ impl Core {
             dial_generations: HashMap::new(),
             events,
             draining,
-            snapshots: snapshot_writer(),
+            cache: cache::Cache::new(),
             prefetched,
             telemetry,
         };
@@ -966,6 +931,7 @@ impl Core {
                 source,
             })?;
         self.hosts_file = file;
+        self.forget_cached_host(id);
         self.relay_configs.remove(id);
         self.mcp_sign_ins.end_host(id);
         if let Some(host) = self.hosts.remove(id) {
@@ -1313,8 +1279,8 @@ impl Core {
     fn attach_host(&mut self, config: &HostConfig, client: ForgeClient) {
         let id = config.id.clone();
         let mut host = HostData::new(
-            config.id.clone(),
-            config.name.clone(),
+            config,
+            self.load_snapshot(&id),
             client,
             self.wake.sender(),
             self.admission.clone(),
@@ -1322,14 +1288,6 @@ impl Core {
             self.account.services(),
         );
         host.set_pairing(&config.kind, &config.address);
-        match self.files.thread_snapshot(&config.id) {
-            Ok(snapshot) => host.restore_snapshot(snapshot),
-            Err(error) => tracing::warn!(
-                host = %config.id,
-                error = %::diagnostics::chain(&error),
-                "couldn't read the host's saved thread list"
-            ),
-        }
         if let Some(assets) = &self.image_assets {
             host.set_image_assets(assets.clone());
         }
@@ -1338,23 +1296,6 @@ impl Core {
         }
         self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
-    }
-    fn save_snapshot(
-        &self,
-        host: &HostId,
-        snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
-    ) {
-        let write = SnapshotWrite {
-            path: self.files.snapshot_path(host),
-            host: host.clone(),
-            snapshot,
-        };
-        if let Err(refused) = self.snapshots.send(write) {
-            tracing::warn!(
-                host = %refused.0.host,
-                "couldn't save the host's thread list: the snapshot writer has stopped"
-            );
-        }
     }
     fn next_dial_generation(&mut self, id: &HostId) -> u64 {
         let generation = self.dial_generations.entry(id.clone()).or_default();
@@ -1404,6 +1345,7 @@ impl Core {
             return;
         }
         for id in ids {
+            self.forget_cached_host(id);
             self.mcp_sign_ins.end_host(id);
             if let Some(host) = self.hosts.remove(id) {
                 host.close();
@@ -1441,6 +1383,7 @@ impl Core {
             self.mcp_sign_ins.end_all();
         }
         self.gate = gate.clone();
+        self.reconcile_cache();
         if gate == EntryGate::Local {
             let local = HostId::local();
             let stale: Vec<_> = self
@@ -1483,7 +1426,12 @@ impl Core {
                         .iter()
                         .any(|machine| machine.id == id.0 && machine.revoked_at.is_some())
                     || (self.relay_configs.contains_key(*id)
-                        && (!relay_enabled || access::live_machine(&profile, &id.0).is_none()))
+                        && (!relay_enabled
+                            || access::live_machine(&profile, &id.0).is_none_or(|machine| {
+                                !self
+                                    .account
+                                    .trusts_machine_key(&machine.id, &machine.public_key.x)
+                            })))
             })
             .cloned()
             .collect();
@@ -1698,6 +1646,9 @@ impl Core {
                                 "couldn't save the host's WSL distribution"
                             ),
                         }
+                    }
+                    if let HostEvent::ThreadChanged { thread_id } = &event {
+                        self.check_cached_thread(&id, thread_id);
                     }
                     if let HostEvent::Snapshot(snapshot) = &event {
                         self.save_snapshot(&id, std::sync::Arc::clone(snapshot));

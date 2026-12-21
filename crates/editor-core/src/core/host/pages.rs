@@ -132,6 +132,10 @@ impl ThreadPage {
         &self.ids
     }
     #[must_use]
+    pub(super) fn continuation(&self) -> Option<ThreadCursor> {
+        self.next.clone()
+    }
+    #[must_use]
     pub const fn has_older(&self) -> bool {
         self.next.is_some()
     }

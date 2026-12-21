@@ -453,29 +453,35 @@ fn a_turn_that_loses_its_forge_stops_its_clock_at_the_drop_and_keeps_that_time()
 fn a_saved_snapshot_shows_the_workspace_on_frame_one_while_connecting_and_falls_back_after_grace() {
     use editor_aqua::core::{Core, EditorFiles, Services};
 
-    let directory = tempfile::tempdir().unwrap();
-    let files = EditorFiles {
-        dir: directory.path().to_owned(),
+    let state = artisan_api::State {
+        head: 1,
+        projects: vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "proj-1", "path": "/repo", "name": "repo", "seq": 1,
+                "created_at": 1_700_000_000_000_i64, "removed": false
+            }))
+            .unwrap(),
+        ],
+        ..empty_state()
     };
-    let _identity = files.identity().unwrap();
-    let machine = "mch-cached-start";
-    let profile = serde_json::json!({
-        "account_id": "acct_cached",
-        "email": "cached@example.invalid",
-        "display_name": "Cached",
-        "totp_enrolled": false,
-        "machines": [{
-            "id": machine,
-            "label": "Local Forge",
-            "public_key": {"kty": "OKP", "crv": "Ed25519", "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
-            "created_at": "2026-01-01T00:00:00.000Z"
-        }]
-    });
+    let saved = test_support::editor::core::StubbedHost::start(state, axum::Router::new());
+    let files = EditorFiles {
+        dir: saved.directory.path().to_owned(),
+    };
+    let profile = saved.core.account().profile().unwrap().clone();
+    let machine = saved.host.0.as_str();
+    test_support::wait::wait_until(
+        "the first Editor saves the project",
+        test_support::wait::LIVENESS,
+        || files.dir.join(format!("snapshots/{machine}.json")).exists(),
+    );
+    drop(saved.core);
+    drop(saved.forge);
     std::fs::write(
         files.dir.join("account.json"),
         serde_json::json!({
             "base_url": "http://127.0.0.1:1",
-            "session_token": "cached-session",
+            "session_token": profile.account_id,
             "profile": profile,
         })
         .to_string(),
@@ -498,25 +504,6 @@ fn a_saved_snapshot_shows_the_workspace_on_frame_one_while_connecting_and_falls_
         .to_string(),
     )
     .unwrap();
-    let snapshots = files.dir.join("snapshots");
-    std::fs::create_dir_all(&snapshots).unwrap();
-    std::fs::write(
-        snapshots.join(format!("{machine}.json")),
-        serde_json::json!({
-            "projects": [{
-                "id": "proj-1",
-                "path": "/repo",
-                "name": "repo",
-                "seq": 1,
-                "created_at": 1_700_000_000_000_i64,
-                "removed": false
-            }],
-            "threads": []
-        })
-        .to_string(),
-    )
-    .unwrap();
-
     let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
     let services = Services::new(
         "http://127.0.0.1:1",

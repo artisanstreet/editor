@@ -18,7 +18,8 @@ fn counts_never_consume_an_unseen_conversation_and_promotion_restores_omitted_se
     cursor.select(Demand::Sidebar);
     assert_eq!(cursor.since, Some(95));
     cursor.select(Demand::Desktop);
-    assert_eq!(cursor.since, None);
+    assert!(cursor.needs_metadata());
+    assert_eq!(cursor.since, Some(95));
 }
 
 #[test]

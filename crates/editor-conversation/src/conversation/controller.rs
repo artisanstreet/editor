@@ -120,6 +120,7 @@ enum Completion {
     Page {
         origin: Origin,
         fetch: Fetch,
+        validated: Option<Seq>,
         asked: Instant,
         result: Result<ItemsPage, CallError>,
     },
@@ -354,6 +355,14 @@ impl Conversation {
         if let Some(parked) = self.parked.take(&(host.clone(), instance, thread.clone())) {
             self.close(core);
             self.resume(core, host, thread, instance, parked);
+        } else if let Some((head, page)) = core.cached_conversation(&host, &thread) {
+            self.close(core);
+            let (mut view, _) = ThreadView::open(thread.clone());
+            drop(view.apply_page(Fetch::Tail, page));
+            view.validated = Some(head);
+            let effects = view.resume();
+            self.install(core, host, thread, instance, view, None);
+            self.land_at_latest(core, effects);
         } else if self.holds()
             && !core
                 .host_if_instance(&host, instance)
@@ -1118,6 +1127,10 @@ impl Conversation {
         fetch: Fetch,
     ) -> Option<AbortOnDropHandle<()>> {
         let host = core.host_if_instance(&origin.host, origin.instance)?;
+        let validated = host.snapshot_head();
+        let cached = (fetch == Fetch::Refresh && self.agent.is_none())
+            .then(|| core.cached_conversation(&origin.host, thread))
+            .flatten();
         let client = host.client.clone();
         let thread = thread.clone();
         let agent = self.agent.clone();
@@ -1135,6 +1148,12 @@ impl Conversation {
                                 .agent_items(&thread, &agent, &thread::query(fetch, thread::PAGE))
                                 .await
                         }
+                        None if let Some((since, previous)) = cached => client
+                            .refresh_transcript(&thread, &thread::query(fetch, limit), since)
+                            .await
+                            .map(|fresh| {
+                                fresh.map_or(previous, |page| thread::contiguous_page(fetch, page))
+                            }),
                         None => client
                             .transcript(&thread, &thread::query(fetch, limit))
                             .await
@@ -1144,6 +1163,7 @@ impl Conversation {
                         .offer(Completion::Page {
                             origin,
                             fetch,
+                            validated,
                             asked,
                             result,
                         })
@@ -1565,6 +1585,11 @@ impl Conversation {
                     return;
                 }
                 view.sync_live(host);
+                if self.agent.is_none()
+                    && let Some(page) = view.latest_page()
+                {
+                    core.remember_conversation(host_id, &thread, view.validated, page);
+                }
                 let sent = matches!(
                     item.kind,
                     ItemKind::UserMessage {
@@ -1678,6 +1703,7 @@ impl Conversation {
                 Completion::Page {
                     origin,
                     fetch,
+                    validated,
                     asked,
                     result,
                 } if self.accepts(core, &origin) => {
@@ -1721,6 +1747,18 @@ impl Conversation {
                             if let Some(host) = core.host_if_instance(&origin.host, origin.instance)
                             {
                                 view.sync_live(host);
+                            }
+                            if self.agent.is_none() && matches!(fetch, Fetch::Tail | Fetch::Refresh)
+                            {
+                                view.validated = validated;
+                                if let Some(page) = view.latest_page() {
+                                    core.remember_conversation(
+                                        &origin.host,
+                                        &view.thread,
+                                        view.validated,
+                                        page,
+                                    );
+                                }
                             }
                             applied = Some((items, spans, apply_started.elapsed()));
                             effects

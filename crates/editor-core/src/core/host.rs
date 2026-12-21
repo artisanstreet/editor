@@ -343,6 +343,16 @@ struct HostEffects {
     instance: HostInstance,
 }
 impl HostEffects {
+    fn new(id: HostId, queue: crate::core::store::Effects) -> Self {
+        Self {
+            queue,
+            id,
+            instance: HostInstance(
+                NEXT_HOST_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ),
+        }
+    }
+
     fn push(&self, event: HostEvent) {
         self.queue.host(&self.id, self.instance, event);
     }
@@ -385,7 +395,7 @@ pub struct HostData {
     pub status: ConnectionStatus,
     pub forge_version: Option<String>,
     pub desktop: artisan_api::desktop::Support,
-    cached_snapshot: bool,
+    checkpoint: snapshot::Checkpoint,
     activity: Option<artisan_api::Activity>,
     rollback_notice: RollbackNotice,
     forge_update: ForgeUpdate,
@@ -463,17 +473,18 @@ impl HostData {
     }
     #[must_use]
     pub const fn has_cached_workspace(&self) -> bool {
-        self.cached_snapshot || self.forge_version.is_some()
+        self.checkpoint.loaded() || self.forge_version.is_some()
     }
     pub(crate) fn new(
-        id: HostId,
-        name: String,
+        config: &crate::core::HostConfig,
+        snapshot: ThreadSnapshot,
         client: ForgeClient,
         wake: aqua::mailbox::Sender<()>,
         order: AdmissionOrder,
         effects: crate::core::store::Effects,
         services: &crate::core::services::Services,
     ) -> Self {
+        let id = config.id.clone();
         let delivery = Delivery::with_order(
             NonZeroUsize::new(64).expect("invariant: the host delivery capacity is non-zero"),
             wake,
@@ -489,26 +500,21 @@ impl HostData {
             Arc::clone(&retry),
             observation,
             requested,
+            snapshot.cursor(),
         );
-        let instance =
-            HostInstance(NEXT_HOST_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        let pending_events = HostEffects {
-            queue: effects,
-            id: id.clone(),
-            instance,
-        };
+        let pending_events = HostEffects::new(id.clone(), effects);
         let settings = HostSettings::new(id.clone());
-        Self {
-            instance,
+        let mut host = Self {
+            instance: pending_events.instance,
             source_authority: RefCell::new(Rc::new(())),
             reported_live: false,
             id,
-            name,
+            name: config.name.clone(),
             client,
             status: ConnectionStatus::Connecting,
             forge_version: None,
             desktop: artisan_api::desktop::Support::Unreported,
-            cached_snapshot: false,
+            checkpoint: snapshot::Checkpoint::Empty,
             activity: None,
             rollback_notice: RollbackNotice::Hidden,
             forge_update: ForgeUpdate::Idle,
@@ -570,7 +576,9 @@ impl HostData {
             repository_order: VecDeque::new(),
             repository_generation: 0,
             clock: services.clock.clone(),
-        }
+        };
+        host.restore_snapshot(snapshot);
+        host
     }
     pub fn instance(&self) -> HostInstance {
         self.instance
@@ -1205,6 +1213,9 @@ impl HostData {
             }
             None => {}
         }
+        if self.admitted() == 0 && self.checkpoint.dirty() {
+            self.publish_snapshot();
+        }
     }
     fn apply_update(&mut self, update: Update, events: &HostEffects) {
         match update {
@@ -1236,13 +1247,57 @@ impl HostData {
             }
             Update::State(state) => self.reset_to_state(*state, events, true),
             Update::Sidebar(state) => self.reset_to_state(*state, events, false),
+            Update::Resume(state) => self.resume_workspace(*state, events),
             Update::Event(envelope, _permit) => {
+                self.checkpoint.observe(&envelope);
                 self.invalidate_thread_summary(&envelope.event, envelope.seq);
                 self.apply_event(envelope.event, envelope.seq, events);
             }
         }
     }
-    fn reset_to_state(&mut self, state: artisan_api::State, events: &HostEffects, workspace: bool) {
+    fn resume_workspace(&mut self, mut state: artisan_api::State, events: &HostEffects) {
+        self.activity = None;
+        self.waiting = by_thread(std::mem::take(&mut state.waiting));
+        self.turn_holders = by_thread(std::mem::take(&mut state.turn_holders));
+        self.install_metadata(state);
+        events.push(HostEvent::Changed);
+    }
+
+    fn install_metadata(&mut self, state: artisan_api::State) {
+        self.forge_version = Some(state.forge_version);
+        self.desktop = state.desktop;
+        self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
+        self.settings.replace(state.settings, state.head);
+        self.invalidate_prompt();
+        self.refresh_skill_catalog();
+        self.learn_wsl_distro(
+            state
+                .account
+                .as_ref()
+                .and_then(|account| account.wsl_distro.as_deref()),
+        );
+        self.account = state.account;
+        self.wsl_connection_changed();
+        self.engine_models_load = None;
+        self.engine_commands_reads.clear();
+        self.engines = state
+            .engines
+            .into_iter()
+            .map(|status| (status.engine, status))
+            .collect();
+        match state.browsers {
+            Some(browsers) => self.learn_browsers(browsers),
+            None => self.forget_browsers(),
+        }
+    }
+
+    fn reset_to_state(
+        &mut self,
+        mut state: artisan_api::State,
+        events: &HostEffects,
+        workspace: bool,
+    ) {
+        self.checkpoint = snapshot::Checkpoint::Saved(state.head);
         self.activity = None;
         self.repositories.clear();
         self.repository_reads.clear();
@@ -1258,18 +1313,12 @@ impl HostData {
                 .get(id)
                 .is_some_and(|old| paths.get(id) == Some(&old.path))
         });
-        self.forge_version = Some(state.forge_version);
-        if workspace {
-            self.desktop = state.desktop;
-            self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
-        }
-        self.projects = state
-            .projects
+        self.forge_version = Some(state.forge_version.clone());
+        self.projects = std::mem::take(&mut state.projects)
             .into_iter()
             .map(|project| (project.id.clone(), project))
             .collect();
-        let mut threads: HashMap<ThreadId, Thread> = state
-            .threads
+        let mut threads: HashMap<ThreadId, Thread> = std::mem::take(&mut state.threads)
             .into_iter()
             .map(|thread| {
                 self.expected.listed(&thread.id);
@@ -1287,37 +1336,18 @@ impl HostData {
         }
         self.sends.reset();
         self.threads = threads;
-        self.reset_thread_pages(state.threads_next);
+        self.reset_thread_pages(state.threads_next.take());
         self.runs.clear();
-        for run in state.runs {
+        for run in std::mem::take(&mut state.runs) {
             self.remember_run(run);
         }
+        let waiting = std::mem::take(&mut state.waiting);
+        let turn_holders = std::mem::take(&mut state.turn_holders);
         if workspace {
-            self.settings.replace(state.settings, state.head);
-            self.invalidate_prompt();
-            self.refresh_skill_catalog();
-            self.learn_wsl_distro(
-                state
-                    .account
-                    .as_ref()
-                    .and_then(|account| account.wsl_distro.as_deref()),
-            );
-            self.account = state.account;
-            self.wsl_connection_changed();
-            self.engine_models_load = None;
-            self.engine_commands_reads.clear();
-            self.engines = state
-                .engines
-                .into_iter()
-                .map(|status| (status.engine, status))
-                .collect();
-            match state.browsers {
-                Some(browsers) => self.learn_browsers(browsers),
-                None => self.forget_browsers(),
-            }
+            self.install_metadata(state);
         }
-        self.waiting = by_thread(state.waiting);
-        self.turn_holders = by_thread(state.turn_holders);
+        self.waiting = by_thread(waiting);
+        self.turn_holders = by_thread(turn_holders);
         self.live.clear();
         self.suggestions.clear();
         self.prune_threads();

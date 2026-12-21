@@ -116,6 +116,7 @@ impl ItemUi {
 #[derive(Debug, Clone)]
 pub struct ThreadView {
     pub(crate) thread: ThreadId,
+    pub(crate) validated: Option<Seq>,
     pub context: Shared<HashMap<ItemId, Arc<Item>>>,
     pub items: Shared<BTreeMap<Seq, Arc<Item>>>,
     pub(crate) work: Shared<BTreeMap<Seq, WorkSpan>>,
@@ -137,6 +138,7 @@ impl ThreadView {
     pub fn open(thread: ThreadId) -> (Self, Vec<Effect>) {
         let mut view = Self {
             thread,
+            validated: None,
             context: Shared::default(),
             items: Shared::default(),
             work: Shared::default(),
@@ -164,6 +166,7 @@ impl ThreadView {
     }
 
     pub(crate) fn reset(&mut self) -> Vec<Effect> {
+        self.validated = None;
         self.items = Shared::default();
         self.work = Shared::default();
         self.summaries = Shared::default();
@@ -262,6 +265,60 @@ impl ThreadView {
 
     pub(crate) fn resume(&mut self) -> Vec<Effect> {
         self.handle(&Input::Resume)
+    }
+
+    pub(crate) fn latest_page(&self) -> Option<ItemsPage> {
+        if self.viewport.gap.is_some() || self.items.is_empty() || !self.viewport.loaded() {
+            return None;
+        }
+        let mut budget = 384 * 1024_usize;
+        let mut items = self.items.values().rev().peekable();
+        let mut spans = self.work.values().rev().peekable();
+        let mut ids = HashSet::new();
+        let mut page = ItemsPage {
+            items: Vec::new(),
+            work: Vec::new(),
+            runs: Vec::new(),
+            more: false,
+        };
+        while page.items.len() + page.work.len() < ROWS_PAGE as usize {
+            match (items.peek(), spans.peek()) {
+                (None, None) => break,
+                (item, Some(span)) if item.is_none_or(|item| item.position < span.first) => {
+                    ids.extend(span.run_id.iter());
+                    page.work.push((*span).clone());
+                    spans.next();
+                }
+                (Some(item), _) => {
+                    let Some(left) = budget.checked_sub(item.resident_bytes()) else {
+                        break;
+                    };
+                    budget = left;
+                    ids.extend(item.run_id.iter());
+                    page.items.push(item.as_ref().clone());
+                    items.next();
+                }
+                (None, Some(_)) => unreachable!(
+                    "invariant: a remaining work span precedes the end of the transcript"
+                ),
+            }
+        }
+        if page.items.is_empty() {
+            return None;
+        }
+        page.more = !self.viewport.exhausted || items.peek().is_some() || spans.peek().is_some();
+        page.items.reverse();
+        page.work.reverse();
+        page.runs = ids
+            .into_iter()
+            .filter_map(|id| self.runs.get(id).cloned())
+            .map(|mut run| {
+                run.session_id = None;
+                run.config = None;
+                run
+            })
+            .collect();
+        Some(page)
     }
 
     pub(crate) fn parked_bytes(&self) -> usize {

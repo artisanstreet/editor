@@ -62,6 +62,7 @@ fn deliver(conversation: &mut Conversation, core: &mut Core, completion: Complet
 
 fn page_for(origin: Origin, fetch: Fetch, thread: &str) -> Completion {
     Completion::Page {
+        validated: None,
         origin,
         fetch,
         asked: Instant::now(),
@@ -449,6 +450,7 @@ fn an_accepted_answer_stays_answered_after_leaving_and_returning_to_the_thread()
         &mut conversation,
         &mut core,
         Completion::Page {
+            validated: None,
             origin,
             fetch: Fetch::Tail,
             asked: Instant::now(),
@@ -544,6 +546,7 @@ fn opening_a_thread_adopts_its_done_run_into_the_host_and_tracks_skill_mention_n
         &mut conversation,
         &mut core,
         Completion::Page {
+            validated: None,
             origin,
             fetch: Fetch::Tail,
             asked: Instant::now(),
@@ -578,6 +581,7 @@ fn opening_a_thread_adopts_its_done_run_into_the_host_and_tracks_skill_mention_n
         &mut conversation,
         &mut core,
         Completion::Page {
+            validated: None,
             origin,
             fetch: Fetch::Tail,
             asked: Instant::now(),
@@ -588,4 +592,82 @@ fn opening_a_thread_adopts_its_done_run_into_the_host_and_tracks_skill_mention_n
         conversation.wants_skill_catalog().is_some(),
         "a thread with a $ mention requests the skill catalog"
     );
+}
+
+#[test]
+fn a_restart_shows_the_previous_conversation_before_its_conditional_refresh_returns() {
+    use test_support::editor::core::{StubbedHost, reopen_core};
+    use test_support::editor::forge::empty_state;
+    use test_support::wait::{LIVENESS, wait_until};
+
+    let thread: artisan_api::Thread = serde_json::from_value(serde_json::json!({
+        "id": "first", "project_id": "project", "title": "Offline startup",
+        "config": {"engine": "claude"}, "activity_seq": 1, "read_seq": 1, "seq": 1,
+        "created_at": 0, "updated_at": 0, "archived": false
+    }))
+    .unwrap();
+    let state = artisan_api::State {
+        head: 41,
+        threads: vec![thread.clone()],
+        ..empty_state()
+    };
+    let StubbedHost {
+        mut core,
+        forge,
+        directory,
+        host,
+    } = StubbedHost::start(state, axum::Router::new());
+    let screen = Screen::Thread {
+        host: host.clone(),
+        thread: thread.id,
+    };
+    core.navigate(screen.clone());
+    let mut conversation = Conversation::new(&core);
+    conversation.sync_screen(&mut core);
+    forge
+        .take("GET", "/threads/first/transcript")
+        .respond(page("first"));
+    let saved = directory.path().join("last-conversation.json");
+    let sidebar = directory.path().join("snapshots/stub-forge.json");
+    wait_until(
+        "the initial conversation is available on disk",
+        LIVENESS,
+        || {
+            conversation.drain(&mut core);
+            holds(&conversation, "first") && sidebar.exists() && saved.exists()
+        },
+    );
+    assert!(
+        !std::fs::read_to_string(&saved)
+            .unwrap()
+            .contains("first-item")
+    );
+    drop(conversation);
+    drop(core);
+
+    let mut core = reopen_core(directory.path());
+    wait_until("the saved computer is paired", LIVENESS, || {
+        core.drain_with(|_, _| {});
+        core.host(&host).is_some()
+    });
+    assert_eq!(core.screen(), &screen);
+    let mut conversation = Conversation::new(&core);
+    conversation.sync_screen(&mut core);
+    assert!(holds(&conversation, "first"));
+    assert!(!conversation.rows.is_empty());
+    assert!(conversation.view.as_ref().unwrap().viewport.can_present());
+    let refresh = forge.take("GET", "/threads/first/transcript");
+    assert!(refresh.query().unwrap().contains("resume=41"));
+    refresh.respond(serde_json::Value::Null);
+    wait_until("the unchanged transcript was confirmed", LIVENESS, || {
+        conversation.drain(&mut core);
+        conversation.page_task.is_none()
+    });
+    assert!(holds(&conversation, "first"));
+    core.account_mut().sign_out();
+    wait_until("sign-out clears the last conversation", LIVENESS, || {
+        core.drain_with(|_, _| {});
+        core.host(&host).is_none()
+            && std::fs::read_to_string(&saved).is_ok_and(|text| text == "null")
+    });
 }

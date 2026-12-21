@@ -141,7 +141,7 @@ async fn todays_editor_reads_a_thread_from_the_last_released_forge() {
                             streamed.push(line);
                         }
                     }
-                    Update::State(_) | Update::Sidebar(_) => {}
+                    Update::State(_) | Update::Sidebar(_) | Update::Resume(_) => {}
                 }
             }
             streamed

@@ -830,6 +830,7 @@ pub(crate) type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Default, Deserialize)]
 struct WireMode {
+    resume: Option<artisan_api::Seq>,
     #[serde(default)]
     view: events::View,
     #[serde(default)]
@@ -895,34 +896,48 @@ fn default_engine_model(
     Some((config.engine, config.model?))
 }
 
-async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Result<Json<State>> {
+#[derive(serde::Serialize)]
+struct WorkspaceState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resumed_from: Option<artisan_api::Seq>,
+    #[serde(flatten)]
+    state: State,
+}
+
+async fn state(
+    AppState(app): AppState<App>,
+    Query(wire): Query<WireMode>,
+) -> Result<Json<WorkspaceState>> {
     if wire.view == events::View::Sidebar {
         let mut snapshot = app.hub.store().state_compact().await?;
         strip_wire_runs(&mut snapshot.runs);
-        return Ok(Json(State {
-            head: snapshot.head,
-            protocol: artisan_api::PROTOCOL_VERSION,
-            forge_version: app.forge_version.clone(),
-            desktop: artisan_api::desktop::Support::Unreported,
-            projects: snapshot.projects,
-            threads: snapshot.threads,
-            threads_next: snapshot.threads_next,
-            runs: snapshot.runs,
-            waiting: app.hub.store().items_awaiting_user().await?,
-            turn_holders: app.hub.store().items_holding_the_turn().await?,
-            settings: serde_json::Map::new(),
-            engines: Vec::new(),
-            engines_revision: None,
-            browsers: None,
-            browsers_revision: None,
-            account: None,
-            database_rollback: None,
+        return Ok(Json(WorkspaceState {
+            resumed_from: None,
+            state: State {
+                head: snapshot.head,
+                protocol: artisan_api::PROTOCOL_VERSION,
+                forge_version: app.forge_version.clone(),
+                desktop: artisan_api::desktop::Support::Unreported,
+                projects: snapshot.projects,
+                threads: snapshot.threads,
+                threads_next: snapshot.threads_next,
+                runs: snapshot.runs,
+                waiting: app.hub.store().items_awaiting_user().await?,
+                turn_holders: app.hub.store().items_holding_the_turn().await?,
+                settings: serde_json::Map::new(),
+                engines: Vec::new(),
+                engines_revision: None,
+                browsers: None,
+                browsers_revision: None,
+                account: None,
+                database_rollback: None,
+            },
         }));
     }
-    let mut snapshot = if wire.compact {
-        app.hub.store().state_compact().await?
-    } else {
-        app.hub.store().state().await?
+    let (mut snapshot, resumed_from) = match (wire.compact, wire.resume) {
+        (true, Some(since)) => app.hub.store().resume_state(since).await?,
+        (true, None) => (app.hub.store().state_compact().await?, None),
+        (false, _) => (app.hub.store().state().await?, None),
     };
     let engines_revision = app.hub.engines().revision();
     let preferred = wire
@@ -951,26 +966,29 @@ async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Re
     let browsers = app.browsers.browsers();
     let waiting = app.hub.store().items_awaiting_user().await?;
     let turn_holders = app.hub.store().items_holding_the_turn().await?;
-    Ok(Json(State {
-        waiting,
-        turn_holders,
-        account: Some(account()),
-        head: snapshot.head,
-        forge_version: app.forge_version.clone(),
-        desktop: forge_desktop::support()
-            .await
-            .advertised(wire.desktop_approval),
-        protocol: artisan_api::PROTOCOL_VERSION,
-        projects: snapshot.projects,
-        threads: snapshot.threads,
-        threads_next: snapshot.threads_next,
-        runs: snapshot.runs,
-        settings: snapshot.settings,
-        engines,
-        engines_revision: Some(engines_revision),
-        browsers: Some(browsers),
-        browsers_revision: Some(browsers_revision),
-        database_rollback: snapshot.database_rollback,
+    Ok(Json(WorkspaceState {
+        resumed_from,
+        state: State {
+            waiting,
+            turn_holders,
+            account: Some(account()),
+            head: snapshot.head,
+            forge_version: app.forge_version.clone(),
+            desktop: forge_desktop::support()
+                .await
+                .advertised(wire.desktop_approval),
+            protocol: artisan_api::PROTOCOL_VERSION,
+            projects: snapshot.projects,
+            threads: snapshot.threads,
+            threads_next: snapshot.threads_next,
+            runs: snapshot.runs,
+            settings: snapshot.settings,
+            engines,
+            engines_revision: Some(engines_revision),
+            browsers: Some(browsers),
+            browsers_revision: Some(browsers_revision),
+            database_rollback: snapshot.database_rollback,
+        },
     }))
 }
 
@@ -1300,13 +1318,18 @@ async fn transcript(
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<ItemsPage>> {
-    let page = app
-        .hub
-        .store()
-        .transcript_rows(&ThreadId(id), query)
-        .await?;
-    Ok(wire_page(page, wire.compact))
+) -> Result<Json<Option<ItemsPage>>> {
+    let id = ThreadId(id);
+    let store = app.hub.store();
+    if let Some(since) = wire.resume
+        && query.before.is_none()
+        && query.after.is_none()
+        && store.transcript_unchanged(&id, since).await?
+    {
+        return Ok(Json(None));
+    }
+    let page = store.transcript_rows(&id, query).await?;
+    Ok(Json(Some(wire_page(page, wire.compact).0)))
 }
 
 async fn text_search(

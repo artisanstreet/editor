@@ -506,7 +506,7 @@ impl TranscriptObservations {
         }
         state.reading = reading::Position::capture(conversation, app, viewport, clip, &state);
         let ready = conversation.view.as_ref().is_some_and(|view| {
-            view.viewport.loaded()
+            view.viewport.can_present()
                 && (!view.viewport.state().is_following()
                     || (viewport.distance_from_end <= 1.0
                         && viewport.visible.end == conversation.rows.len()))

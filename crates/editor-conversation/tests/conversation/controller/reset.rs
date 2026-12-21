@@ -76,6 +76,7 @@ pub(super) fn finish_tail(conversation: &mut Conversation, core: &mut Core) {
     enqueue(
         conversation,
         Completion::Page {
+            validated: None,
             origin: origin(conversation),
             fetch: Fetch::Tail,
             asked: Instant::now(),
@@ -105,6 +106,7 @@ fn reset_rejects_queued_pages_and_preserves_the_new_tail_until_it_loads() {
         enqueue(
             &conversation,
             Completion::Page {
+                validated: None,
                 origin: previous.clone(),
                 fetch,
                 asked: Instant::now(),
@@ -133,6 +135,7 @@ fn mismatched_fetch_in_current_generation_does_not_cancel_the_active_tail() {
     enqueue(
         &conversation,
         Completion::Page {
+            validated: None,
             origin: origin(&conversation),
             fetch: Fetch::Older { before: 10 },
             asked: Instant::now(),
