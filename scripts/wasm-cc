@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${WASM_CLANG:-clang}" "$@" -idirafter "$(dirname "$0")/../vendor/tree-sitter-language-wasm/include"
