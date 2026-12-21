@@ -19,7 +19,7 @@ async fn board_when(fixture: &Fixture, condition: impl Fn(&Board) -> bool + Send
     .await
 }
 
-async fn ready(fixture: &Fixture) -> ProjectId {
+pub(super) async fn ready(fixture: &Fixture) -> ProjectId {
     let store = fixture.hub.store();
     let enabled = store.daemon_start().await.unwrap();
     assert_ne!(enabled, 0);

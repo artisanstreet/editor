@@ -599,7 +599,9 @@ impl HostData {
             .filter(|(_, items)| !items.is_empty())
             .filter_map(|(id, _)| self.threads.get(id))
             .filter(|thread| {
-                !thread.archived && thread.parent_thread_id.as_ref() == Some(conversation)
+                !thread.archived
+                    && (thread.parent_thread_id.as_ref() == Some(conversation)
+                        || thread.delegated_to(conversation))
             })
             .min_by_key(|thread| thread.activity_at)
     }

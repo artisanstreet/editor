@@ -24,6 +24,23 @@ operation_error!(ActiveError(StorageError), "read active threads of {project}", 
 operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
 operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
 
+pub(crate) fn delegated(
+    conn: &rusqlite::Connection,
+    chat: &ThreadId,
+) -> Result<Vec<Thread>, StorageError> {
+    if !chat.is_daemon() || *chat == ProjectId::scratch().conversation() {
+        return Ok(Vec::new());
+    }
+    let mut workers: Vec<Thread> = read::many(
+        conn,
+        "daemon/delegated.sql",
+        include_str!("sql/daemon/delegated.sql"),
+        [ProjectId::scratch().conversation().as_str(), chat.as_str()],
+    )?;
+    workers.retain(|thread| thread.delegated_to(chat));
+    Ok(workers)
+}
+
 fn read_board(conn: &rusqlite::Connection) -> Result<Board, StorageError> {
     read::setting(conn, BOARD)?.map_or_else(|| Ok(Board::default()), read::from_value)
 }
@@ -158,12 +175,28 @@ impl Store {
     pub async fn daemon_workers(&self, thread: &ThreadId) -> Result<Vec<Item>, WorkersError> {
         let id = thread.clone();
         self.read(move |conn| {
-            read::many(
-                conn,
+            let tx = conn.unchecked_transaction().at("begin a worker snapshot")?;
+            let mut workers: Vec<Item> = read::many(
+                &tx,
                 "daemon/working.sql",
                 include_str!("sql/daemon/working.sql"),
                 [id.as_str()],
-            )
+            )?;
+            for worker in delegated(&tx, &id)? {
+                if let Some(task) = worker.spawned_by
+                    && let Some(item) = read::item(&tx, &task)?
+                {
+                    workers.push(item);
+                }
+            }
+            workers.sort_by_key(|item| {
+                (
+                    item.status != Status::AwaitingUser,
+                    std::cmp::Reverse(item.position),
+                )
+            });
+            workers.truncate(8);
+            Ok::<_, StorageError>(workers)
         })
         .await
         .map_err(|cause| WorkersError {

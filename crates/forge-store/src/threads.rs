@@ -570,7 +570,10 @@ impl Store {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
             let mut local = Vec::new();
-            for thread in read::agent_threads(&tx, &parent)? {
+            for thread in read::agent_threads(&tx, &parent)?
+                .into_iter()
+                .chain(crate::daemon::delegated(&tx, &parent)?)
+            {
                 if let Some(agent) = &thread.spawned_by
                     && let Some(item) = read::item(&tx, agent)?
                 {

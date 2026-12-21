@@ -1000,6 +1000,27 @@ impl Hub {
                 None => None,
             },
         };
+        self.authorized_agent(caller, id, item).await
+    }
+
+    async fn authorized_agent(
+        &self,
+        caller: &ThreadId,
+        id: &str,
+        item: Option<Item>,
+    ) -> Result<(Item, AgentChild), AgentLookupError> {
+        if caller.is_daemon()
+            && let Some(task) = &item
+            && &task.thread_id != caller
+            && task.thread_id == artisan_api::ProjectId::scratch().conversation()
+            && !task.status.is_terminal()
+            && let Some(child) = local_child_thread(&task.kind)
+            && let Some(worker) = self.store().thread(child).await?
+            && worker.delegated_to(caller)
+            && worker.spawned_by.as_ref() == Some(&task.id)
+        {
+            return validate_agent_item(&task.thread_id.clone(), id, item);
+        }
         validate_agent_item(caller, id, item)
     }
 
@@ -1430,7 +1451,7 @@ impl Hub {
             .map_err(AgentLookupError::from)?;
         let mut found = Vec::with_capacity(ids.len());
         for (id, item) in ids.iter().zip(looked_up) {
-            found.push(validate_agent_item(caller, id, item)?);
+            found.push(self.authorized_agent(caller, id, item).await?);
         }
         let _waiting = Waiting::new(self, found.iter().map(|(item, _)| item.id.clone()));
         let mut watch_keys = Vec::with_capacity(found.len() * 2);

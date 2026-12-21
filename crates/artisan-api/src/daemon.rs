@@ -50,6 +50,15 @@ impl crate::Thread {
     }
 
     #[must_use]
+    pub fn delegated_to(&self, chat: &ThreadId) -> bool {
+        !self.archived
+            && self.spawned_by.is_some()
+            && !self.project_id.is_scratch()
+            && self.parent_thread_id.as_ref() == Some(&ProjectId::scratch().conversation())
+            && self.project_id.conversation() == *chat
+    }
+
+    #[must_use]
     pub fn is_drone(&self) -> bool {
         self.spawned_by.is_some()
             && self

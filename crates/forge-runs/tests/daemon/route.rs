@@ -429,3 +429,105 @@ async fn a_peer_uses_the_destination_worker_and_only_the_origin_reports_the_resu
         ItemKind::AssistantMessage { .. } | ItemKind::UserMessage { .. }
     )));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_can_steer_its_own_live_task_without_reading_the_personal_conversation() {
+    let active = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let fixture = setup(Arc::new({
+        let active = Arc::clone(&active);
+        let release = Arc::clone(&release);
+        move |turn, io| {
+            let active = Arc::clone(&active);
+            let release = Arc::clone(&release);
+            let sent = sent.clone();
+            Box::pin(async move {
+                io.emit(EngineEvent::InputAccepted {
+                    id: turn.input.id.clone(),
+                })
+                .await;
+                if turn.thread_id == ProjectId::scratch().conversation() {
+                    io.emit(reply("personal", "Saved.")).await;
+                } else if turn.thread_id.is_daemon() {
+                    sent.send(turn.input.text).unwrap();
+                    io.emit(reply("project", "The build is still running."))
+                        .await;
+                } else if turn.input.text.contains("Run all checks") {
+                    active.notify_one();
+                    release.notified().await;
+                    io.emit(reply("checking", "Started checking.")).await;
+                } else {
+                    sent.send(turn.input.text).unwrap();
+                    io.emit(reply("done", "Only Linux.")).await;
+                }
+                Outcome::done()
+            })
+        }
+    }))
+    .await;
+    let project = daemon_service::ready(&fixture).await;
+    let hub = &fixture.hub;
+    let main = ProjectId::scratch().conversation();
+    hub.send_message(&main, message("Personal conversation only"))
+        .await
+        .unwrap();
+    fixture.settled_of(&main).await;
+    let task = hub
+        .daemon_task(
+            &main,
+            project,
+            SpawnAgent {
+                task: "Review build".into(),
+                prompt: "Run all checks".into(),
+                ..SpawnAgent::default()
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(test_support::wait::LIVENESS, active.notified())
+        .await
+        .unwrap();
+    let chat = &fixture.thread_id;
+    for other in [ProjectId::new().conversation(), ThreadId::new()] {
+        assert!(matches!(
+            hub.agent_status(&other, task.agent.as_str()).await,
+            Err(AgentQueryError::Lookup(AgentLookupError::Refused { .. }))
+        ));
+    }
+    assert!(
+        hub.agents(chat)
+            .await
+            .unwrap()
+            .iter()
+            .any(|agent| agent.agent == task.agent)
+    );
+    ask(&fixture, "What is happening?").await;
+    let context = received.try_recv().unwrap();
+    assert!(context.contains(task.agent.as_str()));
+    assert!(!context.contains("Personal conversation only"));
+    hub.message_agent(chat, task.agent.as_str(), "Only check Linux".into())
+        .await
+        .unwrap();
+    release.notify_one();
+    let corrected = tokio::time::timeout(test_support::wait::LIVENESS, received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(corrected.contains("Only check Linux"));
+    fixture.settled_of(&task.thread).await;
+    test_support::wait::while_progressing(
+        "personal worker to settle",
+        test_support::wait::LIVENESS,
+        || hub.store().head(),
+        || async {
+            let status = hub.agent_status(&main, task.agent.as_str()).await.unwrap();
+            (status.state == AgentState::Done).then_some(())
+        },
+    )
+    .await;
+    assert!(matches!(
+        hub.agent_status(chat, task.agent.as_str()).await,
+        Err(AgentQueryError::Lookup(AgentLookupError::Refused { .. }))
+    ));
+}
