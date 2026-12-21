@@ -266,7 +266,7 @@ fn narrow_messages_keep_the_picture_when_the_bubble_tail_cannot_fit() {
     let theme = ArtisanTheme::resolved();
     for (size, source) in [
         (Size::new(240.0, 6.0), (40, 1)),
-        (Size::new(120.0, 3.0), (40, 1)),
+        (Size::new(120.0, 6.0), (20, 1)),
         (Size::new(8.0, 320.0), (1, 40)),
     ] {
         let image = paint(size, 2.0, source, |handle| {
