@@ -726,13 +726,38 @@ impl RowFactory {
             ..
         } = *cx;
         if self.scope.thread.is_daemon() && self.scope.agent.is_none() {
-            return Some(self.statuses.borrow().render(
-                key,
-                status::StatusText::Status("Working…".to_owned()),
-                true,
-                self.reduced_motion,
-                &self.theme,
-            ));
+            use aqua_ui::{element::Container, style::Style};
+            use editor_ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
+            let pulses = row_owner
+                .motion
+                .borrow_mut()
+                .typing(self.now, self.reduced_motion);
+            let dots = Container::row()
+                .spaced(Space::S4)
+                .children(pulses.map(|pulse| {
+                    editor_ui::kit::TextRole::Prose
+                        .text(&self.theme, "●")
+                        .hsl_color(self.theme.colors.text_muted.to_reference_text_color())
+                        .build()
+                        .style(
+                            Style::new()
+                                .opacity(0.45 + 0.55 * pulse)
+                                .transform(aqua_core::Transform2D::translate(0.0, -3.0 * pulse)),
+                        )
+                }))
+                .build()
+                .aria_hidden();
+            let bubble = ChatBubbleSegment::new(self.theme, SegmentPosition::Single, dots)
+                .assistant()
+                .build();
+            return Some(
+                Container::column()
+                    .style(Style::new().align(aqua_ui::AlignItems::START))
+                    .child(bubble)
+                    .build()
+                    .role(aqua_core::Role::Group)
+                    .aria_label("Typing"),
+            );
         }
         status::run(&row.model, run, &self.theme, |mut text, live, theme| {
             let label = match &mut text {

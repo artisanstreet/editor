@@ -59,6 +59,7 @@ pub struct RowMotion {
     entrances: HashMap<crate::conversation::fold::RowKey, EntranceState>,
     status: Option<StatusLabel>,
     arrivals: HashMap<String, (bool, Option<Instant>)>,
+    typing_since: Option<Instant>,
     animating: bool,
     refit: Option<Rc<dyn Fn()>>,
 }
@@ -80,6 +81,7 @@ impl RowMotion {
             self.compactions.clear();
             self.entrances.clear();
             self.status = None;
+            self.typing_since = None;
             self.arrivals.clear();
             self.animating = false;
             self.scope = Some(scope.clone());
@@ -174,6 +176,20 @@ impl RowMotion {
             reveal: MotionCurve::EaseOut.sample_f32(elapsed.as_secs_f64() / 0.25),
             height,
             settling: elapsed < std::time::Duration::from_millis(205),
+        })
+    }
+
+    pub fn typing(&mut self, now: Instant, reduced_motion: bool) -> [f32; 3] {
+        if reduced_motion {
+            return [0.75; 3];
+        }
+        self.animating = true;
+        let elapsed = now
+            .saturating_duration_since(*self.typing_since.get_or_insert(now))
+            .as_secs_f32();
+        [0.0, 0.15, 0.30].map(|delay| {
+            let phase = (elapsed - delay).rem_euclid(1.2);
+            (phase.min(0.5) * std::f32::consts::TAU).sin().max(0.0)
         })
     }
 

@@ -229,7 +229,11 @@ impl RowFactory {
                 SegmentPosition::for_index(block, count),
                 element,
             )
-            .assistant();
+            .assistant()
+            .arrival(self.bubble_arrival(
+                row_owner,
+                row.model.ui.get(&item.id).and_then(|ui| ui.arrived),
+            ));
             aqua_ui::element::Container::column()
                 .width(aqua_ui::style::Length::Pct(100.0))
                 .style(aqua_ui::style::Style::new().align(aqua_ui::AlignItems::START))

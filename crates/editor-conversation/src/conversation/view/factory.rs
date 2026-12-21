@@ -369,8 +369,7 @@ pub fn row_settles_statically(model: &RowModel, now: Instant) -> bool {
 
 impl RowFactory {
     fn instant_reveal(&self) -> bool {
-        self.scope.thread.is_daemon()
-            || self.reduced_motion
+        self.reduced_motion
             || self
                 .reveals
                 .as_ref()
