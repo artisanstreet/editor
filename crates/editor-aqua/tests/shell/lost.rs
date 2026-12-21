@@ -218,6 +218,57 @@ fn a_window_with_no_reachable_machine_shows_only_the_loading_screen() {
 }
 
 #[test]
+fn a_quiet_disconnect_reveals_the_reason_without_other_frame_requests() {
+    use editor_aqua::core::{EditorFiles, Problem};
+    use editor_aqua::shell::application::{NotificationStart, ShellApplication};
+    use test_support::clock::ManualClock;
+    use test_support::editor::shell::headless;
+
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let mut opened = ThreadShell::open_at("studio", "quiet", Motion::Reduced, clock.clock());
+    opened.workspace().conversation_mut().landing = None;
+    let window = opened.window("lost");
+    let mut runtime = headless(window.clone());
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.notifications_start = NotificationStart::Disabled;
+    app.shell = opened.shell;
+    let ui = app.ui.ui_mut();
+    app.views.build(&mut app.shell, ui, &window).unwrap();
+    app.shell.core.host_mut(&opened.host.id).unwrap().status = ConnectionStatus::Offline {
+        attempt: 1,
+        reason: Problem::new("Lost the connection to Forge."),
+        fault: None,
+    };
+    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+    app.mounted = true;
+    runtime.dispatch_frame_completed(&mut app, window.id, 1);
+    assert!(app.ui.ui().find_debug_selector(lost::SCREEN).is_none());
+    let start = runtime.clock();
+    clock.advance(GRACE);
+    runtime.draw_ready(&mut app, start + GRACE);
+    assert!(
+        app.ui.ui().find_debug_selector(lost::SCREEN).is_some(),
+        "without a retry or input the disconnected workspace stayed on screen"
+    );
+    assert!(app.ui.ui().find_debug_selector(lost::GEAR).is_none());
+    runtime.dispatch_frame_completed(&mut app, window.id, 2);
+    clock.advance(EXPLAIN_AFTER);
+    runtime.draw_ready(&mut app, start + GRACE + EXPLAIN_AFTER);
+    assert!(
+        app.ui.ui().find_debug_selector(lost::GEAR).is_some(),
+        "reduced motion never revealed the recovery controls"
+    );
+}
+
+#[test]
 fn a_forge_that_stops_streaming_brings_the_loading_screen_only_after_the_grace() {
     let forge = editor_aqua::core::runtime::runtime().block_on(
         test_support::editor::forge::StubForge::serve(empty_state(), axum::Router::new()),
