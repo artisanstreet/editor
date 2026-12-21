@@ -6,11 +6,13 @@ Turn on **Settings → Experiments → Daemon** and Editor opens on a short brie
 
 The experiment tests whether people can stop managing threads without losing track of work, control over their computers or confidence in their remaining usage.
 
-## Two levels of Daemon
+## One assistant across projects
 
-**Main Daemon** is your personal assistant. There is one per account, with a username, avatar, personality and ongoing conversation of its own. Talk to it without choosing a project, even before adding your first one. It handles personal requests, coordinates work across accessible projects and owns the promises it makes to you.
+Your assistant always appears first, with the avatar and username you chose. Open that chat for anything personal or spanning several projects. Select a project underneath to talk to the same assistant with that project's work already in context. If you named your assistant Bev, the list might read **Bev**, **Editor**, **Cloud**.
 
-**Project Daemons** sit under Main. Each registered project has one persistent coordinator with its own chat, memory, workspace and tasks. It speaks plainly under the project's name and icon. It has no persona, nickname, personal avatar or independent relationship with the user. You can message it directly without spending a Main turn. It can delegate execution to temporary Drones.
+All of these conversations are Daemons. “Main Daemon” and “Project Daemon” describe internal responsibilities only. Never display those distinctions as headings, badges, settings labels, notifications or introductions. Use the assistant's name and project names wherever people choose a conversation.
+
+Internally, Main coordinates requests across accessible projects. Each project has its own persistent coordinator, chat, memory, workspace and tasks. It can answer directly in the shared voice and delegate to temporary Drones without an extra Main turn. The personal conversation works even before the first project is added.
 
 ### Who answers?
 
@@ -44,7 +46,7 @@ The experiment starts off. Enabling it applies to every project. Sync the prefer
 | Surface | Experiment enabled |
 | --- | --- |
 | Launch and Home | Open the saved briefing immediately. Replace New thread with Home. No blank prompt, project picker or composer on Home. |
-| Sidebar | Pin the Main Daemon by avatar and username below Home. List each project once with its project icon and name. Mark unread replies and pending decisions on the owning chat. No nested thread list. Keep Search, Marketplace, Computers, Usage and account access. |
+| Sidebar | Pin the assistant at the very top, above Home and all projects. Keep it visible as projects scroll, reorder or gain unread messages. List each project once directly beneath it by icon and name. Keep Home in the navigation controls outside the conversation list. Mark unread replies and pending decisions on the owning chat. No nested thread list. Keep Search, Marketplace, Computers, Usage and account access. |
 | Project | Open one ongoing chat. Show the project identity in the centered lip. Keep Activity and project settings within reach. |
 | Composer | Send to the Daemon shown above the conversation. Keep attachments, dictation and send. Move the default model picker into assistant settings. A model change never creates a visible chat. |
 | Navigation | New thread commands, shortcuts and empty tabs lead to Home. Opening the same project twice focuses its existing chat. Back from a briefing link restores the previous Home position. |
@@ -77,7 +79,7 @@ Home and Main are separate sidebar destinations. Home has a direct link to messa
 
 Render complete, short message bubbles with the user's messages on the right and the assistant's on the left. Use a subtle typing indicator for a pending reply. Remove it once the reply arrives or the turn fails. Background work has its own Activity indicator. Never stream tokens, reasoning, tool output or partial Markdown into the conversation. Long material opens as a document, comparison or task detail.
 
-### Shared instructions for both Daemons
+### Shared instructions for every conversation
 
 > Answer the question first. Usually one or two short sentences will do. Send one complete thought at a time. Don't split an essay into ten bubbles.
 >
@@ -89,7 +91,9 @@ Render complete, short message bubbles with the user's messages on the right and
 >
 > You can notice something, remember it or act on it without sending a message. Never invent a reason to interrupt.
 
-Main adds the user’s chosen personality and conversational tone. Project Daemons keep a neutral voice and use project terminology. A change to Main’s personality never alters a project prompt.
+Every chat uses the same account profile for personality, tone, vocabulary and reply length. Resolve the current profile on each turn, including after a model change or session resume. A style edit applies to existing and future conversations on their next turn. No per-project copies can drift out of sync.
+
+Project instructions supply terminology and working conventions. Sharing a voice never grants access to personal messages, another project's memory, files or permissions.
 
 ### Delivery and routing
 
@@ -101,13 +105,13 @@ Each accepted request keeps its originating message, owner, current task state a
 
 ## Configuring the assistant
 
-Start with account defaults and allow project overrides with a reset to inherited values. Set username, avatar and personality once for Main. Project overrides cover work instructions, enabled tools, working hours, notification rules, workspace location, concurrency and budgets. Show effective settings. Conversational changes use the same validated settings operations and show what changed. A casual remark must never silently expand permissions or enable paid usage.
+Start with account defaults and allow project overrides with a reset to inherited values. Set username, avatar and personality once for the whole account. Project overrides cover work instructions, enabled tools, working hours, notification rules, workspace location, concurrency and budgets. Show effective settings. Conversational changes use the same validated settings operations and show what changed. A casual remark must never silently expand permissions or enable paid usage.
 
 | Role | Responsibility | Typical selection priority |
 | --- | --- | --- |
 | Stimuli | Judge events that survive deterministic filters | Low cost and latency |
-| Main Daemon | Coordinate projects and own the personal conversation | Judgment and conversational quality |
-| Project Daemon | Manage one project, answer directly and supervise Drones | Project knowledge and task routing |
+| Personal chat | Coordinate projects and own the personal conversation | Judgment and conversational quality |
+| Project chats | Manage one project, answer directly and supervise Drones | Project knowledge and task routing |
 | Drone | Execute a scoped task and return evidence | Tools and task capability |
 | Memory | Consolidate decisions and maintain retrievable knowledge | Accuracy and cost |
 | Summary | Write the cross-project Home briefing | Concise synthesis and low cost |
@@ -173,8 +177,9 @@ Compare pre-expiry compaction with starting fresh on the next turn. Measure tota
 6. Replay the same failure burst at each initiative level. Verify zero autonomous investigations, one read-only investigation or one verified repair respectively. Confirm that a repair triggering CI cannot start a repair loop.
 7. Correct a remembered decision, rotate the session and ask why the design changed. Retrieve the corrected decision with its source. Remove access to the project and verify its content disappears from Home.
 8. Run with no eligible summary model, an offline workspace and an exhausted background budget. Keep direct chat available when its own model has capacity. Show pending decisions without fabricated updates.
-9. Ask Main about two projects, one offline. Get one qualified answer. Open the available project directly and steer its task without a second acknowledgment in Main. Verify that changing Main’s username and personality leaves both projects’ identities and instructions intact.
+9. Ask Main about two projects, one offline. Get one qualified answer. Open the available project directly and steer its task without a second acknowledgment in Main. Verify that only authorized task context crossed projects.
 10. Resize each chat and toggle the sidebar. Check that the lip, message column and composer stay centered together, the first bubble is readable and the former right rail occupies no space.
+11. Scroll a long project list and trigger unread replies while Home is open. The assistant stays first. Only the chosen username and project names identify chats. Change the preferred style to terse replies, then resume an existing project on a fallback model and add a new project. Both use the updated style while keeping their own names, instructions and history.
 
 ## Experiment review
 
