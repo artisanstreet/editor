@@ -85,10 +85,10 @@ pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{
-    EditorCall, EditorReply, EngineBehaviour, SETTINGS, SHOW_ALL_MODELS_KEY, SUBAGENT_LIMIT_KEY,
-    SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingValueError, SubagentLimit, Switch,
-    THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl, superseded_setting,
-    switch_decl,
+    CURATED_MODELS_KEY, EditorCall, EditorReply, EngineBehaviour, SETTINGS, SHOW_ALL_MODELS_KEY,
+    SUBAGENT_LIMIT_KEY, SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingValueError,
+    SubagentLimit, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl,
+    superseded_setting, switch_decl,
 };
 pub use source_index::{
     SOURCE_INDEX_PAGE_LEAVES, SOURCE_INDEX_VERSION, SourceIndexFormat, SourceIndexHeader,

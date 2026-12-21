@@ -466,7 +466,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, "theme", choice.as_str().into());
         }
         ViewAction::SetCuratedModels(curated) => {
-            controller.set_editor_setting(core, "curated_models", curated.into());
+            controller.set_editor_setting(core, artisan_api::CURATED_MODELS_KEY, curated.into());
         }
         ViewAction::SetHighContrast(choice) => {
             controller.set_editor_setting(core, "high_contrast", choice.into());
@@ -2243,7 +2243,7 @@ fn interface_rows(
     let curated = Switch::new(
         "settings-switch-models",
         *theme,
-        !preferences.show_all_models.on() && preferences.hide_bad_model_options.on(),
+        preferences.curated_models(),
         "Curated models",
     )
     .on_change({
