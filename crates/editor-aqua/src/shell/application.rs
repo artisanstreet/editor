@@ -199,6 +199,8 @@ pub struct ShellApplication<V> {
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    model_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 3],
+    model_keys: [String; 3],
     pub daemon_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -514,6 +516,7 @@ impl<V: SectionViews> ShellApplication<V> {
             &mut self.gear_popup,
         ]
         .into_iter()
+        .chain(self.model_popups.iter_mut())
         .flatten()
         {
             if popup.is_open(self.ui.ui()) {
@@ -639,6 +642,8 @@ impl<V: SectionViews> ShellApplication<V> {
             artwork_popup: None,
             zoom_popup: None,
             subagent_popup: None,
+            model_popups: Default::default(),
+            model_keys: Default::default(),
             daemon_popup: None,
             retention_popup: None,
             version_popup: None,
@@ -1080,6 +1085,9 @@ impl<V: SectionViews> ShellApplication<V> {
         close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
         close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
         close_popup(self.ui.ui_mut(), &mut self.retention_popup);
+        for slot in self.model_popups.iter_mut().rev() {
+            close_popup(self.ui.ui_mut(), slot);
+        }
         close_popup(self.ui.ui_mut(), &mut self.daemon_popup);
         close_popup(self.ui.ui_mut(), &mut self.version_popup);
         close_popup(self.ui.ui_mut(), &mut self.gear_popup);
@@ -1152,7 +1160,39 @@ impl<V: SectionViews> ShellApplication<V> {
         } else {
             ("settings-daemon", None)
         };
+        let menus = if settings_open && let Some(host) = host {
+            let app = self.ui.ui();
+            crate::settings::daemon::models::popups(
+                settings,
+                host,
+                self.shell.core.clock().timestamp(),
+                &theme,
+                emit(),
+                app.overlay_area().size(),
+                crate::shell::wheel::kept_offset(app, crate::ui::scroll::MODEL_MENU).y,
+            )
+        } else {
+            [None, None, None]
+        };
         let ui = self.ui.ui_mut();
+        for (index, menu) in menus.into_iter().enumerate() {
+            let key = menu.as_ref().map_or("", |(key, _, _)| key.as_str());
+            if self.model_keys[index] != key {
+                for slot in self.model_popups[index..].iter_mut().rev() {
+                    close_popup(ui, slot);
+                }
+                self.model_keys[index] = key.to_owned();
+            }
+            if let Some((key, element, options)) = menu {
+                sync_popup(
+                    ui,
+                    &mut self.model_popups[index],
+                    &key,
+                    Some((element, options)),
+                    now,
+                );
+            }
+        }
         for (popup, key, content) in [
             (&mut self.daemon_popup, daemon_key, daemon),
             (&mut self.font_popup, "settings-font-set", font),
@@ -1711,6 +1751,49 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         }
         #[cfg(target_arch = "wasm32")]
         self.drain_browser_input(ctx, id);
+        if self.model_popups[0].is_some() {
+            if let InputEvent::PointerDown(pointer, aqua_core::PointerButton::Secondary) = event
+                && self.model_popups[0]
+                    .as_ref()
+                    .and_then(|popup| popup.bounds(self.ui.ui()))
+                    .is_some_and(|rect| rect.contains(pointer.position))
+                && let Some(workspace) = self.shell.entry.workspace()
+                && let Some(host) = self.shell.core.active_host()
+                && crate::settings::daemon::models::context(
+                    &workspace.settings,
+                    self.ui.ui(),
+                    host,
+                    self.shell.core.clock().timestamp(),
+                    pointer.position,
+                    workspace.settings_emit(),
+                )
+            {
+                self.drain(ctx, id, true);
+                ctx.request_frame(id, FrameReason::ANIMATION);
+                return;
+            }
+            let outside = match event {
+                InputEvent::PointerDown(pointer, aqua_core::PointerButton::Primary) => {
+                    !self.model_popups.iter().flatten().any(|popup| {
+                        popup
+                            .bounds(self.ui.ui())
+                            .is_some_and(|bounds| bounds.contains(pointer.position))
+                    })
+                }
+                InputEvent::KeyDown(key) => {
+                    key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
+                }
+                _ => false,
+            };
+            if outside {
+                for popup in self.model_popups.iter_mut().rev() {
+                    close_popup(self.ui.ui_mut(), popup);
+                }
+                self.drain(ctx, id, true);
+                ctx.request_frame(id, FrameReason::ANIMATION);
+                return;
+            }
+        }
         for popup in [
             &mut self.font_popup,
             &mut self.speech_popup,

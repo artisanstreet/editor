@@ -28,6 +28,7 @@ artisan-payload.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+editor-composer.workspace = true
 editor-core.workspace = true
 editor-speech.workspace = true
 editor-ui.workspace = true

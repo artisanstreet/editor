@@ -1,268 +1,155 @@
-use super::controls::{Group, Panel, Setting, row};
 use super::{
-    Action, Assignment, Change, Choice, Emit, Field, HostData, OptionValue, Role,
-    SettingsController,
+    Action, Emit, SettingsController, ViewAction,
+    controls::{Group, Panel, row},
 };
-use crate::settings::ui;
-use artisan_api::daemon::board::{Receipt, Usd};
-use artisan_api::daemon::{Catalog, DAY};
-use artisan_api::{EngineId, Model, Timestamp};
-use editor_ui::{local_time, select::SelectEntry, theme::ArtisanTheme};
+use aqua_core::Size;
+use aqua_ui::popup::{PopupFocus, PopupOptions};
+use artisan_api::{
+    EngineConfig, Timestamp,
+    daemon::{Assignment, Choice, PROFILE, Profile, Role},
+};
+use editor_composer::{
+    model_hover::ModelTarget,
+    view::{
+        ComposerAction as Pick, Dispatch,
+        selection::{self, MenuView, Popup, Selection},
+    },
+};
+use editor_core::{Core, HostData, Screen, SettingsPage};
+use editor_ui::{
+    carved::{
+        glyph::Icon,
+        menu::{ActionMenu, Entry, MenuItem},
+    },
+    theme::ArtisanTheme,
+};
+use std::rc::Rc;
 
-fn change(value: Change) -> Action {
-    Action::Select(OptionValue::Change(value))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent {
+    Assistant,
+    Drone,
+    Stimuli,
 }
 
-fn role_hint(role: Role) -> &'static str {
-    match role {
-        Role::Personal => "Answers you and coordinates work across projects.",
-        Role::Project => "Keeps the conversation and context for each project.",
-        Role::Drone => "Carries out tasks and verifies the results.",
-        Role::Stimuli => "Checks whether a development event needs attention.",
-        Role::Summary => "Writes the saved briefing on Home.",
-        Role::Memory => "Condenses longer chats into local checkpoints.",
+impl Agent {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Assistant => "daemon-assistant-model",
+            Self::Drone => "daemon-drone-model",
+            Self::Stimuli => "daemon-stimuli-model",
+        }
     }
-}
-
-fn model<'a>(host: &'a HostData, choice: &Choice) -> Option<&'a Model> {
-    host.engines
-        .get(&choice.engine)?
-        .models
-        .iter()
-        .find(|model| model.id == choice.model)
-}
-
-fn label(host: &HostData, choice: &Choice) -> String {
-    let name = model(host, choice).map_or(choice.model.as_str(), |model| model.name.as_str());
-    format!("{} · {name}", choice.engine.display_name())
-}
-
-fn available(catalog: &Catalog<'_>, choice: &Choice) -> String {
-    let selected = match catalog.select(choice) {
-        Ok(selected) => selected,
-        Err(error) => return error.to_string(),
-    };
-    let source = if selected.metered {
-        "Metered"
-    } else if choice.engine == EngineId::OpenCode {
-        "OpenCode"
-    } else {
-        "Subscription"
-    };
-    let Some(window) = selected.limit else {
-        return format!("{source} · Usage unavailable");
-    };
-    let remaining = (100.0 - window.used_percent).clamp(0.0, 100.0);
-    let reset = window
-        .resets_at
-        .and_then(local_time::date_and_time)
-        .map_or_else(String::new, |date| format!(" · Resets {date}"));
-    format!("{source} · {remaining:.0}% left{reset}")
-}
-
-fn reasoning(panel: &Panel<'_>, index: Option<usize>, choice: &Choice) -> Option<Setting> {
-    let model = model(panel.host, choice)?;
-    let options = if choice.engine == EngineId::OpenCode {
-        model
-            .variants
-            .iter()
-            .map(|variant| (&variant.id, &variant.label))
-            .collect::<Vec<_>>()
-    } else {
-        model
-            .efforts
-            .iter()
-            .map(|effort| (effort, effort))
-            .collect()
-    };
-    if options.is_empty() {
-        return None;
+    fn name(self) -> &'static str {
+        match self {
+            Self::Assistant => "Assistant",
+            Self::Drone => "Drone",
+            Self::Stimuli => "Stimuli",
+        }
     }
-    let value = |reasoning| OptionValue::Change(Change::Reasoning(index, reasoning));
-    let mut entries = vec![SelectEntry::item(value(None), "Default")];
-    entries.extend(
-        options
-            .into_iter()
-            .map(|(id, name)| SelectEntry::item(value(Some(id.clone())), name.clone())),
-    );
-    let key = index.map_or("daemon-effort", |i| {
-        [
-            "daemon-effort-1",
-            "daemon-effort-2",
-            "daemon-effort-3",
-            "daemon-effort-4",
-        ][i]
-    });
-    let control = panel.select(
-        key,
-        "Default",
-        Some(value(choice.reasoning.clone())),
-        entries,
-    );
-    Some(row("Reasoning", "", Some(control)))
-}
+    fn role(self) -> Role {
+        match self {
+            Self::Assistant => Role::Personal,
+            Self::Drone => Role::Drone,
+            Self::Stimuli => Role::Stimuli,
+        }
+    }
+    fn assignment(self, host: &HostData, now: Timestamp) -> Assignment {
+        let role = self.role();
+        let mut assignment = host
+            .settings
+            .daemon_profile()
+            .assignment(&artisan_api::ProjectId::scratch(), role);
+        assignment.preferred = host
+            .daemon_catalog(role, now)
+            .primary(&assignment, host.settings.default_engine_config());
+        assignment
+    }
 
-fn model_entries(
-    catalog: &Catalog<'_>,
-    assignment: &Assignment,
-) -> (Vec<SelectEntry<OptionValue>>, Vec<SelectEntry<OptionValue>>) {
-    let preferred = |choice| OptionValue::Change(Change::Preferred(choice));
-    let mut choices = vec![SelectEntry::item(preferred(None), "Default model")];
-    let mut additions = Vec::new();
-    for engine in &catalog.engines {
-        for model in engine.models.iter() {
-            let choice = Choice::of(engine.engine, model);
-            let title = format!("{} · {}", engine.engine.display_name(), model.name);
-            let selected = assignment
-                .preferred
-                .as_ref()
-                .filter(|picked| picked.same_model(&choice))
-                .unwrap_or(&choice);
-            choices.push(SelectEntry::item(
-                preferred(Some(selected.clone())),
-                title.clone(),
-            ));
-            if !assignment
-                .preferred
-                .iter()
-                .chain(&assignment.fallbacks)
-                .any(|picked| picked.same_model(&choice))
-            {
-                additions.push(SelectEntry::item(
-                    OptionValue::Change(Change::Add(choice)),
-                    title,
-                ));
+    pub fn update(self, profile: &mut Profile, mut assignment: Assignment, edit: Edit) {
+        match edit {
+            Edit::Primary(choice) => {
+                assignment
+                    .fallbacks
+                    .retain(|other| !other.same_model(&choice));
+                assignment.preferred = Some(choice);
+            }
+            Edit::Fallback(choice) => {
+                if assignment
+                    .preferred
+                    .as_ref()
+                    .is_some_and(|other| other.same_model(&choice))
+                {
+                    return;
+                }
+                if let Some(index) = assignment
+                    .fallbacks
+                    .iter()
+                    .position(|other| other.same_model(&choice))
+                {
+                    assignment.fallbacks.remove(index);
+                } else {
+                    assignment.fallbacks.push(choice);
+                }
+            }
+            Edit::Tune(choice) => {
+                if let Some(existing) = assignment
+                    .fallbacks
+                    .iter_mut()
+                    .find(|other| other.same_model(&choice))
+                {
+                    *existing = choice;
+                } else {
+                    assignment.preferred = Some(choice);
+                }
             }
         }
+        profile.roles.insert(self.role(), assignment);
     }
-    (choices, additions)
 }
 
-fn choice_rows(panel: &Panel<'_>, catalog: &Catalog<'_>, assignment: &Assignment) -> Vec<Setting> {
-    let host = panel.host;
-    let preferred = |choice| OptionValue::Change(Change::Preferred(choice));
-    let mut chosen = assignment.clone();
-    chosen.preferred = catalog.primary(assignment, host.settings.default_engine_config());
-    let (choices, additions) = model_entries(catalog, &chosen);
-    let model = panel.select(
-        "daemon-model",
-        "Select model",
-        Some(preferred(assignment.preferred.clone())),
-        choices,
-    );
-    let active = chosen.preferred.as_ref();
-    let detail = active.map_or_else(
-        || "No model available. Check sign-in, limits and enabled engines.".to_owned(),
-        |choice| format!("{} · {}", label(host, choice), available(catalog, choice)),
-    );
-    let mut rows = vec![row("Preferred model", detail, Some(model))];
-    if let Some(choice) = &assignment.preferred {
-        rows.extend(reasoning(panel, None, choice));
-    }
-    for (index, choice) in assignment.fallbacks.iter().enumerate() {
-        let buttons = ui::actions()
-            .children((index > 0).then(|| {
-                panel.button(
-                    format!("daemon-earlier-{index}"),
-                    "Move up",
-                    change(Change::Promote(index)),
-                )
-            }))
-            .child(panel.button(
-                format!("daemon-remove-{index}"),
-                "Remove",
-                change(Change::Remove(index)),
-            ))
-            .build();
-        rows.push(row(
-            format!("{}. {}", index + 1, label(host, choice)),
-            available(catalog, choice),
-            Some(buttons),
-        ));
-        rows.extend(reasoning(panel, Some(index), choice));
-    }
-    if assignment.fallbacks.len() < 4 && !additions.is_empty() {
-        let control = panel.select("daemon-fallback", "Add model", None, additions);
-        rows.push(row(
-            "Fallbacks",
-            "Tried in order before a task starts. Only models you add can take over.",
-            Some(control),
-        ));
-        if let Some(suggestion) = catalog.suggestions(&chosen).into_iter().next() {
-            let why = if chosen
-                .preferred
-                .iter()
-                .chain(&chosen.fallbacks)
-                .any(|picked| picked.shares_allowance(&suggestion))
-            {
-                "May share the same allowance"
-            } else if chosen
-                .preferred
-                .as_ref()
-                .is_some_and(|picked| picked.engine == suggestion.engine)
-            {
-                "Different provider"
-            } else {
-                "Different engine"
-            };
-            let title = format!("Suggested · {}", label(host, &suggestion));
-            let detail = format!("{why} · {}", available(catalog, &suggestion));
-            rows.push(row(
-                title,
-                detail,
-                Some(panel.button("daemon-suggested", "Add", change(Change::Add(suggestion)))),
-            ));
-        }
-    }
-    rows
+#[derive(Debug)]
+pub enum Edit {
+    Primary(Choice),
+    Fallback(Choice),
+    Tune(Choice),
 }
 
-fn usage(panel: &Panel<'_>, now: Timestamp) -> Group {
-    let board = panel.host.settings.daemon_board();
-    let profile = panel.host.settings.daemon_profile();
-    let current = board.ledger.day == now.div_euclid(DAY);
-    let metered = if current { board.ledger.metered } else { 0 };
-    let spent = if current {
-        board.ledger.spent
-    } else {
-        Usd::default()
-    };
-    let status = match &board.ledger.receipt {
-        Receipt::Pending { .. } if current => {
-            "Waiting for the last charge. Further paid calls are on hold."
-        }
-        Receipt::Unreported if current => {
-            "Cost unavailable. Paid calls are paused until midnight UTC."
-        }
-        Receipt::Ready | Receipt::Pending { .. } | Receipt::Unreported => {
-            "Checked before each paid call. The last call can go over budget."
-        }
-    };
-    Group::rows(
-        "Usage on this computer",
-        vec![
-            panel.edit(
-                Field::Reserve,
-                "Conversation reserve",
-                "Percent of reported allowance protected from background work.",
-                &profile.reserve.to_string(),
-            ),
-            panel.edit(
-                Field::Metered,
-                "Metered requests per day",
-                &format!(
-                    "{metered} used today. Set both paid limits above zero to allow paid API calls."
-                ),
-                &profile.metered_limit.to_string(),
-            ),
-            panel.edit(
-                Field::Budget,
-                "Daily paid API budget (USD)",
-                &format!("${spent} reported today. {status}"),
-                &Usd::cents(profile.metered_cents).to_string(),
-            ),
-        ],
-    )
+#[derive(Clone, Debug)]
+pub enum Event {
+    Picker(Pick),
+    Context(ModelTarget),
+    Fallback(ModelTarget),
+    Dismiss(ModelTarget),
+}
+
+pub(super) struct Session {
+    agent: Agent,
+    selection: Selection,
+    context: Option<ModelTarget>,
+}
+
+fn config(host: &HostData, choice: &Choice) -> EngineConfig {
+    if let Some(model) = host
+        .engines
+        .get(&choice.engine)
+        .and_then(|status| status.models.iter().find(|m| m.id == choice.model))
+    {
+        return choice.config(model);
+    }
+    let mut config = EngineConfig::new(choice.engine);
+    config.model = Some(choice.model.clone());
+    config
+}
+
+fn sender(emit: &Emit, agent: Agent) -> Dispatch {
+    let emit = emit.clone();
+    Rc::new(move |action| {
+        emit(ViewAction::Daemon(Action::Model(
+            agent,
+            Event::Picker(action),
+        )))
+    })
 }
 
 pub(in crate::settings) fn models(
@@ -279,96 +166,276 @@ pub(in crate::settings) fn models(
         emit,
     };
     let mut groups = panel.errors();
-    let id = panel.form.project();
-    let role = panel.form.role();
-    let profile = host.settings.daemon_profile();
-    let assignment = profile.assignment(&id, role);
-    let entries = Role::ALL
+    let rows = [Agent::Assistant, Agent::Drone, Agent::Stimuli]
         .into_iter()
-        .filter(|role| id.is_scratch() || !matches!(role, Role::Personal | Role::Summary))
-        .map(|role| SelectEntry::item(OptionValue::Role(role), role.label()))
+        .map(|agent| {
+            let current = agent
+                .assignment(host, now)
+                .preferred
+                .as_ref()
+                .map(|choice| config(host, choice));
+            let trigger = selection::trigger(
+                agent.key(),
+                theme,
+                host,
+                current.as_ref(),
+                sender(emit, agent),
+            );
+            row(agent.name(), "", Some(trigger))
+        })
         .collect();
-    let select = panel.select(
-        "daemon-role",
-        "Role",
-        Some(OptionValue::Role(role)),
-        entries,
-    );
-    let mut which = vec![
-        panel.scope("daemon-model-scope"),
-        row("Role", role_hint(role), Some(select)),
-    ];
-    let configured = if id.is_scratch() {
-        profile.roles.contains_key(&role)
-    } else {
-        profile
-            .projects
-            .get(&id)
-            .is_some_and(|rules| rules.roles.contains_key(&role))
-    };
-    if configured {
-        which.push(row(
-            "Reset role",
-            if id.is_scratch() {
-                "Use the default model and instructions."
-            } else {
-                "Use the shared model and instructions."
-            },
-            Some(panel.button("daemon-default-role", "Reset", change(Change::InheritRole))),
-        ));
-    }
-    groups.push(Group::rows("Model routing", which));
-    let mut rows = choice_rows(&panel, &host.daemon_catalog(role, now), &assignment);
-    let ledger = &host.settings.daemon_board().ledger;
-    let total = if ledger.day == now.div_euclid(DAY) {
-        ledger.totals(panel.form.scope.as_ref(), role)
-    } else {
-        artisan_api::daemon::board::RoleUsage::default()
-    };
-    let used = total.requests;
-    let detail = if panel.form.scope.is_some() {
-        profile
-            .roles
-            .get(&role)
-            .and_then(|global| global.daily_limit)
-            .map_or_else(
-                || format!("{used} here today. Leave blank for no project limit."),
-                |limit| format!("{used} here today. The shared limit of {limit} still applies."),
-            )
-    } else {
-        format!("{used} requests today across all projects. Leave blank for no extra limit.")
-    };
-    let limit = if configured {
-        assignment.daily_limit
-    } else {
-        None
-    };
-    rows.push(panel.edit(
-        Field::Limit,
-        "Daily role limit",
-        &detail,
-        &limit.map_or_else(String::new, |n| n.to_string()),
-    ));
-    let tokens = total.tokens;
-    if tokens != artisan_api::daemon::board::Tokens::default() {
-        let input = editor_ui::locale::integer(tokens.input);
-        let cached = editor_ui::locale::integer(tokens.cached);
-        let output = editor_ui::locale::integer(tokens.output);
-        rows.push(row(
-            "Reported tokens today",
-            format!("{input} input · {cached} cached · {output} output"),
-            None,
-        ));
-    }
-    rows.push(panel.edit(
-        Field::Instructions,
-        "Role instructions",
-        "Extra guidance for this role.",
-        &assignment.instructions,
-    ));
-    groups.push(Group::rows(role.label(), rows));
-    if id.is_scratch() {
-        groups.push(usage(&panel, now));
-    }
+    groups.push(Group::rows("Models", rows));
     groups
+}
+
+fn matches_target(choice: &Choice, target: &ModelTarget) -> bool {
+    choice.engine == target.engine && choice.model == target.id
+}
+
+fn shown(
+    host: &HostData,
+    assignment: &Assignment,
+    target: Option<&ModelTarget>,
+) -> Option<EngineConfig> {
+    target
+        .and_then(|target| {
+            assignment
+                .fallbacks
+                .iter()
+                .find(|choice| matches_target(choice, target))
+        })
+        .or(assignment.preferred.as_ref())
+        .map(|choice| config(host, choice))
+}
+
+pub fn context(
+    controller: &SettingsController,
+    app: &aqua::UiApp,
+    host: &HostData,
+    now: Timestamp,
+    position: aqua_core::Point,
+    emit: Emit,
+) -> bool {
+    let Some(session) = controller.daemon.session.as_ref() else {
+        return false;
+    };
+    let Some(target) = selection::row_at(app, host, position) else {
+        return false;
+    };
+    if session
+        .agent
+        .assignment(host, now)
+        .preferred
+        .as_ref()
+        .is_some_and(|choice| matches_target(choice, &target))
+    {
+        return true;
+    }
+    emit(ViewAction::Daemon(Action::Model(
+        session.agent,
+        Event::Context(target),
+    )));
+    true
+}
+
+pub fn popups(
+    controller: &SettingsController,
+    host: &HostData,
+    now: Timestamp,
+    theme: &ArtisanTheme,
+    emit: Emit,
+    viewport: Size,
+    kept: f32,
+) -> [Option<Popup>; 3] {
+    let Some(session) = controller.daemon.session.as_ref() else {
+        return [None, None, None];
+    };
+    let agent = session.agent;
+    let selection = &session.selection;
+    let assignment = agent.assignment(host, now);
+    let dispatch = sender(&emit, agent);
+    let mut view = MenuView {
+        theme,
+        host,
+        current: shown(host, &assignment, None),
+        viewport,
+        dispatch: dispatch.clone(),
+    };
+    let alternate = assignment
+        .fallbacks
+        .iter()
+        .map(|choice| ModelTarget {
+            engine: choice.engine,
+            id: choice.model.clone(),
+        })
+        .collect();
+    let list = view.list(selection, Some(kept), alternate);
+    let mut options = PopupOptions::menu();
+    options.focus = PopupFocus::Preserve;
+    options.placement.align = aqua_ui::overlay::Align::End;
+    options.placement.gap = 6.;
+    options.on_close = Some(Rc::new(move |_| dispatch(Pick::ClosePicker)));
+    let main = Some((agent.key().to_owned(), list, options));
+    if let Some(target) = session.context.clone() {
+        let remove = assignment
+            .fallbacks
+            .iter()
+            .any(|choice| matches_target(choice, &target));
+        let (title, icon) = if remove {
+            (
+                format!("Remove fallback model for {}", agent.name()),
+                Icon::Close,
+            )
+        } else {
+            (
+                format!("Set as fallback model for {}", agent.name()),
+                Icon::Check,
+            )
+        };
+        let pick = emit.clone();
+        let dismiss = target.clone();
+        let (element, _) = ActionMenu::new(
+            *theme,
+            vec![Entry::Item(MenuItem::new(target.clone(), title, icon))],
+            move |choice| {
+                pick(ViewAction::Daemon(Action::Model(
+                    agent,
+                    Event::Fallback(choice),
+                )))
+            },
+            || {},
+        )
+        .into_parts();
+        let (key, element, mut options) = MenuView::beside(&target, element);
+        options.on_close = Some(Rc::new(move |_| {
+            emit(ViewAction::Daemon(Action::Model(
+                agent,
+                Event::Dismiss(dismiss.clone()),
+            )))
+        }));
+        return [main, None, Some((key, element, options))];
+    }
+    view.current = shown(host, &assignment, selection.target.as_ref());
+    match view.options(selection) {
+        Some((pane, choices)) => [main, Some(pane), choices],
+        None => [main, None, None],
+    }
+}
+
+pub(super) fn dispatch(
+    controller: &mut SettingsController,
+    core: &mut Core,
+    agent: Agent,
+    event: Event,
+) {
+    let Some(host) = core.active_host() else {
+        return;
+    };
+    let form = &mut controller.daemon;
+    if matches!(event, Event::Picker(Pick::ToggleModel)) {
+        form.error = None;
+        form.session = if form
+            .session
+            .as_ref()
+            .is_some_and(|session| session.agent == agent)
+        {
+            None
+        } else {
+            Some(Session {
+                agent,
+                selection: Selection::new(core, host),
+                context: None,
+            })
+        };
+        return;
+    }
+    let Some(session) = form
+        .session
+        .as_mut()
+        .filter(|session| session.agent == agent)
+    else {
+        return;
+    };
+    let selection = &mut session.selection;
+    let (target, axis, fallback) = match event {
+        Event::Picker(Pick::ClosePicker) => {
+            form.session = None;
+            return;
+        }
+        Event::Picker(Pick::OpenEngineSettings(engine)) => {
+            form.session = None;
+            core.navigate(Screen::Settings(SettingsPage::Engine(engine)));
+            return;
+        }
+        Event::Picker(Pick::JumpEngine(engine)) => {
+            selection.jump(engine);
+            return;
+        }
+        Event::Picker(Pick::ToggleModelGroup { engine, name, open }) => {
+            selection.toggle(engine, name, open);
+            return;
+        }
+        Event::Picker(
+            Pick::HoverModel {
+                target,
+                hovered: true,
+            }
+            | Pick::ShowModelOptions(target),
+        ) => {
+            if session.context.is_none() {
+                selection.show(Some(target));
+            }
+            return;
+        }
+        Event::Picker(Pick::SelectPane(axis)) => {
+            selection.pane(axis);
+            return;
+        }
+        Event::Context(target) => {
+            selection.show(Some(target.clone()));
+            session.context = Some(target);
+            return;
+        }
+        Event::Dismiss(target) => {
+            if session.context.as_ref() == Some(&target) {
+                session.context = None;
+            }
+            return;
+        }
+        Event::Fallback(target) => (target, None, true),
+        Event::Picker(Pick::ChooseModel { engine, id }) => {
+            (ModelTarget { engine, id }, None, false)
+        }
+        Event::Picker(Pick::ChooseAxis {
+            target,
+            axis,
+            index,
+        }) => (target, Some((axis, index)), false),
+        Event::Picker(_) => return,
+    };
+    let assignment = agent.assignment(host, core.clock().timestamp());
+    let current = shown(host, &assignment, Some(&target));
+    let choice = selection
+        .config(host, current, &target, axis)
+        .as_ref()
+        .and_then(Choice::from_config);
+    let Some(choice) = choice else {
+        form.error = Some("This model is no longer available.".into());
+        form.session = None;
+        return;
+    };
+    let mut profile = host.settings.daemon_profile().clone();
+    let edit = if fallback {
+        Edit::Fallback(choice)
+    } else if axis.is_some() {
+        Edit::Tune(choice)
+    } else {
+        Edit::Primary(choice)
+    };
+    agent.update(&mut profile, assignment, edit);
+    form.session = None;
+    match profile.validate() {
+        Ok(()) => super::set(controller, core, PROFILE, &serde_json::json!(profile)),
+        Err(error) => form.error = Some(error.to_string()),
+    }
 }

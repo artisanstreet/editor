@@ -207,6 +207,7 @@ impl ComposerOwner {
             current.as_ref(),
             viewport,
             &ModelMenuFrame {
+                alternate: Vec::new(),
                 scroll,
                 shortfall: model_menu::shortfall(viewport.h),
                 spied,

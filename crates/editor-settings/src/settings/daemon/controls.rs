@@ -31,13 +31,8 @@ pub(super) struct Panel<'a> {
 impl Field {
     pub(super) const fn mode(self) -> Mode {
         match self {
-            Self::Personality | Self::Project | Self::Instructions => Mode::Document,
-            Self::Pearl
-            | Self::Name
-            | Self::Limit
-            | Self::Metered
-            | Self::Budget
-            | Self::Reserve => Mode::SingleLine,
+            Self::Personality | Self::Project => Mode::Document,
+            Self::Pearl | Self::Name => Mode::SingleLine,
         }
     }
     const fn key(self) -> &'static str {
@@ -46,11 +41,6 @@ impl Field {
             Self::Name => "name",
             Self::Personality => "personality",
             Self::Project => "project",
-            Self::Instructions => "instructions",
-            Self::Limit => "role-limit",
-            Self::Metered => "metered",
-            Self::Budget => "budget",
-            Self::Reserve => "reserve",
         }
     }
 }

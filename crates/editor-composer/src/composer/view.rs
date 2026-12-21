@@ -20,6 +20,7 @@ mod mentions;
 mod model_menu;
 mod model_options;
 mod motion;
+pub mod selection;
 pub use motion::ModelUpdate;
 mod popups;
 mod project;
@@ -247,6 +248,26 @@ pub(crate) fn model_trigger(
     dispatch: Option<Dispatch>,
     detailed: bool,
 ) -> Element {
+    selection_trigger(
+        "composer-model",
+        theme,
+        config,
+        model,
+        fallback,
+        dispatch,
+        detailed,
+    )
+}
+
+fn selection_trigger(
+    key: &'static str,
+    theme: &ArtisanTheme,
+    config: Option<&artisan_api::EngineConfig>,
+    model: Option<&artisan_api::Model>,
+    fallback: &str,
+    dispatch: Option<Dispatch>,
+    detailed: bool,
+) -> Element {
     let migrated = model.and_then(|model| config.and_then(|config| model.migrate_config(config)));
     let config = migrated.as_ref().or(config);
     let name = config.map_or_else(
@@ -261,7 +282,7 @@ pub(crate) fn model_trigger(
     let details = config
         .filter(|_| detailed)
         .map_or_default(|config| model_details(config, model));
-    let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name);
+    let mut trigger = Trigger::new(key, *theme, TriggerSize::Sm, name);
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
     }
@@ -1319,6 +1340,7 @@ impl PopupKind {
 }
 
 pub(crate) struct ModelMenuFrame {
+    alternate: Vec<super::model_hover::ModelTarget>,
     scroll: f32,
     shortfall: f32,
     spied: Option<artisan_api::EngineId>,

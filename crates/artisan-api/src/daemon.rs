@@ -256,7 +256,12 @@ pub struct Assignment {
     pub preferred: Option<Choice>,
     pub fallbacks: Vec<Choice>,
     pub instructions: String,
-    pub daily_limit: Option<u16>,
+    #[serde(
+        rename = "daily_limit",
+        skip_serializing,
+        deserialize_with = "discard_limit"
+    )]
+    pub legacy_limit: (),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -312,7 +317,12 @@ pub struct ProjectOptions {
         deserialize_with = "discard_limit"
     )]
     pub legacy_limit: (),
-    pub roles: BTreeMap<Role, Assignment>,
+    #[serde(
+        rename = "roles",
+        skip_serializing,
+        deserialize_with = "discard_setting"
+    )]
+    pub legacy_roles: (),
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -333,11 +343,25 @@ pub struct Profile {
         deserialize_with = "discard_limit"
     )]
     pub legacy_limit: (),
-    pub metered_limit: u16,
-    pub metered_cents: u32,
+    #[serde(
+        rename = "metered_limit",
+        skip_serializing,
+        deserialize_with = "discard_setting"
+    )]
+    pub legacy_requests: (),
+    #[serde(
+        rename = "metered_cents",
+        skip_serializing,
+        deserialize_with = "discard_setting"
+    )]
+    pub legacy_budget: (),
     pub concurrency: u8,
     pub roles: BTreeMap<Role, Assignment>,
     pub projects: BTreeMap<ProjectId, ProjectOptions>,
+}
+
+fn discard_setting<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(input).map(drop)
 }
 
 fn discard_limit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
@@ -357,8 +381,8 @@ impl Default for Profile {
             quiet: None,
             reserve: 25,
             legacy_limit: (),
-            metered_limit: 0,
-            metered_cents: 0,
+            legacy_requests: (),
+            legacy_budget: (),
             concurrency: 2,
             roles: BTreeMap::new(),
             projects: BTreeMap::new(),
@@ -376,40 +400,15 @@ pub enum InvalidProfile {
     Instructions,
     #[error("Choose a reserve of 0 to 100 percent and 1 to 8 parallel tasks.")]
     Limits,
-    #[error("Enter a dollar amount with at most two decimal places, such as 1.50.")]
-    Budget,
-    #[error("This amount is too large.")]
-    Amount(#[source] std::num::ParseIntError),
     #[error("Quiet hours must be different hours between 0 and 23.")]
     Hours,
     #[error("Select a model and up to four distinct alternatives for {role:?}.")]
     Choices { role: Role },
-    #[error("Personal chat and Summary are shared across projects.")]
-    Shared,
     #[error("The assistant profile exceeds 256 KiB.")]
     Size,
 }
 
 impl Profile {
-    pub fn set_metered_budget(&mut self, value: &str) -> Result<(), InvalidProfile> {
-        let input = value.trim();
-        let amount = input.strip_prefix('$').unwrap_or(input);
-        let (units, fraction) = amount.split_once(['.', ',']).unwrap_or((amount, ""));
-        if units.is_empty()
-            || fraction.len() > 2
-            || !units
-                .bytes()
-                .chain(fraction.bytes())
-                .all(|byte| byte.is_ascii_digit())
-        {
-            return Err(InvalidProfile::Budget);
-        }
-        self.metered_cents = format!("{units}{fraction:0<2}")
-            .parse()
-            .map_err(InvalidProfile::Amount)?;
-        Ok(())
-    }
-
     pub fn read(value: Option<&serde_json::Value>) -> Result<Self, InvalidProfile> {
         let Some(value) = value else {
             return Ok(Self::default());
@@ -431,16 +430,11 @@ impl Profile {
         }
         validate_options(&self.personality, self.concurrency, self.quiet, &self.roles)?;
         for options in self.projects.values() {
-            if options.roles.contains_key(&Role::Personal)
-                || options.roles.contains_key(&Role::Summary)
-            {
-                return Err(InvalidProfile::Shared);
-            }
             validate_options(
                 &options.instructions,
                 options.concurrency.unwrap_or(self.concurrency),
                 options.quiet.and_then(ProjectHours::hours),
-                &options.roles,
+                &BTreeMap::new(),
             )?;
         }
         if serde_json::to_vec(self)
@@ -454,13 +448,24 @@ impl Profile {
     }
 
     #[must_use]
-    pub fn assignment(&self, project: &ProjectId, role: Role) -> Assignment {
-        self.projects
-            .get(project)
-            .and_then(|options| options.roles.get(&role))
-            .or_else(|| self.roles.get(&role))
-            .cloned()
-            .unwrap_or_default()
+    pub fn assignment(&self, _project: &ProjectId, role: Role) -> Assignment {
+        let sources: &[Role] = match role {
+            Role::Personal | Role::Project | Role::Summary => {
+                &[Role::Personal, Role::Project, Role::Summary]
+            }
+            Role::Stimuli | Role::Memory => &[Role::Stimuli, Role::Memory],
+            Role::Drone => &[Role::Drone],
+        };
+        let mut assignment = self.roles.get(&role).cloned().unwrap_or_default();
+        if let Some(source) = sources
+            .iter()
+            .filter_map(|key| self.roles.get(key))
+            .find(|value| value.preferred.is_some() || !value.fallbacks.is_empty())
+        {
+            assignment.preferred.clone_from(&source.preferred);
+            assignment.fallbacks.clone_from(&source.fallbacks);
+        }
+        assignment
     }
 
     #[must_use]

@@ -1,7 +1,7 @@
 mod activity;
 mod assistant;
 mod controls;
-mod models;
+pub mod models;
 
 pub(super) use activity::activity;
 pub(super) use assistant::assistant;
@@ -11,9 +11,7 @@ use super::controller::SettingsController;
 use super::view::ViewAction;
 use artisan_api::daemon::control::{Manage, Report};
 use artisan_api::daemon::workspace;
-use artisan_api::daemon::{
-    Assignment, Avatar, Choice, Initiative, PROFILE, Profile, ProjectHours, QuietHours, Role,
-};
+use artisan_api::daemon::{Avatar, Initiative, PROFILE, Profile, ProjectHours, QuietHours};
 use artisan_api::{ProjectId, ThreadId};
 use editor_core::{Core, HostData, HostId, HostInstance, Problem, SettingsPage};
 use editor_ui::select::{SelectEntry, SelectMenu, SelectState};
@@ -30,11 +28,6 @@ pub enum Field {
     Name,
     Personality,
     Project,
-    Instructions,
-    Limit,
-    Metered,
-    Budget,
-    Reserve,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,12 +40,6 @@ pub enum Change {
     SharedHours,
     Concurrency(u8),
     Pause(bool),
-    Preferred(Option<Choice>),
-    Reasoning(Option<usize>, Option<String>),
-    Add(Choice),
-    Remove(usize),
-    Promote(usize),
-    InheritRole,
     InheritProject,
     Save(Field, String),
 }
@@ -60,12 +47,13 @@ pub enum Change {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OptionValue {
     Scope(Option<ProjectId>),
-    Role(Role),
+
     Change(Change),
 }
 
 #[derive(Clone, Debug)]
 pub enum Action {
+    Model(models::Agent, models::Event),
     Groove(bool),
     PreviewGroove,
     Select(OptionValue),
@@ -104,7 +92,7 @@ pub(super) struct Form {
     groove_failed: std::cell::Cell<bool>,
     target: Option<(HostId, HostInstance, SettingsPage)>,
     scope: Option<ProjectId>,
-    role: Option<Role>,
+    session: Option<models::Session>,
     editing: Option<Editing>,
     expanded_history: bool,
     error: Option<String>,
@@ -160,7 +148,6 @@ impl Form {
                 != target.as_ref().map(|(id, instance, _)| (id, instance))
             {
                 self.scope = None;
-                self.role = None;
             }
             self.target = target;
             self.reset();
@@ -176,6 +163,7 @@ impl Form {
     }
 
     fn reset(&mut self) {
+        self.session = None;
         self.open = None;
         self.pickers.get_mut().clear();
         self.expanded_history = false;
@@ -184,15 +172,6 @@ impl Form {
         self.workspace = None;
         self.pending = None;
         self.confirmation = None;
-    }
-
-    fn role(&self) -> Role {
-        let selected = self.role.unwrap_or(Role::Personal);
-        if self.scope.is_some() && matches!(selected, Role::Personal | Role::Summary) {
-            Role::Project
-        } else {
-            selected
-        }
     }
 
     fn project(&self) -> ProjectId {
@@ -251,49 +230,12 @@ pub(super) fn set(
     }
 }
 
-fn assignment<'a>(
-    profile: &'a mut Profile,
-    scope: Option<&ProjectId>,
-    role: Role,
-) -> &'a mut Assignment {
-    match scope {
-        Some(id) => {
-            let inherited = Assignment {
-                daily_limit: None,
-                ..profile.assignment(id, role)
-            };
-            profile
-                .projects
-                .entry(id.clone())
-                .or_default()
-                .roles
-                .entry(role)
-                .or_insert(inherited)
-        }
-        None => profile.roles.entry(role).or_default(),
-    }
-}
-
 fn set_text(
     profile: &mut Profile,
     scope: Option<&ProjectId>,
-    role: Role,
     field: Field,
     value: String,
 ) -> Result<(), String> {
-    let amount = || {
-        value
-            .trim()
-            .parse::<u16>()
-            .map_err(|source| format!("Choose a whole number between 0 and 65,535. ({source})"))
-    };
-    let optional = || {
-        if value.trim().is_empty() {
-            Ok(None)
-        } else {
-            amount().map(Some)
-        }
-    };
     match field {
         Field::Pearl => {
             profile.appearance.pearl = value
@@ -302,20 +244,11 @@ fn set_text(
         }
         Field::Name => profile.name = value.trim().to_owned(),
         Field::Personality => profile.personality = value,
-        Field::Instructions => assignment(profile, scope, role).instructions = value,
+
         Field::Project => {
             if let Some(id) = scope {
                 profile.projects.entry(id.clone()).or_default().instructions = value;
             }
-        }
-        Field::Limit => assignment(profile, scope, role).daily_limit = optional()?,
-        Field::Metered => profile.metered_limit = amount()?,
-        Field::Budget => profile
-            .set_metered_budget(&value)
-            .map_err(|error| error.to_string())?,
-        Field::Reserve => {
-            profile.reserve = u8::try_from(amount()?)
-                .map_err(|source| format!("Choose a percentage between 0 and 100. ({source})"))?;
         }
     }
     Ok(())
@@ -324,7 +257,6 @@ fn set_text(
 fn change_profile(
     mut profile: Profile,
     scope: Option<&ProjectId>,
-    role: Role,
     change: Change,
 ) -> Result<Profile, String> {
     match change {
@@ -361,57 +293,12 @@ fn change_profile(
             None => profile.concurrency = value,
             Some(id) => profile.projects.entry(id.clone()).or_default().concurrency = Some(value),
         },
-        Change::Preferred(value) => {
-            let assignment = assignment(&mut profile, scope, role);
-            if let Some(preferred) = &value {
-                assignment
-                    .fallbacks
-                    .retain(|choice| !choice.same_model(preferred));
-            }
-            assignment.preferred = value;
-        }
-        Change::Reasoning(index, reasoning) => {
-            let assignment = assignment(&mut profile, scope, role);
-            let choice = match index {
-                Some(index) => assignment.fallbacks.get_mut(index),
-                None => assignment.preferred.as_mut(),
-            };
-            if let Some(choice) = choice {
-                choice.reasoning = reasoning;
-            }
-        }
-        Change::Add(choice) => assignment(&mut profile, scope, role).fallbacks.push(choice),
-        Change::Remove(index) => {
-            let chain = &mut assignment(&mut profile, scope, role).fallbacks;
-            if index < chain.len() {
-                chain.remove(index);
-            }
-        }
-        Change::Promote(index) => {
-            let chain = &mut assignment(&mut profile, scope, role).fallbacks;
-            if index > 0 && index < chain.len() {
-                chain.swap(index, index - 1);
-            }
-        }
-        Change::InheritRole => match scope {
-            Some(id) => {
-                profile
-                    .projects
-                    .entry(id.clone())
-                    .or_default()
-                    .roles
-                    .remove(&role);
-            }
-            None => {
-                profile.roles.remove(&role);
-            }
-        },
         Change::InheritProject => {
             if let Some(id) = scope {
                 profile.projects.remove(id);
             }
         }
-        Change::Save(field, value) => set_text(&mut profile, scope, role, field, value)?,
+        Change::Save(field, value) => set_text(&mut profile, scope, field, value)?,
     }
     profile.validate().map_err(|error| error.to_string())?;
     Ok(profile)
@@ -423,7 +310,7 @@ fn apply(controller: &mut SettingsController, core: &mut Core, change: Change) {
     };
     let profile = host.settings.daemon_profile().clone();
     let form = &mut controller.daemon;
-    match change_profile(profile, form.scope.as_ref(), form.role(), change) {
+    match change_profile(profile, form.scope.as_ref(), change) {
         Ok(next) => {
             form.editing = None;
             form.error = None;
@@ -436,6 +323,7 @@ fn apply(controller: &mut SettingsController, core: &mut Core, change: Change) {
 pub(super) fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Action) {
     let form = &mut controller.daemon;
     match action {
+        Action::Model(agent, event) => models::dispatch(controller, core, agent, event),
         Action::PreviewGroove => form.preview.set(true),
         Action::Groove(on) => controller.set_editor_setting(core, "daemon_groove", on.into()),
         Action::Open(key, open) => {
@@ -451,10 +339,6 @@ pub(super) fn dispatch(controller: &mut SettingsController, core: &mut Core, act
                 OptionValue::Scope(scope) => {
                     form.reset();
                     form.scope = scope;
-                }
-                OptionValue::Role(role) => {
-                    form.reset();
-                    form.role = Some(role);
                 }
                 OptionValue::Change(change) => apply(controller, core, change),
             }

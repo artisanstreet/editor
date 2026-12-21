@@ -269,16 +269,6 @@ impl std::fmt::Display for Usd {
 }
 
 impl Ledger {
-    #[must_use]
-    pub fn permits_metered(&self, profile: &Profile, now: Timestamp) -> bool {
-        profile.metered_limit > 0
-            && profile.metered_cents > 0
-            && (self.day != now.div_euclid(DAY)
-                || (self.metered < u32::from(profile.metered_limit)
-                    && self.spent.0 < Usd::cents(profile.metered_cents).0
-                    && self.receipt == Receipt::Ready))
-    }
-
     pub fn settle_charge(&mut self, id: &RunId, charge: Option<Usd>) {
         if matches!(&self.receipt, Receipt::Pending { run } if run == id) {
             self.receipt = match charge {
@@ -479,26 +469,7 @@ impl Board {
             };
         }
         let ledger = &mut self.ledger;
-        let role_limit = profile
-            .roles
-            .get(&role)
-            .and_then(|assignment| assignment.daily_limit);
-        let options = profile.projects.get(project);
-        let scoped = options
-            .and_then(|options| options.roles.get(&role))
-            .and_then(|assignment| assignment.daily_limit);
         let background = role.background();
-        if selection.metered && !ledger.permits_metered(profile, now) {
-            return Err(Availability::Metered);
-        }
-        if role_limit
-            .is_some_and(|limit| ledger.roles.get(&role).copied().unwrap_or(0) >= u32::from(limit))
-            || scoped.is_some_and(|limit| {
-                ledger.totals(Some(project), role).requests >= u32::from(limit)
-            })
-        {
-            return Err(Availability::DailyLimit);
-        }
         *ledger.roles.entry(role).or_default() += 1;
         ledger.for_role(project, role).requests += 1;
         if selection.metered {

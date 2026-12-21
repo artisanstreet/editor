@@ -20,8 +20,8 @@ fn codex_configured_key_is_labeled_without_echoing_the_preview_or_looking_for_ch
 }
 
 #[test]
-fn keys_configured_through_the_cli_need_the_same_paid_opt_in_as_keys_added_in_editor() {
-    use artisan_api::daemon::{Availability, Catalog, Choice};
+fn keys_configured_through_the_cli_and_editor_are_both_eligible_for_the_selected_model() {
+    use artisan_api::daemon::{Catalog, Choice};
     for (engine, output) in [
         (
             EngineId::Claude,
@@ -40,17 +40,14 @@ fn keys_configured_through_the_cli_need_the_same_paid_opt_in_as_keys_added_in_ed
             model: "selected".into(),
             reasoning: None,
         };
-        let mut catalog = Catalog {
+        let catalog = Catalog {
             engines: vec![&status],
             resting: &[],
             cooling: &[],
             now: 0,
             reserve: 25,
             images: false,
-            metered: false,
         };
-        assert_eq!(catalog.select(&choice), Err(Availability::Metered));
-        catalog.metered = true;
         assert!(catalog.select(&choice).unwrap().metered);
     }
 }

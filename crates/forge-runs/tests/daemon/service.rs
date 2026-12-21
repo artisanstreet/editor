@@ -743,7 +743,7 @@ impl Harness for BriefingProvider {
 
 async fn rejected_summary(
     retry: Option<forge_engines::Retry>,
-    limit: u16,
+    allow_fallback: bool,
 ) -> (Board, Vec<EngineId>) {
     let (calls, mut seen) = mpsc::unbounded_channel();
     let fixture = setup_with(Arc::new(BriefingProvider { calls, retry })).await;
@@ -751,9 +751,9 @@ async fn rejected_summary(
     let store = fixture.hub.store();
     store.set_setting(PROFILE.into(),json!({
         "roles":{"summary":{
-            "daily_limit":limit,
+
             "preferred":{"engine":"codex","model":"ollama/local"},
-            "fallbacks":[{"engine":"codex","model":"second"},{"engine":"claude","model":"ollama/local"}]
+            "fallbacks":if allow_fallback {json!([{"engine":"codex","model":"second"},{"engine":"claude","model":"ollama/local"}])}else{json!([])}
         }}
     })).await.unwrap();
     store
@@ -783,7 +783,7 @@ async fn rejected_summary(
 async fn a_briefing_uses_an_approved_backup_once_and_skips_models_on_the_rejected_account() {
     let (board, calls) = rejected_summary(
         Some(forge_engines::Retry::UsageLimit { resets_at: None }),
-        2,
+        true,
     )
     .await;
     assert_eq!(calls, [EngineId::Codex, EngineId::Claude]);
@@ -798,9 +798,12 @@ async fn a_briefing_uses_an_approved_backup_once_and_skips_models_on_the_rejecte
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unapproved_retry_or_exhausted_role_limit_leaves_the_source_visible() {
-    for (retry, limit) in [(None, 4), (Some(forge_engines::Retry::Overloaded), 1)] {
-        let (board, calls) = rejected_summary(retry, limit).await;
+async fn a_non_retryable_failure_or_disabled_fallback_leaves_the_source_visible() {
+    for (retry, enabled) in [
+        (None, true),
+        (Some(forge_engines::Retry::Overloaded), false),
+    ] {
+        let (board, calls) = rejected_summary(retry, enabled).await;
         assert_eq!(calls, [EngineId::Codex]);
         assert_eq!(board.ledger.background, 1);
         assert!(board.briefing.is_none());

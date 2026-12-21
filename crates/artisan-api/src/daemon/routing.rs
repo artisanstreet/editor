@@ -16,16 +16,12 @@ pub enum Availability {
     SignedOut { engine: EngineId },
     #[error("This message needs a model with image support.")]
     Images,
-    #[error("Paid API calls are paused. Check the budget and last charge in Settings → Models.")]
-    Metered,
     #[error("The remaining allowance is reserved for conversation.")]
     Reserved,
     #[error("This model has reached its usage limit.")]
     Exhausted,
     #[error("This model is cooling down after a provider failure.")]
     CoolingDown,
-    #[error("Today's limit for this work has been reached.")]
-    DailyLimit,
     #[error("Background work is paused.")]
     Paused,
 }
@@ -47,7 +43,6 @@ pub struct Catalog<'a> {
     pub now: Timestamp,
     pub reserve: u8,
     pub images: bool,
-    pub metered: bool,
 }
 
 impl Choice {
@@ -120,7 +115,6 @@ impl<'a> Catalog<'a> {
             now,
             reserve: if background { profile.reserve } else { 0 },
             images,
-            metered: board.ledger.permits_metered(profile, now),
         }
     }
 
@@ -159,7 +153,7 @@ impl<'a> Catalog<'a> {
                 let choice = Choice::of(status.engine, model);
                 let (blocked, metered) = match self.select_model(&choice, status, model) {
                     Ok(selected) => (false, selected.metered),
-                    Err(why) => (true, why == Availability::Metered),
+                    Err(_) => (true, false),
                 };
                 let different = default.is_some_and(|config| config.engine != choice.engine);
                 ((blocked, metered, different), choice)
@@ -281,10 +275,6 @@ impl<'a> Catalog<'a> {
                 continue;
             }
             let metered = metered(sign_in, choice);
-            if metered && !self.metered {
-                problem = Availability::Metered;
-                continue;
-            }
             let limit = match self.capacity(usage, model) {
                 Ok(limit) => limit,
                 Err(error) => {

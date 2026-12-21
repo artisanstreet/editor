@@ -3,7 +3,7 @@ use super::{Action, Emit, HostData, Manage, SettingsController, project_name, wo
 use crate::settings::ui;
 use artisan_api::daemon::{
     Role,
-    board::{Condition, Detail, Tokens},
+    board::{Condition, Detail},
     control::WatchRequest,
 };
 use artisan_api::{ProjectId, ThreadId, Timestamp};
@@ -265,7 +265,7 @@ fn details(detail: &Detail) -> String {
             engine,
             model,
             outcome,
-            usage,
+            ..
         } => {
             let outcome = match outcome {
                 RunOutcome::Done => "Finished",
@@ -276,13 +276,7 @@ fn details(detail: &Detail) -> String {
             };
             let mut parts = vec![outcome.to_owned(), engine.display_name().to_owned()];
             parts.extend(model.iter().cloned());
-            if *usage != Tokens::default() {
-                parts.push(format!(
-                    "{} input · {} cached · {} output",
-                    usage.input, usage.cached, usage.output
-                ));
-            }
-            parts.join(" · ")
+            parts.join(", ")
         }
     }
 }

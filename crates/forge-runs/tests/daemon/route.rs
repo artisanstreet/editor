@@ -824,7 +824,7 @@ async fn a_cancelled_task_rejects_a_delayed_success_report_inside_the_write_tran
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_paid_turn_exhausting_its_budget_hands_the_next_message_to_an_approved_local_model() {
+async fn a_legacy_daemon_budget_cannot_override_the_configured_model() {
     let (sent, mut received) = mpsc::unbounded_channel();
     let fixture = setup(Arc::new(move |turn, io| {
         let sent = sent.clone();
@@ -860,13 +860,10 @@ async fn a_paid_turn_exhausting_its_budget_hands_the_next_message_to_an_approved
     ask(&fixture, "Check the release").await;
     assert_eq!(received.try_recv().unwrap().0.as_deref(), Some("second"));
     ask(&fixture, "What should we do next?").await;
-    let (model, session, text) = received.try_recv().unwrap();
-    assert_eq!(model.as_deref(), Some("ollama/local"));
-    assert!(session.is_none());
-    assert!(text.contains("The release is ready."));
+    assert_eq!(received.try_recv().unwrap().0.as_deref(), Some("second"));
     let ledger = store.daemon_board().await.unwrap().ledger;
-    assert_eq!(ledger.metered, 1);
-    assert_eq!(ledger.spent.to_string(), "0.25");
+    assert_eq!(ledger.metered, 2);
+    assert_eq!(ledger.spent.to_string(), "0.50");
 }
 
 async fn two_checks() -> (Fixture, Arc<Notify>) {

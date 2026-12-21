@@ -23,9 +23,9 @@ fn pick(engine: EngineId, model: &str) -> Choice {
 }
 
 #[test]
-fn overrides_follow_one_identity_and_reject_ambiguous_routes() {
+fn old_project_models_are_ignored_and_shared_fallbacks_cannot_repeat_the_primary() {
     let id = ProjectId::from("editor");
-    let value = json!({"name":"Bev","projects":{"editor":{"initiative":"cracked","roles":{"drone":{"preferred":{"engine":"claude","model":"first"}}}}}});
+    let value = json!({"name":"Bev","roles":{"drone":{"preferred":{"engine":"claude","model":"first"}}},"projects":{"editor":{"initiative":"cracked","roles":{"drone":{"preferred":{"engine":"codex","model":"second"}}}}}});
     let profile = Profile::read(Some(&value)).expect("valid project override");
     assert_eq!(profile.initiative(&id), Initiative::Cracked);
     assert_eq!(
@@ -37,8 +37,7 @@ fn overrides_follow_one_identity_and_reject_ambiguous_routes() {
         Some(pick(EngineId::Claude, "first"))
     );
     let mut invalid = value;
-    invalid["projects"]["editor"]["roles"]["drone"]["fallbacks"] =
-        json!([{"engine":"claude","model":"first"}]);
+    invalid["roles"]["drone"]["fallbacks"] = json!([{"engine":"claude","model":"first"}]);
     assert!(
         Profile::read(Some(&invalid)).is_err(),
         "a model cannot fall back to itself"
@@ -54,6 +53,38 @@ fn overrides_follow_one_identity_and_reject_ambiguous_routes() {
 }
 
 #[test]
+fn older_model_choices_share_the_visible_agent_without_mixing_role_instructions() {
+    let profile = Profile::read(Some(&json!({"roles":{
+        "personal":{"preferred":{"engine":"claude","model":"first"}},
+        "project":{"preferred":{"engine":"codex","model":"second"}},
+        "summary":{"instructions":"Keep it short."},
+        "memory":{"preferred":{"engine":"codex","model":"second"}}
+    }})))
+    .unwrap();
+    let project = ProjectId::from("editor");
+    for role in [Role::Personal, Role::Project, Role::Summary] {
+        assert_eq!(
+            profile.assignment(&project, role).preferred,
+            Some(pick(EngineId::Claude, "first"))
+        );
+    }
+    assert_eq!(
+        profile.assignment(&project, Role::Stimuli).preferred,
+        Some(pick(EngineId::Codex, "second"))
+    );
+    assert_eq!(
+        profile.assignment(&project, Role::Summary).instructions,
+        "Keep it short."
+    );
+    assert!(
+        profile
+            .assignment(&project, Role::Personal)
+            .instructions
+            .is_empty()
+    );
+}
+
+#[test]
 fn exhaustion_skips_shared_capacity_and_recovers_at_reset_without_enrolling_suggestions() {
     let full = engine(EngineId::Claude, 100);
     let ready = engine(EngineId::Codex, 0);
@@ -64,7 +95,6 @@ fn exhaustion_skips_shared_capacity_and_recovers_at_reset_without_enrolling_sugg
         now: 50,
         reserve: 25,
         images: false,
-        metered: false,
     };
     let mut assignment = Assignment {
         preferred: Some(pick(EngineId::Claude, "first")),
@@ -116,12 +146,11 @@ fn catalog(engine: &EngineStatus) -> Catalog<'_> {
         now: 50,
         reserve: 20,
         images: false,
-        metered: false,
     }
 }
 
 #[test]
-fn a_pooled_account_can_take_over_but_background_capacity_and_api_keys_are_protected() {
+fn a_pooled_account_can_take_over_when_the_main_seat_is_reserved() {
     let mut status = engine(EngineId::Codex, 86);
     let choice = pick(EngineId::Codex, "first");
     assert_eq!(
@@ -129,7 +158,7 @@ fn a_pooled_account_can_take_over_but_background_capacity_and_api_keys_are_prote
         Err(Availability::Reserved)
     );
     status.accounts.push(serde_json::from_value(json!({"id":"paid","sign_in":{"state":"signed_in","plan":{"kind":"known","plan":"api_key"}}})).expect("api account"));
-    assert_eq!(catalog(&status).select(&choice), Err(Availability::Metered));
+    assert!(catalog(&status).select(&choice).unwrap().metered);
     status.accounts[0].sign_in = status.sign_in.clone();
     assert!(
         matches!(
@@ -144,7 +173,7 @@ fn a_pooled_account_can_take_over_but_background_capacity_and_api_keys_are_prote
 }
 
 #[test]
-fn a_disconnected_primary_does_not_hide_a_connected_fallbacks_spending_limit() {
+fn a_disconnected_primary_uses_a_configured_api_model_only_after_fallback_is_enabled() {
     let mut preferred = engine(EngineId::Antigravity, 0);
     preferred.sign_in = artisan_api::SignInState::SignedOut;
     preferred.models = [].into();
@@ -164,8 +193,6 @@ fn a_disconnected_primary_does_not_hide_a_connected_fallbacks_spending_limit() {
     };
     assert_eq!(routes.choose(&assignment, None), Err(sign_in));
     assignment.fallbacks.push(pick(EngineId::Claude, "second"));
-    assert_eq!(routes.choose(&assignment, None), Err(Availability::Metered));
-    routes.metered = true;
     let selected = routes.choose(&assignment, None).expect("approved fallback");
     assert_eq!(selected.fallback, Some(sign_in));
     assert_eq!(selected.config.engine, EngineId::Claude);
@@ -184,10 +211,7 @@ fn an_automatic_route_keeps_the_reason_no_connected_model_can_run() {
         json!({"state":"signed_in","plan":{"kind":"known","plan":"api_key"}}),
     )
     .expect("API key account");
-    assert_eq!(
-        catalog(&status).choose(&assignment, None),
-        Err(Availability::Metered)
-    );
+    assert!(catalog(&status).choose(&assignment, None).unwrap().metered);
 }
 
 #[test]
@@ -305,7 +329,7 @@ fn saved_background_caps_cannot_block_new_stimuli_or_workers() {
 }
 
 #[test]
-fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_together() {
+fn legacy_limits_do_not_block_work_and_usage_stays_scoped_to_its_project_and_day() {
     use artisan_api::daemon::{
         DAY,
         board::{Board, Tokens},
@@ -318,7 +342,6 @@ fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_toge
         now: 1,
         reserve: 25,
         images: false,
-        metered: false,
     };
     let selection = catalog.select(&pick(EngineId::Claude, "first")).unwrap();
     let profile = Profile::read(Some(&json!({
@@ -344,15 +367,9 @@ fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_toge
     };
     spend(&mut board, &forge, HOUR).unwrap();
     spend(&mut board, &editor, HOUR).unwrap();
-    assert_eq!(
-        spend(&mut board, &editor, HOUR),
-        Err(Availability::DailyLimit)
-    );
+    spend(&mut board, &editor, HOUR).unwrap();
     spend(&mut board, &forge, HOUR).unwrap();
-    assert_eq!(
-        spend(&mut board, &forge, HOUR),
-        Err(Availability::DailyLimit)
-    );
+    spend(&mut board, &forge, HOUR).unwrap();
     let usage = Tokens {
         input: 120,
         cached: 86,
@@ -367,7 +384,7 @@ fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_toge
         board.ledger.totals(Some(&forge), Role::Drone).tokens,
         Tokens::default()
     );
-    assert_eq!(board.ledger.background, 3);
+    assert_eq!(board.ledger.background, 5);
     spend(&mut board, &editor, DAY).unwrap();
     board.ledger.record_usage(&forge, Role::Drone, HOUR, usage);
     assert_eq!(board.ledger.background, 1);
@@ -379,7 +396,7 @@ fn project_role_limits_hold_independently_within_the_shared_limit_and_reset_toge
 }
 
 #[test]
-fn an_exhausted_opencode_go_account_can_fall_back_to_a_local_model_without_allowing_paid_routes() {
+fn an_exhausted_opencode_go_account_uses_the_first_configured_alternative() {
     let status:EngineStatus=serde_json::from_value(json!({
         "engine":"opencode",
         "install":{"state":"installed","version":"1"},
@@ -393,7 +410,7 @@ fn an_exhausted_opencode_go_account_can_fall_back_to_a_local_model_without_allow
     let other = pick(EngineId::OpenCode, "custom/cloud-free");
     let assignment = Assignment {
         preferred: Some(cloud.clone()),
-        fallbacks: vec![other.clone(), local.clone()],
+        fallbacks: vec![local.clone(), other.clone()],
         ..Assignment::default()
     };
     assert_eq!(catalog.select(&cloud), Err(Availability::Exhausted));
@@ -406,7 +423,7 @@ fn an_exhausted_opencode_go_account_can_fall_back_to_a_local_model_without_allow
         Some(local.model.as_str())
     );
     assert!(selection.limit.is_none());
-    assert_eq!(catalog.select(&other), Err(Availability::Metered));
+    assert!(catalog.select(&other).unwrap().metered);
     let mut board = artisan_api::daemon::board::Board::default();
     board.rest(EngineId::OpenCode, &cloud.model, Seat::Primary, 50, 200);
     let after_reset = Catalog {
@@ -450,74 +467,6 @@ fn model_specific_usage_is_evaluated_and_reported_against_the_same_window() {
         catalog.select(&opus).unwrap().limit.unwrap().resets_at,
         Some(200)
     );
-}
-
-#[test]
-fn a_metered_call_holds_the_budget_until_its_own_cost_arrives() {
-    use artisan_api::RunId;
-    use artisan_api::daemon::{
-        DAY,
-        board::{Board, Receipt, Usd},
-    };
-
-    let mut board = Board::default();
-    let project = ProjectId::from("editor");
-    let paid = engine(EngineId::OpenCode, 0);
-    let pick_paid = pick(EngineId::OpenCode, "first");
-    let mut profile = Profile {
-        metered_limit: 3,
-        ..Profile::default()
-    };
-    let available = |board: &Board, profile: &Profile, now| {
-        Catalog::for_request(vec![&paid], board, profile, now, false, false).select(&pick_paid)
-    };
-    assert_eq!(available(&board, &profile, 1), Err(Availability::Metered));
-    profile.set_metered_budget("0,10").unwrap();
-    let approved = available(&board, &profile, 1).unwrap();
-    let first = RunId::new();
-    let second = RunId::new();
-    board
-        .reserve(&profile, &project, Role::Personal, 1, &first, &approved)
-        .unwrap();
-    assert_eq!(available(&board, &profile, 1), Err(Availability::Metered));
-    assert_eq!(
-        board.reserve(&profile, &project, Role::Drone, 1, &second, &approved),
-        Err(Availability::Metered)
-    );
-    board.ledger.settle_charge(&second, Usd::reported(0.01));
-    assert_eq!(available(&board, &profile, 1), Err(Availability::Metered));
-    board.ledger.settle_charge(&first, Usd::reported(0.085));
-    assert_eq!(board.ledger.spent.to_string(), "0.085");
-    let next = available(&board, &profile, 1).unwrap();
-    board
-        .reserve(&profile, &project, Role::Drone, 1, &second, &next)
-        .unwrap();
-    board.ledger.settle_charge(&first, Usd::reported(0.085));
-    board.ledger.settle_charge(&second, Usd::reported(0.015));
-    assert_eq!(board.ledger.spent.to_string(), "0.10");
-    assert_eq!(available(&board, &profile, 1), Err(Availability::Metered));
-    let new_day = available(&board, &profile, DAY).unwrap();
-    let third = RunId::new();
-    board
-        .reserve(&profile, &project, Role::Summary, DAY, &third, &new_day)
-        .unwrap();
-    board.ledger.settle_charge(&third, None);
-    assert_eq!(board.ledger.receipt, Receipt::Unreported);
-    assert_eq!(available(&board, &profile, DAY), Err(Availability::Metered));
-    available(&board, &profile, 2 * DAY).unwrap();
-}
-
-#[test]
-fn a_malformed_dollar_budget_never_increases_paid_access() {
-    let mut profile = Profile::default();
-    for (amount, cents) in [("5", 500), (" $1.4 ", 140), ("0,05", 5), ("0.00", 0)] {
-        profile.set_metered_budget(amount).unwrap();
-        assert_eq!(profile.metered_cents, cents);
-    }
-    for amount in ["", ".", "-1", "0.009", "5,000", "1e2", "2.4.0", "400000000"] {
-        assert!(profile.set_metered_budget(amount).is_err());
-        assert_eq!(profile.metered_cents, 0);
-    }
 }
 
 #[test]

@@ -373,13 +373,11 @@ fn setup(host: &HostData, now: Timestamp, theme: &ArtisanTheme, emit: &Emit) -> 
             SettingsPage::DaemonModels,
             "Enable an engine and sign in to start chatting.".to_owned(),
         ),
-        Availability::Metered
-        | Availability::Exhausted
+        Availability::Exhausted
         | Availability::CoolingDown
         | Availability::Images
         | Availability::Reserved
-        | Availability::Paused
-        | Availability::DailyLimit => (SettingsPage::DaemonModels, issue.to_string()),
+        | Availability::Paused => (SettingsPage::DaemonModels, issue.to_string()),
     };
     let send = Rc::clone(emit);
     let button = ui::button(
