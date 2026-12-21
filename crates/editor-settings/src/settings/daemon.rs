@@ -76,6 +76,7 @@ pub enum Action {
     Confirm(Manage),
     Dismiss,
     Inspect(HostId, ThreadId),
+    ExpandHistory(bool),
     RemoveWatch {
         host: HostId,
         instance: HostInstance,
@@ -101,6 +102,7 @@ pub(super) struct Form {
     scope: Option<ProjectId>,
     role: Option<Role>,
     editing: Option<Editing>,
+    expanded_history: bool,
     error: Option<String>,
     confirmation: Option<Manage>,
     workspace: Option<workspace::Response>,
@@ -164,6 +166,7 @@ impl Form {
     fn reset(&mut self) {
         self.open = None;
         self.pickers.get_mut().clear();
+        self.expanded_history = false;
         self.editing = None;
         self.error = None;
         self.workspace = None;
@@ -449,6 +452,7 @@ pub(super) fn dispatch(controller: &mut SettingsController, core: &mut Core, act
             });
         }
         Action::Edited => form.error = None,
+        Action::ExpandHistory(expanded) => form.expanded_history = expanded,
         Action::Cancel => {
             form.editing = None;
             form.error = None;

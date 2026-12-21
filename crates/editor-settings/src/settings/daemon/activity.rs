@@ -2,6 +2,7 @@ use super::controls::{Group, Panel, Setting, row};
 use super::{Action, Emit, HostData, Manage, SettingsController, project_name, workspace};
 use crate::settings::ui;
 use artisan_api::daemon::{
+    Role,
     board::{Condition, Detail, Tokens},
     control::WatchRequest,
 };
@@ -299,9 +300,11 @@ fn history(panel: &Panel<'_>, core: &Core) -> Group {
         })
         .collect::<Vec<_>>();
     activity.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.at));
+    let total = activity.len();
+    let expanded = panel.form.expanded_history;
     let mut rows = activity
         .into_iter()
-        .take(30)
+        .take(if expanded { total } else { 3 })
         .enumerate()
         .map(|(index, (host, entry))| {
             let name = project_name(host, &entry.project);
@@ -310,11 +313,19 @@ fn history(panel: &Panel<'_>, core: &Core) -> Group {
                 .thread
                 .as_ref()
                 .filter(|id| host.thread_unavailable(id).is_none());
-            let title = thread
-                .and_then(|id| host.threads.get(id))
-                .filter(|thread| thread.is_drone())
-                .and_then(|thread| thread.title.as_deref())
-                .unwrap_or_else(|| entry.role.label());
+            let label = match entry.role {
+                Role::Personal | Role::Project => {
+                    format!("{name} · {time}")
+                }
+                role @ (Role::Drone | Role::Stimuli | Role::Memory | Role::Summary) => {
+                    let task = thread
+                        .and_then(|id| host.threads.get(id))
+                        .filter(|thread| thread.is_drone())
+                        .and_then(|thread| thread.title.as_deref())
+                        .unwrap_or_else(|| role.label());
+                    format!("{name} · {task} · {time}")
+                }
+            };
             let inspect = thread.map(|thread| {
                 inspect(
                     panel,
@@ -324,14 +335,23 @@ fn history(panel: &Panel<'_>, core: &Core) -> Group {
                 )
             });
             row(
-                format!("{name} · {title} · {time}"),
+                label,
                 format!("{} · {}", details(&entry.detail), host.name),
                 inspect,
             )
         })
         .collect::<Vec<Setting>>();
-    if rows.is_empty() {
-        rows.push(row("No recent activity", "", None));
+    if total > 3 {
+        let button = if expanded { "Show fewer" } else { "Show all" };
+        rows.push(row(
+            format!("Showing {} of {total} updates", rows.len()),
+            "",
+            Some(panel.button(
+                "daemon-more-activity",
+                button,
+                Action::ExpandHistory(!expanded),
+            )),
+        ));
     }
     let refresh = panel.button("daemon-refresh", "Refresh", Action::Manage(Manage::Refresh));
     let saved = panel
@@ -367,11 +387,11 @@ pub(in crate::settings) fn activity(
         emit,
     };
     let mut sections = panel.errors();
-    sections.push(work(&panel, core));
     sections.extend([
+        work(&panel, core),
+        history(&panel, core),
         watches(&panel, core),
         workspace_rows(&panel),
-        history(&panel, core),
     ]);
     sections
 }
