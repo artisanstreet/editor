@@ -8,5 +8,7 @@ mod ae;
 mod detached_service;
 #[path = "install.rs"]
 mod install;
+#[path = "report.rs"]
+mod report;
 #[path = "status.rs"]
 mod status;

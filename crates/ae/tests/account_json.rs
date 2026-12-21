@@ -277,6 +277,7 @@ fn enroll_status_confirm_json_lifecycle() {
             "--core",
             &core,
             "confirm",
+            "--json",
             "--yes",
             "--account-id",
             ACCOUNT_ID,
@@ -289,6 +290,7 @@ fn enroll_status_confirm_json_lifecycle() {
         String::from_utf8_lossy(&confirmed.stderr)
     );
     let bound = stdout_json(&run(&home, &["account", "status", "--json"]).unwrap()).unwrap();
+    assert_eq!(stdout_json(&confirmed).unwrap(), bound);
     assert_eq!(bound["enrolled"], true);
     assert_eq!(bound["machine_id"], MACHINE_ID);
     assert_eq!(bound["account_id"], ACCOUNT_ID);
@@ -302,6 +304,8 @@ fn enroll_status_confirm_json_lifecycle() {
 
     let refused = run(&home, &["account", "--core", &core, "enroll", "--json"]).unwrap();
     assert!(!refused.status.success(), "replacement must be explicit");
+    let rejection: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(rejection["error"]["code"], "enroll");
     let replaced = stdout_json(
         &run(
             &home,

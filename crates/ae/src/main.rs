@@ -9,6 +9,7 @@ mod legacy;
 mod paths;
 mod platform;
 mod release;
+mod report;
 mod service;
 mod status;
 mod sys;
@@ -39,29 +40,25 @@ struct Cli {
         help = "The WSL distribution whose Forge to use (Windows, when several have one)"
     )]
     distro: Option<String>,
+    #[arg(
+        long,
+        global = true,
+        help = "Write one JSON result or error to stdout, without interactive prompts"
+    )]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(
-        about = "What is installed: list it, install, update or remove it",
-        args_conflicts_with_subcommands = true
-    )]
+    #[command(about = "What is installed: list it, install, update or remove it")]
     Services {
-        #[arg(long)]
-        json: bool,
         #[command(subcommand)]
         command: Option<ServicesCommand>,
     },
-    #[command(
-        about = "Forge's engines: list them, install, update, sign in",
-        args_conflicts_with_subcommands = true
-    )]
+    #[command(about = "Forge's engines: list them, install, update, sign in")]
     Engines {
-        #[arg(long)]
-        json: bool,
         #[command(subcommand)]
         command: Option<EngineCommand>,
     },
@@ -74,8 +71,6 @@ enum Command {
     Account(account::AccountArgs),
     #[command(about = "The devices paired with Forge: list them, or unpair one")]
     Devices {
-        #[arg(long)]
-        json: bool,
         #[command(subcommand)]
         command: Option<DevicesCommand>,
     },
@@ -91,10 +86,7 @@ enum Command {
     #[command(hide = true)]
     Uninstall(UninstallArgs),
     #[command(hide = true)]
-    Status {
-        #[arg(long)]
-        json: bool,
-    },
+    Status,
     #[command(hide = true, about = "Open the Editor, optionally on a folder")]
     Open { path: Option<PathBuf> },
     #[command(hide = true)]
@@ -178,10 +170,7 @@ enum ForgeCommand {
     #[command(about = "Restart Forge")]
     Restart,
     #[command(about = "Whether Forge runs, its account and engines, and any problems")]
-    Status {
-        #[arg(long)]
-        json: bool,
-    },
+    Status,
     #[cfg(unix)]
     #[command(
         about = "Install Artisan Screen and request screen and input permissions on this Mac",
@@ -203,10 +192,7 @@ enum DevicesCommand {
 #[derive(Debug, Subcommand)]
 pub enum EngineCommand {
     #[command(hide = true, about = "Every engine, its version and account")]
-    List {
-        #[arg(long)]
-        json: bool,
-    },
+    List,
     #[command(about = "Install engines (asks which)")]
     Install { engines: Vec<EngineId> },
     #[command(about = "Update installed engines to their newest version (all unless named)")]
@@ -222,11 +208,16 @@ pub enum EngineCommand {
 }
 
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
+    let cli = match report::parse() {
+        Ok(cli) => cli,
+        Err(exit) => return exit,
+    };
+    let json = cli.json;
+    ui::configure(json);
     let recent = match diagnostics::subscribe("warn", std::io::stderr) {
         Ok(recent) => recent,
         Err(error) => {
-            ui::status(format_args!("error: {}", diagnostics::chain(&error)));
+            report::failure(json, report::Failure::Diagnostics, &error);
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -251,7 +242,7 @@ fn main() -> std::process::ExitCode {
     match run(cli) {
         Ok(code) => code,
         Err(error) => {
-            ui::status(format_args!("error: {}", diagnostics::chain(&error)));
+            report::failure(json, report::Failure::from(&error), &error);
             std::process::ExitCode::FAILURE
         }
     }
@@ -308,6 +299,12 @@ enum ForgeServiceError {
     #[error(transparent)]
     Restart(#[from] service::RestartError),
     #[cfg(unix)]
+    #[error("the Artisan Screen installer at {binary:?} exited with {status}")]
+    ScreenExit {
+        binary: PathBuf,
+        status: std::process::ExitStatus,
+    },
+    #[cfg(unix)]
     #[error("start the Artisan Screen installer with Forge at {}", binary.display())]
     InstallScreen {
         binary: PathBuf,
@@ -317,7 +314,6 @@ enum ForgeServiceError {
 }
 
 fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
-    let apps = |apps: Vec<AppArg>| -> Vec<App> { apps.into_iter().map(App::from).collect() };
     let forge_command = matches!(
         cli.command,
         Command::Forge { .. }
@@ -335,10 +331,10 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
     }
     let check = matches!(
         cli.command,
-        Command::Status { .. }
+        Command::Status
             | Command::Services { command: None, .. }
             | Command::Forge {
-                command: ForgeCommand::Status { .. }
+                command: ForgeCommand::Status
             }
             | Command::Open { .. }
             | Command::Engine { .. }
@@ -350,63 +346,85 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
                 ..
             }
     );
-    let uninstall = |args: UninstallArgs| -> Result<(), AeError> {
-        Ok(install::uninstall(&apps(args.apps), args.purge, args.yes)?)
-    };
-    let ran: Result<(), AeError> = match cli.command {
-        Command::Services { json, command } => match command {
-            None => {
-                install::recover_before("listing what is installed anyway");
-                status::services(json);
-                Ok(())
-            }
-            Some(ServicesCommand::Install(args)) => Ok(install::install(&args)?),
-            Some(ServicesCommand::Uninstall(args)) => uninstall(args),
-            Some(ServicesCommand::Update { yes }) => Ok(install::update(yes)?),
-        },
-        Command::Engines { json, command } => Ok(engine::run(
-            command.unwrap_or(EngineCommand::List { json }),
-        )?),
-        Command::Maintain => Ok(install::automatic::check()?),
-        Command::Install(args) => Ok(install::install(&args)?),
-        Command::Update { yes } => Ok(install::update(yes)?),
-        Command::Uninstall(args) => uninstall(args),
-        Command::Status { json } => {
+    let ran = execute(cli.command, cli.json);
+    if check {
+        artisan_updates::on_cli_exit();
+    }
+    let reply = ran?;
+    if cli.json && matches!(reply, report::Reply::Complete) {
+        report::complete();
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn execute(command: Command, json: bool) -> Result<report::Reply, AeError> {
+    use report::Reply;
+    let apps = |apps: Vec<AppArg>| -> Vec<App> { apps.into_iter().map(App::from).collect() };
+    match command {
+        Command::Services { command: None } => {
+            install::recover_before("listing what is installed anyway");
+            status::services(json);
+            return Ok(Reply::Reported);
+        }
+        Command::Services {
+            command: Some(ServicesCommand::Install(args)),
+        }
+        | Command::Install(args) => install::install(&args)?,
+        Command::Services {
+            command: Some(ServicesCommand::Uninstall(args)),
+        }
+        | Command::Uninstall(args) => install::uninstall(&apps(args.apps), args.purge, args.yes)?,
+        Command::Services {
+            command: Some(ServicesCommand::Update { yes }),
+        }
+        | Command::Update { yes } => install::update(yes)?,
+        Command::Engines { command } => {
+            return Ok(engine::run(command.unwrap_or(EngineCommand::List), json)?);
+        }
+        Command::Engine { command } => return Ok(engine::run(command, json)?),
+        Command::Maintain => install::automatic::check()?,
+        Command::Status => {
             install::recover_before("showing the status anyway");
             status::status(json);
-            Ok(())
+            return Ok(Reply::Reported);
         }
-        Command::Open { path } => Ok(editor::open(path.as_deref())?),
-        Command::Forge { command } => Ok(forge_service(&command)?),
+        Command::Open { path } => editor::open(path.as_deref())?,
+        Command::Forge { command } => {
+            forge_service(&command, json)?;
+            if matches!(command, ForgeCommand::Status) {
+                return Ok(Reply::Reported);
+            }
+        }
         Command::Pair {
             local: true,
             standalone,
             ..
-        } => Ok(forge::invite(standalone)?),
+        } => {
+            forge::invite(standalone)?;
+            if !matches!(standalone, Some(Standalone::Verify)) {
+                return Ok(Reply::Reported);
+            }
+        }
         Command::Pair {
             label,
             yes,
             core,
             local: false,
             ..
-        } => Ok(account::login(
-            core.as_deref(),
-            &account::LoginArgs::labelled(label, yes),
-        )?),
-        Command::Devices { json, command } => match command {
-            None => Ok(forge::devices(json)?),
-            Some(DevicesCommand::Revoke { id, yes }) => Ok(forge::revoke(id.as_deref(), yes)?),
-        },
-        Command::Account(args) => Ok(account::run(&args)?),
-        Command::Engine { command } => Ok(engine::run(command)?),
-    };
-    if check {
-        artisan_updates::on_cli_exit();
+        } => account::login(core.as_deref(), &account::LoginArgs::labelled(label, yes))?,
+        Command::Devices { command: None } => {
+            forge::devices(json)?;
+            return Ok(Reply::Reported);
+        }
+        Command::Devices {
+            command: Some(DevicesCommand::Revoke { id, yes }),
+        } => forge::revoke(id.as_deref(), yes)?,
+        Command::Account(args) => return Ok(account::run(&args, json)?),
     }
-    ran.map(|()| std::process::ExitCode::SUCCESS)
+    Ok(Reply::Complete)
 }
 
-fn forge_service(command: &ForgeCommand) -> Result<(), ForgeServiceError> {
+fn forge_service(command: &ForgeCommand, json: bool) -> Result<(), ForgeServiceError> {
     let binary = paths::binary(App::Forge)?;
     if !binary.is_file() {
         return Err(ForgeServiceError::NotInstalled);
@@ -419,12 +437,25 @@ fn forge_service(command: &ForgeCommand) -> Result<(), ForgeServiceError> {
         #[cfg(unix)]
         ForgeCommand::InstallScreen => {
             use std::os::unix::process::CommandExt as _;
-            let source = std::process::Command::new(&binary)
-                .arg("--install-screen")
-                .exec();
+            let mut command = std::process::Command::new(&binary);
+            command.arg("--install-screen");
+            if json {
+                let status = command
+                    .stdout(std::process::Stdio::null())
+                    .status()
+                    .map_err(|source| ForgeServiceError::InstallScreen {
+                        binary: binary.clone(),
+                        source,
+                    })?;
+                if !status.success() {
+                    return Err(ForgeServiceError::ScreenExit { binary, status });
+                }
+                return Ok(());
+            }
+            let source = command.exec();
             return Err(ForgeServiceError::InstallScreen { binary, source });
         }
-        ForgeCommand::Status { json } => status::forge_status(*json),
+        ForgeCommand::Status => status::forge_status(json),
         ForgeCommand::Start => {
             let address = service::address()?;
             if service::is_running().map_err(ForgeServiceError::Running)?

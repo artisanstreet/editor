@@ -58,7 +58,7 @@ pub(crate) enum LoginError {
     Cancelled,
 }
 
-pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
+pub(crate) fn run(command: EngineCommand, json: bool) -> Result<crate::report::Reply, EngineError> {
     let data = paths::data(App::Forge)?;
     if !paths::binary(App::Forge)?.is_file() && !data.exists() {
         return Err(EngineError::ForgeNotInstalled);
@@ -67,9 +67,10 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
     let engines = Engines::new(&data);
     runtime.block_on(async move {
         match command {
-            EngineCommand::List { json } => {
+            EngineCommand::List => {
                 forge_http::credentials::apply(&data, &engines, None).await;
-                list(&engines, json).await
+                list(&engines, json).await?;
+                return Ok(crate::report::Reply::Reported);
             }
             EngineCommand::Install { engines: chosen } => {
                 let chosen = if chosen.is_empty() {
@@ -79,7 +80,6 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                 };
                 install(&engines, chosen).await?;
                 forge_http::credentials::apply(&data, &engines, None).await;
-                Ok(())
             }
             EngineCommand::Update { engines: chosen } => {
                 let installed = |engine: &EngineId| {
@@ -99,7 +99,7 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                 if chosen.is_empty() {
                     ui::info("No engines are installed; run `ae engines install`.");
                 }
-                install(&engines, chosen).await
+                install(&engines, chosen).await?;
             }
             EngineCommand::Login {
                 engine,
@@ -109,7 +109,6 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                     pick_engine(&engines, engine, "Sign in to", "which engine to sign in to")?;
                 login(&engines, engine, with_api_key).await?;
                 forge_http::credentials::apply(&data, &engines, None).await;
-                Ok(())
             }
             EngineCommand::Logout { engine } => {
                 let engine = pick_engine(
@@ -130,9 +129,9 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                     forge_http::credentials::apply(&data, &engines, None).await;
                 }
                 ui::success(format!("Signed out of {}.", engine.display_name()));
-                Ok(())
             }
         }
+        Ok(crate::report::Reply::Complete)
     })
 }
 
@@ -186,17 +185,7 @@ async fn list(engines: &Engines, json: bool) -> Result<(), EngineError> {
         .map(|engine| engines.status(*engine))
         .collect();
     if json {
-        let list: Vec<_> = statuses
-            .iter()
-            .map(|status| {
-                serde_json::json!({
-                    "engine": status.engine.as_str(),
-                    "install": install_line(&status.install),
-                    "account": sign_in_line(&status.sign_in),
-                })
-            })
-            .collect();
-        ui::print(format_args!("{}", serde_json::Value::Array(list)));
+        crate::report::engines(statuses);
         return Ok(());
     }
     let rows: Vec<Vec<String>> = statuses
