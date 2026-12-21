@@ -469,7 +469,10 @@ fn conversations(
 
     let rows = crate::sidebar::grouping::conversations(core)
         .into_iter()
-        .map(|item| conversation_row(core, item.host, item.id, item.label, theme, emit, layout));
+        .map(|item| {
+            let row = conversation_row(core, item.host, item.id, item.label, theme, emit, layout);
+            view::project_actions(row, &item.group.key, item.group.label, emit)
+        });
     let grow = Style::new().flex_grow(1.0).min_height(Length::Px(0.0));
     let personal = ProjectId::scratch();
     let pending =

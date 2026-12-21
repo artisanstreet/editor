@@ -264,9 +264,13 @@ impl SidebarOverlays {
                 MenuSubject::Thread { .. } => {
                     view::thread_menu(sidebar, core, theme, viewport, &Rc::clone(emit))
                 }
-                MenuSubject::Project(_) => {
-                    view::project_menu(sidebar, theme, viewport, &Rc::clone(emit))
-                }
+                MenuSubject::Project(_) => view::project_menu(
+                    core.daemon_enabled(),
+                    sidebar,
+                    theme,
+                    viewport,
+                    &Rc::clone(emit),
+                ),
             };
             if let Some((element, options)) = built {
                 if let Some(menu) = &mut self.menu {

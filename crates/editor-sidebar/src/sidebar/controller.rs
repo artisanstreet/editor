@@ -653,8 +653,15 @@ impl Sidebar {
 
     pub(crate) fn project_members(
         &self,
+        core: &Core,
         group: &super::grouping::GroupKey,
     ) -> std::collections::BTreeSet<(HostId, ProjectId)> {
+        if core.daemon_enabled() {
+            return super::grouping::conversation_groups(core)
+                .into_iter()
+                .filter_map(|(member, identity)| (&identity.key == group).then_some(member))
+                .collect();
+        }
         self.lists
             .inbox
             .iter()
@@ -665,7 +672,7 @@ impl Sidebar {
     }
 
     pub fn remove_project(&mut self, core: &Core, group: &super::grouping::GroupKey) {
-        for (host, project) in self.project_members(group) {
+        for (host, project) in self.project_members(core, group) {
             if let Some(current) = core
                 .host(&host)
                 .filter(|current| !super::machines::offline(current))

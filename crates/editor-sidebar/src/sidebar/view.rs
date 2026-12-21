@@ -421,7 +421,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             label,
             position,
         } => {
-            if !sidebar.project_members(&group).is_empty() {
+            if !sidebar.project_members(core, &group).is_empty() {
                 sidebar.menu_generation = sidebar.menu_generation.wrapping_add(1);
                 sidebar.menu = Some(RowMenu::Project(ProjectMenu {
                     group,
@@ -674,6 +674,7 @@ pub(crate) fn thread_menu(
 }
 
 pub(crate) fn project_menu(
+    daemon: bool,
     sidebar: &Sidebar,
     theme: &ArtisanTheme,
     viewport: Size,
@@ -686,12 +687,16 @@ pub(crate) fn project_menu(
     let (id, label, action) = match menu.stage {
         ProjectMenuStage::Actions => (
             "sidebar-menu-remove-project",
-            "Remove Project",
+            if daemon {
+                "Archive Project"
+            } else {
+                "Remove Project"
+            },
             ProjectAction::Remove,
         ),
         ProjectMenuStage::ConfirmingRemoval => (
             "sidebar-menu-confirm-remove-project",
-            "Remove",
+            if daemon { "Archive" } else { "Remove" },
             ProjectAction::ConfirmRemoval,
         ),
     };
@@ -699,7 +704,11 @@ pub(crate) fn project_menu(
     let selected_emit = Rc::clone(emit);
     let item = RowItem::new(id, *theme, Row::MenuItem, Surface::Menu, label)
         .trailing(IconSize::Md.glyph(
-            AssetId::TABLER_TRASH,
+            if daemon {
+                AssetId::TABLER_ARCHIVE
+            } else {
+                AssetId::TABLER_TRASH
+            },
             theme.colors.destructive_text.to_reference_paint(),
         ))
         .on_activate(move || {
@@ -715,7 +724,7 @@ pub(crate) fn project_menu(
         .style(Style::new().width(Length::Px(THREAD_MENU_WIDTH)))
         .children(match menu.stage {
             ProjectMenuStage::Actions => None,
-            ProjectMenuStage::ConfirmingRemoval => Some(removal_notice(theme, &menu.label)),
+            ProjectMenuStage::ConfirmingRemoval => Some(removal_notice(theme, &menu.label, daemon)),
         })
         .child(item);
     let dismiss = Rc::clone(emit);
@@ -733,7 +742,7 @@ pub(crate) fn project_menu(
     )
 }
 
-fn removal_notice(theme: &ArtisanTheme, label: &str) -> Element {
+fn removal_notice(theme: &ArtisanTheme, label: &str, daemon: bool) -> Element {
     use editor_ui::kit::TextRole;
     Container::column()
         .child(
@@ -742,7 +751,14 @@ fn removal_notice(theme: &ArtisanTheme, label: &str) -> Element {
                 .padded(Space::S12)
                 .child(
                     TextRole::Label
-                        .text(theme, format!("Remove {label}?"))
+                        .text(
+                            theme,
+                            if daemon {
+                                format!("Archive {label}?")
+                            } else {
+                                format!("Remove {label}?")
+                            },
+                        )
                         .wrap(true)
                         .build(),
                 )
@@ -1068,8 +1084,6 @@ fn project_header(
     mark: Option<Element>,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    use aqua_core::{InputEvent, PointerButton};
-    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
     let row = RowItem::new(
         format!("sidebar-project-{group}"),
         *theme,
@@ -1077,6 +1091,25 @@ fn project_header(
         super::geometry::LIST,
         label.clone(),
     );
+    project_actions(
+        match mark {
+            Some(mark) => row.leading(mark).build(),
+            None => row.build(),
+        },
+        group,
+        label,
+        emit,
+    )
+}
+
+pub fn project_actions(
+    row: Element,
+    group: &super::grouping::GroupKey,
+    label: String,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    use aqua_core::{InputEvent, PointerButton};
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
     let open = {
         let emit = Rc::clone(emit);
         let group = group.clone();
@@ -1093,29 +1126,25 @@ fn project_header(
         })
     };
     let open_by_key = Rc::clone(&open);
-    match mark {
-        Some(mark) => row.leading(mark).build(),
-        None => row.build(),
-    }
-    .aria_description("Project actions: Shift+F10")
-    .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-        if let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input
-            && super::row::opens_aqua_keyboard_menu(key)
-        {
-            open_by_key(Point::new(event.bounds.x, event.bounds.bottom()))
-        } else {
-            InputResponse::default()
-        }
-    })
-    .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
-        if let RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Secondary)) =
-            &event.input
-        {
-            open(pointer.position)
-        } else {
-            InputResponse::default()
-        }
-    })
+    row.aria_description("Project actions: Shift+F10")
+        .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+            if let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input
+                && super::row::opens_aqua_keyboard_menu(key)
+            {
+                open_by_key(Point::new(event.bounds.x, event.bounds.bottom()))
+            } else {
+                InputResponse::default()
+            }
+        })
+        .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+            if let RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Secondary)) =
+                &event.input
+            {
+                open(pointer.position)
+            } else {
+                InputResponse::default()
+            }
+        })
 }
 
 pub type ThreadVisualFactory = Rc<

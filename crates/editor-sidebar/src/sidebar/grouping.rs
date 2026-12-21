@@ -192,6 +192,7 @@ fn parent(path: &str) -> Option<&str> {
 pub struct Conversation<'a> {
     pub host: &'a editor_core::HostData,
     pub id: &'a ProjectId,
+    pub group: Group,
     pub label: String,
 }
 
@@ -201,8 +202,9 @@ impl Conversation<'_> {
     }
 }
 
-#[must_use]
-pub fn conversations(core: &editor_core::Core) -> Vec<Conversation<'_>> {
+pub(crate) fn conversation_groups(
+    core: &editor_core::Core,
+) -> BTreeMap<(HostId, ProjectId), Group> {
     let members = core
         .hosts()
         .map(|(_, host)| host)
@@ -222,8 +224,13 @@ pub fn conversations(core: &editor_core::Core) -> Vec<Conversation<'_>> {
                 })
         })
         .collect();
+    groups(members)
+}
+
+#[must_use]
+pub fn conversations(core: &editor_core::Core) -> Vec<Conversation<'_>> {
     let mut chosen = BTreeMap::new();
-    for ((host, project), group) in groups(members) {
+    for ((host, project), group) in conversation_groups(core) {
         let data = core
             .host(&host)
             .expect("invariant: the project host is in the same snapshot");
@@ -234,9 +241,16 @@ pub fn conversations(core: &editor_core::Core) -> Vec<Conversation<'_>> {
         let candidate = Conversation {
             host: data,
             id: &project.id,
-            label: group.label,
+            label: group
+                .label
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .expect("invariant: splitting a label yields at least one part")
+                .to_owned(),
+            group,
         };
-        let target = chosen.entry(group.key);
+        let target = chosen.entry(candidate.group.key.clone());
         match target {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert((candidate, project.seq));
