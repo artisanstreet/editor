@@ -226,6 +226,7 @@ fn every_tool() -> Vec<ToolKind> {
         ToolKind::Workflow {
             name: Some(stuffed()),
             input: Some(stuffed().into()),
+            progress: None,
         },
         ToolKind::Other {
             name: stuffed(),

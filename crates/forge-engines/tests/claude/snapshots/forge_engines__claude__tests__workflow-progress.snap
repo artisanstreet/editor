@@ -1,0 +1,798 @@
+---
+source: crates/forge-engines/src/../tests/claude/unit.rs
+expression: "(events, outcome)"
+---
+(
+    [
+        Session {
+            id: "c273a39c-0190-4a71-8b84-52af413381db",
+        },
+        Model {
+            id: "claude-haiku-5-5",
+        },
+        McpServers(
+            [],
+        ),
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: None,
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: None,
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Running,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "msg_011CiDgjctYFwcBoogBjrUTt:0",
+            parent: None,
+            status: Running,
+            kind: AssistantMessage {
+                text: Inline(
+                    "",
+                ),
+                phase: Commentary,
+            },
+        },
+        Live {
+            target: Text {
+                key: "msg_011CiDgjctYFwcBoogBjrUTt:0",
+            },
+            text: "The probe workflow is running in the background (run ID `wf_617569bb-f16`). It has six haiku agents sleeping 2–12 seconds, then a deliberately invalid model that should be caught. I'll report once the completion notification arrives.",
+            append: false,
+        },
+        Item {
+            key: "msg_011CiDgjctYFwcBoogBjrUTt:0",
+            parent: None,
+            status: Done,
+            kind: AssistantMessage {
+                text: Inline(
+                    "The probe workflow is running in the background (run ID `wf_617569bb-f16`). It has six haiku agents sleeping 2–12 seconds, then a deliberately invalid model that should be caught. I'll report once the completion notification arrives.",
+                ),
+                phase: Commentary,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Running,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Running,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Running,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Running,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Running,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Done,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Done,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "broken",
+                                            state: Running,
+                                        },
+                                    ],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Done,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "broken",
+                                            state: Failed,
+                                        },
+                                    ],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "toolu_01PkPMF6Zyz4QdQunKrNG42x",
+            parent: None,
+            status: Done,
+            kind: Tool {
+                tool: Workflow {
+                    name: Some(
+                        "probe-states",
+                    ),
+                    input: Some(
+                        Inline(
+                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        ),
+                    ),
+                    progress: Some(
+                        WorkflowProgress {
+                            phases: [
+                                WorkflowPhase {
+                                    title: "Wide",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "wide-1",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-2",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-3",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-4",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-5",
+                                            state: Done,
+                                        },
+                                        WorkflowAgent {
+                                            label: "wide-6",
+                                            state: Done,
+                                        },
+                                    ],
+                                },
+                                WorkflowPhase {
+                                    title: "Break",
+                                    agents: [
+                                        WorkflowAgent {
+                                            label: "broken",
+                                            state: Failed,
+                                        },
+                                    ],
+                                },
+                            ],
+                            unphased: [],
+                        },
+                    ),
+                },
+                title: None,
+                output: Some(
+                    Output {
+                        text: Inline(
+                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        ),
+                        omitted_bytes: 0,
+                    },
+                ),
+                exit_code: None,
+                approval: None,
+            },
+        },
+        Item {
+            key: "msg_011CiDgkn6DCxKGymE9a4WZ8:0",
+            parent: None,
+            status: Running,
+            kind: AssistantMessage {
+                text: Inline(
+                    "",
+                ),
+                phase: Commentary,
+            },
+        },
+        Live {
+            target: Text {
+                key: "msg_011CiDgkn6DCxKGymE9a4WZ8:0",
+            },
+            text: "The probe finished and returned `\"done\"`.\n\n- **Wide phase:** all 6 haiku agents completed, with 6 tool uses in total. Their sleeps were 2–12 seconds, and the run took about 16 seconds of wall time.\n- **Break phase:** the agent using the nonexistent model `no-such-model-xyz` failed with \"There's an issue with the selected model.\" The `.catch` handled it, so the script still finished.\n\nPer-agent return values are in `subagents/workflows/wf_617569bb-f16/journal.jsonl` if you want to check them.",
+            append: false,
+        },
+        Item {
+            key: "msg_011CiDgkn6DCxKGymE9a4WZ8:0",
+            parent: None,
+            status: Done,
+            kind: AssistantMessage {
+                text: Inline(
+                    "The probe finished and returned `\"done\"`.\n\n- **Wide phase:** all 6 haiku agents completed, with 6 tool uses in total. Their sleeps were 2–12 seconds, and the run took about 16 seconds of wall time.\n- **Break phase:** the agent using the nonexistent model `no-such-model-xyz` failed with \"There's an issue with the selected model.\" The `.catch` handled it, so the script still finished.\n\nPer-agent return values are in `subagents/workflows/wf_617569bb-f16/journal.jsonl` if you want to check them.",
+                ),
+                phase: Commentary,
+            },
+        },
+        Usage(
+            Usage {
+                input: 4,
+                output: 435,
+                reasoning: 106,
+                cache_read: 40763,
+                cache_write: Some(
+                    16044,
+                ),
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
+                context_used: None,
+                context_window: Some(
+                    1000000,
+                ),
+                cost_usd: Some(
+                    0.01722897,
+                ),
+            },
+        ),
+        Usage(
+            Usage {
+                input: 8,
+                output: 704,
+                reasoning: 186,
+                cache_read: 70600,
+                cache_write: Some(
+                    17281,
+                ),
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
+                context_used: None,
+                context_window: Some(
+                    1000000,
+                ),
+                cost_usd: Some(
+                    0.01722897,
+                ),
+            },
+        ),
+    ],
+    Some(
+        Done,
+    ),
+)

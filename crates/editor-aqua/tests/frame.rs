@@ -37,3 +37,5 @@ mod avatar;
 mod inbox;
 #[path = "frame/overview.rs"]
 mod overview;
+#[path = "frame/overview/progress.rs"]
+mod overview_progress;

@@ -121,6 +121,7 @@ pub(crate) fn tool_kind(name: &str, input: &Value) -> Result<ToolKind, String> {
         "Workflow" => ToolKind::Workflow {
             name: workflow_name(input),
             input: (!input.is_null()).then(|| input.to_string().into()),
+            progress: None,
         },
         _ => {
             let input = (!input.is_null()).then(|| input.to_string());

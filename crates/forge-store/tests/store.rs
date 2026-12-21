@@ -1332,12 +1332,23 @@ async fn inspector_controls_survive_history_paging_and_root_plan_owns_checklist(
         approval: None,
     };
     store.upsert_item(foreground).await.unwrap();
+    let progress = artisan_api::WorkflowProgress {
+        phases: vec![artisan_api::WorkflowPhase {
+            title: "Review".into(),
+            agents: vec![artisan_api::WorkflowAgent {
+                label: "review:bugs".into(),
+                state: artisan_api::WorkflowAgentState::Running,
+            }],
+        }],
+        unphased: Vec::new(),
+    };
     let mut workflow = message(&thread, "workflow", "");
     workflow.status = Status::Running;
     workflow.kind = ItemKind::Tool {
         tool: ToolKind::Workflow {
             name: Some("review-changes".into()),
             input: None,
+            progress: Some(progress.clone()),
         },
         title: None,
         output: None,
@@ -1421,6 +1432,11 @@ async fn inspector_controls_survive_history_paging_and_root_plan_owns_checklist(
         [("cargo test".into(), false), ("long job".into(), true)]
     );
     assert_eq!(summary.workflows[0].name.as_deref(), Some("review-changes"));
+    assert_eq!(
+        summary.workflows[0].progress,
+        Some(progress),
+        "the inspector shows the workflow's phases and agents as Forge stored them"
+    );
     assert_eq!(summary.plan.inline().unwrap()[0].text, "root task".into());
     assert_eq!(
         summary.edits.unwrap(),
