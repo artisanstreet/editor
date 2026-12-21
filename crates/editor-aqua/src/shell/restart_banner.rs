@@ -3,7 +3,7 @@ use super::host::Shell;
 use crate::composer::controller::ComposerTarget;
 use crate::ui::carved::button::{CarvedButton, Content, Tone};
 use crate::ui::hint_card::{Phrase, phrase_text};
-use crate::ui::kit::{HitArea, IconSize, Space, Spaced, Surface, TextRole};
+use crate::ui::kit::{HitArea, Space, Spaced, Surface, TextRole};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{LiveRegion, Role};
 use aqua_ui::element::{Container, Element};
@@ -85,49 +85,22 @@ impl Stack {
     fn collapsed(&self, theme: &ArtisanTheme, target: &Warned, front: Element) -> Container {
         let actions = Rc::clone(&self.actions);
         let show = target.clone();
-        let label = Container::row()
-            .spaced(Space::S8)
-            .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-            .child(IconSize::Lg.glyph(
-                AssetId::TABLER_ALERT_CIRCLE,
-                theme.colors.amber.text.to_reference_paint(),
-            ))
-            .child(
-                TextRole::LabelStrong
-                    .text(theme, cache_banner::TITLE)
-                    .build(),
-            )
-            .build();
+        let inset = Space::S2.px();
+        let rear = Surface::Inset.build(theme, Vec::new()).style(
+            Style::new()
+                .absolute_at(Some(inset), None, Some(inset), Some(0.0))
+                .height(Length::Px(Space::S32.px())),
+        );
         let preview = HitArea::new(
             "show-cache-warning",
             theme,
             Role::Button,
             "Show cache warning",
         )
-        .child(label)
         .on_activate(move || actions.borrow_mut().push(Action::Hover(Some(show.clone()))))
         .build()
-        .style(
-            Style::new()
-                .height(Length::Px(Space::S32.px()))
-                .justify(aqua_ui::JustifyContent::START),
-        );
-        let inset = Space::S8.px();
-        let overlap = Space::S16.px();
-        let rear = Surface::Inset
-            .build(
-                theme,
-                vec![
-                    Container::column().height(Length::Px(overlap)).build(),
-                    preview,
-                ],
-            )
-            .style(Style::new().absolute_at(Some(inset), None, Some(inset), Some(0.0)));
-        let visible = 2.0f32.mul_add(Surface::Inset.padding_px(), Space::S32.px());
-        Container::column()
-            .child(rear)
-            .child(front)
-            .child(Container::column().height(Length::Px(visible)).build())
+        .style(Style::new().height(Length::Px(Space::S12.px())));
+        Container::column().child(rear).child(front).child(preview)
     }
 
     fn card(&self, theme: &ArtisanTheme, target: &Warned, due: Timestamp) -> Element {

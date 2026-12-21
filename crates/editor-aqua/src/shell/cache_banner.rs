@@ -17,7 +17,6 @@ use std::time::Duration;
 pub const MIN_CONTEXT_TOKENS: u64 = 100_000;
 pub const DEFAULT_TTL_SECONDS: u64 = 3_600;
 
-pub(super) const TITLE: &str = "Token cache has expired";
 const BANNER_KEY: &str = "uncached-thread-banner";
 const DISMISS_KEY: &str = "uncached-thread-banner-dismiss";
 
@@ -172,7 +171,7 @@ pub(super) fn warning(
     let dismissed = Rc::clone(dismissed);
     let heading = heading(
         theme,
-        TITLE,
+        "Token cache has expired",
         AssetId::TABLER_ALERT_CIRCLE,
         theme.colors.amber.text,
         DISMISS_KEY,
