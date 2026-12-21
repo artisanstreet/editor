@@ -59,6 +59,10 @@ operation_error!(
     "read the newest seq to prove reads get through"
 );
 operation_error!(
+    ActivityError(StorageError),
+    "summarize the activity of visible threads"
+);
+operation_error!(
     SettledThreadsError(StorageError),
     "count the settled threads"
 );
@@ -373,6 +377,36 @@ impl Store {
         self.state_with(read::RunInclusion::ActiveOnly).await
     }
 
+    pub async fn resume_state(&self, since: Seq) -> Result<(Snapshot, Option<Seq>), StateError> {
+        self.read(move |conn| {
+            let tx = conn
+                .unchecked_transaction()
+                .at("begin a workspace resume")?;
+            let head = read::max_seq(&tx)?;
+            let result = if since <= head && crate::rollbacks::current(&tx)?.is_none() {
+                let settings = settings(&tx)?;
+                let snapshot = Snapshot {
+                    head,
+                    projects: Vec::new(),
+                    threads: Vec::new(),
+                    threads_next: None,
+                    runs: Vec::new(),
+                    settings,
+                    database_rollback: None,
+                };
+                (snapshot, Some(since))
+            } else {
+                (snapshot(&tx, head, read::RunInclusion::ActiveOnly)?, None)
+            };
+            tx.commit().at("end the workspace resume")?;
+            Ok(result)
+        })
+        .await
+        .map_err(|cause| StateError {
+            cause: Box::new(cause),
+        })
+    }
+
     async fn state_with(&self, runs: read::RunInclusion) -> Result<Snapshot, StateError> {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
@@ -393,6 +427,24 @@ impl Store {
             .map_err(|cause| ReadsGetThroughError {
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn activity(&self) -> Result<artisan_api::Activity, ActivityError> {
+        self.read(|conn| {
+            conn.query_row(include_str!("sql/state/activity.sql"), [], |row| {
+                Ok(artisan_api::Activity {
+                    unread: row.get(0)?,
+                    running: row.get(1)?,
+                    questions: row.get(2)?,
+                    stopped: row.get(3)?,
+                })
+            })
+            .at("state/activity.sql")
+        })
+        .await
+        .map_err(|cause| ActivityError {
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn settled_threads(&self) -> Result<u32, SettledThreadsError> {
@@ -839,17 +891,9 @@ fn fit_page(mut used: usize, page: artisan_api::ThreadsPage) -> Result<FittedPag
     })
 }
 
-fn snapshot(
+fn settings(
     conn: &rusqlite::Connection,
-    head: Seq,
-    runs: read::RunInclusion,
-) -> Result<Snapshot, StorageError> {
-    let projects: Vec<Project> = read::many(
-        conn,
-        "state/projects.sql",
-        include_str!("sql/state/projects.sql"),
-        [],
-    )?;
+) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
     let mut settings = serde_json::Map::new();
     let mut statement = conn
         .prepare(include_str!("sql/state/settings.sql"))
@@ -862,6 +906,21 @@ fn snapshot(
     }
     drop(rows);
     drop(statement);
+    Ok(settings)
+}
+
+fn snapshot(
+    conn: &rusqlite::Connection,
+    head: Seq,
+    runs: read::RunInclusion,
+) -> Result<Snapshot, StorageError> {
+    let projects: Vec<Project> = read::many(
+        conn,
+        "state/projects.sql",
+        include_str!("sql/state/projects.sql"),
+        [],
+    )?;
+    let settings = settings(conn)?;
     let page = read::threads_page(
         conn,
         &artisan_api::ThreadsQuery {

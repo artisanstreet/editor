@@ -1,3 +1,4 @@
+mod cache;
 use crate::core::account::watch::WatchPace;
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{
@@ -220,6 +221,19 @@ impl Effects {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    Background,
+    Offline,
+    Online(u64),
+}
+
+impl Network {
+    pub(crate) const fn online(self) -> bool {
+        matches!(self, Self::Online(_))
+    }
+}
+
 pub struct Core {
     files: EditorFiles,
     #[cfg(not(target_arch = "wasm32"))]
@@ -230,6 +244,7 @@ pub struct Core {
     hosts_file: HostsFile,
     relay_configs: HashMap<HostId, HostConfig>,
     screen: Screen,
+    sidebar_visible: bool,
     workspace_host: Option<HostId>,
     back: Vec<Screen>,
     pending_screen: Option<Screen>,
@@ -246,7 +261,7 @@ pub struct Core {
     dial_generations: HashMap<HostId, u64>,
     events: Effects,
     draining: std::rc::Rc<std::cell::Cell<bool>>,
-    snapshots: tokio::sync::mpsc::UnboundedSender<SnapshotWrite>,
+    cache: cache::Cache,
     prefetched: StartupPrefetch,
     telemetry: Telemetry,
 }
@@ -351,42 +366,6 @@ impl StartupPrefetch {
             .then(|| guard.remove(id).map(|entry| entry.client))
             .flatten()
     }
-}
-
-struct SnapshotWrite {
-    path: std::path::PathBuf,
-    host: HostId,
-    snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
-}
-
-fn snapshot_writer() -> tokio::sync::mpsc::UnboundedSender<SnapshotWrite> {
-    let (sender, mut writes) = tokio::sync::mpsc::unbounded_channel::<SnapshotWrite>();
-    drop(runtime().spawn(async move {
-        while let Some(SnapshotWrite {
-            path,
-            host,
-            snapshot,
-        }) = writes.recv().await
-        {
-            let written = runtime()
-                .spawn_blocking(move || crate::core::config_file::write(&path, &*snapshot))
-                .await;
-            match written {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::warn!(
-                    host = %host,
-                    error = %::diagnostics::chain(&error),
-                    "couldn't save the host's thread list"
-                ),
-                Err(error) => tracing::warn!(
-                    host = %host,
-                    error = %error,
-                    "the host's thread list writer stopped before saving"
-                ),
-            }
-        }
-    }));
-    sender
 }
 
 struct DrainGuard(std::rc::Rc<std::cell::Cell<bool>>);
@@ -524,6 +503,7 @@ impl Core {
             hosts_file,
             relay_configs: HashMap::new(),
             screen: Screen::Home,
+            sidebar_visible: false,
             workspace_host: None,
             back: Vec::new(),
             pending_screen: None,
@@ -540,7 +520,7 @@ impl Core {
             dial_generations: HashMap::new(),
             events,
             draining,
-            snapshots: snapshot_writer(),
+            cache: cache::Cache::new(),
             prefetched,
             telemetry,
         };
@@ -687,6 +667,51 @@ impl Core {
             .or_else(|| self.hosts_file.last.as_ref().and_then(|id| self.host(id)))
             .or_else(|| self.hosts().next().map(|(_, host)| host))
     }
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        if self.sidebar_visible != visible {
+            self.sidebar_visible = visible;
+            self.refresh_subscriptions();
+            self.events.push(CoreEvent::HostsChanged);
+            self.opened.wake();
+        }
+    }
+
+    #[must_use]
+    pub const fn sidebar_visible(&self) -> bool {
+        self.sidebar_visible || matches!(self.screen, Screen::Settings(_))
+    }
+
+    fn refresh_subscriptions(&self) {
+        use super::connection::Demand;
+        let selected = self
+            .screen
+            .host()
+            .or_else(|| self.active_host().map(|host| &host.id));
+        self.hosts.values().for_each(|host| {
+            let demand = if self.account.network == Network::Offline {
+                Demand::Offline
+            } else if !self.gate.open() || !self.account.network.online() {
+                Demand::Paused
+            } else if selected == Some(&host.id) {
+                match self.screen {
+                    Screen::Thread { .. } => Demand::Conversation,
+                    Screen::RemoteDesktop { .. } => Demand::Desktop,
+                    Screen::Home
+                    | Screen::NewThread { .. }
+                    | Screen::Settings(_)
+                    | Screen::Marketplace
+                    | Screen::Usage
+                    | Screen::Computers => Demand::Workspace,
+                }
+            } else if self.sidebar_visible() {
+                Demand::Sidebar
+            } else {
+                Demand::Activity
+            };
+            host.set_demand(demand);
+        });
+    }
+
     fn show(&mut self, screen: Screen) -> Screen {
         if matches!(self.screen, Screen::Settings(_)) && self.screen != screen {
             self.hosts
@@ -708,7 +733,9 @@ impl Core {
             }
         }
         self.account.pace_machine_watch(WatchPace::on(&screen));
-        std::mem::replace(&mut self.screen, screen)
+        let previous = std::mem::replace(&mut self.screen, screen);
+        self.refresh_subscriptions();
+        previous
     }
     fn landing(&self, screen: Screen) -> Screen {
         if self.gate == EntryGate::Local
@@ -919,6 +946,7 @@ impl Core {
                 source,
             })?;
         self.hosts_file = file;
+        self.forget_cached_host(id);
         self.relay_configs.remove(id);
         self.mcp_sign_ins.end_host(id);
         if let Some(host) = self.hosts.remove(id) {
@@ -1000,7 +1028,36 @@ impl Core {
     pub fn update_editor(&self) -> Result<(), crate::core::AeError> {
         self.account.services().ae.detach(&["update", "--yes"])
     }
+    #[must_use]
+    pub const fn network_available(&self) -> bool {
+        self.account.network.online()
+    }
+
+    pub fn set_network(&mut self, network: Network) -> bool {
+        if self.account.network == network {
+            return false;
+        }
+        if self.account.network.online() {
+            self.dials.retain(|_, dial| matches!(dial, Dial::Refused));
+            self.hosts
+                .values()
+                .for_each(|host| host.set_demand(super::connection::Demand::Paused));
+            self.account.suspend_network();
+        }
+        self.account.network = network;
+        if network.online() {
+            self.account.resume_network();
+            self.reconcile();
+        }
+        self.refresh_subscriptions();
+        self.opened.wake();
+        true
+    }
+
     pub fn reconnect_now(&mut self) {
+        if !self.account.network.online() {
+            return;
+        }
         self.account.check_machines();
         self.hosts
             .values()
@@ -1032,7 +1089,10 @@ impl Core {
         self.dial_after(id, 0);
     }
     fn dial_after(&mut self, id: &HostId, failures: u32) {
-        if self.hosts.contains_key(id) || self.dials.contains_key(id) {
+        if !self.account.network.online()
+            || self.hosts.contains_key(id)
+            || self.dials.contains_key(id)
+        {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1266,8 +1326,8 @@ impl Core {
     fn attach_host(&mut self, config: &HostConfig, client: ForgeClient) {
         let id = config.id.clone();
         let mut host = HostData::new(
-            config.id.clone(),
-            config.name.clone(),
+            config,
+            self.load_snapshot(&id),
             client,
             self.wake.sender(),
             self.admission.clone(),
@@ -1275,38 +1335,14 @@ impl Core {
             self.account.services(),
         );
         host.set_pairing(&config.kind, &config.address);
-        match self.files.thread_snapshot(&config.id) {
-            Ok(snapshot) => host.restore_snapshot(snapshot),
-            Err(error) => tracing::warn!(
-                host = %config.id,
-                error = %::diagnostics::chain(&error),
-                "couldn't read the host's saved thread list"
-            ),
-        }
         if let Some(assets) = &self.image_assets {
             host.set_image_assets(assets.clone());
         }
         if self.hosts.insert(id.clone(), host).is_some() {
             self.mcp_sign_ins.end_host(&id);
         }
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
-    }
-    fn save_snapshot(
-        &self,
-        host: &HostId,
-        snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
-    ) {
-        let write = SnapshotWrite {
-            path: self.files.snapshot_path(host),
-            host: host.clone(),
-            snapshot,
-        };
-        if let Err(refused) = self.snapshots.send(write) {
-            tracing::warn!(
-                host = %refused.0.host,
-                "couldn't save the host's thread list: the snapshot writer has stopped"
-            );
-        }
     }
     fn next_dial_generation(&mut self, id: &HostId) -> u64 {
         let generation = self.dial_generations.entry(id.clone()).or_default();
@@ -1356,6 +1392,7 @@ impl Core {
             return;
         }
         for id in ids {
+            self.forget_cached_host(id);
             self.mcp_sign_ins.end_host(id);
             if let Some(host) = self.hosts.remove(id) {
                 host.close();
@@ -1364,6 +1401,7 @@ impl Core {
             self.dials.remove(id);
         }
         self.forget_navigation_to(ids);
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
     }
     fn forget_navigation_to(&mut self, ids: &[HostId]) {
@@ -1392,6 +1430,7 @@ impl Core {
             self.mcp_sign_ins.end_all();
         }
         self.gate = gate.clone();
+        self.reconcile_cache();
         if gate == EntryGate::Local {
             let local = HostId::local();
             let stale: Vec<_> = self
@@ -1434,7 +1473,12 @@ impl Core {
                         .iter()
                         .any(|machine| machine.id == id.0 && machine.revoked_at.is_some())
                     || (self.relay_configs.contains_key(*id)
-                        && (!relay_enabled || access::live_machine(&profile, &id.0).is_none()))
+                        && (!relay_enabled
+                            || access::live_machine(&profile, &id.0).is_none_or(|machine| {
+                                !self
+                                    .account
+                                    .trusts_machine_key(&machine.id, &machine.public_key.x)
+                            })))
             })
             .cloned()
             .collect();
@@ -1464,6 +1508,7 @@ impl Core {
         {
             self.navigate(screen);
         }
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::AccessChanged);
     }
     pub fn drain_with(&mut self, receive: impl FnMut(&mut Self, CoreEvent)) {
@@ -1648,6 +1693,9 @@ impl Core {
                                 "couldn't save the host's WSL distribution"
                             ),
                         }
+                    }
+                    if let HostEvent::ThreadChanged { thread_id } = &event {
+                        self.check_cached_thread(&id, thread_id);
                     }
                     if let HostEvent::Snapshot(snapshot) = &event {
                         self.save_snapshot(&id, std::sync::Arc::clone(snapshot));

@@ -1,9 +1,9 @@
 use crate::{Preview, editor_request, header_value, no_store};
-use artisan_account::network::SessionToken;
+use artisan_account::{MachineAccount, network::SessionToken};
 use axum::{
     body::{Body, BodyDataStream, Bytes},
     extract::{OriginalUri, State},
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use futures::TryStreamExt as _;
@@ -213,6 +213,81 @@ async fn upload(path: &str, body: Body) -> Result<Bytes, GatewayError> {
     Ok(Bytes::from(content))
 }
 
+#[derive(Debug, thiserror::Error)]
+enum EnrollmentError {
+    #[error("read the local Forge enrollment at {path}")]
+    Read {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("decode the local Forge enrollment at {path}")]
+    Decode {
+        path: std::path::PathBuf,
+        #[source]
+        source: artisan_account::MachineFileError,
+    },
+    #[error("encode the local Forge identifier from {path}")]
+    Identifier {
+        path: std::path::PathBuf,
+        #[source]
+        source: header::InvalidHeaderValue,
+    },
+}
+
+async fn local_forge(
+    path: &std::path::Path,
+    account: &str,
+) -> Result<Option<HeaderValue>, EnrollmentError> {
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(EnrollmentError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    let enrollment = MachineAccount::decode(&bytes).map_err(|source| EnrollmentError::Decode {
+        path: path.to_owned(),
+        source,
+    })?;
+    match enrollment {
+        MachineAccount::Enrolled {
+            account_id,
+            machine_id,
+            ..
+        } if account_id == account => {
+            HeaderValue::from_str(&machine_id)
+                .map(Some)
+                .map_err(|source| EnrollmentError::Identifier {
+                    path: path.to_owned(),
+                    source,
+                })
+        }
+        MachineAccount::Enrolled { .. }
+        | MachineAccount::Unkeyed
+        | MachineAccount::Keyed { .. }
+        | MachineAccount::Pending { .. } => Ok(None),
+    }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the preview reports local Forge discovery failures to its service journal"
+)]
+async fn advertise_bridge(preview: &Preview, account: &str, headers: &mut HeaderMap) {
+    headers.insert("x-artisan-fleet", HeaderValue::from_static("1"));
+    match local_forge(&preview.0.forge.enrollment, account).await {
+        Ok(Some(id)) => {
+            headers.insert("x-artisan-local-machine", id);
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("{}", diagnostics::chain(&error)),
+    }
+}
+
 pub(crate) async fn send(
     State(preview): State<Preview>,
     OriginalUri(uri): OriginalUri,
@@ -240,7 +315,7 @@ pub(crate) async fn send(
             .header(header::CONTENT_TYPE, "application/json")
             .body(body);
     }
-    if matches!(access, Access::Session | Access::EndSession) {
+    let account = if matches!(access, Access::Session | Access::EndSession) {
         let token = preview
             .0
             .login
@@ -248,7 +323,10 @@ pub(crate) async fn send(
             .map_err(GatewayError::Session)?
             .ok_or(GatewayError::SignedOut)?;
         request = request.bearer_auth(token.token.as_str());
-    }
+        Some(token.account)
+    } else {
+        None
+    };
     let upstream = request.send().await.map_err(GatewayError::Send)?;
     let status = upstream.status();
     let opened = (access == Access::Finalize && status.is_success())
@@ -271,9 +349,15 @@ pub(crate) async fn send(
         .transpose()?;
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = status;
+    if status.is_success()
+        && path == "/v1/me"
+        && let Some(account) = account
+    {
+        advertise_bridge(&preview, &account, response.headers_mut()).await;
+    }
     response.headers_mut().insert(
         header::CONTENT_TYPE,
-        header::HeaderValue::from_static("application/json"),
+        HeaderValue::from_static("application/json"),
     );
     if let Some(session) = opened {
         preview

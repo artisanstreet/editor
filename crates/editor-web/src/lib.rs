@@ -20,6 +20,12 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone)]
 struct Preview(Arc<Configuration>);
 
+#[derive(Debug)]
+pub struct LocalForge {
+    pub address: SocketAddr,
+    pub enrollment: PathBuf,
+}
+
 struct Configuration {
     authority: String,
     origin: String,
@@ -27,7 +33,7 @@ struct Configuration {
     core: String,
     auth: String,
     relay: String,
-    forge: SocketAddr,
+    forge: LocalForge,
     forge_tls: tokio_tungstenite::Connector,
     sockets: Arc<tokio::sync::Semaphore>,
     assets: PathBuf,
@@ -55,7 +61,7 @@ pub fn router(
     core: String,
     auth: String,
     relay: String,
-    forge: SocketAddr,
+    forge: LocalForge,
     sessions: PathBuf,
 ) -> Result<Router, ConfigError> {
     if port < 1024 {
@@ -91,6 +97,7 @@ pub fn router(
         .route("/passkey/return", get(passkeys::receive))
         .route("/passkey/return.ts", get(passkeys::relay))
         .route("/v1/route/{account}/{machine}", get(relay::route))
+        .route("/v1/fleet/{account}", get(relay::fleet))
         .route("/v1/config/fleet", get(gateway::send).post(gateway::send))
         .route(
             "/v1/account/profile/avatar",

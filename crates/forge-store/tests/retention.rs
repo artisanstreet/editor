@@ -148,6 +148,7 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::Activity { .. }
         | Event::SettledThreads { .. }
         | Event::EditorCall { .. }
         | Event::Reset => true,
@@ -336,5 +337,52 @@ async fn a_family_that_fails_to_go_is_kept_whole_and_the_other_idle_families_sti
     assert!(
         store.item(&kept).await.unwrap().is_some(),
         "the family's items are kept with it"
+    );
+}
+
+#[tokio::test]
+async fn fleet_badges_count_only_top_level_threads_still_visible_to_the_user() {
+    let (_dir, store, project) = open().await;
+    let thread = add_thread(&store, &project, None).await;
+    let worker = add_thread(&store, &project, Some(&thread)).await;
+    store
+        .upsert_item(message(&worker, Status::AwaitingUser, Vec::new()))
+        .await
+        .unwrap();
+    store.mark_unread(&thread).await.unwrap();
+    let stopped = store.activity().await.unwrap();
+    assert_eq!(
+        (stopped.unread, stopped.stopped, stopped.questions),
+        (1, 1, 0)
+    );
+    let asking = add_thread(&store, &project, None).await;
+    store
+        .upsert_item(message(&asking, Status::AwaitingUser, Vec::new()))
+        .await
+        .unwrap();
+    store
+        .upsert_run(run(&thread, RunStatus::Running))
+        .await
+        .unwrap();
+    let working = store.activity().await.unwrap();
+    assert_eq!(
+        (working.running, working.stopped, working.questions),
+        (1, 0, 1)
+    );
+    store
+        .update_thread(
+            &asking,
+            artisan_api::UpdateThread {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.activity().await.unwrap().questions, 0);
+    store.remove_project(&project).await.unwrap();
+    assert_eq!(
+        store.activity().await.unwrap(),
+        artisan_api::Activity::default()
     );
 }

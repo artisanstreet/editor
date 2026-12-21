@@ -352,6 +352,21 @@ jobs:
           ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
       - *release-cache
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          package_json_file: crates/editor-aqua/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.18
+          cache: pnpm
+          cache-dependency-path: crates/editor-aqua/pnpm-lock.yaml
+      - name: Build the service worker
+        working-directory: crates/editor-aqua
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
       - name: Prepare the browser build
         run: |
           python3 src/release.py stamp --version "$RELEASE_VERSION"
@@ -367,6 +382,7 @@ jobs:
         run: |
           cargo rustc --locked -p editor-aqua --lib --target wasm32-unknown-unknown --crate-type cdylib --profile web
           wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir web-bundle target/wasm32-unknown-unknown/web/editor_aqua.wasm
+          cp target/integration/editor-worker/sw.js web-bundle/
           python3 src/release.py web --bundle web-bundle --output web-release --version "$RELEASE_VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

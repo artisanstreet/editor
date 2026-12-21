@@ -1,7 +1,7 @@
 use artisan_api::{Project, State, Thread, ThreadId};
 use editor_core::{HostConfig, HostKind};
 use std::time::Duration;
-use test_support::editor::core::{StubbedHost, connect, test_core};
+use test_support::editor::core::{StubbedHost, connect, reopen_core, test_core};
 use test_support::editor::forge::empty_state;
 use test_support::wait::wait_until;
 
@@ -52,8 +52,9 @@ fn a_machine_that_is_offline_after_a_restart_still_lists_its_threads() {
         "the Editor saves the machine's thread list",
         SAVED_WITHIN,
         || {
-            std::fs::read_to_string(&snapshot)
-                .is_ok_and(|saved| saved.contains("Photorealistic water"))
+            std::fs::read_to_string(&snapshot).is_ok_and(|saved| {
+                saved.starts_with('"') && !saved.contains("Photorealistic water")
+            })
         },
     );
     let StubbedHost {
@@ -65,7 +66,7 @@ fn a_machine_that_is_offline_after_a_restart_still_lists_its_threads() {
     drop(core);
     drop(forge);
 
-    let mut core = test_core(directory.path());
+    let mut core = reopen_core(directory.path());
     let offline = HostConfig {
         id: host.clone(),
         name: "studio-pc".into(),
@@ -126,19 +127,22 @@ fn machines_whose_ids_differ_only_in_punctuation_keep_their_own_thread_lists() {
         SAVED_WITHIN,
         || {
             core.drain_with(|_, _| {});
-            machines.iter().all(|(_, title)| {
-                std::fs::read_dir(&saved).is_ok_and(|entries| {
-                    entries.flatten().any(|entry| {
-                        std::fs::read_to_string(entry.path()).is_ok_and(|text| text.contains(title))
+            std::fs::read_dir(&saved).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        std::fs::read_to_string(entry.path())
+                            .is_ok_and(|text| text.starts_with('"'))
                     })
-                })
+                    .count()
+                    == machines.len()
             })
         },
     );
     drop(core);
     drop(forges);
 
-    let mut core = test_core(directory.path());
+    let mut core = reopen_core(directory.path());
     for (id, _) in machines {
         connect(
             &mut core,
@@ -163,4 +167,66 @@ fn machines_whose_ids_differ_only_in_punctuation_keep_their_own_thread_lists() {
             "{id} lists its own saved threads"
         );
     }
+}
+
+#[test]
+fn a_different_session_cannot_open_the_previous_users_sidebar() {
+    let state = State {
+        projects: vec![project()],
+        threads: vec![thread("water", "Photorealistic water")],
+        ..empty_state()
+    };
+    let StubbedHost {
+        core,
+        forge,
+        directory,
+        host,
+    } = StubbedHost::start(state, axum::Router::new());
+    let saved = directory.path().join("snapshots/stub-forge.json");
+    wait_until("the sidebar reaches disk", SAVED_WITHIN, || {
+        std::fs::read_to_string(&saved).is_ok_and(|text| text.starts_with('"'))
+    });
+    drop(core);
+    drop(forge);
+    let mut stranger = test_core(directory.path());
+    connect(
+        &mut stranger,
+        &test_support::editor::core::remote_host(&host.0),
+    );
+    let restarted = stranger.host(&host).expect("same computer ID");
+    assert!(restarted.threads.is_empty());
+    assert!(restarted.projects.is_empty());
+}
+
+#[test]
+fn replacing_a_machine_key_drops_the_live_connection_and_its_saved_threads() {
+    let state = State {
+        head: 1,
+        projects: vec![project()],
+        threads: vec![thread("water", "Private work")],
+        ..empty_state()
+    };
+    let mut host = StubbedHost::start(state, axum::Router::new());
+    let saved = host.directory.path().join("snapshots/stub-forge.json");
+    wait_until("save the trusted computer", SAVED_WITHIN, || {
+        std::fs::read_to_string(&saved).is_ok_and(|text| text.starts_with('"'))
+    });
+    test_support::editor::core::change_machine_key(
+        &host.core,
+        &host.host,
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    );
+    host.core.account_mut().refresh();
+    host.settle("the Editor to revoke the changed computer", |core, id| {
+        core.host(id).is_none()
+            && core
+                .account()
+                .last_error()
+                .is_some_and(|problem| problem.headline().contains("key changed"))
+    });
+    wait_until(
+        "remove the revoked computer from disk",
+        SAVED_WITHIN,
+        || std::fs::read_to_string(&saved).is_ok_and(|text| text == "null"),
+    );
 }

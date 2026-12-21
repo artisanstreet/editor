@@ -1759,6 +1759,7 @@ dependencies = [
  "cipher 0.5.2",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -1771,6 +1772,7 @@ dependencies = [
  "chacha20",
  "cipher 0.5.2",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -2569,7 +2571,9 @@ dependencies = [
  "ashpd",
  "axum",
  "base64 0.22.1",
+ "block2 0.6.2",
  "diagnostics",
+ "dispatch2",
  "divan",
  "editor-aqua",
  "editor-assets",
@@ -2746,10 +2750,12 @@ dependencies = [
  "artisan-runtime",
  "axum",
  "base64 0.22.1",
+ "chacha20poly1305",
  "diagnostics",
  "divan",
  "futures",
  "getrandom 0.4.3",
+ "hkdf 0.13.0",
  "js-sys",
  "keyring",
  "reqwest",
@@ -2757,6 +2763,7 @@ dependencies = [
  "security-framework 3.7.0",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "sse-core",
  "tempfile",
  "test-support",
@@ -2770,6 +2777,8 @@ dependencies = [
  "web-time",
  "windows 0.62.2",
  "workspace-hack",
+ "zeroize",
+ "zstd",
 ]
 
 [[package]]

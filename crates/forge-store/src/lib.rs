@@ -112,16 +112,16 @@ pub use sources::{
 };
 pub use text_search::TextSearchError;
 pub use threads::{
-    AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget, AgentThreadsError, AwaitsUserError,
-    ChangesSinceError, ChildStateSnapshot, CreateProjectError, CreateProjectFailure,
-    InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot, LookupAgentItemsError,
-    MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES, MarkUnreadError,
-    ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError, ReadThreadError,
-    ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError, RemoveProjectError,
-    ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError,
-    StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError,
-    UpdateThreadError, UpsertRunError, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot,
-    WorkingAgentsError,
+    ActivityError, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget, AgentThreadsError,
+    AwaitsUserError, ChangesSinceError, ChildStateSnapshot, CreateProjectError,
+    CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot,
+    LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES,
+    MarkUnreadError, ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError,
+    ReadThreadError, ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError,
+    RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError,
+    SettledThreadsError, StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError,
+    TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedLocalAgentSnapshot,
+    WatchedRemoteAgentSnapshot, WorkingAgentsError,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{
@@ -313,10 +313,26 @@ impl std::fmt::Debug for Store {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attention {
+    Question { thread: ThreadId, item: ItemId },
+    Stopped { thread: ThreadId, run: RunId },
+}
+
+impl Attention {
+    #[must_use]
+    pub const fn thread(&self) -> &ThreadId {
+        match self {
+            Self::Question { thread, .. } | Self::Stopped { thread, .. } => thread,
+        }
+    }
+}
+
 struct Inner {
     jobs: mpsc::Sender<Job>,
     queued_write_bytes: Arc<Semaphore>,
     events: feed::Feed,
+    attention: broadcast::Sender<Attention>,
     local_live: feed::Feed,
     revocations: broadcast::Sender<DeviceId>,
     head: Arc<AtomicU64>,
@@ -923,6 +939,7 @@ impl Store {
         };
 
         let events = feed::Feed::new(CHANGES);
+        let (attention, _) = broadcast::channel(256);
         let head = Arc::new(AtomicU64::new(0));
         let hot = Arc::new(hot::HotPages::default());
         let commits = Arc::new(AtomicU64::new(0));
@@ -935,6 +952,7 @@ impl Store {
             matches!(opened, Opened::Upgraded { .. }).then(|| events.clone()),
             Arc::clone(&hot),
             writer::Commits {
+                attention: attention.clone(),
                 count: Arc::clone(&commits),
                 committed,
                 watch: Arc::clone(&committed_watch),
@@ -972,6 +990,7 @@ impl Store {
                 jobs,
                 queued_write_bytes: Arc::new(Semaphore::new(WRITE_QUEUE_BYTES)),
                 events,
+                attention,
                 local_live: feed::Feed::new(CHANGES),
                 revocations,
                 head,
@@ -1031,6 +1050,11 @@ impl Store {
     #[must_use]
     pub const fn recall_index_version() -> i64 {
         recall::INDEX_VERSION
+    }
+
+    #[must_use]
+    pub fn subscribe_attention(&self) -> broadcast::Receiver<Attention> {
+        self.inner.attention.subscribe()
     }
 
     #[must_use]

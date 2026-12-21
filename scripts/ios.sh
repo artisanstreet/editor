@@ -87,6 +87,19 @@ case "$destination" in
     device)
         sed "s/ARTISANDEV\./$IOS_TEAM_ID./" "$ios/Editor.entitlements" > "$work/Editor.entitlements"
         plutil -insert 'com\.apple\.developer\.team-identifier' -string "$IOS_TEAM_ID" "$work/Editor.entitlements"
+        security cms -D -i "$IOS_PROVISIONING_PROFILE" > "$work/profile.plist"
+        if environment="$(plutil -extract Entitlements.aps-environment raw "$work/profile.plist" 2>/dev/null)"; then
+            case "$environment" in
+                development|production)
+                    plutil -insert aps-environment -string "$environment" "$work/Editor.entitlements"
+                    plutil -insert ArtisanPushEnvironment -string "$environment" "$app/Info.plist"
+                    ;;
+                *)
+                    echo "ios: unknown push environment in the provisioning profile" >&2
+                    exit 1
+                    ;;
+            esac
+        fi
         cp "$IOS_PROVISIONING_PROFILE" "$app/embedded.mobileprovision"
         codesign --force --options runtime --sign "$IOS_SIGNING_IDENTITY" \
             --entitlements "$work/Editor.entitlements" "$app"

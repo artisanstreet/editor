@@ -1,0 +1,206 @@
+use super::*;
+use artisan_api::{
+    Collection, CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ProjectId,
+    Run, RunId, RunOutcome, RunState, Seat, Usage,
+};
+use axum::{Json, Router, http::HeaderMap, routing::post};
+use forge_store::{NewItem, Settlement};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use test_support::http::StubServer;
+use tokio::sync::broadcast::error::TryRecvError;
+
+async fn create_thread(store: &Store) -> ThreadId {
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/private/workspace".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            title: Some("Private title".into()),
+            config: EngineConfig::new(EngineId::Claude),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+fn question(thread: &ThreadId) -> NewItem {
+    NewItem {
+        id: ItemId::new(),
+        thread_id: thread.clone(),
+        run_id: None,
+        parent_id: None,
+        native_id: None,
+        status: Status::AwaitingUser,
+        kind: ItemKind::Question {
+            blocking: true,
+            questions: Collection::Inline(Vec::new()),
+            answers: None,
+            answer_text: None,
+        },
+    }
+}
+
+async fn settle(store: &Store, thread: &ThreadId, outcome: RunOutcome) {
+    let mut run = store
+        .upsert_run(Run {
+            id: RunId::new(),
+            config: None,
+            thread_id: thread.clone(),
+            engine: EngineId::Claude,
+            model: None,
+            input_cutoff: 0,
+            state: RunState::Running,
+            usage: Usage::default(),
+            session_id: Some("private session".into()),
+            seq: 0,
+            started_at: 1,
+            continuation: None,
+            seat: Seat::Primary,
+        })
+        .await
+        .unwrap();
+    run.state = RunState::Finished {
+        outcome,
+        error: None,
+        ended_at: 2,
+    };
+    store
+        .settle_run(Settlement {
+            run,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn notify_once_for_a_new_question_and_skip_it_if_answered_during_discovery() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let thread = create_thread(&store).await;
+    let mut changes = store.subscribe_attention();
+    let mut item = question(&thread);
+    store.upsert_item(item.clone()).await.unwrap();
+    let change = changes.try_recv().unwrap();
+    assert_eq!(
+        current(&store, &change).await.unwrap(),
+        Some(Kind::Question)
+    );
+    item.kind = ItemKind::Question {
+        blocking: false,
+        questions: Collection::Inline(Vec::new()),
+        answers: None,
+        answer_text: None,
+    };
+    store.upsert_item(item.clone()).await.unwrap();
+    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
+    item.status = Status::Done;
+    let answering = store.clone();
+    let server = StubServer::serve(Router::new().route(
+        "/v1/editor/push/status",
+        post(move || async move {
+            answering.upsert_item(item).await.unwrap();
+            Json(json!({"enabled":true}))
+        }),
+    ))
+    .await;
+    let client = CoreMachineClient::new(
+        server.url(),
+        MachineCredential::new("owner".into(), "computer".into(), [1; 32]),
+    )
+    .unwrap();
+    notify(&store, &client, &change).await.unwrap();
+    assert_eq!(current(&store, &change).await.unwrap(), None);
+    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn only_the_latest_unattended_result_reaches_a_registered_device() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let thread = create_thread(&store).await;
+    let mut changes = store.subscribe_attention();
+    settle(&store, &thread, RunOutcome::Cancelled).await;
+    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
+    settle(&store, &thread, RunOutcome::Failed).await;
+    let previous = changes.try_recv().unwrap();
+    assert_eq!(
+        current(&store, &previous).await.unwrap(),
+        Some(Kind::Failed)
+    );
+    settle(&store, &thread, RunOutcome::Done).await;
+    let latest = changes.try_recv().unwrap();
+    assert_eq!(current(&store, &previous).await.unwrap(), None);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::clone(&sent);
+    let server = StubServer::serve(
+        Router::new()
+            .route(
+                "/v1/editor/push/status",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body, json!({}));
+                    Json(json!({"enabled":true}))
+                }),
+            )
+            .route(
+                "/v1/editor/push/notify",
+                post(
+                    move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                        assert_eq!(headers["x-ast-machine"], "computer");
+                        assert!(
+                            headers["authorization"]
+                                .to_str()
+                                .unwrap()
+                                .starts_with("AST-Machine ")
+                        );
+                        requests.lock().unwrap().push(body);
+                        Json(json!({"accepted":true}))
+                    },
+                ),
+            ),
+    )
+    .await;
+    let credentials = MachineCredential::new("owner".into(), "computer".into(), [2; 32]);
+    let client = CoreMachineClient::new(server.url(), credentials).unwrap();
+    notify(&store, &client, &previous).await.unwrap();
+    notify(&store, &client, &latest).await.unwrap();
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [json!({"kind":"Finished","thread":thread})]
+    );
+}
+
+#[tokio::test]
+async fn a_computer_checks_for_devices_before_disclosing_a_thread_identifier() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let thread = create_thread(&store).await;
+    let mut changes = store.subscribe_attention();
+    store.upsert_item(question(&thread)).await.unwrap();
+    let change = changes.try_recv().unwrap();
+    let server = StubServer::serve(Router::new().route(
+        "/v1/editor/push/status",
+        post(|| async { Json(json!({"enabled":false})) }),
+    ))
+    .await;
+    let client = CoreMachineClient::new(
+        server.url(),
+        MachineCredential::new("owner".into(), "computer".into(), [2; 32]),
+    )
+    .unwrap();
+    notify(&store, &client, &change).await.unwrap();
+}

@@ -635,3 +635,163 @@ async fn multiple_settled_streams_track_settle_unread_archive_and_removal() {
         assert_eq!(handle.await.unwrap(), [0, 1, 0, 1, 0, 1, 0]);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_computers_receive_counts_without_a_backlog_or_conversation_content() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "idle").await;
+    let ids = seed_delta_threads(&store).await;
+    let response = editor
+        .http()
+        .get(editor.url("/events?since=0&view=activity&browsers=true&settled=true"))
+        .send()
+        .await
+        .unwrap();
+    let received = read_events(response, "activity after a run starts", move |envelope| {
+        if let Event::Activity { activity } = &envelope.event {
+            if activity.running == 1 {
+                return true;
+            }
+            let store = store.clone();
+            let ids = ids.clone();
+            tokio::spawn(async move {
+                publish_delta_workload(&store, &ids).await;
+            });
+        }
+        false
+    })
+    .await;
+    assert!(matches!(received[0].event, Event::Hello { .. }));
+    assert_eq!(received.len(), 3, "{received:?}");
+    assert!(matches!(received[1].event, Event::Activity { activity } if activity.running == 0));
+    assert!(matches!(received[2].event, Event::Activity { activity } if activity.running == 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sidebar_has_projects_and_summaries_and_cannot_request_transcript_or_engine_events() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "sidebar").await;
+    let ids = seed_delta_threads(&store).await;
+    let state: artisan_api::State = editor
+        .http()
+        .get(editor.url("/state?view=sidebar"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(state.threads.iter().any(|thread| thread.id == ids.observed));
+    assert!(!state.projects.is_empty());
+    assert!(state.engines.is_empty() && state.settings.is_empty() && state.browsers.is_none());
+    publish_delta_workload(&store, &ids).await;
+    let response = editor
+        .http()
+        .get(editor.url(&format!(
+            "/events?since={}&view=sidebar&thread={}&browsers=true&settled=true",
+            state.head, ids.background
+        )))
+        .send()
+        .await
+        .unwrap();
+    let received = read_events(response, "sidebar after answering a question", |envelope| {
+        matches!(&envelope.event, Event::ItemState { id, status: artisan_api::Status::Done, .. } if id == &ids.wait_item)
+    }).await;
+    assert!(received.iter().all(|env| matches!(
+        env.event,
+        Event::Hello { .. } | Event::Run { .. } | Event::ItemState { .. } | Event::Thread { .. }
+    )));
+    assert!(
+        received
+            .iter()
+            .any(|env| matches!(&env.event, Event::Run { run } if run.id == ids.obs_run))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_conversation_is_validated_without_sending_the_transcript_twice() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "resume").await;
+    let ids = seed_delta_threads(&store).await;
+    let head = store.state_compact().await.unwrap().head;
+    let url = editor.url(&format!(
+        "/threads/{}/transcript?compact=true&resume={head}",
+        ids.background
+    ));
+    let unchanged: Option<artisan_api::ItemsPage> = editor
+        .http()
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(unchanged.is_none());
+    publish_delta_workload(&store, &ids).await;
+    let updated: artisan_api::ItemsPage = editor
+        .http()
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(updated.items.iter().any(|item| item.id == ids.noop_item));
+    let metadata: serde_json::Value = editor
+        .http()
+        .get(editor.url(&format!("/state?compact=true&resume={head}")))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metadata["resumed_from"], head);
+    let state: artisan_api::State = serde_json::from_value(metadata).unwrap();
+    assert!(state.threads.is_empty() && state.projects.is_empty());
+    assert!(state.head > head);
+    let response = editor
+        .http()
+        .get(editor.url(&format!(
+            "/events?since={head}&summary=true&thread={}",
+            ids.background
+        )))
+        .send()
+        .await
+        .unwrap();
+    let events = read_events(
+        response,
+        "backlog for the saved conversation",
+        |event| matches!(&event.event, Event::Item { item } if item.id == ids.wait_item),
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(&event.event, Event::Item { item } if item.id == ids.noop_item))
+    );
+    let invalid = state.head + 100;
+    let response = editor
+        .http()
+        .get(editor.url(&format!("/events?since={invalid}&view=sidebar")))
+        .send()
+        .await
+        .unwrap();
+    let events = read_events(response, "a sidebar reset after rollback", |event| {
+        matches!(event.event, Event::Reset)
+    })
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.event, Event::Reset))
+    );
+}

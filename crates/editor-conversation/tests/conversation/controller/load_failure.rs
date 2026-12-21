@@ -24,6 +24,7 @@ fn a_failed_earlier_page_says_so_and_try_again_asks_for_the_same_page() {
     enqueue(
         &conversation,
         Completion::Page {
+            validated: None,
             origin: origin(&conversation),
             fetch: older,
             asked: Instant::now(),

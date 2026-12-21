@@ -73,6 +73,7 @@ fn seeded_workspace(
         host: config.id.clone(),
         project: Some(project_id),
     });
+    core.set_sidebar_visible(true);
     let resources = ShellResources::new(1.0).unwrap();
     let (workspace, _) = Workspace::new(&core, None, SelectionAllocator::default().workspace());
     (
@@ -402,4 +403,25 @@ fn benchmark_burst_256_events_500_threads() {
         with_search < std::time::Duration::from_millis(100),
         "256-event burst with search regressed: {with_search:?}"
     );
+}
+
+#[test]
+fn the_phone_title_follows_the_new_thread_while_the_sidebar_is_closed() {
+    let (_dir, mut core, host, mut workspace, mut ui, images) = seeded_workspace(5);
+    workspace.finish_events(&mut core, &mut ui);
+    workspace.drain_domains(&mut core, &images);
+    let syncs = workspace.sidebar.sync_count();
+    core.set_sidebar_visible(false);
+    for name in ["thread-0002", "thread-0004"] {
+        let thread = ThreadId(name.to_owned());
+        core.navigate(Screen::Thread {
+            host: host.clone(),
+            thread: thread.clone(),
+        });
+        workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
+        workspace.finish_events(&mut core, &mut ui);
+        workspace.drain_domains(&mut core, &images);
+        assert_eq!(workspace.sidebar.open, Some(thread));
+        assert_eq!(workspace.sidebar.sync_count(), syncs);
+    }
 }

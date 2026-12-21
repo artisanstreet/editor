@@ -70,20 +70,43 @@ fn signed_in(headers: &HeaderMap) -> Response {
 }
 
 async fn echo_relay(listener: tokio::net::TcpListener) {
-    let (connection, _) = listener.accept().await.unwrap();
-    let mut socket = tokio_tungstenite::accept_async(connection).await.unwrap();
-    for _ in 0..2 {
-        let frame = socket.next().await.unwrap().unwrap();
-        socket.send(frame).await.unwrap();
+    for path in ["/v1/route/acct_test/mch_test", "/v1/fleet/acct_test"] {
+        let (connection, _) = listener.accept().await.unwrap();
+        #[expect(
+            clippy::result_large_err,
+            reason = "the websocket callback requires an ErrorResponse"
+        )]
+        let check = |request: &tungstenite::handshake::server::Request,
+                     response: tungstenite::handshake::server::Response| {
+            assert_eq!(
+                request.uri().path(),
+                path,
+                "the bridge opens the correct upstream"
+            );
+            assert!(
+                !request.headers().contains_key(header::COOKIE),
+                "the browser cookie must stay in the preview"
+            );
+            assert!(
+                !request.headers().contains_key(header::AUTHORIZATION),
+                "the Core token must stay in the preview"
+            );
+            Ok(response)
+        };
+        let mut socket = tokio_tungstenite::accept_hdr_async(connection, check)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let frame = socket.next().await.unwrap().unwrap();
+            socket.send(frame).await.unwrap();
+        }
     }
 }
 
 async fn check_relay(origin: &str, cookie: &str) {
     let base = origin.replacen("http://", "ws://", 1);
-    let routed = |account: &str, machine: &str, from: &str, session: Option<&str>| {
-        let mut request = format!("{base}/v1/route/{account}/{machine}")
-            .into_client_request()
-            .unwrap();
+    let routed = |path: &str, from: &str, session: Option<&str>| {
+        let mut request = format!("{base}{path}").into_client_request().unwrap();
         request
             .headers_mut()
             .insert(header::ORIGIN, from.parse().unwrap());
@@ -94,52 +117,57 @@ async fn check_relay(origin: &str, cookie: &str) {
         }
         request
     };
-    let request = |account: &str, from: &str, session: Option<&str>| {
-        routed(account, "mch_test", from, session)
-    };
-    for (attempt, status) in [
-        (request("acct_test", origin, None), StatusCode::UNAUTHORIZED),
-        (
-            request("acct_other", origin, Some(cookie)),
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            request("acct_test", "https://elsewhere.invalid", Some(cookie)),
-            StatusCode::FORBIDDEN,
-        ),
-    ] {
-        let error = tokio_tungstenite::connect_async(attempt).await.unwrap_err();
-        let tungstenite::Error::Http(response) = error else {
-            panic!("the bridge must reject this upgrade at the HTTP boundary");
+    for route in ["/v1/route/acct_test/mch_test", "/v1/fleet/acct_test"] {
+        let request = |account: &str, from: &str, session: Option<&str>| {
+            routed(&route.replace("acct_test", account), from, session)
         };
-        assert_eq!(
-            response.status(),
-            status,
-            "the bridge must enforce the browser session and origin"
-        );
+        for (attempt, status) in [
+            (request("acct_test", origin, None), StatusCode::UNAUTHORIZED),
+            (
+                request("acct_other", origin, Some(cookie)),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request("acct_test", "https://elsewhere.invalid", Some(cookie)),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let error = tokio_tungstenite::connect_async(attempt).await.unwrap_err();
+            let tungstenite::Error::Http(response) = error else {
+                panic!("the bridge must reject this upgrade at the HTTP boundary");
+            };
+            assert_eq!(
+                response.status(),
+                status,
+                "the bridge must enforce the browser session and origin"
+            );
+        }
+        let (mut socket, _) =
+            tokio_tungstenite::connect_async(request("acct_test", origin, Some(cookie)))
+                .await
+                .unwrap();
+        for frame in [
+            Message::Text("hello".into()),
+            Message::Binary(vec![128; 256 * 1024 + 4].into()),
+        ] {
+            socket.send(frame.clone()).await.unwrap();
+            let echo = tokio::time::timeout(Duration::from_secs(2), socket.next())
+                .await
+                .unwrap();
+            assert_eq!(
+                echo.unwrap().unwrap(),
+                frame,
+                "Relay frames must cross the bridge unchanged"
+            );
+        }
     }
-    let (mut socket, _) =
-        tokio_tungstenite::connect_async(request("acct_test", origin, Some(cookie)))
-            .await
-            .unwrap();
-    for frame in [
-        Message::Text("hello".into()),
-        Message::Binary(vec![0, 128, 255].into()),
-    ] {
-        socket.send(frame.clone()).await.unwrap();
-        let echo = tokio::time::timeout(Duration::from_secs(2), socket.next())
-            .await
-            .unwrap();
-        assert_eq!(
-            echo.unwrap().unwrap(),
-            frame,
-            "Relay frames must cross the bridge unchanged"
-        );
-    }
-    let (mut local, _) =
-        tokio_tungstenite::connect_async(routed("acct_test", LOCAL_MACHINE, origin, Some(cookie)))
-            .await
-            .unwrap();
+    let (mut local, _) = tokio_tungstenite::connect_async(routed(
+        &format!("/v1/route/acct_test/{LOCAL_MACHINE}"),
+        origin,
+        Some(cookie),
+    ))
+    .await
+    .unwrap();
     local.send(Message::Text("hello".into())).await.unwrap();
     let answer = tokio::time::timeout(Duration::from_secs(2), local.next())
         .await
@@ -148,6 +176,56 @@ async fn check_relay(origin: &str, cookie: &str) {
         answer.unwrap().unwrap(),
         Message::Text(LOCAL_FORGE_ANSWER.into()),
         "a route to this machine reaches the local Forge, not the hosted Relay"
+    );
+}
+
+async fn check_preview_binding(origin: &str, cookie: &str, data: &std::path::Path) {
+    let profile = || {
+        client()
+            .get(format!("{origin}/v1/me"))
+            .header(header::COOKIE, cookie)
+            .header("sec-fetch-site", "same-origin")
+            .send()
+    };
+    let local = |account: &str| artisan_account::MachineAccount::Enrolled {
+        key: artisan_account::MachineKeypair::generate().unwrap(),
+        machine_id: LOCAL_MACHINE.to_owned(),
+        account_id: account.to_owned(),
+        email: None,
+    };
+    let path = data.join("ast_account.json");
+    for account in ["acct_other", "acct_test"] {
+        std::fs::write(&path, local(account).encode()).unwrap();
+        let response = profile().await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "enrollment changes must leave the signed-in profile readable"
+        );
+        assert_eq!(
+            response.headers()["x-artisan-fleet"],
+            "1",
+            "the preview advertises shared routing"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("x-artisan-local-machine")
+                .map(|id| id.to_str().unwrap()),
+            (account == "acct_test").then_some(LOCAL_MACHINE),
+            "only an enrolled computer belonging to the session uses the local route"
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    let no_local = profile().await.unwrap();
+    assert_eq!(
+        no_local.headers()["x-artisan-fleet"],
+        "1",
+        "a missing local Forge still permits shared routing"
+    );
+    assert!(
+        !no_local.headers().contains_key("x-artisan-local-machine"),
+        "unenrolling must clear the local route"
     );
 }
 
@@ -289,6 +367,7 @@ async fn oauth_callback_consumes_browser_state_and_keeps_core_credentials_server
         .await
         .unwrap();
     assert_eq!(account.status(), StatusCode::OK);
+    check_preview_binding(&origin, &session, data.path()).await;
     check_relay(&origin, &session).await;
 
     let (origin, _, _restarted) = start_preview(&core_origin, &relay_origin, &sessions).await;
@@ -412,7 +491,10 @@ async fn start_preview(
         core_origin.to_owned(),
         "https://artisan.st/auth".into(),
         relay_origin.to_owned(),
-        local_forge().await,
+        editor_web::LocalForge {
+            address: local_forge().await,
+            enrollment: sessions.with_file_name("ast_account.json"),
+        },
         sessions.to_owned(),
     )
     .unwrap();

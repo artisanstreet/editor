@@ -436,6 +436,7 @@ class Release(unittest.TestCase):
             bundle.mkdir()
             (bundle / "editor_aqua.js").write_text("export default async () => {};")
             (bundle / "editor_aqua_bg.wasm").write_bytes(b"\0asm")
+            (bundle / "sw.js").write_text("self.skipWaiting();")
             output = Path(temporary) / "web"
             release.web(root, bundle, output, "1.2.4")
             manifest = json.loads((output / "editor-web.json").read_text())

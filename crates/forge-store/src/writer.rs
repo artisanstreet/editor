@@ -120,6 +120,7 @@ pub(crate) fn title_too_long(title: Option<&String>) -> Option<usize> {
 }
 
 pub(crate) struct Commits {
+    pub(crate) attention: tokio::sync::broadcast::Sender<crate::Attention>,
     pub(crate) count: Arc<AtomicU64>,
     pub(crate) committed: std::sync::mpsc::SyncSender<()>,
     pub(crate) watch: Arc<tokio::sync::watch::Sender<u64>>,
@@ -241,6 +242,7 @@ impl Writer {
             sql,
             seq,
             events: Vec::new(),
+            attention: Vec::new(),
             clock: self.clock.clone(),
         };
         let result = job(&mut tx).map_err(Attempt::Failed)?;
@@ -248,6 +250,11 @@ impl Writer {
         events.sort_by_key(|envelope| envelope.seq);
         sql.commit().at("commit").map_err(failed)?;
         self.commits.note();
+        for change in tx.attention {
+            if self.commits.attention.send(change).is_err() {
+                tracing::trace!("no device notification service is attached");
+            }
+        }
         self.hot.committed(&events);
         self.head.fetch_max(seq, Ordering::AcqRel);
         if let Some(feed) = &self.events {
@@ -320,6 +327,7 @@ pub(crate) struct Tx<'c> {
     pub(crate) sql: Transaction<'c>,
     seq: Seq,
     events: Vec<Envelope>,
+    attention: Vec<crate::Attention>,
     clock: artisan_api::WallClock,
 }
 
@@ -531,7 +539,7 @@ impl Tx<'_> {
         self.sql
             .execute_batch(include_str!("sql/writer/attempt.sql"))
             .at("writer/attempt.sql")?;
-        let (seq, events) = (self.seq, self.events.len());
+        let (seq, events, attention) = (self.seq, self.events.len(), self.attention.len());
         match step(self) {
             Ok(done) => {
                 self.sql
@@ -545,6 +553,7 @@ impl Tx<'_> {
                     .at("writer/undo_attempt.sql")?;
                 self.seq = seq;
                 self.events.truncate(events);
+                self.attention.truncate(attention);
                 Ok(Err(failed))
             }
         }
@@ -644,6 +653,10 @@ impl Tx<'_> {
     ) -> Result<Item, WriteFailure> {
         crate::content::normalize(&self.stamped(), &mut item, old.as_ref())?;
         let new = old.is_none();
+        let question = item.status == Status::AwaitingUser
+            && old
+                .as_ref()
+                .is_none_or(|prior| prior.status != Status::AwaitingUser);
         if let Some(old) = old {
             item.seq = old.seq;
             item.updated_at = old.updated_at;
@@ -714,6 +727,12 @@ impl Tx<'_> {
         )?;
         crate::content::own(self, &item)?;
         crate::recall::index(self, &item)?;
+        if question {
+            self.attention.push(crate::Attention::Question {
+                thread: item.thread_id.clone(),
+                item: item.id.clone(),
+            });
+        }
         self.emit(item.seq, Event::Item { item: item.clone() });
 
         Ok(item)
@@ -782,7 +801,9 @@ impl Tx<'_> {
     }
 
     pub(crate) fn save_run(&mut self, mut run: Run) -> Result<Run, WriteFailure> {
-        if let Some(old) = read::run(self, &run.id)? {
+        let previous = read::run(self, &run.id)?;
+        let stopped = previous.as_ref().is_some_and(Run::is_live) && !run.is_live();
+        if let Some(old) = previous {
             if old.thread_id != run.thread_id {
                 return Err(RunMoved {
                     run: run.id,
@@ -808,6 +829,11 @@ impl Tx<'_> {
                 to_body(&run)?,
             ])
             .at("runs/save.sql")?;
+        if stopped
+            && read::thread(self, &run.thread_id)?.is_some_and(|thread| !thread.background_work)
+        {
+            self.notify_stopped(&run);
+        }
         self.emit(run.seq, Event::Run { run: run.clone() });
         Ok(run)
     }
@@ -1121,12 +1147,24 @@ impl Tx<'_> {
         Ok(())
     }
 
+    fn notify_stopped(&mut self, run: &Run) {
+        if !matches!(run.status(), RunStatus::Running | RunStatus::Cancelled) {
+            self.attention.push(crate::Attention::Stopped {
+                thread: run.thread_id.clone(),
+                run: run.id.clone(),
+            });
+        }
+    }
+
     pub(crate) fn set_background_work(&mut self, thread: &ThreadId, running: bool) -> Result<()> {
         if let Some(mut saved) = read::thread(self, thread)?
             && saved.background_work != running
         {
             saved.background_work = running;
             self.save_thread(saved)?;
+            if !running && let Some(run) = read::latest_run(self, thread)? {
+                self.notify_stopped(&run);
+            }
         }
         Ok(())
     }

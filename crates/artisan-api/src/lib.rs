@@ -43,7 +43,7 @@ pub use engine::{
     UsageForecast, UsageLimits, UsageSpend, UsageWindow, Variant, model_config_key,
     saved_model_config,
 };
-pub use event::{Envelope, Event, LiveCoverage, LiveTarget};
+pub use event::{Activity, Envelope, Event, LiveCoverage, LiveTarget};
 pub use extensions::{
     CatalogSkill, EngineCommand, GlobalPrompt, InstallListing, Listing, MCP_AUTH_KEY,
     McpAuthStatus, McpMutation, McpServer, McpSignInFinish, McpSignInStart, McpSignInStarted,

@@ -915,6 +915,30 @@ impl Store {
         })
     }
 
+    pub async fn transcript_unchanged(
+        &self,
+        thread_id: &ThreadId,
+        since: Seq,
+    ) -> Result<bool, TranscriptRowsError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| {
+            if since > read::max_seq(conn)? || crate::rollbacks::current(conn)?.is_some() {
+                return Ok(false);
+            }
+            conn.query_row(
+                include_str!("sql/state/transcript_unchanged.sql"),
+                params![thread.0, since],
+                |row| row.get(0),
+            )
+            .at("state/transcript_unchanged.sql")
+        })
+        .await
+        .map_err(|cause| TranscriptRowsError {
+            thread: thread_id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
     pub async fn transcript_rows(
         &self,
         thread_id: &ThreadId,

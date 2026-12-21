@@ -80,6 +80,9 @@ impl Account {
 
     fn watch_machines(&mut self, first: Duration) {
         self.stop_watching_machines();
+        if !self.network.online() {
+            return;
+        }
         let (Some(session), Some(profile)) = (self.session.clone(), self.profile()) else {
             return;
         };

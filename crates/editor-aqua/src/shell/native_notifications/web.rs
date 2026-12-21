@@ -1,6 +1,14 @@
+use crate::core::{HostId, Screen};
 use crate::shell::application::browser_input::Listener;
+use aqua::mailbox::{SendError, Sender};
 use aqua::prelude::{AppIdentity, Notification, NotificationError, NotificationResponse};
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
+use artisan_api::ThreadId;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -34,12 +42,36 @@ struct PageNotification {
     _opened: Listener,
 }
 
+type Reading = Rc<RefCell<Option<(HostId, ThreadId)>>>;
+
+fn answer(event: &MessageEvent, reading: &Reading) {
+    let Some(port) = event
+        .ports()
+        .get(0)
+        .dyn_ref::<web_sys::MessagePort>()
+        .cloned()
+    else {
+        tracing::warn!("missing reply port for notification query");
+        return;
+    };
+    let current = reading.borrow();
+    let value = current.as_ref().map_or(JsValue::NULL, |(host, thread)| {
+        JsValue::from_str(&format!("{host}/{}", thread.0))
+    });
+    if let Err(error) = port.post_message(&value) {
+        tracing::warn!(?error, "could not report the visible thread");
+    }
+    port.close();
+}
+
 struct Page {
     icon: Option<String>,
     window: Window,
     worker: Option<ServiceWorkerContainer>,
-    visible: HashMap<String, PageNotification>,
+    shown: HashMap<String, PageNotification>,
     asking: Rc<Cell<Asking>>,
+    subscription: Rc<Cell<u64>>,
+    reading: Reading,
     respond: Respond,
     _asks: [Listener; 2],
     _answers: Option<Listener>,
@@ -61,21 +93,28 @@ fn has(target: &JsValue, name: &str) -> bool {
         .expect("invariant: the window and navigator are objects")
 }
 
-fn icon(window: &Window) -> Option<String> {
-    let resolved = window.document()?.base_uri().and_then(|base| {
-        base.map(|base| web_sys::Url::new_with_base("./favicon.ico", &base))
-            .transpose()
-    });
-    match resolved {
-        Ok(address) => address.map(|url| url.href()),
-        Err(error) => {
-            tracing::warn!(?error, "could not resolve the browser notification icon");
-            None
+fn icon(window: &Window) -> Result<Option<String>, JsValue> {
+    let Some(document) = window.document() else {
+        return Ok(None);
+    };
+    let Some(base) = document.base_uri()? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        web_sys::Url::new_with_base("./favicon.ico", &base)?.href(),
+    ))
+}
+
+fn changed(wake: &Sender<()>) {
+    match wake.send(()) {
+        Ok(()) | Err(SendError::Full(())) => {}
+        Err(SendError::Closed(())) => {
+            tracing::debug!("Editor closed before notification state changed");
         }
     }
 }
 
-fn ask_when_wanted(window: &Window, asking: &Cell<Asking>) {
+fn ask_when_wanted(window: &Window, asking: &Cell<Asking>, wake: &Sender<()>) {
     let undecided = web_sys::Notification::permission() == NotificationPermission::Default;
     if !undecided || asking.get() != Asking::Wanted {
         return;
@@ -89,11 +128,13 @@ fn ask_when_wanted(window: &Window, asking: &Cell<Asking>) {
         }
     };
     let origin = window.location().origin();
+    let wake = wake.clone();
     wasm_bindgen_futures::spawn_local(async move {
         match JsFuture::from(asked).await {
             Ok(answer) => tracing::info!(?answer, ?origin, "notification permission answered"),
             Err(error) => tracing::warn!(?error, "could not ask for notification permission"),
         }
+        changed(&wake);
     });
 }
 
@@ -162,24 +203,41 @@ fn follow(work: impl Future<Output = Result<(), WorkerError>> + 'static) {
 }
 
 impl Page {
-    fn install(window: Window, respond: Respond) -> Result<Self, JsValue> {
+    fn install(window: Window, respond: Respond, wake: &Sender<()>) -> Result<Self, JsValue> {
         let asking = Rc::new(Cell::new(Asking::Unwanted));
         let ask = |name| {
             let window_handle = window.clone();
             let asking = Rc::clone(&asking);
+            let wake = wake.clone();
             Listener::install(window.unchecked_ref(), name, move |_| {
-                ask_when_wanted(&window_handle, &asking);
+                ask_when_wanted(&window_handle, &asking, &wake);
             })
         };
         let asks = [ask("pointerup")?, ask("keydown")?];
         let navigator = window.navigator();
-        let worker = has(&navigator, "serviceWorker").then(|| navigator.service_worker());
+        let worker = (window.location().hostname()? != "127.0.0.1"
+            && has(&navigator, "serviceWorker"))
+        .then(|| navigator.service_worker());
+        let subscription = Rc::new(Cell::new(0_u64));
+        let reading = Reading::default();
         let answers = worker
             .as_ref()
             .map(|worker| {
                 let respond = Arc::clone(&respond);
+                let subscription = Rc::clone(&subscription);
+                let reading = Rc::clone(&reading);
+                let wake = wake.clone();
                 Listener::install(worker.unchecked_ref(), "message", move |event| {
-                    let data = event.unchecked_into::<MessageEvent>().data();
+                    let message = event.unchecked_into::<MessageEvent>();
+                    let data = message.data();
+                    if data.is_object() && has(&data, "currentThread") {
+                        answer(&message, &reading);
+                        return;
+                    }
+                    if data.is_object() && has(&data, "refreshPush") {
+                        subscription.set(subscription.get() + 1);
+                        changed(&wake);
+                    }
                     let tag = data.is_object().then(|| {
                         js_sys::Reflect::get(&data, &JsValue::from_str("activatedNotification"))
                             .expect("invariant: the message was checked to be an object")
@@ -193,12 +251,15 @@ impl Page {
                 })
             })
             .transpose()?;
+        let icon = icon(&window)?;
         Ok(Self {
-            icon: icon(&window),
             window,
+            icon,
             worker,
-            visible: HashMap::new(),
+            shown: HashMap::new(),
             asking,
+            subscription,
+            reading,
             respond,
             _asks: asks,
             _answers: answers,
@@ -247,7 +308,7 @@ impl Page {
         match web_sys::Notification::new_with_options(&notification.title, &options) {
             Ok(shown) => {
                 let opened = self.opened(&shown, &notification.tag)?;
-                self.visible.insert(
+                self.shown.insert(
                     notification.tag,
                     PageNotification {
                         shown,
@@ -265,7 +326,7 @@ impl Page {
     }
 
     fn withdraw(&mut self, tag: &str) {
-        match (self.visible.remove(tag), &self.worker) {
+        match (self.shown.remove(tag), &self.worker) {
             (Some(notification), _) => notification.shown.close(),
             (None, Some(worker)) => follow(withdraw_from_worker(worker.clone(), tag.to_owned())),
             (None, None) => {}
@@ -274,20 +335,44 @@ impl Page {
 }
 
 impl NotificationCenter {
-    pub(super) fn new(_identity: AppIdentity, respond: Respond) -> Result<Self, NotificationError> {
+    pub(super) fn new(
+        _identity: AppIdentity,
+        respond: Respond,
+        wake: &Sender<()>,
+    ) -> Result<Self, NotificationError> {
         let window = web_sys::window().ok_or(NotificationError::Unsupported)?;
         if !has(&window, "Notification") {
             return Ok(Self(Support::Missing));
         }
-        Page::install(window, respond)
+        Page::install(window, respond, wake)
             .map(|page| Self(Support::Available(page)))
             .map_err(|error| failed(&error))
     }
 
-    pub(super) fn want(&self, wanted: bool) {
+    pub(super) fn push_permission(&self) -> Option<(bool, u64)> {
+        let Support::Available(page) = &self.0 else {
+            return None;
+        };
+        (page.worker.is_some() && has(&page.window, "PushManager")).then(|| {
+            (
+                web_sys::Notification::permission() == NotificationPermission::Granted,
+                page.subscription.get(),
+            )
+        })
+    }
+
+    pub(super) fn want(&self, wanted: bool, screen: &Screen) {
         let Support::Available(page) = &self.0 else {
             return;
         };
+        let mut reading = page.reading.borrow_mut();
+        if let Screen::Thread { host, thread } = screen {
+            if !matches!(&*reading, Some((h,t)) if h == host && t == thread) {
+                *reading = Some((host.clone(), thread.clone()));
+            }
+        } else {
+            *reading = None;
+        }
         page.asking.set(match (page.asking.get(), wanted) {
             (Asking::Asked, _) => Asking::Asked,
             (_, true) => Asking::Wanted,
@@ -303,15 +388,9 @@ impl NotificationCenter {
         }
     }
 
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "NotificationCenter shares the native result type and reports worker failures asynchronously"
-    )]
-    pub(super) fn withdraw(&mut self, tag: &str) -> Result<(), NotificationError> {
-        match &mut self.0 {
-            Support::Available(page) => page.withdraw(tag),
-            Support::Missing => {}
+    pub(super) fn withdraw(&mut self, tag: &str) {
+        if let Support::Available(page) = &mut self.0 {
+            page.withdraw(tag);
         }
-        Ok(())
     }
 }

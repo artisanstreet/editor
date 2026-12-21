@@ -1817,6 +1817,7 @@ fn snapshot_key(event: &Event) -> (Option<&ThreadId>, Option<&LiveTarget>, Optio
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::Activity { .. }
         | Event::SettledThreads { .. }
         | Event::Reset => (event.thread_id(), None, None),
     }

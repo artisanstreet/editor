@@ -164,6 +164,7 @@ fn land_asked(conversation: &mut Conversation, core: &mut Core) -> ItemId {
     enqueue(
         conversation,
         Completion::Page {
+            validated: None,
             origin: origin(conversation),
             fetch: Fetch::Tail,
             asked: Instant::now(),

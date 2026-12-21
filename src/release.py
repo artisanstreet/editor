@@ -433,11 +433,10 @@ def assemble(root, source, output, version, sha, anchor):
 
 WEB_SHELL = {
     "index.html": "crates/editor-aqua/src/web/index.html",
-    "sw.js": "crates/editor-aqua/src/web/sw.js",
     "spline-sans-400.ttf": "crates/editor-assets/fonts/spline-sans-400.ttf",
     "favicon.ico": "crates/editor-assets/app/artisan-editor.ico",
 }
-WEB_BUNDLE = ("editor_aqua.js", "editor_aqua_bg.wasm")
+WEB_BUNDLE = ("editor_aqua.js", "editor_aqua_bg.wasm", "sw.js")
 
 
 def web(root, bundle, output, version):

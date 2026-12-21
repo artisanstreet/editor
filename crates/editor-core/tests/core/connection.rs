@@ -116,7 +116,11 @@ impl Follower {
                 .expect("the connection keeps running")
             {
                 Update::Status(status) => return status,
-                Update::State(_) | Update::Event(..) => {}
+                Update::State(_)
+                | Update::Sidebar(_)
+                | Update::Resume(_)
+                | Update::Notifications(_)
+                | Update::Event(..) => {}
             }
         }
     }
@@ -359,7 +363,11 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
                     "an unsequenced setting never reaches the host"
                 ),
                 Update::Status(ConnectionStatus::Offline { reason, .. }) => break reason,
-                Update::Status(_) | Update::State(_) => {}
+                Update::Status(_)
+                | Update::State(_)
+                | Update::Sidebar(_)
+                | Update::Resume(_)
+                | Update::Notifications(_) => {}
             }
         };
         assert!(
@@ -378,7 +386,11 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
             {
                 Update::State(_) => break true,
                 Update::Status(ConnectionStatus::Offline { .. }) => break false,
-                Update::Status(_) | Update::Event(..) => {}
+                Update::Status(_)
+                | Update::Sidebar(_)
+                | Update::Resume(_)
+                | Update::Notifications(_)
+                | Update::Event(..) => {}
             }
         };
         assert!(
@@ -455,4 +467,223 @@ fn only_ordinary_drops_redial_on_the_short_backoff() {
             );
         }
     }
+}
+
+#[test]
+fn a_second_computer_only_sends_details_when_its_sidebar_or_thread_is_visible() {
+    use editor_core::{HostConfig, Screen, runtime::runtime};
+    use test_support::editor::core::{connect, remote_host, test_core};
+    use test_support::wait::wait_until;
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_core(directory.path());
+    let first = runtime().block_on(TlsServer::serve(
+        axum::Router::new()
+            .route("/state", axum::routing::get(state))
+            .route("/events", axum::routing::get(hello_then_silence)),
+    ));
+    let config = |name, server: &TlsServer| HostConfig {
+        address: server.address().into(),
+        fingerprint: server.fingerprint().into(),
+        ..remote_host(name)
+    };
+    let one = config("one", &first);
+    connect(&mut core, &one);
+    core.navigate(Screen::NewThread {
+        host: one.id,
+        project: None,
+    });
+    let (tx, requests) = std::sync::mpsc::channel();
+    let state_queries = tx.clone();
+    let second = runtime().block_on(TlsServer::serve(
+        axum::Router::new()
+            .route(
+                "/state",
+                axum::routing::get(move |uri: axum::http::Uri| async move {
+                    state_queries.send(uri).unwrap();
+                    state().await
+                }),
+            )
+            .route(
+                "/events",
+                axum::routing::get(move |uri: axum::http::Uri| async move {
+                    tx.send(uri).unwrap();
+                    let mut response = hello_then_silence().await;
+                    response
+                        .headers_mut()
+                        .insert("x-artisan-event-views", "1".parse().unwrap());
+                    response
+                }),
+            ),
+    ));
+    let two = config("two", &second);
+    connect(&mut core, &two);
+    let next = || {
+        requests
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .path_and_query()
+            .unwrap()
+            .to_string()
+    };
+    let idle = next();
+    assert!(
+        idle.starts_with("/events?") && idle.contains("view=activity"),
+        "first request was {idle}"
+    );
+    wait_until(
+        "the idle machine becomes available",
+        Duration::from_secs(5),
+        || {
+            core.drain_with(|_, _| {});
+            core.machine_live("two")
+        },
+    );
+    core.set_sidebar_visible(true);
+    assert!(next().starts_with("/state?compact=true&view=sidebar"));
+    let expanded = next();
+    assert!(expanded.starts_with("/events?") && expanded.contains("view=sidebar"));
+    core.set_sidebar_visible(false);
+    assert!(next().contains("view=activity"));
+    core.set_sidebar_visible(true);
+    assert!(next().starts_with("/events?since=0&summary=true&deltas=true&view=sidebar"));
+    let thread = artisan_api::ThreadId("a&b".into());
+    core.host_mut(&two.id)
+        .unwrap()
+        .observe_thread(Some(thread.clone()));
+    core.navigate(Screen::Thread {
+        host: two.id,
+        thread,
+    });
+    let promoted = next();
+    assert!(
+        promoted.starts_with("/state?compact=true&desktop_approval=true"),
+        "promotion sent {promoted}"
+    );
+    let active = next();
+    assert!(active.contains("thread=a%26b") && !active.contains("view=sidebar"));
+}
+
+fn replayed_change(seq: u64, alive: std::sync::mpsc::Sender<()>) -> Response<Body> {
+    use futures::StreamExt as _;
+    let event = serde_json::to_string(&Envelope {
+        seq: Some(seq),
+        live_revision: 0,
+        event: Event::Setting {
+            key: "theme".into(),
+            value: seq.into(),
+        },
+    })
+    .expect("invariant: the synthetic setting encodes");
+    let body = futures::stream::iter([Ok::<_, Infallible>(format!(
+        "data: {}\n\ndata: {event}\n\n",
+        hello()
+    ))])
+    .chain(futures::stream::once(async move {
+        std::future::pending::<()>().await;
+        drop(alive);
+        Ok(String::new())
+    }));
+    let response = Response::builder()
+        .header("content-type", "text/event-stream")
+        .header("x-artisan-event-views", "1");
+    let response = if seq == 2 {
+        response.header("x-artisan-push", "1")
+    } else {
+        response
+    };
+    response
+        .body(Body::from_stream(body))
+        .expect("invariant: the replay has valid response headers")
+}
+
+#[test]
+fn background_closes_the_stream_and_each_new_network_replays_only_missed_changes() {
+    use editor_core::{HostConfig, runtime::runtime, store::Network};
+    use test_support::editor::core::{connect, remote_host, test_core};
+    use test_support::wait::wait_until;
+    const WAIT: Duration = Duration::from_secs(5);
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_core(directory.path());
+    let (tx, connections) = std::sync::mpsc::channel();
+    let revision = Arc::new(AtomicUsize::new(0));
+    let snapshots = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&snapshots);
+    let server = runtime().block_on(TlsServer::serve(
+        axum::Router::new()
+            .route(
+                "/state",
+                axum::routing::get(move || async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    state().await
+                }),
+            )
+            .route(
+                "/events",
+                axum::routing::get(move |uri: axum::http::Uri| async move {
+                    let seq = revision.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+                    let (alive, closed) = std::sync::mpsc::channel::<()>();
+                    tx.send((uri, closed)).unwrap();
+                    replayed_change(seq, alive)
+                }),
+            ),
+    ));
+    let config = HostConfig {
+        address: server.address().into(),
+        fingerprint: server.fingerprint().into(),
+        ..remote_host("laptop")
+    };
+    connect(&mut core, &config);
+    let advance = |core: &mut editor_core::Core, since: u64| {
+        let (uri, closed) = connections.recv_timeout(WAIT).unwrap();
+        assert!(
+            uri.query().unwrap().starts_with(&format!("since={since}&")),
+            "{uri}"
+        );
+        wait_until("the new stream catches up", WAIT, || {
+            core.drain_with(|_, _| {});
+            let host = core.host(&config.id).unwrap();
+            host.is_live() && host.setting("theme") == Some(&serde_json::Value::from(since + 1))
+        });
+        assert_eq!(
+            core.host(&config.id).unwrap().sends_notifications(),
+            since == 1,
+            "local alerts must resume when reconnecting to an older Forge"
+        );
+        closed
+    };
+    let closed = advance(&mut core, 0);
+    assert!(core.set_network(Network::Background));
+    assert!(!core.set_network(Network::Background));
+    core.set_sidebar_visible(true);
+    core.reconnect_now();
+    assert_eq!(
+        closed.recv_timeout(WAIT),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(core.set_network(Network::Online(0)));
+    assert!(!core.set_network(Network::Online(0)));
+    let awake = advance(&mut core, 1);
+    assert!(core.set_network(Network::Online(1)));
+    assert!(!core.set_network(Network::Online(1)));
+    let switched = advance(&mut core, 2);
+    assert_eq!(
+        awake.recv_timeout(WAIT),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(core.set_network(Network::Offline));
+    wait_until(
+        "the phone stops showing the computer as connected",
+        WAIT,
+        || {
+            core.drain_with(|_, _| {});
+            !core.machine_live("laptop")
+        },
+    );
+    assert_eq!(
+        switched.recv_timeout(WAIT),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(core.set_network(Network::Online(2)));
+    let _live = advance(&mut core, 3);
+    assert_eq!(snapshots.load(Ordering::SeqCst), 1);
 }

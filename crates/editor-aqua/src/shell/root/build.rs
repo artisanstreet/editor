@@ -38,6 +38,13 @@ impl RootViews {
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let now = shell.core.clock().now();
         self.sidebar_views.sidebar.fit(viewport, duo, now, reduced);
+        let sidebar = &self.sidebar_views.sidebar;
+        let visible = match sidebar.list_page() {
+            crate::frame::control_bar::ListPage::Docked => sidebar.open() || sidebar.searching(),
+            crate::frame::control_bar::ListPage::Shown => true,
+            crate::frame::control_bar::ListPage::Hidden => false,
+        };
+        shell.core.set_sidebar_visible(visible);
         if let Some(duo) = duo {
             shell.preferences.form = if shell.entry.workspace().is_some() {
                 duo.page_form(

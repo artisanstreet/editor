@@ -595,11 +595,10 @@ impl Sidebar {
 
     pub fn drain_hidden(&mut self, core: &mut Core) -> bool {
         let completions = self.completions.drain();
-        if completions.is_empty() {
-            return false;
-        }
+        let shown = (self.host_instance, self.open.clone());
         self.reconcile_target(core, false);
-        self.apply_completions(core, completions)
+        let changed = shown.0 != self.host_instance || shown.1 != self.open;
+        self.apply_completions(core, completions) || changed
     }
 
     pub fn open_thread(&self, core: &mut Core, thread: ThreadId) {

@@ -274,13 +274,6 @@ impl EditorFiles {
         config_file::update(&path, change).map(|(settings, ())| settings)
     }
 
-    pub(crate) fn thread_snapshot(
-        &self,
-        host: &HostId,
-    ) -> Result<crate::core::host::ThreadSnapshot, ReadConfigError> {
-        config_file::read(&self.snapshot_path(host))
-    }
-
     pub(crate) fn snapshot_path(&self, host: &HostId) -> PathBuf {
         let name: String = host
             .0

@@ -192,6 +192,8 @@ pub enum ExportContentError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelayClientError {
+    #[error("prepare the pinned Forge identity")]
+    Prepare(#[source] artisan_account::relay_client::ConnectRelayError),
     #[error("connect to the Forge")]
     Connect(
         #[source]
@@ -205,6 +207,7 @@ impl RelayClientError {
     #[must_use]
     pub fn relay_close(&self) -> Option<RelayClose> {
         match self {
+            Self::Prepare(error) => error.relay_close(),
             Self::Connect(unreached) => unreached
                 .failures
                 .iter()
