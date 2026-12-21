@@ -82,6 +82,67 @@ async fn an_image_a_reply_shows_outlives_its_file_and_later_versions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_image_linked_with_an_escaped_space_is_shown_and_kept() {
+    let fixture = fixture(Arc::new(|turn, io| {
+        Box::pin(async move {
+            let key = format!("reply-{}", turn.input.text);
+            let text = "![Cut stone](renders/Cut%20stone.png) ![Literal](renders/Raw%20stone.png)";
+            io.emit(reply(&key, text)).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let renders = fixture.dir.path().join("renders");
+    std::fs::create_dir_all(&renders).unwrap();
+    std::fs::write(renders.join("Cut stone.png"), b"cut stone").unwrap();
+    std::fs::write(renders.join("Raw stone.png"), b"spaced name").unwrap();
+    std::fs::write(renders.join("Raw%20stone.png"), b"literal name").unwrap();
+    let escaped = Written {
+        path: "renders/Cut%20stone.png".to_owned(),
+        from_home: false,
+    };
+    let literal = Written {
+        path: "renders/Raw%20stone.png".to_owned(),
+        from_home: false,
+    };
+
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("one"))
+        .await
+        .unwrap();
+    fixture.settled().await;
+    let item = fixture.by_native("reply-one").await.id;
+    let thread = fixture
+        .hub
+        .store()
+        .thread(&fixture.thread_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fixture
+            .hub
+            .read_resource(&thread, None, &escaped)
+            .await
+            .unwrap(),
+        b"cut stone"
+    );
+    assert_eq!(
+        fixture
+            .hub
+            .read_resource(&thread, None, &literal)
+            .await
+            .unwrap(),
+        b"literal name"
+    );
+
+    std::fs::remove_dir_all(&renders).unwrap();
+    assert_eq!(kept(&fixture, &item, &escaped).await, b"cut stone");
+    assert_eq!(kept(&fixture, &item, &literal).await, b"literal name");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_gallery_keeps_late_images_and_large_files_after_the_originals_are_removed() {
     use std::io::{Seek as _, SeekFrom, Write as _};
     let fixture = fixture(Arc::new(|_, io| {
