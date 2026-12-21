@@ -20,7 +20,7 @@ enum Verification {
     Missing,
 }
 
-fn selector(word: &str) -> bool {
+pub(super) fn selector(word: &str) -> bool {
     if word.starts_with('-') {
         matches!(
             word,
@@ -77,23 +77,14 @@ pub(super) async fn target(
         return Ok(None);
     };
     let raw = store.resolve_text(command).await?;
-    let Some(family) = test_command(&raw) else {
+    let Some(rerun) = test_command(&raw).and_then(|command| command.rerun) else {
         return Ok(None);
     };
-    let words = raw.split_ascii_whitespace().collect::<Vec<_>>();
-    if !words
-        .iter()
-        .skip(family.split_ascii_whitespace().count())
-        .all(|word| selector(word))
-    {
-        return Ok(None);
-    }
     let Some(directory) = super::repository::directory(project, cwd.as_deref()).await? else {
         return Ok(None);
     };
     Ok(Some(format!(
-        "Working directory relative to the project: {directory}. Test command: `{}`.",
-        words.join(" ")
+        "Working directory relative to the project: {directory}. Test command: `{rerun}`."
     )))
 }
 
@@ -112,7 +103,7 @@ async fn signature(
         return Ok(None);
     }
     let text = store.resolve_text(command).await?;
-    Ok(test_command(&text).map(|label| (suite_key(&text, cwd.as_deref()), label)))
+    Ok(test_command(&text).map(|command| (suite_key(&text, cwd.as_deref()), command.label)))
 }
 
 async fn verify(store: &Store, info: &AgentInfo) -> Result<Verification, RepairEvidenceError> {

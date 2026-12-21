@@ -150,6 +150,15 @@ async fn coalesces_failures_and_withdraws_recovered_tests_before_using_any_model
         .unwrap();
     test_result(&fixture, "git status", false).await;
     test_result(&fixture, "cargo test && rm -rf something", false).await;
+    for invalid in [
+        "RUSTC_WRAPPER=external cargo test",
+        "CARGO_TARGET_DIR=target/../../outside cargo test",
+        "CARGO_TARGET_DIR=target/integration npm test",
+        "CARGO_TARGET_DIR=/tmp/target cargo test",
+        "cargo test --config=other.toml",
+    ] {
+        test_result(&fixture, invalid, false).await;
+    }
     test_result(&fixture, "npm test", false).await;
     let last = test_result(&fixture, "npm test", false).await;
     let board = board_when(&fixture, |board| board.cursor >= last.seq).await;
@@ -278,6 +287,16 @@ async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_b
     )
     .await;
     assert!(report.contains("Fixed and verified"), "{report}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cracked_preserves_the_cargo_target_directory_and_test_options_when_verifying_repairs() {
+    const NEXTEST: &str = "CARGO_TARGET_DIR=target/integration cargo nextest run -p editor-core";
+    const CARGO: &str = "CARGO_TARGET_DIR=target/integration cargo test --locked --message-format=short --lib -- --test-threads=3";
+    for (command, checks) in [(NEXTEST, &[(NEXTEST, true)]), (CARGO, &[(CARGO, true)])] {
+        let report = repair_with(command, checks).await;
+        assert!(report.contains("Fixed and verified"), "{report}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

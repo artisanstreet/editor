@@ -61,31 +61,69 @@ fn safe_label(text: &str, limit: usize) -> String {
         .collect()
 }
 
-fn test_command(raw: &str) -> Option<String> {
+struct TestCommand<'a> {
+    label: String,
+    rerun: Option<&'a str>,
+}
+
+fn cargo_target(word: &str) -> bool {
+    let Some(target) = word.strip_prefix("CARGO_TARGET_DIR=") else {
+        return false;
+    };
+    let mut parts = target.split('/');
+    parts.next() == Some("target")
+        && parts.all(|part| !matches!(part, "" | "." | "..") && !part.contains([':', '=']))
+}
+
+fn cargo_option(word: &str) -> bool {
+    word == "--message-format=short"
+        || word
+            .strip_prefix("--test-threads=")
+            .is_some_and(|count| count.parse::<std::num::NonZeroU16>().is_ok())
+}
+
+fn test_command(raw: &str) -> Option<TestCommand<'_>> {
     if raw.len() > 512
         || !raw
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b" ._:-/".contains(&byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || b" ._:-/=".contains(&byte))
     {
         return None;
     }
     let words = raw.split_ascii_whitespace().collect::<Vec<_>>();
-    let task = match words.as_slice() {
-        ["cargo", "test", ..] => "cargo test",
-        ["cargo", "nextest", "run", ..] => "cargo nextest run",
+    let words = match words.as_slice() {
+        [prefix, "cargo", ..] if cargo_target(prefix) => &words[1..],
+        other => other,
+    };
+    let (label, arguments) = match words {
+        ["cargo", "test", tail @ ..] => ("cargo test".to_owned(), tail),
+        ["cargo", "nextest", "run", tail @ ..] => ("cargo nextest run".to_owned(), tail),
         [
             "pnpm" | "npm" | "yarn" | "bun" | "go" | "zig" | "dotnet" | "deno" | "./gradlew"
             | "gradle" | "mvn",
             "test",
-            ..,
-        ] => return Some(words[..2].join(" ")),
-        ["npm" | "pnpm" | "yarn" | "bun", "run", "test", ..] => return Some(words[..3].join(" ")),
-        ["pytest", ..] => "pytest",
-        ["python" | "python3", "-m", "pytest", ..] => "python -m pytest",
-        ["vitest", "run", ..] => "vitest run",
+            tail @ ..,
+        ] => (words[..2].join(" "), tail),
+        ["npm" | "pnpm" | "yarn" | "bun", "run", "test", tail @ ..] => (words[..3].join(" "), tail),
+        ["pytest", tail @ ..] => ("pytest".to_owned(), tail),
+        ["python" | "python3", "-m", "pytest", tail @ ..] => ("python -m pytest".to_owned(), tail),
+        ["vitest", "run", tail @ ..] => ("vitest run".to_owned(), tail),
         _ => return None,
     };
-    Some(task.to_owned())
+    let mut permitted = true;
+    for argument in arguments {
+        if argument.contains('=') {
+            if words.first() != Some(&"cargo") || !cargo_option(argument) {
+                return None;
+            }
+        } else {
+            permitted &= repair::selector(argument);
+        }
+    }
+    Some(TestCommand {
+        label,
+        rerun: permitted.then_some(raw.trim()),
+    })
 }
 
 pub(super) enum Signal {
@@ -225,7 +263,7 @@ impl Batch {
             return Ok(None);
         }
         let raw = hub.store().resolve_text(command).await?;
-        let Some(command) = test_command(&raw) else {
+        let Some(TestCommand { label: command, .. }) = test_command(&raw) else {
             return Ok(None);
         };
         let suite = suite_key(&raw, cwd.as_deref());
