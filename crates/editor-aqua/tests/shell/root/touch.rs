@@ -70,6 +70,7 @@ fn hold(
     at: Point,
 ) {
     let finger = |buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 7,
         kind: PointerKind::Touch,
         position: at,

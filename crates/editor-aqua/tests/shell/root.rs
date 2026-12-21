@@ -982,6 +982,7 @@ fn click(
     test_support::editor::ui::click(ui, key);
     let released = aqua::prelude::InputEvent::PointerUp(
         aqua_core::PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: aqua_core::PointerKind::Mouse,
             position: aqua_core::Point::new(target.x + target.w / 2.0, target.y + target.h / 2.0),

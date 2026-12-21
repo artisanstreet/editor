@@ -558,6 +558,7 @@ fn holding_a_finger_on_an_image_offers_its_menu_without_opening_the_preview() {
     app.build_frame().unwrap();
     let at = aqua_core::Point::new(100.0, 70.0);
     let finger = |buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 7,
         kind: PointerKind::Touch,
         position: at,

@@ -98,6 +98,7 @@ fn hovering_in_settings_leaves_the_rest_of_the_blurred_window_alone() {
     let close = keyed_node(app, "settings-close").unwrap();
     let hovered = app.tree().visual_rect(close).unwrap();
     app.handle_input(&InputEvent::PointerMove(PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         position: hovered.center(),
         contact: 0,
         kind: PointerKind::Mouse,
