@@ -136,6 +136,10 @@ pub enum ViewAction {
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
     SetHighContrast(bool),
+    MotionMenu(bool),
+    SetReducedMotion(Option<bool>),
+    BrowserMenu(bool),
+    SetBrowser(editor_core::Browser),
     ZoomMenu(bool),
     SetZoom(u32),
     StreamingMenu(bool),
@@ -437,6 +441,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
         ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
+        ViewAction::MotionMenu(open) => controller.reported_menus.report(Menu::Motion, open),
+        ViewAction::BrowserMenu(open) => controller.reported_menus.report(Menu::Browser, open),
         ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
         ViewAction::SetFont(font) => controller.set_editor_setting(core, "font_set", font.into()),
         ViewAction::SetDarkMode(enabled) => {
@@ -460,6 +466,20 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::SetHighContrast(choice) => {
             controller.set_editor_setting(core, "high_contrast", choice.into());
+        }
+        ViewAction::SetReducedMotion(choice) => {
+            controller.set_editor_setting(
+                core,
+                "reduced_motion",
+                choice.map_or(serde_json::Value::Null, Into::into),
+            );
+        }
+        ViewAction::SetBrowser(browser) => {
+            let name = match browser {
+                editor_core::Browser::SystemDefault => String::new(),
+                editor_core::Browser::Named(name) => name,
+            };
+            controller.set_editor_setting(core, "browser", name.into());
         }
         ViewAction::SetZoom(percent) => {
             controller.set_editor_setting(core, artisan_api::ZOOM_KEY, percent.into());
@@ -2179,7 +2199,7 @@ fn interface(
 ) -> Section<Element> {
     Section::rows(
         "Interface & Models",
-        Vec::from(interface_rows(controller, theme, core, Rc::clone(emit))),
+        interface_rows(controller, theme, core, Rc::clone(emit)),
     )
 }
 
@@ -2188,7 +2208,7 @@ fn interface_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [Row<Element>; 6] {
+) -> Vec<Row<Element>> {
     let preferences = core.settings().preferences();
     let notify = Rc::clone(&emit);
     let notifications = Switch::new(
@@ -2222,16 +2242,21 @@ fn interface_rows(
     })
     .build();
     [
-        streaming_row(controller, theme, core, Rc::clone(&emit)),
-        artwork_row(controller, theme, core, Rc::clone(&emit)),
-        Row::setting("System notifications", "notify alerts", notifications),
-        Row::setting(
+        Some(streaming_row(controller, theme, core, Rc::clone(&emit))),
+        Some(artwork_row(controller, theme, core, Rc::clone(&emit))),
+        browser_row(controller, theme, core, Rc::clone(&emit)),
+        Some(Row::setting(
+            "System notifications",
+            "notify alerts",
+            notifications,
+        )),
+        Some(Row::setting(
             "Token cache warnings",
             "expired uncached banner cost",
             cache_warnings,
-        ),
-        Row::setting("Curated models", "picker show all", curated),
-        Row::setting(
+        )),
+        Some(Row::setting("Curated models", "picker show all", curated)),
+        Some(Row::setting(
             "Model options",
             "customize customizations rules picker labels reasoning speed visibility",
             ui::button(
@@ -2246,8 +2271,114 @@ fn interface_rows(
                     )));
                 },
             ),
-        ),
+        )),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+pub fn offered_browsers(
+    installed: &[String],
+    chosen: &editor_core::Browser,
+) -> Vec<editor_core::Browser> {
+    let elsewhere = match chosen {
+        editor_core::Browser::Named(name)
+            if !installed
+                .iter()
+                .any(|browser| browser.eq_ignore_ascii_case(name)) =>
+        {
+            Some(name.clone())
+        }
+        editor_core::Browser::Named(_) | editor_core::Browser::SystemDefault => None,
+    };
+    std::iter::once(editor_core::Browser::SystemDefault)
+        .chain(
+            installed
+                .iter()
+                .cloned()
+                .chain(elsewhere)
+                .map(editor_core::Browser::Named),
+        )
+        .collect()
+}
+
+fn browser_entries(
+    installed: &[String],
+    chosen: &editor_core::Browser,
+) -> Vec<SelectEntry<editor_core::Browser>> {
+    offered_browsers(installed, chosen)
+        .into_iter()
+        .map(|browser| {
+            let label = match &browser {
+                editor_core::Browser::SystemDefault => "System default".to_owned(),
+                editor_core::Browser::Named(name) => name.clone(),
+            };
+            SelectEntry::item(browser, label)
+        })
+        .collect()
+}
+
+fn browser_value(controller: &SettingsController, core: &Core) -> editor_core::Browser {
+    match &core.settings().preferences().browser {
+        editor_core::Browser::SystemDefault => editor_core::Browser::SystemDefault,
+        editor_core::Browser::Named(name) => editor_core::Browser::Named(
+            controller
+                .installed_browsers
+                .iter()
+                .find(|browser| browser.eq_ignore_ascii_case(name))
+                .unwrap_or(name)
+                .clone(),
+        ),
+    }
+}
+
+pub fn browser_menu(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> SelectMenu<editor_core::Browser> {
+    let chosen = browser_value(controller, core);
+    let change = Rc::clone(&emit);
+    SelectMenu::new(
+        *theme,
+        Some(chosen.clone()),
+        browser_entries(&controller.installed_browsers, &chosen),
+        Rc::clone(&controller.browser_select),
+        ui::CONTROL_WIDTH,
+    )
+    .on_change(move |browser| change(ViewAction::SetBrowser(browser)))
+    .on_open_change(move |open| emit(ViewAction::BrowserMenu(open)))
+}
+
+fn browser_row(
+    controller: &SettingsController,
+    theme: &ArtisanTheme,
+    core: &Core,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> Option<Row<Element>> {
+    if controller.installed_browsers.is_empty() {
+        return None;
+    }
+    let chosen = browser_value(controller, core);
+    let change = Rc::clone(&emit);
+    let select = Select::new(
+        "settings-search-browser",
+        *theme,
+        Some(chosen.clone()),
+        browser_entries(&controller.installed_browsers, &chosen),
+        Rc::clone(&controller.browser_select),
+    )
+    .label("Search with")
+    .on_change(move |browser| change(ViewAction::SetBrowser(browser)))
+    .on_open_change(move |open| emit(ViewAction::BrowserMenu(open)))
+    .build();
+    Some(Row::setting(
+        "Search with",
+        "browser selected text web",
+        ui::fixed(select),
+    ))
 }
 
 fn font_entries() -> Vec<SelectEntry<&'static str>> {
@@ -2284,6 +2415,32 @@ pub fn font_menu(
     .on_open_change(move |open| emit(ViewAction::FontMenu(open)))
 }
 
+fn motion_entries() -> Vec<SelectEntry<Option<bool>>> {
+    vec![
+        SelectEntry::item(None, "System"),
+        SelectEntry::item(Some(true), "On"),
+        SelectEntry::item(Some(false), "Off"),
+    ]
+}
+
+pub fn motion_menu(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> SelectMenu<Option<bool>> {
+    let change = Rc::clone(&emit);
+    SelectMenu::new(
+        *theme,
+        Some(core.settings().preferences().reduced_motion),
+        motion_entries(),
+        Rc::clone(&controller.motion_select),
+        ui::CONTROL_WIDTH,
+    )
+    .on_change(move |choice| change(ViewAction::SetReducedMotion(choice)))
+    .on_open_change(move |open| emit(ViewAction::MotionMenu(open)))
+}
+
 fn appearance(
     controller: &SettingsController,
     theme: &ArtisanTheme,
@@ -2301,7 +2458,7 @@ fn appearance_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [Row<Element>; 4] {
+) -> [Row<Element>; 5] {
     let preferences = core.settings().preferences();
     let send = Rc::clone(&emit);
     let appearance = SegmentedControl::new(
@@ -2340,6 +2497,19 @@ fn appearance_rows(
     )
     .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(enabled)))
     .build();
+    let motion_send = Rc::clone(&emit);
+    let motion_open = Rc::clone(&emit);
+    let motion = Select::new(
+        "settings-reduce-motion",
+        *theme,
+        Some(preferences.reduced_motion),
+        motion_entries(),
+        Rc::clone(&controller.motion_select),
+    )
+    .label("Reduce motion")
+    .on_change(move |choice| motion_send(ViewAction::SetReducedMotion(choice)))
+    .on_open_change(move |open| motion_open(ViewAction::MotionMenu(open)))
+    .build();
     [
         Row::setting("Theme", "dark light color mode", appearance),
         Row::setting(
@@ -2358,6 +2528,11 @@ fn appearance_rows(
             )),
         ),
         Row::setting("Higher contrast", "borders accessibility", contrast),
+        Row::setting(
+            "Reduce motion",
+            "animation accessibility",
+            ui::fixed(motion),
+        ),
     ]
 }
 
@@ -2414,6 +2589,7 @@ struct ViewSnapshot {
     local_forge: editor_core::LocalForge,
     machine_connections: Vec<(String, bool, bool)>,
     device_settings: ShownPreferences,
+    installed_browsers: Vec<String>,
     device_settings_error: (bool, Option<Problem>),
     host_settings: Vec<Option<serde_json::Value>>,
     setting_failures: Vec<(SettingKey, super::preferences::SettingFailure)>,
@@ -2522,6 +2698,7 @@ impl ViewSnapshot {
                 Vec::new()
             },
             device_settings: shown(core.settings().preferences()),
+            installed_browsers: controller.installed_browsers.clone(),
             device_settings_error: (
                 core.settings().unreadable().is_some(),
                 controller.editor_setting_error.clone(),
@@ -2743,7 +2920,7 @@ pub fn setup_appearance(
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
-    let [theme_row, font, scale, _] = appearance_rows(controller, theme, core, emit);
+    let [theme_row, font, scale, _, _] = appearance_rows(controller, theme, core, emit);
     [theme_row, font, scale]
         .into_iter()
         .flat_map(|row| row_view(theme, row, false))

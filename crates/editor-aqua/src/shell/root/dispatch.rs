@@ -255,6 +255,10 @@ impl RootViews {
         let previewed = self.sync_image_preview(shell, ui, ctx, window);
         changed |= self.noted.note(Cause::ImagePreview, previewed);
         self.warm_browser(shell);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            changed |= self.list_browsers(shell);
+        }
         changed |= self.open_selection_menu(shell, ui, ctx);
         let effects = std::mem::take(&mut *self.menus.color_effects.borrow_mut());
         let mut chosen = false;

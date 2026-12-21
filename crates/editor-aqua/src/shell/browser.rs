@@ -14,7 +14,7 @@ mod native;
 mod page;
 
 #[cfg(not(target_os = "ios"))]
-use native::resolve;
+use native::candidates;
 use page::{search_page, search_query};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,8 +167,38 @@ impl Browser {
 }
 
 #[cfg(target_os = "ios")]
-fn resolve(_preferred: Option<&str>) -> Option<Browser> {
-    None
+fn candidates() -> (Vec<Browser>, Option<String>) {
+    (Vec::new(), None)
+}
+
+fn resolve(preferred: Option<&str>) -> Option<Browser> {
+    let (installed, default) = candidates();
+    pick(installed, preferred, default.as_deref())
+}
+
+#[must_use]
+pub fn names(installed: &[Browser]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for browser in installed {
+        let name = browser.name.trim();
+        if !name.is_empty() && !names.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
+pub(crate) fn list() -> std::io::Result<std::sync::mpsc::Receiver<Vec<String>>> {
+    let (listed, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("browser-list".into())
+        .spawn(move || {
+            if listed.send(names(&candidates().0)).is_err() {
+                tracing::debug!("the browser list finished after its settings moved on");
+            }
+        })?;
+    Ok(receiver)
 }
 
 pub(crate) type Found = (Option<Browser>, Option<aqua::prelude::FileIcon>);

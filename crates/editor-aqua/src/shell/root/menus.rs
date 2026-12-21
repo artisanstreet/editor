@@ -66,6 +66,42 @@ impl RootViews {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn list_browsers(&mut self, shell: &mut Shell) -> bool {
+        let installed = &mut self.browser_lookup.installed;
+        let settings_open = matches!(shell.core.screen(), crate::core::Screen::Settings(_));
+        let wanted = !installed.listed_once || (settings_open && !installed.listed_for_settings);
+        installed.listed_for_settings = settings_open;
+        if wanted && installed.listing.is_none() {
+            installed.listed_once = true;
+            match crate::shell::browser::list() {
+                Ok(receiver) => installed.listing = Some(receiver),
+                Err(error) => tracing::warn!(%error, "could not start listing browsers"),
+            }
+        }
+        match installed
+            .listing
+            .as_ref()
+            .map(std::sync::mpsc::Receiver::try_recv)
+        {
+            Some(Ok(names)) => {
+                installed.listing = None;
+                installed.names = names;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => installed.listing = None,
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
+        }
+        match shell.entry.workspace_mut() {
+            Some(workspace) if workspace.settings.installed_browsers() != installed.names => {
+                workspace
+                    .settings
+                    .list_installed_browsers(installed.names.clone());
+                true
+            }
+            Some(_) | None => false,
+        }
+    }
+
     pub(super) fn open_selection_menu(
         &mut self,
         shell: &Shell,
