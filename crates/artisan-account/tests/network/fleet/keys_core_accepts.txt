@@ -20,6 +20,7 @@ curated_models
 show_all_models
 notifications
 cache_warnings
+remote_desktops
 lower_refresh_rate
 theme
 onboarding_complete
