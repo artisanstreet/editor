@@ -1,7 +1,10 @@
 use crate::error::{AtStep as _, StorageError, operation_error};
 use crate::writer::{Tx, WriteFailure};
 use crate::{NewItem, Store, read};
-use artisan_api::daemon::{BOARD, board::Board};
+use artisan_api::daemon::{
+    BOARD, ENABLED, PROFILE, Profile,
+    board::{Board, Condition, Watch},
+};
 use artisan_api::{Item, ItemId, ItemKind, Phase, ProjectId, RunId, Seq, Status, Thread, ThreadId};
 
 operation_error!(ReadBoardError(StorageError), "read Daemon activity");
@@ -10,6 +13,7 @@ operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {proj
 operation_error!(ChangesError(StorageError), "read Daemon events from {after} through {through}", after: Seq, through: Seq);
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
 operation_error!(ActiveError(StorageError), "read active threads of {project}", project: ProjectId);
+operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
 operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
 
 fn read_board(conn: &rusqlite::Connection) -> Result<Board, StorageError> {
@@ -21,7 +25,7 @@ impl Store {
         self.read(|conn| {
             conn.query_row(
                 include_str!("sql/daemon/start.sql"),
-                [artisan_api::daemon::ENABLED],
+                [ENABLED],
                 |row| row.get(0),
             )
             .at("daemon/start.sql")
@@ -113,6 +117,51 @@ impl Store {
         .await
         .map_err(|cause| ActiveError {
             project: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn deliver_daemon_reminder(
+        &self,
+        id: &ItemId,
+        expected: &Watch,
+    ) -> Result<(), ReminderError> {
+        let key = id.clone();
+        let watch = expected.clone();
+        self.write_carrying(watch.purpose.len(), move |tx| {
+            let now = tx.now();
+            if !matches!(watch.condition,Condition::Reminder{at} if at<=now)
+                || !artisan_api::switch_decl(ENABLED)
+                    .switch(read::setting(tx, ENABLED)?.as_ref())
+                    .on()
+            {
+                return Ok(());
+            }
+            let mut board = read_board(tx)?;
+            if board.watches.get(&key) != Some(&watch)
+                || read::project(tx, &watch.project)?.is_none_or(|project| project.removed)
+            {
+                return Ok(());
+            }
+            let profile = read::setting(tx, PROFILE)?
+                .map_or_else(|| Ok(Profile::default()), read::from_value)?;
+            if profile.quiet(&watch.project, now) {
+                return Ok(());
+            }
+            tx.post_daemon(
+                watch.project.conversation(),
+                ItemId(format!("reminder-{key}")),
+                None,
+                watch.purpose,
+            )?;
+            board.remove_watch(&key);
+            tx.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+            Ok(())
+        })
+        .await
+        .map_err(|cause| ReminderError {
+            id: id.clone(),
+            project: expected.project.clone(),
             cause: Box::new(cause),
         })
     }

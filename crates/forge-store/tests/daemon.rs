@@ -183,3 +183,94 @@ async fn forgetting_a_source_rejects_a_late_checkpoint_and_removes_the_briefing_
     assert!(store.checkpoint(&project).await.unwrap().is_none());
     assert!(!store.save_checkpoint(&project, checkpoint).await.unwrap());
 }
+
+#[tokio::test]
+async fn a_disabled_cancelled_or_rescheduled_reminder_cannot_post_a_stale_message() {
+    use artisan_api::daemon::{
+        HOUR, PROFILE,
+        board::{Condition, Watch},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    let id = ItemId::new();
+    let delivered = ItemId(format!("reminder-{id}"));
+    let now = store.now();
+    let old = Watch {
+        project,
+        purpose: "Check the build".to_owned(),
+        condition: Condition::Reminder { at: now - 1000 },
+    };
+    let scheduled = Watch {
+        condition: Condition::Reminder { at: now + HOUR },
+        ..old.clone()
+    };
+    let install = |watch: Watch| {
+        let key = id.clone();
+        store.update_daemon(move |board| {
+            board.watches.insert(key, watch);
+        })
+    };
+    install(old.clone()).await.unwrap();
+    store.deliver_daemon_reminder(&id, &old).await.unwrap();
+    assert!(store.item(&delivered).await.unwrap().is_none());
+    store
+        .set_setting(ENABLED.to_owned(), true.into())
+        .await
+        .unwrap();
+    install(scheduled.clone()).await.unwrap();
+    store.deliver_daemon_reminder(&id, &old).await.unwrap();
+    store
+        .deliver_daemon_reminder(&id, &scheduled)
+        .await
+        .unwrap();
+    assert!(store.item(&delivered).await.unwrap().is_none());
+    let key = id.clone();
+    store
+        .update_daemon(move |board| board.remove_watch(&key))
+        .await
+        .unwrap();
+    store.deliver_daemon_reminder(&id, &old).await.unwrap();
+    assert!(store.item(&delivered).await.unwrap().is_none());
+    install(old.clone()).await.unwrap();
+    let hour = now.div_euclid(HOUR) % 24;
+    store
+        .set_setting(
+            PROFILE.to_owned(),
+            serde_json::json!({"quiet":{"start_utc":hour,"end_utc":(hour+2)%24}}),
+        )
+        .await
+        .unwrap();
+    store.deliver_daemon_reminder(&id, &old).await.unwrap();
+    assert!(store.item(&delivered).await.unwrap().is_none());
+    assert!(
+        store
+            .daemon_board()
+            .await
+            .unwrap()
+            .watches
+            .contains_key(&id)
+    );
+    store
+        .set_setting(PROFILE.to_owned(), serde_json::json!({}))
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(
+        store.deliver_daemon_reminder(&id, &old),
+        store.deliver_daemon_reminder(&id, &old)
+    );
+    first.unwrap();
+    second.unwrap();
+    assert!(
+        !store
+            .daemon_board()
+            .await
+            .unwrap()
+            .watches
+            .contains_key(&id)
+    );
+    assert_eq!(
+        store.item(&delivered).await.unwrap().unwrap().thread_id,
+        old.project.conversation()
+    );
+}

@@ -1,13 +1,13 @@
 use super::schedule::{self, Action};
 use super::{RouteError, briefing, stimuli};
 use crate::Hub;
-use artisan_api::daemon::board::{Activity, Board, Condition, Entry, Source, Watch};
+use artisan_api::daemon::board::{Activity, Board, Condition, Entry, Source};
 use artisan_api::daemon::{BOARD, ENABLED, HOUR, PROFILE, Profile, Role};
 use artisan_api::{
-    CreateThread, EngineConfig, EngineId, Event, Item, ItemId, ItemKind, ProjectId, Seq, Timestamp,
+    CreateThread, EngineConfig, EngineId, Event, Item, ItemKind, ProjectId, Seq, Timestamp,
     ToolKind,
 };
-use forge_store::daemon::{ChangesError, PostError, ReadBoardError, UpdateBoardError};
+use forge_store::daemon::{ChangesError, ReadBoardError, ReminderError, UpdateBoardError};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 #[derive(Debug, thiserror::Error)]
@@ -37,7 +37,7 @@ enum ServiceError {
 #[derive(Debug, thiserror::Error)]
 enum ActionError {
     #[error(transparent)]
-    Post(#[from] PostError),
+    Reminder(#[from] ReminderError),
     #[error(transparent)]
     Update(#[from] UpdateBoardError),
     #[error(transparent)]
@@ -346,32 +346,12 @@ async fn perform(
     action: &Action,
 ) -> Result<(), ActionError> {
     match action {
-        Action::Remind(id, watch) => remind(hub, id, watch).await?,
+        Action::Remind(id, watch) => hub.store().deliver_daemon_reminder(id, watch).await?,
         Action::Summary => briefing::rewrite(hub, board).await?,
         Action::Remember(project) => briefing::remember(hub, project, board).await?,
         Action::Poll(project) => stimuli::poll(hub, profile, board, project).await?,
         Action::Respond(incident) => stimuli::respond(hub, profile, board, incident).await?,
     }
-    Ok(())
-}
-
-async fn remind(hub: &Hub, id: &ItemId, watch: &Watch) -> Result<(), ActionError> {
-    hub.store()
-        .daemon_post(
-            watch.project.conversation(),
-            ItemId(format!("reminder-{id}")),
-            watch.purpose.clone(),
-        )
-        .await?;
-    let key = id.clone();
-    let delivered = watch.clone();
-    hub.store()
-        .update_daemon(move |board| {
-            if board.watches.get(&key) == Some(&delivered) {
-                board.remove_watch(&key);
-            }
-        })
-        .await?;
     Ok(())
 }
 
@@ -390,7 +370,7 @@ async fn postpone(
         ActionError::Respond(_) => {
             "Couldn’t process a project update. Check available models and limits."
         }
-        ActionError::Post(_) | ActionError::Update(_) => {
+        ActionError::Reminder(_) | ActionError::Update(_) => {
             "Couldn’t deliver the update. Will retry later."
         }
     }
