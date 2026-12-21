@@ -175,8 +175,8 @@ async fn signing_out_ends_open_sockets() {
 fn disconnected_client(core_url: &str) -> RelayClient {
     RelayClient {
         route: Arc::new(Route {
-            gate: RedialGate::default(),
             presence: std::sync::Mutex::new(None),
+            gate: RedialGate::default(),
             punched: std::sync::Mutex::new(None),
             carrier: Carrier::Relay {
                 base_url: "ws://127.0.0.1:1".to_owned(),

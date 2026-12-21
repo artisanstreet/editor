@@ -639,8 +639,8 @@ impl RelayClient {
             Carrier::Punched { .. } => RedialGate::default(),
         };
         Self::ready(Arc::new(Route {
-            gate,
             presence: std::sync::Mutex::new(None),
+            gate,
             #[cfg(not(target_arch = "wasm32"))]
             punched: std::sync::Mutex::new(None),
             carrier,
