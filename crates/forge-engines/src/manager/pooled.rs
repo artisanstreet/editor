@@ -141,6 +141,7 @@ impl Engines {
                 .ok_or(AddAccountError::NotInstalled(super::NotInstalled {
                     engine,
                 }))?;
+        let mut accounts = lock(&self.slot(engine).pooled);
         let (id, home) = pool::create(
             engine,
             &self.inner.layout.pooled_accounts(engine),
@@ -148,7 +149,8 @@ impl Engines {
         )
         .map_err(AddAccountError::Create)?;
         let pooled = Pooled::new(engine, id.clone(), home);
-        lock(&self.slot(engine).pooled).push(Arc::clone(&pooled));
+        accounts.push(Arc::clone(&pooled));
+        drop(accounts);
         self.follow_pooled(engine, &pooled);
         pooled.sign_in.login_leased(lease);
         self.publish(engine);
@@ -234,7 +236,41 @@ impl Engines {
         Ok(())
     }
 
-    pub(super) async fn refresh_pooled(&self, engine: EngineId) {
+    pub(super) fn reconcile_pool(&self, engine: EngineId) {
+        if !pool::pools(engine) {
+            return;
+        }
+        let folder = self.inner.layout.pooled_accounts(engine);
+        let mut accounts = lock(&self.slot(engine).pooled);
+        let ids = match pool::list(&folder) {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(%engine, error = %diagnostics::chain(&error), "couldn't refresh pooled accounts");
+                return;
+            }
+        };
+        let before = accounts.len();
+        accounts.retain(|account| ids.binary_search(&account.id).is_ok());
+        let mut changed = accounts.len() != before;
+        for id in ids {
+            if !accounts.iter().any(|account| account.id == id) {
+                let home = folder.join(id.as_str());
+                accounts.push(Pooled::new(engine, id, home));
+                changed = true;
+            }
+        }
+        drop(accounts);
+        if changed {
+            self.publish(engine);
+        }
+    }
+
+    pub async fn check_accounts(&self, engine: EngineId) {
+        self.check_sign_in(engine).await;
+        self.check_pooled(engine, false).await;
+    }
+
+    pub(super) async fn check_pooled(&self, engine: EngineId, with_usage: bool) {
         for pooled in self.pooled_accounts(engine) {
             let Some(lease) = self.lease(engine) else {
                 return;
@@ -247,7 +283,9 @@ impl Engines {
             if pooled.sign_in.state() != before {
                 self.publish(engine);
             }
-            self.refresh_pooled_usage(engine, &pooled, true).await;
+            if with_usage {
+                self.refresh_pooled_usage(engine, &pooled, true).await;
+            }
         }
     }
 
