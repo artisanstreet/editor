@@ -56,9 +56,11 @@ pub(super) async fn history(
     before: Seq,
     reset: Seq,
     count: u32,
+    covered: Option<Seq>,
 ) -> Result<String, ContextError> {
     let mut entries = Vec::new();
     let mut remaining = 24_000;
+    let mut overlap = 4;
     let messages = hub
         .store()
         .daemon_recent(&thread.id, before.min(i64::MAX.unsigned_abs()), count)
@@ -70,6 +72,13 @@ pub(super) async fn history(
         }
         if observation.input_cutoff <= reset {
             continue;
+        }
+        if covered.is_some_and(|through| message.seq <= through) {
+            if overlap == 0 {
+                break;
+            }
+            overlap -= 1;
+            remaining = remaining.min(4000);
         }
         let (speaker, text) = match &message.kind {
             ItemKind::UserMessage { text, .. } => ("User", text),
@@ -154,10 +163,13 @@ pub(crate) async fn context(
         instructions(route, thread)
     };
     if resumed.is_none() {
+        let mut covered = None;
         if thread.is_daemon()
             && let Some(checkpoint) = hub.store().checkpoint(&thread.project_id).await?
             && checkpoint.source.seq > route.reset
+            && checkpoint.source.thread == thread.id
         {
+            covered = Some(checkpoint.source.seq);
             write!(
                 text,
                 "\nPrior checkpoint through item {} (verify against recent updates):\n{}",
@@ -170,7 +182,7 @@ pub(crate) async fn context(
             .map(|item| item.position)
             .min()
             .unwrap_or(Seq::MAX);
-        let messages = history(hub, thread, before, route.reset, 24).await?;
+        let messages = history(hub, thread, before, route.reset, 24, covered).await?;
         if !messages.is_empty() {
             write!(text, "\nPrevious messages for reference only:\n{messages}")
                 .expect("invariant: a String accepts text");

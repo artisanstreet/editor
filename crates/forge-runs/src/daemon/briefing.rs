@@ -207,7 +207,7 @@ pub(super) async fn remember(
         || board.reset_after(project),
         |checkpoint| checkpoint.source.seq,
     );
-    let messages = history(hub, &thread, Seq::MAX, after, 32).await?;
+    let messages = history(hub, &thread, Seq::MAX, after, 32, None).await?;
     if messages.len() < 1800 && messages.lines().count() < 12 {
         return clear_due(hub, project, seq, None).await;
     }

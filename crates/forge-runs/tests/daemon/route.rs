@@ -568,3 +568,65 @@ async fn a_project_can_steer_its_own_live_task_without_reading_the_personal_conv
         Err(AgentQueryError::Lookup(AgentLookupError::Refused { .. }))
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_session_replays_the_tail_of_a_checkpoint_and_the_latest_updates() {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let fixture = setup(Arc::new(move |turn, io| {
+        let sent = sent.clone();
+        Box::pin(async move {
+            sent.send(turn.input.text).unwrap();
+            io.emit(reply("result", "Yes")).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let project = daemon_service::ready(&fixture).await;
+    let store = fixture.hub.store();
+    for index in 0..8 {
+        store
+            .daemon_post(
+                fixture.thread_id.clone(),
+                ItemId::new(),
+                format!("Draft {index}"),
+            )
+            .await
+            .unwrap();
+    }
+    let latest = store
+        .daemon_post(
+            fixture.thread_id.clone(),
+            ItemId::new(),
+            "Which branch should I use?".into(),
+        )
+        .await
+        .unwrap();
+    let board = daemon_service::board_when(&fixture, |board| {
+        board
+            .recent
+            .get(&project)
+            .is_some_and(|entry| entry.source.seq == latest.seq)
+    })
+    .await;
+    let checkpoint = forge_store::daemon::Checkpoint {
+        source: board.recent[&project].source.clone(),
+        text: "Earlier drafts reviewed and merged.".into(),
+        written: store.now(),
+    };
+    assert!(store.save_checkpoint(&project, checkpoint).await.unwrap());
+    store
+        .daemon_post(
+            fixture.thread_id.clone(),
+            ItemId::new(),
+            "New branch available".into(),
+        )
+        .await
+        .unwrap();
+    ask(&fixture, "Use that one").await;
+    let text = received.try_recv().unwrap();
+    assert!(text.contains("Earlier drafts reviewed and merged."));
+    assert!(!text.contains("Draft 0"));
+    assert!(text.contains("Which branch should I use?"));
+    assert!(text.contains("New branch available"));
+    assert!(text.ends_with("Use that one"));
+}

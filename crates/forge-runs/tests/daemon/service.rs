@@ -5,7 +5,10 @@ use artisan_api::daemon::{ENABLED, PROFILE};
 use serde_json::json;
 use test_support::wait::{LIVENESS, while_progressing};
 
-async fn board_when(fixture: &Fixture, condition: impl Fn(&Board) -> bool + Send + Sync) -> Board {
+pub(super) async fn board_when(
+    fixture: &Fixture,
+    condition: impl Fn(&Board) -> bool + Send + Sync,
+) -> Board {
     let store = fixture.hub.store();
     while_progressing(
         "a change to Daemon activity",
