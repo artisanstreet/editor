@@ -4,11 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 
+type SettledRows = RefCell<HashMap<RowKey, u64>>;
+
 pub struct RowOwner {
     pub(crate) admitted: Cell<bool>,
     pub(crate) motion: RefCell<super::motion::RowMotion>,
     pub(crate) reveal: RefCell<Option<Rc<RefCell<super::reveal::MountedReveal>>>>,
     pub(crate) sources: RefCell<crate::conversation::content::SourceOwners>,
+    settled: RefCell<Weak<SettledRows>>,
     pub(crate) questions: RefCell<crate::conversation::questions::QuestionCollection>,
     pub(crate) batches: RefCell<super::resources::ResourceBatches>,
     pub(crate) source_ids:
@@ -31,6 +34,7 @@ impl Default for RowOwner {
             motion: RefCell::new(super::motion::RowMotion::default()),
             reveal: RefCell::new(None),
             sources: RefCell::new(crate::conversation::content::SourceOwners::default()),
+            settled: RefCell::default(),
             questions: RefCell::new(crate::conversation::questions::QuestionCollection::default()),
             batches: RefCell::new(super::resources::ResourceBatches::default()),
             source_ids: RefCell::new(HashMap::new()),
@@ -52,6 +56,18 @@ impl Drop for RowOwner {
 impl RowOwner {
     pub fn identity(&self) -> Option<(&RowKey, &PresentationScope)> {
         self.identity.as_ref().map(|(key, scope)| (key, scope))
+    }
+
+    pub(super) fn track_settled(&self, rows: &Rc<SettledRows>) {
+        *self.settled.borrow_mut() = Rc::downgrade(rows);
+    }
+
+    pub(super) fn invalidate_revision(&self) {
+        if let Some((key, _)) = self.identity()
+            && let Some(settled) = self.settled.borrow().upgrade()
+        {
+            settled.borrow_mut().remove(key);
+        }
     }
 
     pub(crate) fn retain_batches(&self, keep: &HashSet<super::resources::ResourceKey>) {
