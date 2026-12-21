@@ -15,6 +15,7 @@ pub use arrival::MessageArrival;
 
 use super::{
     carved::face::Outline,
+    chrome::card,
     kit::{Surface, TextRole},
     sticker::Sticker,
     theme::ArtisanTheme,
@@ -27,35 +28,52 @@ const MESSAGE_TAIL_HEIGHT: f32 = 7.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentPosition {
     Single,
-    Head,
-    Body,
-    Tail,
+    Stacked(StackRow),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackRow {
+    index: usize,
+    count: usize,
 }
 
 impl SegmentPosition {
     pub const fn for_index(index: usize, count: usize) -> Self {
-        match (index == 0, index + 1 >= count) {
-            (true, true) => Self::Single,
-            (true, false) => Self::Head,
-            (false, true) => Self::Tail,
-            (false, false) => Self::Body,
+        if count <= 1 {
+            Self::Single
+        } else {
+            assert!(
+                index < count,
+                "invariant: bubble row must be inside the message"
+            );
+            Self::Stacked(StackRow { index, count })
         }
     }
 
     const fn first(self) -> bool {
-        matches!(self, Self::Single | Self::Head)
+        matches!(
+            self,
+            Self::Single | Self::Stacked(StackRow { index: 0, .. })
+        )
     }
 
     const fn last(self) -> bool {
-        matches!(self, Self::Single | Self::Tail)
+        match self {
+            Self::Single => true,
+            Self::Stacked(row) => row.index + 1 == row.count,
+        }
     }
 
     const fn outline_span(self) -> (f32, f32) {
+        let start = if self.first() { 0.0 } else { 0.5 };
+        let end = if self.last() { 1.0 } else { 0.5 };
+        (start, end)
+    }
+
+    fn polar_face(self, bounds: Rect) -> DisplayItem {
         match self {
-            Self::Single => (0.0, 1.0),
-            Self::Head => (0.0, 0.5),
-            Self::Body => (0.5, 0.5),
-            Self::Tail => (0.5, 1.0),
+            Self::Single => card::polar_face(bounds, 0.0, 0.0),
+            Self::Stacked(row) => card::polar_slice(bounds, row.index, row.count),
         }
     }
 }
@@ -216,7 +234,12 @@ fn message_face(
     arrival: Option<MessageArrival>,
     speaker: Speaker,
 ) -> Element {
-    let fill = message_fill(theme, position.first(), speaker);
+    let fill = match speaker {
+        Speaker::Outgoing => BackgroundPaint::Solid(card::POLAR_INK.to_reference_paint()),
+        Speaker::User | Speaker::Answer | Speaker::Assistant => {
+            message_fill(theme, position.first())
+        }
+    };
     let outline = segment_outline(theme, position);
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
@@ -234,15 +257,27 @@ fn message_face(
                 },
                 background: fill,
             });
-            std::iter::once(path)
-                .chain(outline.paths(bounds, |inset| {
-                    message_path(bounds, position, inset, false, speaker)
-                }))
-                .map(|path| DisplayItem::VectorPath {
-                    transformed_window_logical_bounds: bounds,
-                    path,
-                })
-                .collect()
+            let stroke = |path| DisplayItem::VectorPath {
+                transformed_window_logical_bounds: bounds,
+                path,
+            };
+            let mut items = if speaker == Speaker::Outgoing {
+                vec![
+                    DisplayItem::PushPathClip { bounds, path },
+                    position.polar_face(bounds),
+                    DisplayItem::PopClip,
+                ]
+            } else {
+                vec![stroke(path)]
+            };
+            items.extend(
+                outline
+                    .paths(bounds, |inset| {
+                        message_path(bounds, position, inset, false, speaker)
+                    })
+                    .map(stroke),
+            );
+            items
         })
         .build()
         .exclude_from_hit_testing()
@@ -374,21 +409,10 @@ fn message_path(
     Some(path)
 }
 
-fn message_fill(theme: &ArtisanTheme, first: bool, speaker: Speaker) -> BackgroundPaint {
+fn message_fill(theme: &ArtisanTheme, first: bool) -> BackgroundPaint {
     let foot = if theme.colors.mode.is_dark() { 4 } else { 3 };
     let top = theme.colors.gray.step(if first { foot + 1 } else { foot });
     let bottom = theme.colors.gray.step(foot);
-    let (top, bottom) = match speaker {
-        Speaker::Outgoing => (
-            if first {
-                theme.colors.action_top
-            } else {
-                theme.colors.action_bottom
-            },
-            theme.colors.action_bottom,
-        ),
-        Speaker::User | Speaker::Answer | Speaker::Assistant => (top, bottom),
-    };
     BackgroundPaint::LinearGradient {
         angle: 180.0,
         color_space: GradientColorSpace::Oklab,
