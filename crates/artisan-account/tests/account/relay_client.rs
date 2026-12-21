@@ -9,6 +9,31 @@ async fn listen() -> (TcpListener, String) {
     (listener, url)
 }
 
+#[test]
+fn a_finished_mcp_sign_in_returns_the_same_server_name_over_the_tunnel_and_http() {
+    for name in ["project-notes", "false", "notes \"team\"\\docs"] {
+        let answer = TunnelResponse::ok("finish", serde_json::json!(name));
+        let bytes = decode_tunnel_bytes(&answer).unwrap();
+        let decoded: String = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded, name);
+    }
+}
+
+#[test]
+fn a_tunneled_document_preserves_its_bytes_even_when_its_contents_look_like_json() {
+    let document = br#""notes""#;
+    let answer = TunnelResponse::ok(
+        "read",
+        serde_json::json!({
+            "$bytes": {
+                "content_type": "text/plain",
+                "b64u": URL_SAFE_NO_PAD.encode(document),
+            }
+        }),
+    );
+    assert_eq!(decode_tunnel_bytes(&answer).unwrap(), document);
+}
+
 #[tokio::test]
 async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
     let (listener, url) = listen().await;
