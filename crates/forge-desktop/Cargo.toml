@@ -1,0 +1,34 @@
+[package]
+name = "forge-desktop"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+description = "Authenticated, single-viewer remote desktop sessions for Forge."
+autotests = false
+
+[lib]
+doctest = false
+
+[dependencies]
+artisan-api.workspace = true
+diagnostics.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+
+[lints]
+workspace = true

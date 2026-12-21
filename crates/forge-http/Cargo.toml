@@ -5,7 +5,6 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "Forge's HTTPS API: mutual-TLS auth, JSON routes and the event stream."
-# tests/ holds path-included unit tests (see src `#[path]`), not integration targets.
 autotests = false
 
 [lib]
@@ -24,6 +23,7 @@ artisan-api = { workspace = true, features = ["tls"] }
 axum = { workspace = true }
 base64.workspace = true
 diagnostics.workspace = true
+forge-desktop.workspace = true
 forge-engines.workspace = true
 forge-browser.workspace = true
 forge-computer.workspace = true
