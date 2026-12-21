@@ -13,6 +13,9 @@ mod tests {
     const NO_SYSTEMD: &str = "#!/bin/sh\nexit 1\n";
     const NO_LAUNCHD_JOB: &str = "#!/bin/sh\nexit 113\n";
     const EMPTY_KEYCHAIN: &str = "#!/bin/sh\nexit 44\n";
+    const LINGERING: &str = "#!/bin/sh\necho yes\n";
+    #[cfg(target_os = "linux")]
+    const SYSTEMD: &str = "#!/bin/sh\nexit 0\n";
 
     fn forge_binary() -> PathBuf {
         let forge = test_support::built_binary!("ae").with_file_name("forge");
@@ -87,6 +90,14 @@ mod tests {
             script(&root.path().join("bin/systemctl"), NO_SYSTEMD);
             script(&root.path().join("bin/launchctl"), NO_LAUNCHD_JOB);
             script(&root.path().join("bin/security"), EMPTY_KEYCHAIN);
+            script(&root.path().join("bin/loginctl"), LINGERING);
+            script(
+                &root.path().join("bin/crontab"),
+                &format!(
+                    "#!/bin/sh\ncase \"$1\" in\n-l) if [ -f '{table}' ]; then cat '{table}'; else echo 'no crontab for tester' >&2; exit 1; fi;;\n-) cat > '{table}';;\n*) exit 2;;\nesac\n",
+                    table = root.path().join("crontab").display()
+                ),
+            );
             Self {
                 root,
                 installed,
@@ -106,8 +117,33 @@ mod tests {
                     "PATH",
                     std::env::join_paths(paths).expect("join the PATH entries"),
                 )
-                .env_remove("DBUS_SESSION_BUS_ADDRESS");
+                .env_remove("DBUS_SESSION_BUS_ADDRESS")
+                .env_remove("XDG_CURRENT_DESKTOP");
             command
+        }
+
+        #[cfg(target_os = "linux")]
+        fn install_forge_here(&self, desktop: Option<&str>) -> Output {
+            let stage = self.stage_forge(&forge_binary());
+            let mut install = self.command(&[
+                "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
+            ]);
+            if let Some(desktop) = desktop {
+                install.env("XDG_CURRENT_DESKTOP", desktop);
+            }
+            install.output().expect("run ae")
+        }
+
+        #[cfg(target_os = "linux")]
+        fn crontab(&self) -> PathBuf {
+            self.root.path().join("crontab")
+        }
+
+        #[cfg(target_os = "linux")]
+        fn installed_here(&self) -> PathBuf {
+            App::Forge
+                .dir_under(&artisan_install(self.root.path()))
+                .join(App::Forge.binary_name())
         }
 
         fn ae(&self, args: &[&str]) -> Output {
@@ -1258,7 +1294,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     fn recording(sandbox: &Sandbox, program: &str, body: &str) -> PathBuf {
         let calls = sandbox.root.path().join(format!("{program}-calls"));
         script(
@@ -1485,5 +1520,288 @@ esac"#,
             "{told}"
         );
         assert!(told.contains("Domain does not support"), "{told}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_systemd_or_a_desktop_forge_starts_from_cron_and_uninstalling_removes_only_its_line()
+    {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let backup = "0 3 * * * /usr/local/bin/backup\n";
+        std::fs::write(sandbox.crontab(), backup).expect("give the user a crontab");
+
+        let installed = sandbox.install_forge_here(None);
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(
+            told.contains("starts when this computer starts (cron)"),
+            "{told}"
+        );
+        let table = std::fs::read_to_string(sandbox.crontab()).expect("read the crontab");
+        let line = table
+            .strip_prefix(backup)
+            .expect("the user's own job stays first");
+        assert!(line.starts_with("@reboot "), "{table}");
+        assert!(
+            line.contains(&format!("'{}' --log '", sandbox.installed_here().display())),
+            "{table}"
+        );
+        assert!(
+            line.contains(&format!(
+                "XDG_DATA_HOME='{}'",
+                sandbox.root.path().join("data").display()
+            )),
+            "Forge finds the same data after a restart: {table}"
+        );
+
+        let again = sandbox.install_forge_here(None);
+        assert!(again.status.success(), "{}", said(&again));
+        assert_eq!(
+            std::fs::read_to_string(sandbox.crontab())
+                .expect("read the crontab")
+                .matches("@reboot")
+                .count(),
+            1,
+            "installing twice starts Forge once"
+        );
+
+        let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+        assert!(removed.status.success(), "{}", said(&removed));
+        assert_eq!(
+            std::fs::read_to_string(sandbox.crontab()).expect("read the crontab"),
+            backup
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn in_a_desktop_session_without_systemd_forge_starts_with_the_session_until_uninstalled() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let entry = sandbox
+            .root
+            .path()
+            .join("config/autostart/artisan-forge.desktop");
+
+        let installed = sandbox.install_forge_here(Some("GNOME"));
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(
+            told.contains("starts when you log in to the desktop"),
+            "{told}"
+        );
+        let text = std::fs::read_to_string(&entry).expect("read the startup entry");
+        assert!(
+            text.contains(&format!(
+                "Exec=\"{}\" --log \"",
+                sandbox.installed_here().display()
+            )),
+            "{text}"
+        );
+        assert!(
+            !sandbox.crontab().exists(),
+            "the session starts Forge alone"
+        );
+
+        let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+        assert!(removed.status.success(), "{}", said(&removed));
+        assert!(!entry.exists(), "nothing starts the removed Forge");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn with_neither_systemd_a_desktop_nor_cron_the_install_says_forge_must_be_started_by_hand() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        std::fs::remove_file(sandbox.root.path().join("bin/crontab")).expect("remove crontab");
+        let mut install = sandbox.command(&[
+            "install",
+            "--editor",
+            "none",
+            "--forge",
+            "here",
+            "--yes",
+            "--from",
+            &sandbox.stage_forge(&forge_binary()),
+        ]);
+        install.env("PATH", sandbox.root.path().join("bin"));
+
+        let installed = install.output().expect("run ae");
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(
+            told.contains("start it with `ae forge start` after a restart"),
+            "{told}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn user() -> String {
+        String::from_utf8(
+            Command::new("id")
+                .arg("-un")
+                .output()
+                .expect("ask for the user's name")
+                .stdout,
+        )
+        .expect("the user's name is text")
+        .trim()
+        .to_owned()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_systemd_install_keeps_forge_running_without_a_login_and_undoes_only_what_it_turned_on() {
+        for (lingering, turns_on) in [("no", true), ("yes", false)] {
+            let sandbox = Sandbox::without_forge(Listen::AnyPort);
+            script(&sandbox.root.path().join("bin/systemctl"), SYSTEMD);
+            let calls = recording(
+                &sandbox,
+                "loginctl",
+                &format!("if [ \"$1\" = show-user ]; then echo {lingering}; fi"),
+            );
+
+            let installed = sandbox.install_forge_here(None);
+
+            let told = said(&installed);
+            assert!(installed.status.success(), "{told}");
+            assert!(
+                told.contains("starts when this computer starts (systemd)"),
+                "{told}"
+            );
+            let enabling = format!("--no-ask-password enable-linger {}\n", user());
+            let asked = std::fs::read_to_string(&calls).expect("ae asked about lingering");
+            assert_eq!(asked.contains(&enabling), turns_on, "{lingering}: {asked}");
+
+            let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+            assert!(removed.status.success(), "{}", said(&removed));
+            let disabling = format!("--no-ask-password disable-linger {}\n", user());
+            let asked = std::fs::read_to_string(&calls).expect("ae asked about lingering");
+            assert_eq!(asked.contains(&disabling), turns_on, "{lingering}: {asked}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_install_that_may_not_turn_lingering_on_still_succeeds_and_says_how_to() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        script(&sandbox.root.path().join("bin/systemctl"), SYSTEMD);
+        let calls = recording(
+            &sandbox,
+            "loginctl",
+            "case \"$1\" in show-user) echo no;; *) echo 'Interactive authentication required.' >&2; exit 1;; esac",
+        );
+
+        let installed = sandbox.install_forge_here(None);
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(told.contains("starts at login (systemd)"), "{told}");
+        assert!(
+            told.contains(&format!("sudo loginctl enable-linger {}", user())),
+            "{told}"
+        );
+        assert!(
+            told.contains("Interactive authentication required."),
+            "{told}"
+        );
+
+        let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
+        assert!(removed.status.success(), "{}", said(&removed));
+        assert!(
+            !std::fs::read_to_string(&calls)
+                .expect("ae asked about lingering")
+                .contains("disable-linger"),
+            "ae leaves lingering it never turned on alone"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_forge_installed_in_wsl_is_started_by_windows_at_sign_in_until_it_is_uninstalled() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        script(
+            &sandbox.root.path().join("bin/powershell.exe"),
+            "#!/bin/sh\necho True True True\n",
+        );
+        let registry = recording(
+            &sandbox,
+            "reg.exe",
+            "if [ \"$1\" = query ]; then exit 0; fi",
+        );
+        let stage = sandbox.stage_forge(&forge_binary());
+
+        let installed = sandbox
+            .command(&[
+                "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
+            ])
+            .env("WSL_DISTRO_NAME", "Ubuntu-24.04")
+            .output()
+            .expect("run ae");
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(
+            told.contains("starts when you sign in to Windows"),
+            "{told}"
+        );
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        assert_eq!(
+            std::fs::read_to_string(&registry).expect("ae wrote the sign-in entry"),
+            format!(
+                "add {run_key} /v Artisan Forge (Ubuntu-24.04) /d conhost.exe --headless wsl.exe -d \"Ubuntu-24.04\" --exec sh -c \"cd && .local/bin/ae forge start; exec tail -f /dev/null\" /f\n"
+            )
+        );
+
+        let removed = sandbox
+            .command(&["uninstall", "forge", "--yes"])
+            .env("WSL_DISTRO_NAME", "Ubuntu-24.04")
+            .output()
+            .expect("run ae");
+
+        assert!(removed.status.success(), "{}", said(&removed));
+        assert!(
+            std::fs::read_to_string(&registry)
+                .expect("ae removed the sign-in entry")
+                .ends_with(&format!(
+                    "delete {run_key} /v Artisan Forge (Ubuntu-24.04) /f\n"
+                )),
+            "the removed Forge is no longer started at sign-in"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wsl_install_that_cannot_reach_windows_says_so_and_falls_back_to_what_linux_offers() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        script(
+            &sandbox.root.path().join("bin/powershell.exe"),
+            "#!/bin/sh\necho True True True\n",
+        );
+        script(
+            &sandbox.root.path().join("bin/reg.exe"),
+            "#!/bin/sh\necho 'Exec format error' >&2\nexit 126\n",
+        );
+        let stage = sandbox.stage_forge(&forge_binary());
+
+        let installed = sandbox
+            .command(&[
+                "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
+            ])
+            .env("WSL_DISTRO_NAME", "Ubuntu")
+            .output()
+            .expect("run ae");
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(
+            told.contains("Windows won't start Forge in Ubuntu when you sign in"),
+            "{told}"
+        );
+        assert!(
+            told.contains("starts when this computer starts (cron)"),
+            "{told}"
+        );
     }
 }
