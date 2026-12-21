@@ -83,7 +83,7 @@ impl Fixture {
         arguments: Value,
         decision: Decision,
     ) -> (Value, String) {
-        Box::pin(async { tokio::join!(self.call(name, arguments), self.answer(decision)) }).await
+        tokio::join!(self.call(name, arguments), self.answer(decision))
     }
 
     async fn answer(&self, decision: Decision) -> String {
