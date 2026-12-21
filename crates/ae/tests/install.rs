@@ -1773,6 +1773,108 @@ esac"#,
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn uninstalling_the_last_forge_closes_only_its_present_windows_and_wsl_rules() {
+        use base64::Engine as _;
+
+        let sandbox = Sandbox::new();
+        recording(&sandbox, "reg.exe", "exit 0");
+        recording(&sandbox, "wsl.exe", "exit 0");
+        let powershell = recording(
+            &sandbox,
+            "powershell.exe",
+            r#"case "$6" in
+                Test-Path*) echo False ;;
+                *Start-Process*) touch "$CLOSED" ;;
+                *Get-NetFirewallRule*)
+                    if [ -e "$CLOSED" ]; then echo False True False
+                    elif echo "$6" | grep -q ArtisanForgeDirectPorts; then echo False True True
+                    else echo True True False; fi ;;
+                *) exit 1 ;;
+            esac"#,
+        );
+        let removed = sandbox
+            .command(&["uninstall", "forge", "--yes"])
+            .env("WSL_DISTRO_NAME", "Ubuntu-24.04")
+            .env("CLOSED", sandbox.root.path().join("closed"))
+            .output()
+            .expect("run ae");
+        let told = said(&removed);
+        assert!(removed.status.success(), "{told}");
+        let calls = std::fs::read_to_string(powershell).expect("firewall calls");
+        let mut scripts = calls
+            .lines()
+            .filter_map(|line| line.split_once("'-EncodedCommand','"))
+            .map(|(_, payload)| {
+                let encoded = payload.split_once('\'').expect("encoded PowerShell").0;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap();
+                let units = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
+                    .collect::<Vec<_>>();
+                String::from_utf16(&units).unwrap()
+            });
+        let removal = scripts.next().expect("ask for elevation once");
+        assert!(scripts.next().is_none());
+        let commands = removal
+            .split("; ")
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            commands,
+            std::collections::BTreeSet::from([
+                "Remove-NetFirewallRule -Name 'ArtisanForgeDirect'",
+                "Remove-NetFirewallHyperVRule -Name 'ArtisanForgeDirectPortsWsl'",
+            ]),
+            "{told}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn uninstall_keeps_shared_rules_if_it_finds_windows_forge_or_cannot_rule_out_another_forge() {
+        for (windows, sibling) in [("True", false), ("", false), ("False", true)] {
+            let sandbox = Sandbox::new();
+            recording(&sandbox, "reg.exe", "exit 0");
+            recording(
+                &sandbox,
+                "wsl.exe",
+                if sibling {
+                    r#"if [ "$1" = --list ]; then printf 'D\000e\000b\000i\000a\000n\000'; else exit 5; fi"#
+                } else {
+                    "exit 0"
+                },
+            );
+            let powershell = recording(
+                &sandbox,
+                "powershell.exe",
+                r#"case "$6" in
+                    Test-Path*) echo "$WINDOWS_FORGE" ;;
+                    *Get-NetFirewallRule*) echo True True True ;;
+                    *) exit 1 ;;
+                esac"#,
+            );
+            let removed = sandbox
+                .command(&["uninstall", "forge", "--yes"])
+                .env("WSL_DISTRO_NAME", "Ubuntu-24.04")
+                .env("WINDOWS_FORGE", windows)
+                .output()
+                .expect("run ae");
+            let told = said(&removed);
+            assert!(removed.status.success(), "{told}");
+            assert!(told.contains("Kept the Windows firewall rules"), "{told}");
+            if powershell.exists() {
+                let calls = std::fs::read_to_string(powershell).expect("firewall calls");
+                assert!(!calls.contains("Start-Process"), "{told}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_wsl_install_that_cannot_reach_windows_says_so_and_falls_back_to_what_linux_offers() {
         let sandbox = Sandbox::without_forge(Listen::AnyPort);
         script(

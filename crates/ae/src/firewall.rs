@@ -15,6 +15,43 @@ pub(crate) enum Rule {
     Wsl,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ports {
+    Primary,
+    Both,
+}
+
+impl Ports {
+    const fn name(self, rule: Rule) -> &'static str {
+        match (self, rule) {
+            (Self::Primary, Rule::Host) => "ArtisanForgeDirect",
+            (Self::Primary, Rule::Wsl) => "ArtisanForgeDirectWsl",
+            (Self::Both, Rule::Host) => HOST_RULE,
+            (Self::Both, Rule::Wsl) => WSL_RULE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InstalledRule {
+    ports: Ports,
+    rule: Rule,
+}
+
+impl InstalledRule {
+    const fn name(self) -> &'static str {
+        self.ports.name(self.rule)
+    }
+
+    fn removal(self) -> String {
+        let command = match self.rule {
+            Rule::Host => "Remove-NetFirewallRule",
+            Rule::Wsl => "Remove-NetFirewallHyperVRule",
+        };
+        format!("{command} -Name '{}'", self.name())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Opening {
     AlreadyOpen,
@@ -30,7 +67,7 @@ pub(crate) enum Closing {
     NothingOpen,
     Closed,
     StillOpen {
-        left: Vec<Rule>,
+        left: Vec<InstalledRule>,
         elevation: Option<sys::RunError>,
     },
 }
@@ -39,6 +76,10 @@ pub(crate) enum Closing {
 pub(crate) enum OtherForgesError {
     #[error("look for Forge in WSL")]
     Distros(#[source] crate::wsl::DistrosError),
+    #[error(transparent)]
+    Probe(#[from] crate::wsl::StatusInError),
+    #[error("Windows did not confirm whether it has a Forge of its own")]
+    WindowsAnswer,
     #[error("ask Windows whether it has a Forge of its own")]
     Windows(#[source] sys::RunError),
 }
@@ -60,12 +101,12 @@ pub(crate) enum FirewallError {
         elevation: Option<sys::RunError>,
     },
     #[error(
-        "Windows kept the firewall rules {} for Forge's direct port {DIRECT_PORT}; remove them from an administrator PowerShell with `{}`",
+        "Windows kept the firewall rules {} for direct connections to Forge. Remove them from an administrator PowerShell with `{}`",
         names(left),
         removal(left)
     )]
     StillOpen {
-        left: Vec<Rule>,
+        left: Vec<InstalledRule>,
         #[source]
         elevation: Option<sys::RunError>,
     },
@@ -117,56 +158,53 @@ pub(crate) fn present_rules(answer: &str) -> Option<Vec<Rule>> {
     Some(only(answer.host, answer.hyper_v && answer.wsl))
 }
 
-fn rules() -> Result<String, FirewallError> {
+fn rules(ports: Ports) -> Result<String, FirewallError> {
+    let host = ports.name(Rule::Host);
+    let wsl = ports.name(Rule::Wsl);
     sys::powershell(&format!(
-        "$host_rule = [bool](Get-NetFirewallRule -Name '{HOST_RULE}' -ErrorAction SilentlyContinue); \
+        "$host_rule = [bool](Get-NetFirewallRule -Name '{host}' -ErrorAction SilentlyContinue); \
          $hyper_v = [bool](Get-Command Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue); \
-         $wsl_rule = $hyper_v -and [bool](Get-NetFirewallHyperVRule -Name '{WSL_RULE}' -ErrorAction SilentlyContinue); \
+         $wsl_rule = $hyper_v -and [bool](Get-NetFirewallHyperVRule -Name '{wsl}' -ErrorAction SilentlyContinue); \
          \"$host_rule $hyper_v $wsl_rule\""
     ))
     .map_err(FirewallError::Read)
 }
 
 fn missing() -> Result<Vec<Rule>, FirewallError> {
-    let answer = rules()?;
+    let answer = rules(Ports::Both)?;
     missing_rules(&answer).ok_or_else(|| FirewallError::Unreadable {
         answer: answer.trim().to_owned(),
     })
 }
 
-fn present() -> Result<Vec<Rule>, FirewallError> {
-    let answer = rules()?;
-    present_rules(&answer).ok_or_else(|| FirewallError::Unreadable {
-        answer: answer.trim().to_owned(),
-    })
-}
-
-const fn name(rule: Rule) -> &'static str {
-    match rule {
-        Rule::Host => HOST_RULE,
-        Rule::Wsl => WSL_RULE,
+fn present() -> Result<Vec<InstalledRule>, FirewallError> {
+    let mut installed = Vec::new();
+    for ports in [Ports::Both, Ports::Primary] {
+        let answer = rules(ports)?;
+        let present = present_rules(&answer).ok_or_else(|| FirewallError::Unreadable {
+            answer: answer.trim().to_owned(),
+        })?;
+        installed.extend(
+            present
+                .into_iter()
+                .map(|rule| InstalledRule { ports, rule }),
+        );
     }
+    Ok(installed)
 }
 
-fn names(rules: &[Rule]) -> String {
+fn names(rules: &[InstalledRule]) -> String {
     rules
         .iter()
-        .map(|rule| name(*rule))
+        .map(|rule| rule.name())
         .collect::<Vec<_>>()
         .join(" and ")
 }
 
-fn remove(rule: Rule) -> String {
-    match rule {
-        Rule::Host => format!("Remove-NetFirewallRule -Name '{HOST_RULE}'"),
-        Rule::Wsl => format!("Remove-NetFirewallHyperVRule -Name '{WSL_RULE}'"),
-    }
-}
-
-fn removal(rules: &[Rule]) -> String {
+fn removal(rules: &[InstalledRule]) -> String {
     rules
         .iter()
-        .map(|rule| remove(*rule))
+        .map(|rule| rule.removal())
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -232,21 +270,33 @@ pub(crate) fn close() -> Result<Closing, FirewallError> {
 }
 
 fn other_forges() -> Result<Vec<String>, OtherForgesError> {
+    const COMMAND_NOT_FOUND: i32 = 127;
     let here = std::env::var_os("WSL_DISTRO_NAME");
-    let mut others: Vec<String> = crate::wsl::distros_with_forge()
-        .map_err(OtherForgesError::Distros)?
-        .into_iter()
-        .filter(|distro| here.as_deref() != Some(std::ffi::OsStr::new(distro)))
-        .map(|distro| format!("{distro} (WSL)"))
-        .collect();
+    let mut others = Vec::new();
+    for probe in crate::wsl::probe_all().map_err(OtherForgesError::Distros)? {
+        if here.as_deref() == Some(std::ffi::OsStr::new(&probe.distro)) {
+            continue;
+        }
+        match probe.report {
+            Ok(report) if report.has(artisan_paths::App::Forge) => {
+                others.push(format!("{} (WSL)", probe.distro));
+            }
+            Ok(_) => {}
+            Err(crate::wsl::StatusInError::Failed { status, .. })
+                if status.code() == Some(COMMAND_NOT_FOUND) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
     if crate::platform::in_wsl() {
         let registered = sys::powershell(&format!(
-            "Test-Path -LiteralPath {}",
+            "Test-Path -LiteralPath {} -ErrorAction Stop",
             sys::ps_string(&crate::platform::uninstall_key(artisan_paths::App::Forge))
         ))
         .map_err(OtherForgesError::Windows)?;
-        if registered.trim() == "True" {
-            others.push("Windows".to_owned());
+        match registered.trim() {
+            "True" => others.push("Windows".to_owned()),
+            "False" => {}
+            _ => return Err(OtherForgesError::WindowsAnswer),
         }
     }
     Ok(others)
@@ -256,7 +306,9 @@ fn closed() -> Result<(), FirewallError> {
     match close()? {
         Closing::NothingOpen => Ok(()),
         Closing::Closed => {
-            crate::ui::success("Closed Forge's direct port in the Windows firewall.");
+            crate::ui::success(
+                "Removed Forge's direct connection rules from the Windows firewall.",
+            );
             Ok(())
         }
         Closing::StillOpen { left, elevation } => Err(FirewallError::StillOpen { left, elevation }),
@@ -271,20 +323,22 @@ pub(crate) fn run_after_uninstall() {
         Ok(others) if others.is_empty() => {}
         Ok(others) => {
             crate::ui::info(format!(
-                "Kept the Windows firewall rules for Forge's direct port: Forge in {} still uses them.",
+                "Kept the Windows firewall rules for direct connections to Forge: Forge in {} still uses them.",
                 others.join(" and ")
             ));
             return;
         }
         Err(error) => {
             crate::ui::warning(format!(
-                "Kept the Windows firewall rules for Forge's direct port because another Forge may still use them: {}",
+                "Kept the Windows firewall rules for direct connections to Forge because another Forge may still use them: {}",
                 diagnostics::chain(&error)
             ));
             return;
         }
     }
-    crate::ui::step("Closing Forge's direct port in the Windows firewall (Windows asks first)");
+    crate::ui::step(
+        "Removing Forge's direct connection rules from the Windows firewall (Windows asks first)",
+    );
     if let Err(error) = closed() {
         crate::ui::warning(diagnostics::chain(&error));
     }
