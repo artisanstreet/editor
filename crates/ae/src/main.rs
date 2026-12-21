@@ -4,6 +4,8 @@ mod editor;
 mod engine;
 mod firewall;
 mod forge;
+#[cfg(any(not(unix), test))]
+mod health;
 mod install;
 mod legacy;
 mod paths;

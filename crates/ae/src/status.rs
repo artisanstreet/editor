@@ -221,6 +221,25 @@ fn health(problems: &mut Vec<String>, log: Option<&str>) -> bool {
     }
 }
 
+#[cfg(not(unix))]
+fn health(
+    problems: &mut Vec<String>,
+    log: Option<&str>,
+    address: Option<std::net::SocketAddr>,
+    serving: bool,
+) -> Option<bool> {
+    let address = address.filter(|_| serving)?;
+    let checked = crate::health::check(address, crate::health::DEADLINE);
+    if let Err(error) = &checked {
+        problems.push(format!(
+            "Forge isn't healthy: {}; see {}",
+            diagnostics::chain(error),
+            log.unwrap_or("its log")
+        ));
+    }
+    Some(checked.is_ok())
+}
+
 fn installed(problems: &mut Vec<String>) -> (Vec<AppReport>, Vec<App>) {
     let mut apps = Vec::new();
     let mut present = Vec::new();
@@ -371,7 +390,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
     #[cfg(unix)]
     let healthy = running.then(|| health(problems, log.as_deref()));
     #[cfg(not(unix))]
-    let healthy = None;
+    let healthy = health(problems, log.as_deref(), address, running && listening);
     if !running {
         problems.push("Forge isn't running; run `ae forge start`".to_owned());
     } else if let Some(address) = address.filter(|_| !listening) {
