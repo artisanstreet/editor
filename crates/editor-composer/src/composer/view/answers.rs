@@ -15,6 +15,19 @@ impl ComposerOwner {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub fn attach_browser_files(&self, files: Vec<web_sys::File>) -> bool {
+        let controller = self.controller.borrow();
+        let accepting = controller.draft_editable() && !controller.questionnaire.writing_answer();
+        match self.browser_files.as_ref().filter(|_| accepting) {
+            Some(reader) => {
+                reader.read(files);
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
     fn attach_picked_files(&mut self, core: &editor_core::Core) {
         let Some(files) = &mut self.browser_files else {
             return;

@@ -29,6 +29,41 @@ pub enum PickedFile {
     },
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Intake {
+    Picture,
+    OversizedPicture,
+    File,
+    TooLarge,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl Intake {
+    #[must_use]
+    pub(crate) fn of(mime: &str, bytes: u64) -> Self {
+        match (is_picture(mime), bytes > MAX_FILE_BYTES as u64) {
+            (true, false) => Self::Picture,
+            (true, true) => Self::OversizedPicture,
+            (false, false) => Self::File,
+            (false, true) => Self::TooLarge,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn undecoded(self) -> Self {
+        match self {
+            Self::Picture | Self::File => Self::File,
+            Self::OversizedPicture | Self::TooLarge => Self::TooLarge,
+        }
+    }
+}
+
+#[must_use]
+pub fn is_picture(mime: &str) -> bool {
+    mime.starts_with("image/")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PickRefusal {
     #[error("the file is {bytes} bytes; the limit is {MAX_FILE_BYTES}")]
@@ -323,3 +358,7 @@ impl Composer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/composer/file_upload.rs"]
+mod tests;

@@ -1570,12 +1570,23 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             self.shell.navigate(screen);
         }
         #[cfg(target_arch = "wasm32")]
-        if self
-            .browser_paste
-            .as_mut()
-            .is_some_and(|paste| paste.deliver(self.ui.ui_mut()))
-        {
-            ctx.request_frame(id, FrameReason::INPUT);
+        if let Some(paste) = self.browser_paste.as_mut() {
+            let delivered = paste.deliver(self.ui.ui_mut());
+            if !delivered.files.is_empty() {
+                let count = delivered.files.len();
+                let attached = self
+                    .shell
+                    .entry
+                    .workspace()
+                    .and_then(|workspace| workspace.composer())
+                    .is_some_and(|composer| composer.attach_browser_files(delivered.files));
+                if !attached {
+                    tracing::warn!(count, "dropped or pasted files have no composer to land in");
+                }
+            }
+            if delivered.changed {
+                ctx.request_frame(id, FrameReason::INPUT);
+            }
         }
         self.drain(ctx, id, changed);
     }
