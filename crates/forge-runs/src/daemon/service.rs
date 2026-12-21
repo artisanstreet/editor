@@ -1,0 +1,398 @@
+use super::schedule::{self, Action};
+use super::{RouteError, briefing, stimuli};
+use crate::Hub;
+use artisan_api::daemon::board::{Activity, Board, Condition, Entry, Source, Watch};
+use artisan_api::daemon::{BOARD, ENABLED, HOUR, PROFILE, Profile, Role};
+use artisan_api::{
+    CreateThread, EngineConfig, EngineId, Event, Item, ItemId, ItemKind, ProjectId, Seq, Timestamp,
+    ToolKind,
+};
+use forge_store::daemon::{ChangesError, PostError, ReadBoardError, UpdateBoardError};
+use tokio::sync::broadcast::error::RecvError;
+
+#[derive(Debug, thiserror::Error)]
+enum ServiceError {
+    #[error(transparent)]
+    Profile(#[from] RouteError),
+    #[error(transparent)]
+    Read(#[from] ReadBoardError),
+    #[error(transparent)]
+    Update(#[from] UpdateBoardError),
+    #[error(transparent)]
+    Changes(#[from] ChangesError),
+    #[error(transparent)]
+    Projects(#[from] forge_store::ReadProjectsError),
+    #[error(transparent)]
+    Thread(#[from] forge_store::ReadThreadError),
+    #[error(transparent)]
+    Create(#[from] forge_store::CreateThreadError),
+    #[error(transparent)]
+    Scratch(#[from] crate::EnsureScratchProjectError),
+    #[error(transparent)]
+    Resolve(#[from] forge_store::ResolveTextError),
+    #[error(transparent)]
+    Observe(#[from] stimuli::ObserveError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ActionError {
+    #[error(transparent)]
+    Post(#[from] PostError),
+    #[error(transparent)]
+    Update(#[from] UpdateBoardError),
+    #[error(transparent)]
+    Briefing(#[from] briefing::BriefingError),
+    #[error(transparent)]
+    Respond(#[from] stimuli::RespondError),
+    #[error(transparent)]
+    Poll(#[from] stimuli::PollError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    Reload,
+    Observe,
+    Schedule,
+    Skip,
+}
+
+fn wake(event: &Event, active: bool) -> Wake {
+    if matches!(event, Event::Reset) || matches!(event, Event::Setting{key,..} if key==ENABLED) {
+        return Wake::Reload;
+    }
+    if !active {
+        return Wake::Skip;
+    }
+    if matches!(event, Event::Project { .. })
+        || matches!(event, Event::ThreadRemoved{thread_id} if thread_id.is_daemon())
+        || matches!(event,Event::Setting{key,..} if key==PROFILE)
+    {
+        return Wake::Reload;
+    }
+    if matches!(event,Event::Setting{key,..} if key==BOARD) {
+        return Wake::Schedule;
+    }
+    if matches!(event,Event::Item{item} if item.status.is_terminal() && matches!(item.kind,ItemKind::AssistantMessage{..} | ItemKind::Tool{tool:ToolKind::Shell{..},..}))
+        || matches!(event,Event::ItemState{status,..} if status.is_terminal())
+    {
+        return Wake::Observe;
+    }
+    Wake::Skip
+}
+
+struct Active {
+    since: Seq,
+    profile: Profile,
+    observed: Seq,
+}
+
+impl Hub {
+    pub(crate) fn start_daemon(&self) {
+        let mut feed = self.store().subscribe();
+        let hub = self.clone();
+        self.inner.tasks.spawn(async move {
+            let mut active=None;
+            let mut due=None;
+            let mut pending=Wake::Reload;
+            loop {
+                if pending!=Wake::Skip {
+                    if hub.inner.shutdown.is_cancelled(){break;}
+                    due=match process(&hub,&mut active,pending).await {
+                        Ok(next)=>next,
+                        Err(error)=>{
+                            tracing::error!("update Daemon: {}",diagnostics::chain(&error));
+                            active=None;
+                            Some(hub.store().now().saturating_add(30_000))
+                        }
+                    };
+                }
+                pending=tokio::select! {
+                    biased;
+                    ()=hub.inner.shutdown.cancelled()=>break,
+                    ()=hub.inner.daemon.notified()=>Wake::Reload,
+                    ()=schedule::wait(hub.store().now(),due)=>if active.is_some(){Wake::Schedule}else{Wake::Reload},
+                    message=feed.recv()=>match message {
+                        Ok(envelope)=>wake(&envelope.event,active.is_some()),
+                        Err(RecvError::Lagged(skipped))=>{
+                            tracing::debug!(skipped,"rescan Daemon changes");
+                            Wake::Reload
+                        }
+                        Err(RecvError::Closed)=>break,
+                    }
+                };
+            }
+        });
+    }
+}
+
+async fn process(
+    hub: &Hub,
+    state: &mut Option<Active>,
+    pending: Wake,
+) -> Result<Option<Timestamp>, ServiceError> {
+    if hub
+        .generation()
+        .is_some_and(|generation| !generation.accepting())
+    {
+        *state = None;
+        return Ok(None);
+    }
+    if pending == Wake::Reload {
+        let since = hub.store().daemon_start().await?;
+        if since == 0 {
+            *state = None;
+            return Ok(None);
+        }
+        let profile = hub.daemon_profile().await?;
+        let observed = initialize(hub, since, &profile).await?;
+        *state = Some(Active {
+            since,
+            profile,
+            observed,
+        });
+    }
+    let Some(active) = state else {
+        return Ok(None);
+    };
+    if matches!(pending, Wake::Reload | Wake::Observe) {
+        let through = hub.store().head();
+        while active.observed < through {
+            let items = hub.store().daemon_changes(active.observed, through).await?;
+            let Some(last) = items.last() else {
+                active.observed = through;
+                break;
+            };
+            let cursor = last.seq;
+            observe(hub, active, items, cursor).await?;
+            active.observed = cursor;
+            if hub.inner.shutdown.is_cancelled() {
+                return Ok(None);
+            }
+        }
+    }
+    let board = hub.store().daemon_board().await?;
+    let now = hub.store().now();
+    let Some(next) = schedule::next(&board, &active.profile, now) else {
+        return Ok(None);
+    };
+    if next.at > now {
+        return Ok(Some(next.at));
+    }
+    if hub.store().daemon_start().await? != active.since
+        || active.profile != hub.daemon_profile().await?
+    {
+        return Ok(None);
+    }
+    if let Err(error) = perform(hub, &board, &active.profile, &next.action).await {
+        tracing::warn!("background work postponed: {}", diagnostics::chain(&error));
+        postpone(hub, next.action, now, &error).await?;
+    }
+    Ok(Some(now))
+}
+
+async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, ServiceError> {
+    hub.ensure_scratch_project().await?;
+    let store = hub.store();
+    let projects = store.projects().await?;
+    let config = hub
+        .default_config()
+        .await?
+        .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
+    for project in projects.iter().filter(|project| !project.removed) {
+        let id = project.id.conversation();
+        if store.thread(&id).await?.is_none() {
+            store
+                .create_thread(CreateThread {
+                    id,
+                    project_id: project.id.clone(),
+                    config: config.clone(),
+                    title: Some(if project.id.is_scratch() {
+                        profile.name.clone()
+                    } else {
+                        project.name.clone()
+                    }),
+                    parent_thread_id: None,
+                    spawned_by: None,
+                })
+                .await?;
+        }
+    }
+    Ok(store
+        .update_daemon(move |board| {
+            if board.activation != since {
+                board.pending.clear();
+                board.activation = since;
+                board.cursor = since;
+            }
+            board.retain_projects(|id| {
+                projects
+                    .iter()
+                    .any(|project| !project.removed && &project.id == id)
+            });
+            board.cursor
+        })
+        .await?)
+}
+
+async fn observe(
+    hub: &Hub,
+    active: &Active,
+    items: Vec<Item>,
+    cursor: Seq,
+) -> Result<(), ServiceError> {
+    let mut entries = Vec::new();
+    let mut events = Vec::new();
+    for item in items {
+        let Some(thread) = hub.store().thread(&item.thread_id).await? else {
+            continue;
+        };
+        if thread.archived {
+            continue;
+        }
+        if let ItemKind::AssistantMessage { text, .. } = &item.kind
+            && thread.is_daemon()
+        {
+            let text = briefing::compact(&hub.store().resolve_text(text).await?, 700);
+            if !text.is_empty() && text != "On it." {
+                entries.push(Entry {
+                    project: thread.project_id,
+                    source: Source {
+                        thread: item.thread_id,
+                        item: item.id,
+                        seq: item.seq,
+                    },
+                    text,
+                    at: item.updated_at,
+                });
+            }
+        } else if let Some(event) = stimuli::observe(hub, &thread, &item, &active.profile).await? {
+            events.push(event);
+        }
+    }
+    let now = hub.store().now();
+    let since = active.since;
+    hub.store()
+        .update_daemon(move |board| {
+            if board.activation == since && board.cursor < cursor {
+                for entry in entries {
+                    board.update(entry, now);
+                }
+                for event in events {
+                    event.apply(board, now);
+                }
+                board.cursor = cursor;
+            }
+        })
+        .await?;
+    Ok(())
+}
+
+async fn perform(
+    hub: &Hub,
+    board: &Board,
+    profile: &Profile,
+    action: &Action,
+) -> Result<(), ActionError> {
+    match action {
+        Action::Remind(id, watch) => remind(hub, id, watch).await?,
+        Action::Summary => briefing::rewrite(hub, board).await?,
+        Action::Remember(project) => briefing::remember(hub, project, board).await?,
+        Action::Poll(project) => stimuli::poll(hub, profile, board, project).await?,
+        Action::Respond(incident) => stimuli::respond(hub, profile, board, incident).await?,
+    }
+    Ok(())
+}
+
+async fn remind(hub: &Hub, id: &ItemId, watch: &Watch) -> Result<(), ActionError> {
+    hub.store()
+        .daemon_post(
+            watch.project.conversation(),
+            ItemId(format!("reminder-{id}")),
+            watch.purpose.clone(),
+        )
+        .await?;
+    let key = id.clone();
+    let delivered = watch.clone();
+    hub.store()
+        .update_daemon(move |board| {
+            if board.watches.get(&key) == Some(&delivered) {
+                board.remove_watch(&key);
+            }
+        })
+        .await?;
+    Ok(())
+}
+
+async fn postpone(
+    hub: &Hub,
+    todo: Action,
+    now: Timestamp,
+    error: &ActionError,
+) -> Result<(), UpdateBoardError> {
+    let when = now.saturating_add(HOUR);
+    let detail = match error {
+        ActionError::Poll(_) => "Couldn’t check GitHub. Check gh and repository access.",
+        ActionError::Briefing(_) => {
+            "Saved the latest messages. The background update will retry later."
+        }
+        ActionError::Respond(_) => {
+            "Couldn’t process a project update. Check available models and limits."
+        }
+        ActionError::Post(_) | ActionError::Update(_) => {
+            "Couldn’t deliver the update. Will retry later."
+        }
+    }
+    .to_owned();
+    hub.store()
+        .update_daemon(move |board| {
+            let (project, role) = match todo {
+                Action::Remind(id, watch) => {
+                    if let Some(stored) = board.watches.get_mut(&id)
+                        && *stored == watch
+                    {
+                        stored.condition = Condition::Reminder { at: when };
+                    }
+                    (watch.project, Role::Stimuli)
+                }
+                Action::Summary => {
+                    board.summary_due = Some(when);
+                    board.requested = false;
+                    (ProjectId::scratch(), Role::Summary)
+                }
+                Action::Remember(project) => {
+                    if let Some(due) = board.memory_due.get_mut(&project) {
+                        *due = when;
+                    }
+                    (project, Role::Memory)
+                }
+                Action::Poll(project) => {
+                    if let Some(due) = board.poll_due.get_mut(&project) {
+                        *due = when;
+                    }
+                    (project, Role::Stimuli)
+                }
+                Action::Respond(incident) => {
+                    if let Some(event) = board
+                        .pending
+                        .iter_mut()
+                        .find(|pending| pending.id == incident.id)
+                    {
+                        event.due = when;
+                    }
+                    (incident.project, Role::Stimuli)
+                }
+            };
+            if !board.activity.front().is_some_and(|event| {
+                event.detail == detail && event.project == project && event.role == role
+            }) {
+                board.record(Activity {
+                    at: now,
+                    role,
+                    project,
+                    detail,
+                    thread: None,
+                });
+            }
+        })
+        .await
+}

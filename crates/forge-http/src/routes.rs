@@ -154,6 +154,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/index", get(source_index))
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
+        .route("/daemon", post(manage_daemon))
         .route("/mcp", patch(mutate_mcp))
         .merge(browser_routes())
         .route(
@@ -663,6 +664,7 @@ macro_rules! route_errors {
 
 route_errors! {
     Missing(Missing) => Missing::wire,
+    ManageDaemon(forge_runs::daemon::ManageError) => internal,
     Rejected(Rejected) => Rejected::wire,
     Unauthorized(Unauthorized) => Unauthorized::wire,
     ListDirectory(ListDirectoryError) => ListDirectoryError::wire,
@@ -1531,6 +1533,13 @@ async fn answer(
 ) -> Result<StatusCode> {
     app.hub.answer(&ItemId(id), answer).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn manage_daemon(
+    AppState(app): AppState<App>,
+    Json(command): Json<artisan_api::daemon::control::Manage>,
+) -> Result<Json<artisan_api::daemon::control::Report>> {
+    Ok(Json(app.hub.manage_daemon(command).await?))
 }
 
 async fn set_setting(

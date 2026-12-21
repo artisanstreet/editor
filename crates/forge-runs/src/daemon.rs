@@ -1,5 +1,14 @@
+mod control;
+pub use control::ManageError;
+mod workspace;
+pub use workspace::WorkspaceError;
+mod briefing;
 mod context;
+mod inference;
 mod route;
+mod schedule;
+mod service;
+mod stimuli;
 
 pub(crate) use context::{ContextError, context, reusable};
 pub use route::RouteError;

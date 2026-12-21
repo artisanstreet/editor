@@ -14,12 +14,12 @@ fn catalog(_: &Engines, engine: EngineId) -> artisan_api::EngineStatus {
     })).unwrap()
 }
 
-async fn setup(script: Script) -> Fixture {
+pub(super) async fn setup(script: Script) -> Fixture {
     let harness: Arc<dyn Harness> = Arc::new(Scripted(script));
     setup_with(harness).await
 }
 
-async fn setup_with(harness: Arc<dyn Harness>) -> Fixture {
+pub(super) async fn setup_with(harness: Arc<dyn Harness>) -> Fixture {
     let mut fixture = fixture_in(
         EngineId::Claude,
         Arc::new(move |_| Arc::clone(&harness)),

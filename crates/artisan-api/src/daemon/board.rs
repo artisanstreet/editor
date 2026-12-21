@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Board {
+    pub activation: Seq,
     pub cursor: Seq,
     pub reset: Seq,
     pub project_reset: BTreeMap<ProjectId, Seq>,
@@ -13,6 +14,8 @@ pub struct Board {
     pub briefing: Option<Briefing>,
     pub summary_due: Option<Timestamp>,
     pub memory_due: BTreeMap<ProjectId, Timestamp>,
+    pub poll_due: BTreeMap<ProjectId, Timestamp>,
+    pub requested: bool,
     pub watches: BTreeMap<ItemId, Watch>,
     pub pending: VecDeque<Incident>,
     pub seen: BTreeMap<String, Timestamp>,
@@ -39,6 +42,7 @@ pub struct Entry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Briefing {
+    pub through: Seq,
     pub written: Timestamp,
     pub entries: Vec<Entry>,
 }
@@ -81,6 +85,7 @@ pub enum Trigger {
         url: String,
     },
     Review {
+        review: String,
         revision: String,
         title: String,
         url: String,
@@ -106,7 +111,15 @@ pub struct Ledger {
     pub background: u32,
     pub metered: u32,
     pub roles: BTreeMap<Role, u32>,
+    pub usage: BTreeMap<Role, Tokens>,
     pub projects: BTreeMap<ProjectId, u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,32 +176,34 @@ impl Board {
         }
         self.recent.insert(project.clone(), entry);
         let due = now.saturating_add(300_000);
-        self.summary_due.get_or_insert(due);
+        if !project.is_scratch() {
+            self.summary_due.get_or_insert(due);
+        }
         self.memory_due.entry(project).or_insert(due);
     }
 
     #[must_use]
     pub fn home(&self) -> Vec<&Entry> {
+        let through = self.briefing.as_ref().map_or(0, |brief| brief.through);
         let mut entries = self
             .recent
             .values()
-            .map(|item| {
-                self.briefing
-                    .as_ref()
-                    .and_then(|briefing| {
-                        briefing.entries.iter().find(|entry| {
-                            entry.source == item.source && entry.project == item.project
-                        })
-                    })
-                    .unwrap_or(item)
-            })
+            .filter(|item| !item.project.is_scratch() && item.source.seq > through)
             .collect::<Vec<_>>();
         entries.sort_by_key(|item| std::cmp::Reverse(item.at));
+        if let Some(brief) = &self.briefing {
+            entries.extend(brief.entries.iter().filter(|entry| {
+                self.recent
+                    .get(&entry.project)
+                    .is_some_and(|current| current.source == entry.source)
+            }));
+        }
         entries
     }
 
     pub fn retain_projects(&mut self, keep: impl Fn(&ProjectId) -> bool) {
         self.recent.retain(|project, _| keep(project));
+        self.poll_due.retain(|project, _| keep(project));
         self.memory_due.retain(|project, _| keep(project));
         self.pending.retain(|incident| keep(&incident.project));
         self.watches.retain(|_, watch| keep(&watch.project));
@@ -196,6 +211,18 @@ impl Board {
         if let Some(briefing) = self.briefing.as_mut() {
             briefing.entries.retain(|entry| keep(&entry.project));
         }
+    }
+
+    pub fn remove_watch(&mut self, id: &ItemId) -> Option<Watch> {
+        let removed = self.watches.remove(id)?;
+        let project = &removed.project;
+        if !self.watches.values().any(|watch| {
+            &watch.project == project
+                && matches!(watch.condition, Condition::Checks | Condition::Reviews)
+        }) {
+            self.poll_due.remove(project);
+        }
+        Some(removed)
     }
 
     pub fn reserve(

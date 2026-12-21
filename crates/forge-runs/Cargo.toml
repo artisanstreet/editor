@@ -22,7 +22,7 @@ serde_yaml_ng = "=0.10.0"
 serde_json.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "net"] }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "net", "process"] }
 url.workspace = true
 tokio-util.workspace = true
 getrandom.workspace = true

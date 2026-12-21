@@ -206,10 +206,18 @@ impl Hub {
         let images = pending.iter().any(
             |item| matches!(&item.kind, ItemKind::UserMessage { images,.. } if !images.is_empty()),
         );
-        let automatic = thread
-            .spawned_by
-            .as_ref()
-            .is_some_and(|id| id.as_str().starts_with("incident-"));
+        let automatic = thread.is_automatic_repair();
+        if automatic
+            && (!self.enabled(artisan_api::daemon::ENABLED).await
+                || self.daemon_profile().await?.initiative(&thread.project_id)
+                    != artisan_api::daemon::Initiative::Cracked)
+        {
+            return Err(RouteError::Blocked {
+                project: thread.project_id.clone(),
+                role,
+                source: Availability::Paused,
+            });
+        }
         self.role_route(
             &thread.project_id,
             role,

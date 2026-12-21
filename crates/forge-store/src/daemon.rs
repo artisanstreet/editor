@@ -6,6 +6,7 @@ use artisan_api::{Item, ItemId, ItemKind, Phase, ProjectId, RunId, Seq, Status, 
 
 operation_error!(ReadBoardError(StorageError), "read Daemon activity");
 operation_error!(UpdateBoardError(WriteFailure), "save Daemon activity");
+operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {project}", project: ProjectId);
 operation_error!(ChangesError(StorageError), "read Daemon events from {after} through {through}", after: Seq, through: Seq);
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
 operation_error!(ActiveError(StorageError), "read active threads of {project}", project: ProjectId);
@@ -182,6 +183,16 @@ operation_error!(ReadCheckpointError(StorageError), "read checkpoint for {projec
 operation_error!(SaveCheckpointError(StorageError), "replace checkpoint for {project}", project: ProjectId);
 
 impl Store {
+    pub async fn clear_checkpoint(&self, id: &ProjectId) -> Result<(), ClearCheckpointError> {
+        let project = id.clone();
+        self.write(move |tx| tx.invalidate_context(Some(project.as_str())))
+            .await
+            .map_err(|cause| ClearCheckpointError {
+                project: id.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn checkpoint(
         &self,
         id: &ProjectId,

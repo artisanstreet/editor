@@ -1371,37 +1371,49 @@ pub(crate) async fn prepare(
             source,
         })?;
     let cwd = working_folder(hub, thread, &input.text).await?;
-    let customisation =
-        hub.customisation()
-            .await
-            .map_err(|source| PrepareError::Customisation {
-                engine,
-                source: Box::new(source),
-            })?;
-    let (mut launch, mcp_issues) = materialize(hub, &thread.id, engine, customisation).await?;
-    launch.env.splice(
-        0..0,
-        forge_engines::Engines::launch_env(engine, &binary, &home),
-    );
-    let gateway = hub
-        .gateway_pass(&thread.id)
-        .await
-        .map_err(|source| PrepareError::Gateway(Box::new(source)))?;
-    for (name, url) in gateway.servers() {
-        forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
-    }
-    let directories = forge_engines::user_directories();
-    for &behaviour in engine.behaviours() {
-        let setting = behaviour.declaration();
-        let stored = hub.store().setting(setting.key).await?;
-        launch.apply_behaviour(
-            behaviour,
-            setting.switch(stored.as_ref()).on(),
-            &directories,
+    let (launch, mcp_issues, gateway) = if thread.is_automatic_repair() {
+        (
+            forge_engines::Launch {
+                env: forge_engines::Engines::launch_env(engine, &binary, &home),
+                ..forge_engines::Launch::default()
+            },
+            Vec::new(),
+            crate::gateway::GatewayPass::isolated(hub.clone()),
+        )
+    } else {
+        let customisation =
+            hub.customisation()
+                .await
+                .map_err(|source| PrepareError::Customisation {
+                    engine,
+                    source: Box::new(source),
+                })?;
+        let (mut launch, mcp_issues) = materialize(hub, &thread.id, engine, customisation).await?;
+        launch.env.splice(
+            0..0,
+            forge_engines::Engines::launch_env(engine, &binary, &home),
         );
-    }
-    launch.subagent_limit = hub.store().subagent_limit().await?;
-    launch.readable.extend(image_folder(hub, &thread.id).await?);
+        let gateway = hub
+            .gateway_pass(&thread.id)
+            .await
+            .map_err(|source| PrepareError::Gateway(Box::new(source)))?;
+        for (name, url) in gateway.servers() {
+            forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
+        }
+        let directories = forge_engines::user_directories();
+        for &behaviour in engine.behaviours() {
+            let setting = behaviour.declaration();
+            let stored = hub.store().setting(setting.key).await?;
+            launch.apply_behaviour(
+                behaviour,
+                setting.switch(stored.as_ref()).on(),
+                &directories,
+            );
+        }
+        launch.subagent_limit = hub.store().subagent_limit().await?;
+        launch.readable.extend(image_folder(hub, &thread.id).await?);
+        (launch, mcp_issues, gateway)
+    };
     let mut config = thread.config.clone();
     config.options.remove("transport");
     if let Some(id) = config.model.as_deref() {

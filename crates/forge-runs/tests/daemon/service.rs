@@ -1,0 +1,340 @@
+use super::daemon_route::{setup, setup_with};
+use super::*;
+use artisan_api::daemon::board::{Board, Condition, Watch};
+use artisan_api::daemon::{ENABLED, PROFILE};
+use serde_json::json;
+use test_support::wait::{LIVENESS, while_progressing};
+
+async fn board_when(fixture: &Fixture, condition: impl Fn(&Board) -> bool + Send + Sync) -> Board {
+    let store = fixture.hub.store();
+    while_progressing(
+        "a change to Daemon activity",
+        LIVENESS,
+        || store.head(),
+        || async {
+            let board = store.daemon_board().await.unwrap();
+            condition(&board).then_some(board)
+        },
+    )
+    .await
+}
+
+async fn ready(fixture: &Fixture) -> ProjectId {
+    let store = fixture.hub.store();
+    let enabled = store.daemon_start().await.unwrap();
+    assert_ne!(enabled, 0);
+    board_when(fixture, |board| board.activation == enabled).await;
+    store
+        .thread(&fixture.thread_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .project_id
+}
+
+async fn dormant() -> Fixture {
+    setup(Arc::new(|_, _| panic!("no requests expected"))).await
+}
+
+async fn test_result(fixture: &Fixture, command: &str, success: bool) -> Item {
+    fixture
+        .hub
+        .store()
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: fixture.thread_id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: if success {
+                Status::Done
+            } else {
+                Status::Failed
+            },
+            kind: ItemKind::Tool {
+                tool: ToolKind::Shell {
+                    command: command.into(),
+                    cwd: None,
+                    background: false,
+                    watch: false,
+                },
+                title: None,
+                output: None,
+                exit_code: Some(i32::from(!success)),
+                approval: None,
+            },
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reminders_survive_mode_changes_and_old_failures_are_not_replayed() {
+    let fixture = dormant().await;
+    let project = ready(&fixture).await;
+    let store = fixture.hub.store();
+    let personal = store
+        .thread(&ProjectId::scratch().conversation())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(personal.project_id.is_scratch());
+    store
+        .set_setting(ENABLED.into(), false.into())
+        .await
+        .unwrap();
+    let id = ItemId::new();
+    let key = id.clone();
+    let at = store.now() + 600_000;
+    store
+        .update_daemon(move |board| {
+            board.watches.insert(
+                key,
+                Watch {
+                    project,
+                    purpose: "Recheck the release".to_owned(),
+                    condition: Condition::Reminder { at },
+                },
+            );
+        })
+        .await
+        .unwrap();
+    let old = test_result(&fixture, "cargo test", false).await;
+    store
+        .set_setting(PROFILE.into(), json!({"initiative":"cracked"}))
+        .await
+        .unwrap();
+    fixture.clock.advance(660_000);
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    let done = board_when(&fixture, |board| {
+        board.activation > old.seq && !board.watches.contains_key(&id)
+    })
+    .await;
+    assert!(done.pending.is_empty() && done.ledger.roles.is_empty());
+    let delivered = ItemId(format!("reminder-{id}"));
+    assert_eq!(
+        store.item(&delivered).await.unwrap().unwrap().thread_id,
+        fixture.thread_id
+    );
+    fixture.hub.inner.daemon.notify_one();
+    board_when(&fixture, |board| board.cursor > done.activation).await;
+    assert_eq!(
+        fixture
+            .items()
+            .await
+            .iter()
+            .filter(|item| item.id == delivered)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn coalesces_failures_and_withdraws_recovered_tests_before_using_any_model() {
+    let fixture = dormant().await;
+    ready(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .set_setting(PROFILE.into(), json!({"initiative":"proactive"}))
+        .await
+        .unwrap();
+    test_result(&fixture, "git status", false).await;
+    test_result(&fixture, "cargo test && rm -rf something", false).await;
+    test_result(&fixture, "npm test", false).await;
+    let last = test_result(&fixture, "npm test", false).await;
+    let board = board_when(&fixture, |board| board.cursor >= last.seq).await;
+    assert_eq!(board.pending.len(), 1);
+    let passed = test_result(&fixture, "npm test", true).await;
+    let board = board_when(&fixture, |board| board.cursor >= passed.seq).await;
+    assert!(board.pending.is_empty() && board.ledger.roles.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_projects_updates_the_brief_once_and_creates_a_scoped_checkpoint() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let fixture = setup_with(Arc::new(Asking {
+        run: Arc::new(|_, _| panic!("unexpected foreground work")),
+        side: Arc::new(|turn| {
+            assert!(turn.launch.mcp_servers.is_empty() && turn.session_id.is_none());
+            if turn.input.text.contains("Home briefing") {
+                r#"[{"source":0,"text":"The editor build passed."}]"#.to_owned()
+            } else {
+                assert!(turn.input.text.contains("New messages"));
+                "Build verified on Linux.".to_owned()
+            }
+        }),
+        asked: Arc::clone(&asked),
+    }))
+    .await;
+    let project = ready(&fixture).await;
+    let store = fixture.hub.store();
+    for text in ["Earlier status".to_owned(), "Build passed. ".repeat(170)] {
+        store
+            .daemon_post(fixture.thread_id.clone(), ItemId::new(), text)
+            .await
+            .unwrap();
+    }
+    board_when(&fixture, |board| {
+        board
+            .recent
+            .get(&project)
+            .is_some_and(|entry| entry.text.contains("Build passed."))
+    })
+    .await;
+    assert!(asked.lock().unwrap().is_empty());
+    fixture.clock.advance(310_000);
+    fixture.hub.inner.daemon.notify_one();
+    let board = board_when(&fixture, |board| {
+        board.briefing.is_some() && board.memory_due.is_empty()
+    })
+    .await;
+    assert_eq!(board.home()[0].text, "The editor build passed.");
+    assert_eq!(
+        store.checkpoint(&project).await.unwrap().unwrap().text,
+        "Build verified on Linux."
+    );
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    store
+        .daemon_post(
+            fixture.thread_id.clone(),
+            ItemId::new(),
+            "A new failure.".into(),
+        )
+        .await
+        .unwrap();
+    let updated = board_when(&fixture, |board| board.summary_due.is_some()).await;
+    assert_eq!(updated.home()[0].text, "A new failure.");
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passive_respects_an_explicit_test_watch_without_a_classifier_or_worker() {
+    let fixture = dormant().await;
+    let project = ready(&fixture).await;
+    let store = fixture.hub.store();
+    let ignored = test_result(&fixture, "cargo test", false).await;
+    let board = board_when(&fixture, |board| board.cursor >= ignored.seq).await;
+    assert!(board.pending.is_empty());
+    store
+        .update_daemon(move |board| {
+            board.watches.insert(
+                ItemId::new(),
+                Watch {
+                    project,
+                    condition: Condition::Tests,
+                    purpose: "Tests".into(),
+                },
+            );
+        })
+        .await
+        .unwrap();
+    test_result(&fixture, "cargo test", false).await;
+    let waiting = board_when(&fixture, |board| !board.pending.is_empty()).await;
+    fixture.clock.advance(60_000);
+    fixture.hub.inner.daemon.notify_one();
+    let delivered = board_when(&fixture, |board| board.pending.is_empty()).await;
+    assert!(delivered.ledger.roles.is_empty());
+    let item = store.item(&waiting.pending[0].id).await.unwrap().unwrap();
+    assert!(matches!(item.kind, ItemKind::AssistantMessage { .. }));
+    let repeat = test_result(&fixture, "cargo test", false).await;
+    let board = board_when(&fixture, |board| board.cursor >= repeat.seq).await;
+    assert!(board.pending.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cracked_spawns_one_restricted_repair_for_a_clean_revision_and_reports_back() {
+    let (tx, mut turns) = mpsc::unbounded_channel();
+    let fixture = setup(Arc::new(move |turn, io| {
+        let tx = tx.clone();
+        Box::pin(async move {
+            if turn.thread_id.is_daemon() {
+                io.emit(reply("report", "All tests pass.")).await;
+            } else {
+                tx.send(turn).unwrap();
+                io.emit(reply("repair", "Fixed and verified")).await;
+            }
+            Outcome::done()
+        })
+    }))
+    .await;
+    ready(&fixture).await;
+    let root = fixture.dir.path();
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "core.hooksPath=",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.status);
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join(".gitignore"), "*\n").unwrap();
+    git(&["commit", "--no-gpg-sign", "--allow-empty", "-m", "initial"]);
+    let store = fixture.hub.store();
+    store
+        .set_setting(PROFILE.into(), json!({"initiative":"cracked"}))
+        .await
+        .unwrap();
+    test_result(&fixture, "cargo test", false).await;
+    let board = board_when(&fixture, |board| !board.pending.is_empty()).await;
+    fixture.clock.advance(60_000);
+    fixture.hub.inner.daemon.notify_one();
+    board_when(&fixture, |board| board.pending.is_empty()).await;
+    let worker = tokio::time::timeout(LIVENESS, turns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(worker.config.permissions, Permissions::Auto);
+    assert!(worker.launch.gateway_mcp.is_empty() && worker.launch.mcp_servers.is_empty());
+    assert!(worker.input.text.contains("cargo test"));
+    fixture.wait_for(|items|items.iter().any(|item|matches!(&item.kind,ItemKind::AssistantMessage{text,..} if text==&"All tests pass.".into()))).await;
+    let item = store.item(&board.pending[0].id).await.unwrap().unwrap();
+    assert!(matches!(item.kind, ItemKind::Agent { .. }));
+    turns.try_recv().unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn proactive_classifies_a_burst_once_in_a_read_only_query_then_asks_before_repair() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let fixture = setup_with(Arc::new(Asking {
+        run: Arc::new(|_, _| panic!("a repair needs the user's agreement")),
+        side: Arc::new(|turn| {
+            assert!(turn.launch.gateway_mcp.is_empty() && turn.session_id.is_none());
+            "ALERT".to_owned()
+        }),
+        asked: Arc::clone(&asked),
+    }))
+    .await;
+    ready(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .set_setting(PROFILE.into(), json!({"initiative":"proactive"}))
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        test_result(&fixture, "cargo test", false).await;
+    }
+    let last = test_result(&fixture, "cargo test", false).await;
+    let board = board_when(&fixture, |board| board.cursor >= last.seq).await;
+    assert_eq!(board.pending.len(), 1);
+    fixture.clock.advance(60_000);
+    fixture.hub.inner.daemon.notify_one();
+    board_when(&fixture, |board| board.pending.is_empty()).await;
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    let response = store.item(&board.pending[0].id).await.unwrap().unwrap();
+    let ItemKind::AssistantMessage { text, .. } = response.kind else {
+        panic!("expected an offer to help");
+    };
+    assert!(store.resolve_text(&text).await.unwrap().ends_with('?'));
+}

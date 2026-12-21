@@ -1,4 +1,6 @@
 pub mod board;
+pub mod control;
+pub mod workspace;
 mod routing;
 pub use routing::{Availability, Catalog, Selection};
 
@@ -38,6 +40,15 @@ impl ThreadId {
 
 impl crate::Thread {
     #[must_use]
+    pub fn is_automatic_repair(&self) -> bool {
+        self.is_drone()
+            && self
+                .spawned_by
+                .as_ref()
+                .is_some_and(|id| id.as_str().starts_with("incident-"))
+    }
+
+    #[must_use]
     pub fn is_drone(&self) -> bool {
         self.spawned_by.is_some()
             && self
@@ -67,10 +78,10 @@ pub enum Initiative {
 pub enum Avatar {
     #[default]
     Robot,
-    Star,
+    Sun,
     Moon,
     Bolt,
-    Heart,
+    User,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, PartialOrd, Ord, Hash)]

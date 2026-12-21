@@ -12,6 +12,8 @@ mod agent_status;
 mod cancellation;
 #[path = "../daemon/route.rs"]
 mod daemon_route;
+#[path = "../daemon/service.rs"]
+mod daemon_service;
 #[path = "../disk/guard.rs"]
 mod disk_guard;
 #[path = "../run/durability.rs"]

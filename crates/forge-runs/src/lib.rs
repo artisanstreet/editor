@@ -129,6 +129,8 @@ struct Inner {
     shutdown: CancellationToken,
     tasks: TaskTracker,
     dispatch: Notify,
+    daemon: Notify,
+    notes: tokio::sync::Mutex<()>,
     admission: tokio::sync::Mutex<()>,
     gateway: gateway::Gateway,
     agents: agents::AgentWatch,
@@ -323,6 +325,8 @@ impl Hub {
                 shutdown: CancellationToken::new(),
                 tasks: TaskTracker::new(),
                 dispatch: Notify::new(),
+                daemon: Notify::new(),
+                notes: tokio::sync::Mutex::new(()),
                 admission: tokio::sync::Mutex::new(()),
                 gateway: gateway::Gateway::default(),
                 agents: agents::AgentWatch::default(),
@@ -337,6 +341,7 @@ impl Hub {
         hub.hear_residents(news);
         hub.forward_engine_status();
         hub.start_dispatcher();
+        hub.start_daemon();
         hub
     }
 
