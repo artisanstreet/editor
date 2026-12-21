@@ -86,8 +86,9 @@ class Release(unittest.TestCase):
         installer = installer.replace(release.pem_public(release.ANCHOR), release.pem_public(anchor))
         (root / "scripts/install.sh").write_text(installer)
         (root / "bin/ae").write_bytes(FIXTURE_AE)
+        (root / "bin/ae.exe").write_bytes(b"MZ Windows installer carrying Forge")
         (root / "bin/editor-aqua.exe").write_bytes(b"native fixture editor")
-        release.attach(root / "bin/editor-aqua.exe", root / "bin/ae", root / "bin/ae")
+        release.attach(root / "bin/editor-aqua.exe", root / "bin/ae.exe", root / "bin/ae")
         (root / "bin/editor-aqua").write_bytes(b"mac fixture editor")
         for asset in release.MAC_ASSETS:
             (root / asset).parent.mkdir(parents=True, exist_ok=True)
@@ -145,7 +146,7 @@ class Release(unittest.TestCase):
                 release.assemble(root, root / "input", root / "unpinned", "1.2.3", "a" * 40, public)
             release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
             manifest = json.loads((root / "dist/release.json").read_text())
-            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-linux-x86_64", "Artisan-Editor-macos-aarch64.tar.gz", "Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64"])
+            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-linux-x86_64", "Artisan-Editor-macos-aarch64.tar.gz", "Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64", "ae-windows-x86_64.exe"])
             self.assertIn(release.LATEST, (root / "dist/install.sh").read_text())
             with self.assertRaisesRegex(ValueError, "trust anchor"):
                 release.sign(root / "dist", key, "00" * 32)
@@ -215,6 +216,22 @@ class Release(unittest.TestCase):
                 release.assemble(root, root / "input", root / "missing", "1.2.3", "a" * 40, public)
             (root / "dist" / release.DISK_IMAGE).write_bytes(b"changed installer")
             with self.assertRaisesRegex(ValueError, "disk image changed"):
+                release.verify(root / "dist", public, "a" * 40)
+
+    def test_a_standalone_windows_installer_must_be_present_and_signed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            manifest = release.verify(root / "dist", public, "a" * 40)
+            windows = next(item for item in manifest["artifacts"] if item["app"] == "ae" and item["os"] == "windows")
+            program = root / "dist" / windows["file"]
+            self.assertEqual(program.suffix, ".exe")
+            self.assertEqual(program.read_bytes(), (root / "bin/ae.exe").read_bytes())
+            (root / "input" / (program.name + ".json")).unlink()
+            with self.assertRaisesRegex(ValueError, "missing platform"):
+                release.assemble(root, root / "input", root / "missing", "1.2.3", "a" * 40, public)
+            program.write_bytes((root / "bin/ae").read_bytes())
+            with self.assertRaisesRegex(ValueError, "artifact changed"):
                 release.verify(root / "dist", public, "a" * 40)
 
     def test_the_linux_editor_is_required_and_covered_by_the_release_signature(self):
