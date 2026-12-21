@@ -629,3 +629,60 @@ fn hover_input_updates_without_any_render_completion() {
         "reentering must paint without a completion callback"
     );
 }
+
+#[test]
+fn the_reduce_motion_setting_outlasts_a_system_preference_change() {
+    use aqua::prelude::{OsPreferences, PrefState};
+    use aqua_ui::motion::ReducedMotion;
+
+    let directory = tempfile::tempdir().unwrap();
+    let files = EditorFiles {
+        dir: directory.path().to_owned(),
+    };
+    let resources = ShellResources::new(1.0).unwrap();
+    let mut app = ShellApplication::new(files.clone(), resources, Fixture::default());
+    app.shell.core = test_support::editor::core::test_core(&files.dir);
+    let mut aqua = Aqua::new(AquaConfig {
+        headless: true,
+        ..AquaConfig::default()
+    })
+    .unwrap();
+    let id = AquaWindowId::new(1).unwrap();
+    let size = WindowOptions::default().inner_size;
+    aqua.add_headless_window(ObservedWindowState::new(id, "test".into(), size));
+    aqua.dispatch_start(&mut app, id);
+    let mut motion_with = |setting: serde_json::Value, system: PrefState| {
+        app.shell
+            .core
+            .set_setting("reduced_motion", setting)
+            .expect("the motion setting saves");
+        aqua.dispatch_wake(&mut app, id);
+        let preferences = OsPreferences {
+            reduce_motion: system,
+            ..OsPreferences::fallback()
+        };
+        aqua.dispatch_window_event(
+            &mut app,
+            id,
+            &WindowEvent::PreferencesChanged(id, preferences),
+        );
+        app.ui.ui().host().motion().reduced_motion()
+    };
+
+    assert_eq!(
+        motion_with(true.into(), PrefState::Off),
+        ReducedMotion::Reduce
+    );
+    assert_eq!(
+        motion_with(false.into(), PrefState::On),
+        ReducedMotion::Full
+    );
+    assert_eq!(
+        motion_with(serde_json::Value::Null, PrefState::On),
+        ReducedMotion::Reduce
+    );
+    assert_eq!(
+        motion_with(serde_json::Value::Null, PrefState::Off),
+        ReducedMotion::Full
+    );
+}
