@@ -5,10 +5,10 @@ mod depth;
 pub use depth::Depth;
 
 use crate::ui::carved::face::Outline;
-use crate::ui::chrome::card::{Surfaces, outlined};
+use crate::ui::chrome::card::{Surfaces, outlined, soft};
 use crate::ui::kit::Spaced;
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
+use crate::ui::theme::{ArtisanTheme, Cast, Oklch, Opacity};
 use aqua::style::BackgroundPaint;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
@@ -270,6 +270,11 @@ pub fn tint(theme: &ArtisanTheme, tone: Tone) -> Oklch {
 #[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
     Style::new().background_paint(Depth::Frame.paint(theme, theme.colors.frame))
+}
+
+#[must_use]
+pub fn stack_shadow(theme: &ArtisanTheme) -> Style {
+    Style::new().shadows(soft(theme, Cast::STACK))
 }
 
 #[must_use]

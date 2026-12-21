@@ -315,7 +315,7 @@ fn update_thread(thread: &ThreadId, failure: &UpdateThreadFailure) -> Failure {
                 limit: wide(forge_store::MAX_TITLE_BYTES),
             })
         }
-        UpdateThreadFailure::Storage(_) => Failure::Internal,
+        UpdateThreadFailure::Cleanup(_) | UpdateThreadFailure::Storage(_) => Failure::Internal,
     }
 }
 

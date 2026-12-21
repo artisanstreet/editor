@@ -344,7 +344,8 @@ pub(crate) async fn drive(
         launch,
         first_run,
     } = match Box::pin(start(hub, &thread, unstarted.clone())).await {
-        Ok(started) => started,
+        Ok(Some(started)) => started,
+        Ok(None) => return Ok(Drove::Nothing),
         Err(error) => return Box::pin(fail_unstarted(hub, unstarted, &pending, &error)).await,
     };
     hub.agent_attention(thread_id).await;
@@ -421,7 +422,7 @@ async fn start(
     hub: &Hub,
     thread: &artisan_api::Thread,
     mut run: Run,
-) -> Result<Started, DriveError> {
+) -> Result<Option<Started>, DriveError> {
     let store = hub.store();
     let previous = store.latest_run(&thread.id).await?;
     let first_run = previous.is_none();
@@ -455,20 +456,22 @@ async fn start(
             None
         }
     });
-    let run = store.begin_run_for_account(run, account).await?;
+    let Some(run) = store.claim_run(run, account).await? else {
+        return Ok(None);
+    };
     let carry_on = match run.continuation {
         Some(artisan_api::Continuation::Background) | None => None,
         Some(continuation) => {
             Some(continue_prompt(hub, continuation, previous.as_ref(), &run.seat).await?)
         }
     };
-    Ok(Started {
+    Ok(Some(Started {
         run,
         previous,
         carry_on,
         launch,
         first_run,
-    })
+    }))
 }
 
 async fn fail_unstarted(
@@ -478,7 +481,9 @@ async fn fail_unstarted(
     error: &DriveError,
 ) -> Result<Drove, DriveError> {
     tracing::error!(thread = %run.thread_id, run = %run.id, "the run could not start: {}", diagnostics::chain(error));
-    let mut run = hub.store().begin_run(run).await?;
+    let Some(mut run) = hub.store().claim_run(run, None).await? else {
+        return Ok(Drove::Nothing);
+    };
     let attempted = pending.iter().map(|item| item.id.clone()).collect();
     Ok(Drove::Concluded(
         conclude(

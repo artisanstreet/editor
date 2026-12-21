@@ -1075,6 +1075,22 @@ impl Turns {
     }
 }
 
+fn repeats_usage_limit(reply: &Item, failure: &Item) -> bool {
+    let ItemKind::Error {
+        kind: artisan_api::ErrorKind::UsageLimit { .. },
+        message,
+        ..
+    } = &failure.kind
+    else {
+        return false;
+    };
+    reply.status.is_terminal()
+        && reply.run_id.is_some()
+        && reply.run_id == failure.run_id
+        && reply.parent_id == failure.parent_id
+        && matches!(&reply.kind, ItemKind::AssistantMessage { text, .. } if text == message)
+}
+
 fn ended_empty(item: &Item) -> bool {
     item.status.is_terminal()
         && matches!(&item.kind, ItemKind::AssistantMessage { text, .. }
@@ -1094,11 +1110,20 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
             })
         })
     };
-    let shown: Vec<&Item> = view
+    let mut shown: Vec<&Item> = Vec::new();
+    for item in view
         .shown()
         .filter(|item| !ended_empty(item))
         .filter(|item| scope.is_none_or(|agent| descends_from(view, item, agent) || to_scope(item)))
-        .collect();
+    {
+        if shown
+            .last()
+            .is_some_and(|reply| repeats_usage_limit(reply, item))
+        {
+            shown.pop();
+        }
+        shown.push(item);
+    }
     let loaded: HashSet<&ItemId> = shown.iter().map(|item| &item.id).collect();
     let unloaded: Vec<&artisan_api::WorkSpan> = if scope.is_none() {
         view.shown_work().collect()

@@ -333,9 +333,17 @@ impl Store {
             let Some(mut thread) = read::thread(tx, &id)? else {
                 return Ok(None);
             };
-            thread.settled_seq = thread
-                .settled_seq
-                .max(observed_seq.min(thread.activity_seq));
+            if observed_seq >= thread.activity_seq {
+                if read::latest_run(tx, &id)?.is_some_and(|run| run.status().is_live())
+                    || thread.background_work
+                {
+                    return Ok(Some(thread));
+                }
+                tx.clear_pending(&mut thread)?;
+                thread.settled_seq = thread.activity_seq;
+            } else {
+                thread.settled_seq = thread.settled_seq.max(observed_seq);
+            }
             Ok(Some(tx.save_thread(thread)?))
         })
         .await

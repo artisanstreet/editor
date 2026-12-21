@@ -1324,6 +1324,42 @@ fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
 }
 
 #[test]
+fn only_the_matching_usage_limit_echo_disappears() {
+    let limit = ErrorKind::UsageLimit { resets_at: None };
+    for (run, kind, message, hidden) in [
+        ("a", limit, "Weekly limit reached", true),
+        ("b", limit, "Weekly limit reached", false),
+        ("a", ErrorKind::Api, "Weekly limit reached", false),
+        ("a", limit, "Different diagnostic", false),
+    ] {
+        for phase in [artisan_api::Phase::Commentary, artisan_api::Phase::Final] {
+            let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+            let reply = Item {
+                kind: ItemKind::AssistantMessage {
+                    text: "Weekly limit reached".into(),
+                    phase,
+                },
+                ..reply_in("a", 1)
+            };
+            let failure = Item {
+                kind: ItemKind::Error {
+                    kind,
+                    message: message.into(),
+                    retryable: true,
+                },
+                ..reply_in(run, 2)
+            };
+            let id = failure.id.clone();
+            assert!(view.apply_item(reply, None));
+            assert!(view.apply_item(failure, None));
+            let rows = fold(&view, None, None).rows;
+            assert!(rows.contains(&Row::Failure(id, super::Recovery::Failed)));
+            assert_eq!(rows.len() == 1, hidden, "{rows:?}");
+        }
+    }
+}
+
+#[test]
 fn only_a_provider_retry_can_resolve_the_previous_error() {
     use super::Recovery;
     let (mut view, _) = ThreadView::open(ThreadId("thread".into()));

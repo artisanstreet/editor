@@ -28,6 +28,7 @@ pub(crate) mod browser;
 pub mod cache_banner;
 pub mod refresh;
 pub mod repository;
+mod restart_banner;
 pub mod root;
 pub mod selection;
 pub mod settings_frame;

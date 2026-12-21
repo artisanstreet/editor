@@ -440,7 +440,8 @@ fn host_lists(
             project: project.id.clone(),
             state,
             selected: open == Some(&thread.id),
-            settleable: inbox && !live,
+            settleable: !host.is_working(&thread.id)
+                && (!settled(thread) || thread.parked_until.is_some()),
             matched: Vec::new(),
         };
         let age = AgeGroup::of(elapsed);

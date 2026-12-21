@@ -246,7 +246,7 @@ impl Store {
         &self,
         agent: Option<NewItem>,
         report: crate::AgentReport,
-    ) -> Result<(Item, EngineId), SettleAgentError> {
+    ) -> Result<Option<(Item, EngineId)>, SettleAgentError> {
         let blob_dir = self.inner.blob_dir.clone();
         let parent = report.thread.clone();
         let bytes = agent
@@ -254,8 +254,13 @@ impl Store {
             .map_or(0, |agent| crate::encoded::len(&agent.kind))
             .saturating_add(crate::encoded::len(&report.message));
         self.write_carrying(bytes, move |tx| {
+            let muted = read::thread(tx, &report.thread)?
+                .is_some_and(|parent| parent.archived || parent.settled_seq >= parent.activity_seq);
             if let Some(agent) = agent {
                 tx.upsert_item(agent)?;
+            }
+            if muted {
+                return Ok(None);
             }
             let crate::AgentReport {
                 thread,
@@ -263,7 +268,7 @@ impl Store {
                 acceptance,
             } = report;
             let (item, _, engine) = tx.send_message(thread, message, acceptance, &blob_dir)?;
-            Ok((item, engine))
+            Ok(Some((item, engine)))
         })
         .await
         .map_err(|cause| SettleAgentError {
@@ -386,12 +391,19 @@ impl Store {
 
     pub async fn request_wake(&self, thread: ThreadId) -> Result<(), RequestContinueError> {
         let asked = thread.clone();
-        self.write(move |tx| tx.request_continue(&thread, artisan_api::Continuation::Background))
-            .await
-            .map_err(|cause| RequestContinueError {
-                thread: asked,
-                cause: Box::new(cause),
-            })
+        self.write(move |tx| {
+            if read::thread(tx, &thread)?
+                .is_some_and(|saved| !saved.archived && saved.settled_seq < saved.activity_seq)
+            {
+                tx.request_continue(&thread, artisan_api::Continuation::Background)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|cause| RequestContinueError {
+            thread: asked,
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn carried_items(
@@ -447,17 +459,36 @@ impl Store {
         account: Option<String>,
     ) -> Result<Run, BeginRunError> {
         let (id, thread) = (run.id.clone(), run.thread_id.clone());
+        self.write(move |tx| tx.begin_run(run, account))
+            .await
+            .map_err(|cause| BeginRunError {
+                run: id,
+                thread,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn claim_run(
+        &self,
+        run: Run,
+        account: Option<String>,
+    ) -> Result<Option<Run>, BeginRunError> {
+        let (id, thread) = (run.id.clone(), run.thread_id.clone());
         self.write(move |tx| {
-            tx.take_continue(&run.thread_id)?;
-            let saved = tx.upsert_run(run)?;
-            if let Some(account) = account {
-                tx.execute(
-                    include_str!("sql/runs/account.sql"),
-                    params![saved.id.as_str(), account],
-                )
-                .at("runs/account.sql")?;
+            let pending = match run.continuation {
+                Some(reason) => read::continue_request(tx, &run.thread_id)? == Some(reason),
+                None => tx
+                    .query_row(
+                        include_str!("sql/pending/observed_input.sql"),
+                        params![run.thread_id.as_str(), run.input_cutoff],
+                        |row| row.get(0),
+                    )
+                    .at("pending/observed_input.sql")?,
+            };
+            if !pending {
+                return Ok(None);
             }
-            Ok(saved)
+            tx.begin_run(run, account).map(Some)
         })
         .await
         .map_err(|cause| BeginRunError {
@@ -478,6 +509,28 @@ impl Store {
                 thread: taken,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn cancel_restart(
+        &self,
+        thread: ThreadId,
+        run: RunId,
+        due_at: artisan_api::Timestamp,
+    ) -> Result<bool, UnparkError> {
+        let unparked = thread.clone();
+        self.write(move |tx| {
+            if read::thread(tx, &thread)?.and_then(|saved| saved.parked_until) != Some(due_at)
+                || read::latest_run(tx, &thread)?.is_none_or(|latest| latest.id != run)
+            {
+                return Ok(false);
+            }
+            tx.unpark(&thread)
+        })
+        .await
+        .map_err(|cause| UnparkError {
+            thread: unparked,
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn unpark(&self, thread: ThreadId) -> Result<bool, UnparkError> {
@@ -560,6 +613,9 @@ impl Store {
     ) -> Result<usize, RestoreInputsError> {
         let restored = thread.clone();
         self.write(move |tx| {
+            if read::continue_request(tx, &thread)? != Some(artisan_api::Continuation::Requested) {
+                return Ok(0);
+            }
             let inputs: Vec<Item> = read::items(
                 tx,
                 "pending/undelivered_inputs.sql",
@@ -594,21 +650,7 @@ impl Store {
         let cancelled = thread.clone();
         self.write(move |tx| {
             tx.take_continue(&thread)?;
-            let inputs: Vec<Item> = read::items(
-                tx,
-                "items/pending_inputs_through.sql",
-                include_str!("sql/items/pending_inputs_through.sql"),
-                params![thread.as_str(), through],
-            )?;
-            let mut activity = None;
-            for old in inputs {
-                let input = Item {
-                    status: Status::Cancelled,
-                    ..old.clone()
-                };
-                activity = Some(tx.save_item(input, Some(old))?.seq);
-            }
-            if let Some(seq) = activity {
+            if let Some(seq) = tx.cancel_inputs(&thread, through)? {
                 tx.mark_activity(&thread, seq)?;
             }
             Ok(())
@@ -1042,6 +1084,19 @@ fn answer(
 }
 
 impl Tx<'_> {
+    fn begin_run(&mut self, run: Run, account: Option<String>) -> Result<Run, WriteFailure> {
+        self.take_continue(&run.thread_id)?;
+        let saved = self.upsert_run(run)?;
+        if let Some(account) = account {
+            self.execute(
+                include_str!("sql/runs/account.sql"),
+                params![saved.id.as_str(), account],
+            )
+            .at("runs/account.sql")?;
+        }
+        Ok(saved)
+    }
+
     fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
         let native_id = new.native_id.clone();
         let old = read::item(self, &new.id)?;

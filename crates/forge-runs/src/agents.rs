@@ -1651,7 +1651,7 @@ impl Hub {
             }
             return Ok(());
         }
-        let (report, engine) = store
+        let delivery = store
             .settle_agent(
                 update,
                 forge_store::AgentReport {
@@ -1674,6 +1674,9 @@ impl Hub {
             )
             .await?;
         self.agent_moved(&item.id, local_child_thread(&item.kind));
+        let Some((report, engine)) = delivery else {
+            return Ok(());
+        };
         self.dispatch_accepted(&parent, &report, engine, artisan_api::Steer::Queue)
             .await
             .map_err(|source| SettleAgentError::Deliver {

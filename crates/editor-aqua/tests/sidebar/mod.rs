@@ -750,6 +750,15 @@ fn settlement_moves_to_history_and_new_activity_returns_to_inbox() {
     };
     let initial = lists(&host, Some(&id), 1_000_000_000);
     assert!(initial.inbox[0].settleable);
+    host.threads[0].parked_until = Some(1_000_000_100);
+    let parked = lists(&host, None, 1_000_000_000);
+    assert_eq!(parked.inbox[0].state, RowState::Parked);
+    assert!(parked.inbox[0].settleable);
+    host.threads[0].parked_until = None;
+    host.threads[0].activity_at = 0;
+    let older = lists(&host, None, 1_000_000_000);
+    assert!(older.history[0].rows[0].settleable);
+    host.threads[0].activity_at = 1_000_000_000;
     host.threads[0].settled_seq = 4;
     let settled = lists(&host, Some(&id), 1_000_000_000);
     assert_eq!(

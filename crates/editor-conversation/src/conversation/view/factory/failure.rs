@@ -141,10 +141,10 @@ fn summary<'a>(
         }
         ErrorKind::UsageLimit { resets_at } => {
             let body = resets_at
-                .and_then(editor_ui::local_time::date_and_time)
+                .and_then(editor_ui::local_time::time_and_date)
                 .map_or_else(
-                    || "You can continue when your usage limit resets.".to_owned(),
-                    |time| format!("The provider scheduled a reset for {time}."),
+                    || "The reset time is unknown.".to_owned(),
+                    |time| format!("{name} will reset at {time}."),
                 );
             return (
                 Summary {

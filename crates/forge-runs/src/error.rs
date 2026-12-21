@@ -126,7 +126,7 @@ pub const fn update_thread(failure: &UpdateThreadFailure) -> ErrorClass {
         UpdateThreadFailure::InvalidConfig
         | UpdateThreadFailure::ConfigTooLarge { .. }
         | UpdateThreadFailure::TitleTooLong { .. } => ErrorClass::BadRequest,
-        UpdateThreadFailure::Storage(_) => ErrorClass::Internal,
+        UpdateThreadFailure::Cleanup(_) | UpdateThreadFailure::Storage(_) => ErrorClass::Internal,
     }
 }
 

@@ -80,6 +80,8 @@ impl From<SendRejected> for InputFailure {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateThreadFailure {
+    #[error(transparent)]
+    Cleanup(#[from] WriteFailure),
     #[error("the config sets a context window its engine does not offer")]
     InvalidConfig,
     #[error("the config is {bytes} bytes; the limit is {MAX_CONFIG_BYTES}")]
@@ -476,8 +478,8 @@ impl Tx<'_> {
         }
         if let Some(archived) = update.archived {
             thread.archived = archived;
-            if archived && thread.parked_until.take().is_some() {
-                self.unpark(id)?;
+            if archived {
+                self.clear_pending(&mut thread)?;
             }
         }
         if let Some(config) = update.config {
@@ -1206,7 +1208,44 @@ impl Tx<'_> {
         self.set_parked(thread, None)
     }
 
+    pub(crate) fn clear_pending(&mut self, thread: &mut Thread) -> Result<(), WriteFailure> {
+        self.drop_continue(&thread.id)?;
+        thread.parked_until = None;
+        if let Some(seq) = self.cancel_inputs(&thread.id, self.seq)? {
+            thread.activity_seq = seq;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cancel_inputs(
+        &mut self,
+        thread: &ThreadId,
+        through: Seq,
+    ) -> Result<Option<Seq>, WriteFailure> {
+        let inputs: Vec<Item> = read::items(
+            self,
+            "items/pending_inputs_through.sql",
+            include_str!("sql/items/pending_inputs_through.sql"),
+            params![thread.as_str(), through],
+        )?;
+        let mut activity = None;
+        for old in inputs {
+            let input = Item {
+                status: Status::Cancelled,
+                ..old.clone()
+            };
+            activity = Some(self.save_item(input, Some(old))?.seq);
+        }
+        Ok(activity)
+    }
+
     pub(crate) fn take_continue(&mut self, thread: &ThreadId) -> Result<Option<Continuation>> {
+        let reason = self.drop_continue(thread)?;
+        self.set_parked(thread, None)?;
+        Ok(reason)
+    }
+
+    fn drop_continue(&self, thread: &ThreadId) -> Result<Option<Continuation>> {
         let reason: Option<String> = self
             .sql
             .prepare_cached(include_str!("sql/continues/take.sql"))
@@ -1214,7 +1253,6 @@ impl Tx<'_> {
             .query_row([thread.as_str()], |row| row.get(0))
             .optional()
             .at("continues/take.sql")?;
-        self.set_parked(thread, None)?;
         reason.map(read::untag).transpose()
     }
 }

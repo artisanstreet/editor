@@ -1052,6 +1052,10 @@ impl Cast {
         Self::new(2.0, 6.0, -1.0, 0.05),
         Self::new(14.0, 32.0, -6.0, 0.08),
     ];
+    pub(crate) const STACK: [Self; 2] = [
+        Self::new(3.0, 7.0, -1.0, 0.22),
+        Self::new(9.0, 18.0, -3.0, 0.16),
+    ];
     pub(crate) const PRESS: [Self; 2] = [
         Self::new(1.0, 2.5, -0.5, 0.10),
         Self::new(3.0, 6.0, -1.0, 0.08),
