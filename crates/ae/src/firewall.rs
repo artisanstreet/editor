@@ -1,9 +1,9 @@
 use crate::sys;
 use base64::Engine as _;
-use forge_http::endpoints::DIRECT_PORT;
+use forge_http::endpoints::{DIRECT_PORT, FALLBACK_DIRECT_PORT};
 
-const HOST_RULE: &str = "ArtisanForgeDirect";
-const WSL_RULE: &str = "ArtisanForgeDirectWsl";
+const HOST_RULE: &str = "ArtisanForgeDirectPorts";
+const WSL_RULE: &str = "ArtisanForgeDirectPortsWsl";
 const WSL_VM_CREATOR: &str = "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,11 +24,15 @@ pub(crate) enum Opening {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FirewallError {
-    #[error("read the Windows firewall rules for Forge's direct port {DIRECT_PORT}")]
+    #[error(
+        "read the Windows firewall rules for Forge's direct ports {DIRECT_PORT} and {FALLBACK_DIRECT_PORT}"
+    )]
     Read(#[source] sys::RunError),
     #[error("the Windows firewall answered {answer:?} when asked about Forge's direct port")]
     Unreadable { answer: String },
-    #[error("Windows kept Forge's direct port {DIRECT_PORT} closed for {missing:?}")]
+    #[error(
+        "Windows kept Forge's direct ports {DIRECT_PORT} and {FALLBACK_DIRECT_PORT} closed for {missing:?}"
+    )]
     StillClosed {
         missing: Vec<Rule>,
         #[source]
@@ -80,11 +84,11 @@ fn create(rule: Rule) -> String {
     match rule {
         Rule::Host => format!(
             "New-NetFirewallRule -Name '{HOST_RULE}' -DisplayName 'Artisan Forge direct connections' \
-             -Direction Inbound -Protocol TCP -LocalPort {DIRECT_PORT} -Profile Private,Domain -Action Allow | Out-Null"
+             -Direction Inbound -Protocol TCP -LocalPort {DIRECT_PORT},{FALLBACK_DIRECT_PORT} -Profile Private,Domain -Action Allow | Out-Null"
         ),
         Rule::Wsl => format!(
             "New-NetFirewallHyperVRule -Name '{WSL_RULE}' -DisplayName 'Artisan Forge direct connections (WSL)' \
-             -Direction Inbound -VMCreatorId '{WSL_VM_CREATOR}' -Protocol TCP -LocalPorts {DIRECT_PORT} \
+             -Direction Inbound -VMCreatorId '{WSL_VM_CREATOR}' -Protocol TCP -LocalPorts {DIRECT_PORT},{FALLBACK_DIRECT_PORT} \
              -Profiles Private,Domain -Action Allow | Out-Null"
         ),
     }
@@ -125,7 +129,7 @@ pub(crate) fn open() -> Result<Opening, FirewallError> {
 fn say(opening: Result<Opening, FirewallError>) -> Result<(), FirewallError> {
     match opening? {
         Opening::AlreadyOpen => {
-            crate::ui::info("Forge's direct port is already open on private networks.");
+            crate::ui::info("Forge's direct ports are already open on private networks.");
             Ok(())
         }
         Opening::Opened => {
@@ -147,7 +151,7 @@ pub(crate) fn run_after_install() {
     );
     if let Err(error) = say(open()) {
         crate::ui::warning(format!(
-            "Other computers reach this Forge through ADR until its direct port is open: {}. Run `ae services install` to try again.",
+            "Other computers reach this Forge through ADR until its direct ports are open: {}. Run `ae services install` to try again.",
             diagnostics::chain(&error)
         ));
     }

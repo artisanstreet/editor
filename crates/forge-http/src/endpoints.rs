@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 pub const DIRECT_PORT: u16 = 47_910;
+pub const FALLBACK_DIRECT_PORT: u16 = 27_910;
 const MAX_ENDPOINTS: usize = 16;
 const SCAN_INTERVAL: Duration = Duration::from_secs(30);
 
