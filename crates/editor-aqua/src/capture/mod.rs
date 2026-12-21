@@ -1,4 +1,5 @@
 pub mod cli;
+pub(crate) mod daemon;
 mod latency;
 #[cfg(windows)]
 pub mod record;

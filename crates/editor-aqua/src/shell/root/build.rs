@@ -513,6 +513,16 @@ impl RootViews {
                 )
             }
         };
+        #[cfg(feature = "capture")]
+        let body = match crate::capture::daemon::Preview::selected(&shell.core) {
+            Some(preview) => preview.render(
+                &theme,
+                self.sidebar_model(&theme, None, None, account.as_ref(), now),
+                shell.titlebar.workspace(&theme, window, Vec::new(), None, None),
+                workspace.conversation.items(),
+            ),
+            None => body,
+        };
         let body = view::under_cover(
             body,
             crate::shell::lost::shrink(shown, viewport),
