@@ -13,6 +13,9 @@ use editor_assets::AssetId;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+const STACK_GAP: Space = Space::S14;
+const REAR_SIZE: Length = Length::Pct(95.0);
+
 enum Action {
     Dismiss(Warned),
     Cancel(Warned, Timestamp),
@@ -64,7 +67,7 @@ impl Stack {
         let stack = if self.expanded.as_ref() == Some(&target) {
             Container::column()
                 .child(front)
-                .spaced(Space::S8)
+                .spaced(STACK_GAP)
                 .child(cache)
         } else {
             self.collapsed(theme, &target, front)
@@ -85,12 +88,19 @@ impl Stack {
     fn collapsed(&self, theme: &ArtisanTheme, target: &Warned, front: Element) -> Container {
         let actions = Rc::clone(&self.actions);
         let show = target.clone();
-        let inset = Space::S2.px();
-        let rear = Surface::Inset.build(theme, Vec::new()).style(
-            Style::new()
-                .absolute_at(Some(inset), None, Some(inset), Some(0.0))
-                .height(Length::Px(Space::S32.px())),
-        );
+        let rear = Container::column()
+            .style(
+                Style::new()
+                    .absolute_at(Some(0.0), Some(STACK_GAP.px()), Some(0.0), Some(0.0))
+                    .align(aqua_ui::AlignItems::CENTER)
+                    .justify(aqua_ui::JustifyContent::CENTER),
+            )
+            .child(
+                Surface::Inset
+                    .build(theme, Vec::new())
+                    .style(Style::new().width(REAR_SIZE).height(REAR_SIZE)),
+            )
+            .build();
         let preview = HitArea::new(
             "show-cache-warning",
             theme,
@@ -99,7 +109,7 @@ impl Stack {
         )
         .on_activate(move || actions.borrow_mut().push(Action::Hover(Some(show.clone()))))
         .build()
-        .style(Style::new().height(Length::Px(Space::S12.px())));
+        .style(Style::new().height(Length::Px(STACK_GAP.px())));
         Container::column().child(rear).child(front).child(preview)
     }
 
