@@ -794,7 +794,9 @@ impl Scene<'_> {
                 vec![super::daemon::experiment(host, theme, emit)],
             )],
             SettingsPage::Daemon => super::daemon::assistant(controller, host, theme, emit),
-            SettingsPage::DaemonModels => super::daemon::models(controller, host, theme, emit),
+            SettingsPage::DaemonModels => {
+                super::daemon::models(controller, host, core.clock().timestamp(), theme, emit)
+            }
             SettingsPage::DaemonActivity => {
                 super::daemon::activity(controller, host, core, theme, emit)
             }

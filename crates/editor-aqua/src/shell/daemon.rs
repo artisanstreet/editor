@@ -12,7 +12,7 @@ use aqua_ui::{
     element::{Container, Element, Scroll},
     style::{Length, Style},
 };
-use artisan_api::{ProjectId, ThreadId, daemon::board::Entry};
+use artisan_api::{ProjectId, ThreadId, Timestamp, daemon::board::Entry};
 use std::{cell::RefCell, rc::Rc};
 
 type Emit = Rc<dyn Fn(ViewAction)>;
@@ -348,7 +348,7 @@ fn actions(host: &HostData, theme: &ArtisanTheme, emit: &Emit) -> Element {
         .build()
 }
 
-fn setup(host: &HostData, theme: &ArtisanTheme, emit: &Emit) -> Option<Element> {
+fn setup(host: &HostData, now: Timestamp, theme: &ArtisanTheme, emit: &Emit) -> Option<Element> {
     use artisan_api::daemon::{Availability, Role};
     if !host.is_live() {
         return None;
@@ -357,7 +357,7 @@ fn setup(host: &HostData, theme: &ArtisanTheme, emit: &Emit) -> Option<Element> 
     let assignment = settings
         .daemon_profile()
         .assignment(&ProjectId::scratch(), Role::Personal);
-    let catalog = host.daemon_catalog(Role::Personal, artisan_api::now());
+    let catalog = host.daemon_catalog(Role::Personal, now);
     let Err(issue) = catalog.choose(&assignment, settings.default_engine_config()) else {
         return None;
     };
@@ -492,7 +492,7 @@ pub(super) fn home(
         .child(header)
         .children(section(theme, "Needs you", waiting))
         .children(section(theme, "Latest updates", items))
-        .children(setup(host, theme, emit))
+        .children(setup(host, core.clock().timestamp(), theme, emit))
         .children(recent)
         .child(actions(host, theme, emit))
         .build();

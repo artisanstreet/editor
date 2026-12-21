@@ -275,6 +275,7 @@ fn usage(panel: &Panel<'_>, now: Timestamp) -> Group {
 pub(in crate::settings) fn models(
     controller: &SettingsController,
     host: &HostData,
+    now: Timestamp,
     theme: &ArtisanTheme,
     emit: &Emit,
 ) -> Vec<Group> {
@@ -287,7 +288,6 @@ pub(in crate::settings) fn models(
     let mut groups = panel.errors();
     let id = panel.form.project();
     let role = panel.form.role();
-    let now = artisan_api::now();
     let profile = host.settings.daemon_profile();
     let assignment = profile.assignment(&id, role);
     let entries = Role::ALL
