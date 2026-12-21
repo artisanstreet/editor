@@ -1989,6 +1989,39 @@ async fn an_engine_subagent_shows_the_threads_settings_with_its_own_model() {
 }
 
 #[tokio::test]
+async fn an_agent_on_another_machine_names_it_and_borrows_no_settings_from_this_thread() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let machine = artisan_api::SenderMachine {
+        id: "mch_studio".into(),
+        label: "Studio".into(),
+    };
+    let mut item = message(&thread, "remote", "");
+    item.status = Status::Running;
+    item.kind = ItemKind::Agent {
+        engine: Some(EngineId::Codex),
+        thread: Some(ThreadId::from("thread-on-studio")),
+        name: None,
+        description: "Port the parser".into(),
+        prompt: None,
+        agent_id: None,
+        context_used: None,
+        model: Some("remote-model".into()),
+        background: true,
+        result: None,
+        label: Some("Solveig".into()),
+        machine: Some(machine.clone()),
+    };
+    store.upsert_item(item).await.unwrap();
+    let summary = store.inspector(&thread).await.unwrap();
+    let agent = &summary.agents[0];
+    assert_eq!(agent.machine.as_ref(), Some(&machine));
+    assert_eq!(agent.thread, Some(ThreadId::from("thread-on-studio")));
+    assert_eq!(agent.engine, Some(EngineId::Codex));
+    assert_eq!(agent.config, None);
+}
+
+#[tokio::test]
 async fn a_newer_thread_page_slides_back_up_from_its_cursor() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();

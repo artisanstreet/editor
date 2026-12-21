@@ -112,3 +112,49 @@ fn an_agent_on_another_machine_opens_its_thread_there_and_names_who_sent_it() {
         })
     );
 }
+
+#[test]
+fn an_agent_on_this_machine_opens_its_own_thread_with_a_composer() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("thread-a", "Greeting")
+        .item(
+            "thread-a",
+            test_support::items::user_message("Have an agent port the parser"),
+        )
+        .item(
+            "thread-a",
+            ItemKind::Agent {
+                name: Some("Claude Code".to_owned()),
+                description: TextContent::Inline("Port the parser".to_owned()),
+                prompt: None,
+                agent_id: None,
+                context_used: None,
+                model: None,
+                background: false,
+                result: None,
+                label: None,
+                engine: Some(EngineId::Claude),
+                thread: Some(ThreadId::from("thread-b")),
+                machine: None,
+            },
+        )
+        .thread("thread-b", "Port the parser")
+        .item(
+            "thread-b",
+            test_support::items::user_message("Port the parser to the new grammar"),
+        )
+        .open(Opening::Thread("thread-a"));
+    editor.settle("the delegated work", |view| {
+        view.find(Role::Button, "Delegated a task").is_some()
+    });
+    editor.click(Role::Button, "Delegated a task");
+    editor.settle("the agent row", |view| {
+        view.find(Role::Button, "Open agent").is_some()
+    });
+    editor.click(Role::Button, "Open agent");
+    editor.settle("the agent's own thread, ready for a message", |view| {
+        view.find_showing(Role::List, "Port the parser to the new grammar")
+            .is_some()
+            && view.shows("Message")
+    });
+}

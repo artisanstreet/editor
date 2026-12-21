@@ -204,8 +204,8 @@ pub(crate) fn agent(
             task,
             theme.colors.text_muted.to_reference_text_color(),
         ));
-    let open = match machine.as_ref().zip(thread.as_ref()) {
-        Some((machine, thread)) => {
+    let open = match (thread, machine) {
+        (Some(thread), Some(machine)) => {
             content = content.child(label(
                 format!("on {}", machine.label),
                 theme,
@@ -217,7 +217,8 @@ pub(crate) fn agent(
                 thread: thread.clone(),
             }
         }
-        None => Action::OpenAgent(id.clone()),
+        (Some(thread), None) => Action::OpenAgentThread(thread.clone()),
+        (None, _) => Action::OpenAgent(id.clone()),
     };
     Some(activator(
         theme,

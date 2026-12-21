@@ -3,9 +3,11 @@ SELECT json_object('id',id,'label',COALESCE(json_extract(body,'$.kind.label'),''
             'engine',COALESCE(json_extract(body,'$.kind.engine'),
                 (SELECT json_extract(t.body,'$.config.engine') FROM threads t WHERE t.id=?1)),
             'model',json_extract(body,'$.kind.model'),'thread',json_extract(body,'$.kind.thread'),
+            'machine',json(json_extract(body,'$.kind.machine')),
             'config',json(COALESCE(
                 (SELECT json_extract(t.body,'$.config') FROM threads t WHERE t.id=json_extract(items.body,'$.kind.thread')),
-                (SELECT json_extract(t.body,'$.config') FROM threads t WHERE t.id=?1))),
+                (SELECT json_extract(t.body,'$.config') FROM threads t
+                    WHERE t.id=?1 AND json_extract(items.body,'$.kind.thread') IS NULL))),
             'background',json(CASE WHEN COALESCE(json_extract(body,'$.kind.background'),0)
                 OR (SELECT r.status FROM runs r WHERE r.id=items.run_id)!='running'
                 THEN 'true' ELSE 'false' END)) FROM items

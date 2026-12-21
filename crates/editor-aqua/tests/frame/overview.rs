@@ -2,7 +2,7 @@ use editor_aqua::frame::overview::{
     AGENTS_EDGE_BOTTOM, AGENTS_EDGE_TOP, AGENTS_KEY, BackgroundShell, GOAL_KEY, Overview,
     OverviewPanel, ShellKind, Subagent, agents_edge_color, background_shells, card,
 };
-use editor_aqua::inspector::agent_card;
+use editor_aqua::inspector::{AgentTarget, InspectorAction, agent_card};
 use editor_aqua::ui::scroll_edge::{EdgePaint, EdgeSurface, ScrollEdges};
 use editor_aqua::ui::theme::ArtisanTheme;
 use std::rc::Rc;
@@ -21,7 +21,7 @@ fn overview_of(count: usize) -> Overview {
             .expect("an inspector agent");
             Subagent {
                 id: agent.id.clone(),
-                thread: None,
+                target: AgentTarget::of(&agent),
                 label: agent.label.clone(),
                 task: format!("Task {index}"),
                 status: agent.status,
@@ -42,7 +42,7 @@ fn overview_of(count: usize) -> Overview {
 }
 
 fn mounted_card(overview: &Overview, edges: &ScrollEdges, width: f32, height: f32) -> aqua::UiApp {
-    let emit: Rc<dyn Fn(editor_aqua::inspector::InspectorAction)> = Rc::new(|_| {});
+    let emit: Rc<dyn Fn(InspectorAction)> = Rc::new(|_| {});
     mounted_card_emitting(overview, edges, width, height, &emit)
 }
 
@@ -51,7 +51,7 @@ fn mounted_card_emitting(
     edges: &ScrollEdges,
     width: f32,
     height: f32,
-    emit: &Rc<dyn Fn(editor_aqua::inspector::InspectorAction)>,
+    emit: &Rc<dyn Fn(InspectorAction)>,
 ) -> aqua::UiApp {
     let element = card(
         &ArtisanTheme::resolved(),
@@ -260,7 +260,7 @@ fn only_background_terminals_list_and_clicking_one_does_nothing() {
         shells,
     };
     let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let emit: Rc<dyn Fn(editor_aqua::inspector::InspectorAction)> = {
+    let emit: Rc<dyn Fn(InspectorAction)> = {
         let opened = Rc::clone(&opened);
         Rc::new(move |action| opened.borrow_mut().push(action))
     };
@@ -317,4 +317,56 @@ fn a_thread_with_only_a_goal_still_shows_the_overview() {
     let app = mounted_card(&overview, &edges, 400.0, 600.0);
     let texts = test_support::editor::ui::painted_texts(&app);
     position(&texts, "Ship the goal row");
+}
+
+#[test]
+fn clicking_an_agent_opens_it_on_the_computer_that_runs_it() {
+    let place = |fields: serde_json::Value| {
+        let mut agent = serde_json::json!({
+            "id": "agent",
+            "label": "Solveig",
+            "description": "Port the parser",
+            "status": "running",
+        });
+        for (field, value) in fields.as_object().expect("the agent's place") {
+            agent[field] = value.clone();
+        }
+        let agent: artisan_api::InspectorAgent =
+            serde_json::from_value(agent).expect("an inspector agent");
+        let mut overview = overview_of(1);
+        overview.agents[0].id = agent.id.clone();
+        overview.agents[0].target = AgentTarget::of(&agent);
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let emit: Rc<dyn Fn(InspectorAction)> = {
+            let opened = Rc::clone(&opened);
+            Rc::new(move |action| opened.borrow_mut().push(action))
+        };
+        let mut app =
+            mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
+        test_support::editor::ui::click(&mut app, "artisan-overview-agent-agent");
+        opened.take()
+    };
+    let thread = artisan_api::ThreadId::from("thread-b");
+    assert_eq!(
+        place(serde_json::json!({})),
+        [InspectorAction::OpenAgent(AgentTarget::WithinThread(
+            "agent".into()
+        ))]
+    );
+    assert_eq!(
+        place(serde_json::json!({"thread": "thread-b"})),
+        [InspectorAction::OpenAgent(AgentTarget::Thread(
+            thread.clone()
+        ))]
+    );
+    assert_eq!(
+        place(serde_json::json!({
+            "thread": "thread-b",
+            "machine": {"id": "mch_studio", "label": "Studio"},
+        })),
+        [InspectorAction::OpenAgent(AgentTarget::ThreadElsewhere {
+            host: editor_aqua::core::HostId("mch_studio".into()),
+            thread,
+        })]
+    );
 }

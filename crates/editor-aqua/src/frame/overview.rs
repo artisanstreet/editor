@@ -1,5 +1,7 @@
 use crate::core::Core;
-use crate::inspector::{AgentCard, Inspector, InspectorAction, agent_card, render_agent_card};
+use crate::inspector::{
+    AgentCard, AgentTarget, Inspector, InspectorAction, agent_card, render_agent_card,
+};
 use crate::shell::context_meter::ContextReading;
 use crate::ui::hint_card::{Phrase, hint_card};
 use crate::ui::kit::surface::band::Band;
@@ -13,7 +15,7 @@ use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use artisan_api::{
-    EngineId, InspectorTerminal, ItemId, Status, TextContent, ThreadGoal, ThreadGoalState, ThreadId,
+    EngineId, InspectorTerminal, ItemId, Status, TextContent, ThreadGoal, ThreadGoalState,
 };
 use editor_assets::AssetId;
 use std::rc::Rc;
@@ -37,7 +39,7 @@ pub(crate) fn fits(content_width: f32) -> bool {
 #[derive(Clone)]
 pub struct Subagent {
     pub id: ItemId,
-    pub thread: Option<ThreadId>,
+    pub target: AgentTarget,
     pub label: String,
     pub task: String,
     pub status: Status,
@@ -129,7 +131,7 @@ impl Overview {
                 .iter()
                 .map(|agent| Subagent {
                     id: agent.id.clone(),
-                    thread: agent.thread.clone(),
+                    target: AgentTarget::of(agent),
                     label: agent.label.clone(),
                     task: match &agent.description {
                         TextContent::Inline(text) => {
@@ -469,10 +471,7 @@ fn subagent(
         Status::Failed => theme.colors.red.solid,
         Status::Declined | Status::Cancelled => theme.colors.text_muted,
     };
-    let open = InspectorAction::OpenAgent {
-        id: agent.id.clone(),
-        thread: agent.thread.clone(),
-    };
+    let open = InspectorAction::OpenAgent(agent.target.clone());
     let tooltip = agent.card.clone();
     let theme = *theme;
     RowItem::new(

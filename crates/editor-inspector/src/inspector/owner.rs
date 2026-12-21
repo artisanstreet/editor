@@ -71,9 +71,8 @@ impl InspectorOwner {
     ) {
         match action {
             InspectorAction::Retry => self.inspector.retry_summary(core),
-            InspectorAction::OpenAgent { id, thread } => {
-                self.inspector
-                    .open_agent_target(core, conversation, id, thread);
+            InspectorAction::OpenAgent(target) => {
+                self.inspector.open_agent_target(core, conversation, target);
             }
             InspectorAction::OpenPlan => {
                 let before = self
