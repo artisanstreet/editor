@@ -42,6 +42,7 @@ fn access(method: &Method, path: &str) -> Option<Access> {
             | "/v1/account/profile"
             | "/v1/account/passkeys"
             | "/v1/account/sign-in-methods"
+            | "/v1/config/fleet"
             | "/v1/account/deletion"
             | "/v1/sessions"
             | "/v1/relay/quota",
@@ -50,6 +51,7 @@ fn access(method: &Method, path: &str) -> Option<Access> {
             &Method::POST,
             "/v1/machines/enrollments/claim"
             | "/v1/relay/ticket"
+            | "/v1/config/fleet"
             | "/v1/account/passkeys"
             | "/v1/account/passkeys/options",
         ) => Some(Access::Session),

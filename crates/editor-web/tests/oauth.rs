@@ -602,3 +602,84 @@ async fn using_a_saved_session_keeps_the_browser_signed_in_for_another_month() {
         (expires - now) / hour
     );
 }
+
+#[tokio::test]
+async fn a_local_session_can_read_and_update_its_own_fleet_preferences() {
+    let core = listener().await;
+    let upstream = format!("http://{}", core.local_addr().unwrap());
+    let route = get(|headers: HeaderMap| async move {
+        assert_eq!(signed_in(&headers).status(), StatusCode::OK);
+        Json(json!({"revision":2,"preferences":{"continue_after_restart":"false"}}))
+    })
+    .post(|headers: HeaderMap, Json(change): Json<Value>| async move {
+        assert_eq!(signed_in(&headers).status(), StatusCode::OK);
+        assert!(!headers.contains_key(header::COOKIE));
+        assert_eq!(change["initialize"], false);
+        Json(json!({"revision":3,"preferences":change["preferences"]}))
+    });
+    let service = tokio::spawn(serve(
+        passkey_routes().route("/v1/config/fleet", route),
+        core,
+    ));
+    let directory = tempfile::tempdir().unwrap();
+    let (origin, _, preview) = start_preview(
+        &upstream,
+        &upstream,
+        &directory.path().join("sessions.json"),
+    )
+    .await;
+    let http = client();
+    let path = format!("{origin}/v1/config/fleet");
+    let read = || http.get(&path).header("sec-fetch-site", "same-origin");
+    assert_eq!(
+        read().send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let signed = http
+        .post(format!("{origin}/v1/auth/passkey/finish"))
+        .header("sec-fetch-site", "same-origin")
+        .header(header::ORIGIN, &origin)
+        .json(&json!({"request_id":"pkreq_ok"}))
+        .send()
+        .await
+        .unwrap();
+    let session = cookie(&signed, "artisan_editor_session=");
+    let initial = read()
+        .header(header::COOKIE, &session)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(initial["preferences"]["continue_after_restart"], "false");
+    let models = json!({"example":{"description":"a".repeat(78_000)}}).to_string();
+    let preferences = json!({"continue_after_restart":"true","model_customizations":models});
+    let save = |sender: &str| {
+        http.post(&path)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::ORIGIN, sender)
+            .header(header::COOKIE, &session)
+            .json(&json!({"initialize":false,"preferences":preferences}))
+    };
+    let foreign = save("https://unrelated.test").send().await.unwrap();
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    let accepted = save(&origin)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(accepted, json!({"revision":3,"preferences":preferences}));
+    let other = http
+        .get(format!("{origin}/v1/config/other"))
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    preview.abort();
+    service.abort();
+}
