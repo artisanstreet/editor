@@ -1,4 +1,4 @@
-use artisan_api::EngineId;
+use artisan_api::{EngineId, ItemKind, TextContent};
 use test_support::scenario::{Key, Modifiers, NamedKey, Opening, Role, Scenario};
 
 #[test]
@@ -130,8 +130,12 @@ fn the_chat_activity_button_opens_the_right_activity_and_keeps_the_draft_when_re
     editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
     editor.shows("Hold this draft");
     editor.click(Role::Button, "Bev");
+    editor.click(Role::MultilineTextInput, "Message");
+    editor.type_text("Personal draft");
     editor.click(Role::Button, "Activity for Bev");
-    editor.shows("Add a watch");
+    editor.shows("Chat activity");
+    editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
+    editor.shows("Personal draft");
 }
 
 #[test]
@@ -273,7 +277,7 @@ fn adding_a_computer_with_empty_conversations_keeps_the_personal_and_project_his
 }
 
 #[test]
-fn personal_activity_opens_the_project_result_on_the_computer_that_ran_it() {
+fn global_activity_opens_the_project_result_on_the_computer_that_ran_it() {
     let mut editor = Scenario::replaying(EngineId::Claude, "daemon-reply")
         .signed_in_claude("claude-haiku-5-5")
         .thread("old", "Old")
@@ -303,7 +307,8 @@ fn personal_activity_opens_the_project_result_on_the_computer_that_ran_it() {
     });
     editor.click(Role::Button, "Bev");
     editor.shows("Welcome to Studio.");
-    editor.click(Role::Button, "Activity for Bev");
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Activity");
     editor.shows("Finished, Claude Code");
     editor.shows("Project · Tests · Forge");
     editor.activate(Role::Button, "Remove");
@@ -339,7 +344,7 @@ fn turning_daemon_off_while_a_computer_is_away_sticks_when_it_reconnects() {
         view.shows("Message Bev") && !view.shows("Preparing conversations…")
     });
     editor.stop_forge();
-    editor.shows("Forge is unavailable");
+    editor.shows("Forge on Forge is unavailable");
     editor.press(Key::Char(','), Modifiers::CONTROL);
     editor.click(Role::Button, "Experiments");
     editor.click(Role::Switch, "Daemon");
@@ -351,4 +356,95 @@ fn turning_daemon_off_while_a_computer_is_away_sticks_when_it_reconnects() {
             && view.find(Role::Button, "Bev").is_none()
     });
     assert_eq!(editor.engine().launches(), 0);
+}
+
+#[test]
+fn archiving_a_short_name_survives_restarting_the_forge() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .project_name("studio/fish-money")
+        .thread("old", "Old")
+        .open(Opening::Thread("old"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Message Bev");
+    editor.right_click(Role::Button, "fish-money");
+    editor.click(Role::MenuItem, "Archive Project");
+    editor.click(Role::MenuItem, "Archive");
+    editor.settle("archived project to leave the sidebar", |v| {
+        v.find(Role::Button, "fish-money").is_none()
+    });
+    editor.stop_forge();
+    editor.settle("the connection to close", |v| {
+        v.find(Role::ProgressIndicator, "Artisan").is_some()
+    });
+    editor.start_forge_again();
+    editor.settle("personal chat to reconnect", |v| {
+        v.shows("Message Bev") && !v.shows("Preparing conversations…")
+    });
+    assert!(editor.view(|v| v.find(Role::Button, "fish-money").is_none()));
+}
+
+#[test]
+fn chat_activity_only_describes_personal_actions() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("old", "Old")
+        .exchange("old", "Other question", "Unrelated answer")
+        .thread_in(artisan_api::ProjectId::scratch(), "daemon-scratch", "Bev")
+        .item(
+            "daemon-scratch",
+            test_support::items::read_tool("private-path"),
+        )
+        .item(
+            "daemon-scratch",
+            ItemKind::Agent {
+                name: None,
+                description: TextContent::Inline("private instruction".to_owned()),
+                prompt: None,
+                agent_id: None,
+                context_used: None,
+                model: None,
+                background: true,
+                result: Some(TextContent::Inline("private output".to_owned())),
+                label: None,
+                engine: Some(EngineId::Claude),
+                thread: None,
+                machine: None,
+            },
+        )
+        .open(Opening::Thread("old"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Message Bev");
+    editor.click(Role::Button, "Bev");
+    editor.click(Role::Button, "Activity for Bev");
+    editor.shows("Read a file");
+    editor.shows("Delegated work finished");
+    let dialog = editor
+        .view(|v| v.part_showing(Role::Dialog, "Read a file"))
+        .unwrap();
+    assert!(!dialog.contains("private") && !dialog.contains("Sent a reply"));
+}
+
+#[test]
+fn a_long_project_title_keeps_the_assistant_inside_the_window() {
+    let title = "Review the spring release checklist and verify the navigation changes on desktop and mobile";
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .project_name(title)
+        .thread("old", "Old")
+        .open(Opening::Thread("old"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Message Bev");
+    editor.click(Role::Button, title);
+    for (width, height) in [(2576., 1448.), (1600., 900.)] {
+        editor.resize(width, height);
+        editor.settle("assistant fits", |v| {
+            v.find(Role::Button, "Customize Bev")
+                .and_then(|b| b.bounds)
+                .is_some_and(|r| r.x1 <= width && r.x0 > width - 400.)
+        });
+    }
 }

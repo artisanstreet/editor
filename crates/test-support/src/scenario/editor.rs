@@ -48,6 +48,7 @@ pub enum Opening {
 
 #[derive(Debug)]
 struct Seed {
+    project_name: String,
     name: String,
     threads: Vec<CreateThread>,
     items: Vec<FixtureItem>,
@@ -76,6 +77,7 @@ pub struct Editor {
 impl Seed {
     fn named(name: &str) -> Self {
         Self {
+            project_name: "Project".into(),
             name: name.to_owned(),
             threads: Vec::new(),
             items: Vec::new(),
@@ -102,6 +104,12 @@ impl Scenario {
             "a Claude model requires a Claude replay"
         );
         self.claude_model = Some(model);
+        self
+    }
+
+    #[must_use]
+    pub fn project_name(mut self, name: &str) -> Self {
+        name.clone_into(&mut self.seed().project_name);
         self
     }
 
@@ -325,7 +333,7 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
         let mut projects = vec![CreateProject {
             id: PROJECT.into(),
             path: work.display().to_string(),
-            name: Some("Project".to_owned()),
+            name: Some(seed.project_name),
         }];
         if seed
             .threads
@@ -771,6 +779,26 @@ impl Editor {
             pointer(end, 0),
             PointerButton::Primary,
         )]);
+    }
+
+    #[track_caller]
+    pub fn resize(&mut self, width: f64, height: f64) {
+        self.aqua.dispatch_window_event(
+            &mut self.app,
+            self.id,
+            &WindowEvent::Resized(self.id, LogicalSize { width, height }),
+        );
+        self.pump();
+    }
+
+    #[track_caller]
+    pub fn right_click(&mut self, role: Role, label: &str) {
+        let at = self.center(role, label);
+        self.dispatch(&[
+            InputEvent::PointerMove(pointer(at, 0)),
+            InputEvent::PointerDown(pointer(at, 2), PointerButton::Secondary),
+            InputEvent::PointerUp(pointer(at, 0), PointerButton::Secondary),
+        ]);
     }
 
     #[track_caller]

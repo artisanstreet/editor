@@ -740,3 +740,25 @@ fn a_new_outgoing_message_bounces_with_all_its_text_visible_and_preserves_the_ro
     set_frame.set(finished);
     assert_eq!(measure(&mut app), (layout, rest));
 }
+
+#[test]
+fn typing_advances_from_left_to_right_and_reduced_motion_needs_no_frames() {
+    use editor_aqua::conversation::view::motion::RowMotion;
+    let now = Instant::now();
+    let mut motion = RowMotion::default();
+    let still = motion.typing(now, true);
+    assert!(
+        motion
+            .typing(now + Duration::from_millis(150), true)
+            .iter()
+            .zip(still)
+            .all(|(a, b)| (*a - b).abs() < f32::EPSILON)
+    );
+    assert!(!motion.animating());
+    motion.typing(now, false);
+    for index in 0..3 {
+        let dots = motion.typing(now + Duration::from_millis(250 + 150 * index), false);
+        assert!(dots[index as usize] > dots[((index + 1) % 3) as usize]);
+    }
+    assert!(motion.animating());
+}
