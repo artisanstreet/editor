@@ -581,7 +581,7 @@ impl Composer {
         }
     }
 
-    pub(crate) fn draft_editable(&self) -> bool {
+    pub fn draft_editable(&self) -> bool {
         self.session
             .as_ref()
             .is_some_and(|session| session.read(|state| !state.sending() && !state.recovering()))

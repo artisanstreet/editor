@@ -22,12 +22,18 @@ pub(super) struct Quote {
     host: HostId,
     instance: HostInstance,
     thread: ThreadId,
-    text: String,
+    pub(super) text: String,
 }
 
 impl Quote {
-    pub(super) fn into_text(self, core: &Core) -> Option<String> {
-        (core.host_if_instance(&self.host,self.instance).is_some() && matches!(core.screen(),Screen::Thread{host,thread} if *host==self.host && *thread==self.thread)).then_some(self.text)
+    pub(super) fn current(&self, core: &Core) -> bool {
+        core.daemon_enabled()
+            && core.host_if_instance(&self.host, self.instance).is_some()
+            && matches!(core.workspace_screen(), Screen::Thread { host, thread } if *host==self.host && *thread==self.thread)
+    }
+
+    pub(super) fn matches(&self, target: &crate::composer::controller::ComposerTarget) -> bool {
+        matches!(target, crate::composer::controller::ComposerTarget::Thread { host, thread } if *host==self.host && *thread==self.thread)
     }
 }
 

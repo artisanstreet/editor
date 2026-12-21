@@ -610,10 +610,6 @@ impl Workspace {
             self.usage.sync(core);
             self.settings.sync(core);
         }
-        let quote = self.daemon_quote.borrow_mut().take();
-        if let Some(text) = quote.and_then(|draft| draft.into_text(core)) {
-            self.quote_in_composer(&text);
-        }
     }
 
     pub(crate) fn handle_domain_event(
@@ -1849,6 +1845,24 @@ impl Workspace {
         }
     }
 
+    fn apply_daemon_quote(&mut self, core: &Core) -> bool {
+        let Some(draft) = self.daemon_quote.borrow_mut().take() else {
+            return false;
+        };
+        if !draft.current(core) {
+            return false;
+        }
+        if !self.composer.as_ref().is_some_and(|owner| {
+            let composer = owner.controller.borrow();
+            draft.matches(&composer.target) && composer.draft_editable()
+        }) {
+            *self.daemon_quote.borrow_mut() = Some(draft);
+            return false;
+        }
+        self.quote_in_composer(&draft.text);
+        true
+    }
+
     pub fn drain_domains(
         &mut self,
         core: &mut Core,
@@ -1879,6 +1893,7 @@ impl Workspace {
             }
             self.route_composer_effects(core, result.effects);
         }
+        composer_changed |= self.apply_daemon_quote(core);
         if let Some((target, thread)) = accepted {
             if matches!(
                 target,
