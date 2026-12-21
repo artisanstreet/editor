@@ -57,7 +57,7 @@ pub(crate) fn assistant(
     });
     let status = match work.first() {
         Some((RowState::Waiting, _, _)) => "Needs your input",
-        Some(_) => "Working",
+        Some(_) => "Working on",
         None if profile.paused => "Paused",
         None if row_state(owner, chat) == RowState::Failed => "Last task failed",
         None if grooving => "Listening to music",
@@ -66,7 +66,10 @@ pub(crate) fn assistant(
     let mut rows = Container::column()
         .child(identity(theme, profile, status, send))
         .child(Divider::Rule.build(theme, SURFACE.padding_px()));
-    if !personal && let Some(project) = owner.projects.get(&chat.project_id) {
+    if !personal
+        && work.is_empty()
+        && let Some(project) = owner.projects.get(&chat.project_id)
+    {
         let mark = crate::ui::project_mark::Mark::of(owner, &chat.project_id, theme.colors.mode);
         rows = rows.child(
             RowItem::new(
@@ -273,7 +276,7 @@ fn task_row(
                 .map(|p| p.name.as_str())
                 .filter(|_| !task.project_id.is_scratch())
         })
-        .unwrap_or("Personal chat");
+        .unwrap_or("Your message");
     let mark = crate::ui::project_mark::Mark::of(machine, &task.project_id, theme.colors.mode);
     let icon = crate::frame::inbox::avatar(
         theme,
@@ -282,11 +285,8 @@ fn task_row(
         (profile.avatar, profile.appearance),
         IconSize::Md,
     );
-    let detail = if state == RowState::Waiting {
-        "Review"
-    } else {
-        "Working"
-    };
+    let palette = *theme;
+    let title = label.to_owned();
     RowItem::new(
         format!("daemon-task-{}-{}", machine.id, task.id),
         *theme,
@@ -295,12 +295,15 @@ fn task_row(
         label.to_owned(),
     )
     .leading(icon)
-    .trailing(
-        TextRole::Caption
-            .text(theme, detail.to_owned())
-            .hsl_color(theme.colors.text_muted.to_reference_text_color())
-            .build(),
-    )
+    .hint(move || super::hint_card(&palette, &title, &[]))
+    .trailing(IconSize::Sm.glyph(
+        if state == RowState::Waiting {
+            AssetId::TABLER_BELL
+        } else {
+            AssetId::TABLER_CHEVRON_RIGHT
+        },
+        theme.colors.text_muted.to_reference_paint(),
+    ))
     .on_activate(move || emit(action.clone()))
     .build()
 }

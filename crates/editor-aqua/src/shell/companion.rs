@@ -14,7 +14,7 @@ pub(super) struct Companion {
     studio: Studio,
     mode: Mode,
     pub(super) grooving: bool,
-    working: Option<ThreadId>,
+    working: Option<(crate::core::HostId, ThreadId)>,
     since: f64,
     preview: Option<f64>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -40,27 +40,47 @@ enum Mode {
     Sleep,
 }
 
-fn activity(shell: &Shell, working: &mut Option<ThreadId>) -> Mode {
+fn activity(shell: &Shell, working: &mut Option<(crate::core::HostId, ThreadId)>) -> Mode {
     let Some(host) = shell.core.daemon_host() else {
         return Mode::Idle;
     };
     if host.settings.daemon_profile().paused {
         return Mode::Sleep;
     }
+    let focus = shell.core.active_host().and_then(|machine| {
+        shell
+            .core
+            .workspace_screen()
+            .thread()
+            .and_then(|id| machine.threads.get(id))
+            .filter(|chat| chat.is_daemon() && !chat.project_id.is_scratch())
+            .map(|chat| (&machine.id, &chat.project_id))
+    });
     let mut active = None;
-    for thread in host.threads.values().filter(|thread| thread.is_daemon()) {
-        if host.pending_worker(&thread.id).is_some() {
-            return Mode::Question;
-        }
-        match row_state(host, thread) {
-            RowState::Waiting => return Mode::Question,
-            RowState::Working => active = Some(&thread.id),
-            RowState::Idle | RowState::Parked | RowState::Unread | RowState::Failed => {}
+    for machine in shell
+        .core
+        .hosts()
+        .map(|(_, host)| host)
+        .filter(|machine| machine.switch(crate::core::HostSwitch::Daemon))
+    {
+        for thread in machine.threads.values().filter(|thread| {
+            !thread.archived
+                && (thread.is_daemon() || thread.is_drone())
+                && focus.is_none_or(|scope| scope == (&machine.id, &thread.project_id))
+        }) {
+            match row_state(machine, thread) {
+                RowState::Waiting => return Mode::Question,
+                RowState::Working => active = Some((&machine.id, &thread.id)),
+                RowState::Idle | RowState::Parked | RowState::Unread | RowState::Failed => {}
+            }
         }
     }
-    if let Some(id) = active {
-        if working.as_ref() != Some(id) {
-            *working = Some(id.clone());
+    if let Some((machine, id)) = active {
+        if working
+            .as_ref()
+            .is_none_or(|(h, t)| h != machine || t != id)
+        {
+            *working = Some((machine.clone(), id.clone()));
         }
         Mode::Working
     } else {
@@ -80,10 +100,12 @@ fn pose(mode: Mode, t: f32) -> Pose {
             let thinking = smooth(t / 0.28) * (1. - smooth((t - 0.62) / 0.38));
             let phase = (t - 0.62).max(0.) * TAU / 1.68;
             let working = smooth((t - 0.62) / 0.38);
-            p.lift = 0.036 * (1. - (phase * 2.).cos());
+            p.lift = 0.027 * (1. - (phase * 2.).cos());
             p.squash = 0.055 * (phase * 2.).cos() * working;
-            p.lean = 0.14 * phase.sin() - 0.16 * thinking;
-            p.shift = 0.025 * (phase - 0.2).sin() * working;
+            p.lean = 0.105 * phase.sin() - 0.16 * thinking;
+            p.shift = 0.048 * (phase - 0.2).sin() * working;
+            p.turn = 0.48 * (phase + 0.3).sin() * working;
+            p.blink = (-((t % 3.36 - 1.45) * 14.).powi(2)).exp();
         }
         Mode::Question => {
             p.lean = 0.19 * smooth(t * 3.);
@@ -161,14 +183,15 @@ impl Companion {
     }
 
     fn dance(phase: f32, energy: f32, accent: f32) -> Pose {
+        let energy = 0.4 + 0.6 * energy;
         let swing = PI * phase;
         let down = (TAU * (phase - 0.045)).cos();
         Pose {
-            lean: 0.166 * energy * (swing - 0.55).cos(),
-            shift: 0.037 * energy * (swing - 0.23).cos(),
-            lift: energy * (0.026 - 0.044 * down - 0.023 * accent),
+            lean: 0.255 * energy * (swing - 0.55).cos(),
+            shift: 0.068 * energy * (swing - 0.23).cos(),
+            lift: energy * (0.045 - 0.065 * down - 0.023 * accent),
             squash: energy * (0.065 * down + 0.035 * accent),
-            blink: energy * smooth((phase - 11.) * 3.) * smooth((13. - phase) * 2.),
+            blink: energy * smooth((phase - 11.) * 8.) * smooth((11.4 - phase) * 8.),
             turn: 0.,
         }
     }
@@ -195,10 +218,10 @@ impl Companion {
         };
         let completed = mode == Mode::Idle
             && self.mode == Mode::Working
-            && self.working.take().is_some_and(|id| {
+            && self.working.take().is_some_and(|(machine, id)| {
                 shell
                     .core
-                    .daemon_host()
+                    .host(&machine)
                     .and_then(|host| host.runs.get(&id))
                     .is_some_and(|run| run.status() == RunStatus::Done)
             });
