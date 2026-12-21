@@ -33,6 +33,7 @@ mod fleet;
 use artisan_runtime::timeout as with_deadline;
 #[cfg(target_arch = "wasm32")]
 use browser::{SocketCause, begin_socket};
+use close::RedialGate;
 pub use close::{HELD_REDIAL, Redial, RelayClose};
 pub use fleet::Fleet;
 #[cfg(not(target_arch = "wasm32"))]
@@ -71,6 +72,8 @@ pub struct OpenChannelError {
 pub enum OpenFailure {
     #[error("open the shared Relay connection")]
     Fleet(#[source] Arc<Self>),
+    #[error("redial suspended because {0}")]
+    Deferred(RelayClose),
     #[error("make a connection key")]
     Key(#[source] MachineKeyError),
     #[error("get a Relay ticket")]
@@ -347,6 +350,7 @@ impl OpenFailure {
             Self::Socket(error) => error.relay_close(),
             Self::Handshake(error) => error.relay_close(),
             Self::Ticket(error) => RelayClose::of_ticket_refusal(error),
+            Self::Deferred(close) => Some(*close),
             Self::Key(_)
             | Self::TimedOut
             | Self::Random(_)
@@ -604,6 +608,7 @@ impl RelayClient {
             .map_err(|key: Vec<u8>| ConnectRelayError::ForgeKeyLength { bytes: key.len() })?;
         let route = Arc::new(Route {
             presence: std::sync::Mutex::new(None),
+            gate: RedialGate::default(),
             #[cfg(not(target_arch = "wasm32"))]
             punched: std::sync::Mutex::new(None),
             carrier,
@@ -627,7 +632,14 @@ impl RelayClient {
 
     #[must_use]
     pub fn fresh(&self, carrier: Carrier) -> Self {
+        let gate = match &carrier {
+            Carrier::Relay { .. } => self.route.gate.clone(),
+            Carrier::Direct { .. } => RedialGate::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Carrier::Punched { .. } => RedialGate::default(),
+        };
         Self::ready(Arc::new(Route {
+            gate,
             presence: std::sync::Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             punched: std::sync::Mutex::new(None),
@@ -705,6 +717,15 @@ impl RelayClient {
     #[must_use]
     pub fn take_presence(&self) -> Option<Presence> {
         self.route.presence().take().map(Presence)
+    }
+
+    #[must_use]
+    pub fn redial_blocked(&self) -> bool {
+        self.route.gate.blocked().is_some()
+    }
+
+    pub fn allow_manual_retry(&self) {
+        self.route.gate.release();
     }
 
     pub fn close_all(&self) {
@@ -876,8 +897,9 @@ impl RelayClient {
     async fn call(&self, request: &TunnelRequest) -> Result<TunnelResponse, CallFailure> {
         let mut unary = self.unary.lock().await;
         let mut result = self.call_once(&mut unary, request).await;
-        if result.is_err()
-            && matches!(request.method.as_str(), "GET" | "HEAD")
+        if matches!(request.method.as_str(), "GET" | "HEAD")
+            && let Err(error) = &result
+            && Redial::after(error.relay_close()) == Redial::Backoff
             && self.route.presence().is_none()
         {
             result = self.call_once(&mut unary, request).await;
@@ -892,7 +914,12 @@ impl RelayClient {
         request: &TunnelRequest,
     ) -> Result<TunnelResponse, CallFailure> {
         let mut conn = match unary.take().filter(Conn::usable) {
-            Some(conn) => conn,
+            Some(conn) => {
+                self.route
+                    .check_redial("unary")
+                    .map_err(CallFailure::Open)?;
+                conn
+            }
             None => self
                 .route
                 .open("unary", &self.cancel)
@@ -1030,6 +1057,7 @@ impl RelayEventStream {
 #[derive(Debug)]
 struct Route {
     presence: std::sync::Mutex<Option<Socket>>,
+    gate: RedialGate,
     #[cfg(not(target_arch = "wasm32"))]
     punched: std::sync::Mutex<Option<PunchedPath>>,
     carrier: Carrier,
@@ -1080,11 +1108,22 @@ impl Route {
         self.carrier.clone()
     }
 
+    fn check_redial(&self, prefix: &'static str) -> Result<(), OpenChannelError> {
+        match self.gate.blocked() {
+            Some(close) => Err(OpenChannelError {
+                prefix,
+                failure: OpenFailure::Deferred(close),
+            }),
+            None => Ok(()),
+        }
+    }
+
     async fn open(
         &self,
         prefix: &'static str,
         parent: &CancellationToken,
     ) -> Result<Conn, OpenChannelError> {
+        self.check_redial(prefix)?;
         let opening = |failure| OpenChannelError { prefix, failure };
         let keypair =
             MachineKeypair::generate().map_err(|source| opening(OpenFailure::Key(source)))?;
@@ -1092,7 +1131,12 @@ impl Route {
             .issuer
             .ticket(&self.machine, &keypair.public_b64u())
             .await
-            .map_err(|source| opening(OpenFailure::Ticket(source)))?;
+            .map_err(|source| {
+                if let Some(close) = RelayClose::of_ticket_refusal(&source) {
+                    self.gate.observe(close);
+                }
+                opening(OpenFailure::Ticket(source))
+            })?;
         self.open_with(prefix, &ticket.ticket, keypair.secret(), parent)
             .await
     }
@@ -1104,6 +1148,7 @@ impl Route {
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
     ) -> Result<Conn, OpenChannelError> {
+        self.check_redial(prefix)?;
         with_deadline(
             OPEN_DEADLINE,
             Box::pin(self.open_channel(ticket, cnf_secret, parent)),
@@ -1128,12 +1173,18 @@ impl Route {
                     TicketIssuer::Editor { fleet, .. } | TicketIssuer::Machine { fleet, .. } => {
                         let url = format!("{base}/v1/fleet/{}", self.account);
                         fleet
-                            .open(&url, &self.machine, ticket, parent.child_token())
+                            .open(
+                                &url,
+                                &self.machine,
+                                ticket,
+                                parent.child_token(),
+                                self.gate.clone(),
+                            )
                             .await?
                     }
                     TicketIssuer::Person { .. } => {
                         let url = format!("{base}/v1/route/{}/{}", self.account, self.machine);
-                        connect_socket(&url, parent.child_token()).await?
+                        connect_socket(&url, parent.child_token(), self.gate.clone()).await?
                     }
                 };
                 let hop = admit(
@@ -1152,8 +1203,12 @@ impl Route {
                 (socket, hop)
             }
             Carrier::Direct { endpoint } => (
-                connect_socket(&format!("ws://{}", endpoint.socket()), parent.child_token())
-                    .await?,
+                connect_socket(
+                    &format!("ws://{}", endpoint.socket()),
+                    parent.child_token(),
+                    self.gate.clone(),
+                )
+                .await?,
                 None,
             ),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1402,7 +1457,10 @@ enum Writer {
 
 #[derive(Clone)]
 enum Incoming {
-    Dedicated(mpsc::Sender<Result<Inbound, SocketError>>),
+    Dedicated {
+        frames: mpsc::Sender<Result<Inbound, SocketError>>,
+        gate: RedialGate,
+    },
     Fleet(Arc<fleet::Router>),
 }
 
@@ -1426,7 +1484,7 @@ fn control(text: &str, shared: bool) -> Result<Option<Inbound>, SocketError> {
 impl Incoming {
     fn text(&self, text: &str) -> Result<(), SocketError> {
         match self {
-            Self::Dedicated(frames) => {
+            Self::Dedicated { frames, .. } => {
                 if let Some(frame) = control(text, false)? {
                     enqueue(frames, Ok(frame))?;
                 }
@@ -1438,7 +1496,7 @@ impl Incoming {
 
     fn binary(&self, bytes: &[u8]) -> Result<(), SocketError> {
         match self {
-            Self::Dedicated(frames) => enqueue(
+            Self::Dedicated { frames, .. } => enqueue(
                 frames,
                 Ok(Inbound::Frame(
                     Frame::decode(bytes).map_err(SocketError::Frame)?,
@@ -1450,7 +1508,8 @@ impl Incoming {
 
     fn end(self, error: SocketError) {
         match self {
-            Self::Dedicated(frames) => {
+            Self::Dedicated { frames, gate } => {
+                gate.observe_failure(&error);
                 if let Err(
                     mpsc::error::TrySendError::Closed(Err(error))
                     | mpsc::error::TrySendError::Full(Err(error)),
@@ -1505,9 +1564,17 @@ impl Socket {
     }
 }
 
-async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, OpenFailure> {
+async fn connect_socket(
+    url: &str,
+    token: CancellationToken,
+    gate: RedialGate,
+) -> Result<Socket, OpenFailure> {
     let (incoming, frames) = mpsc::channel(INBOX);
-    let out = begin_socket(url, token.clone(), Incoming::Dedicated(incoming)).await?;
+    let incoming = Incoming::Dedicated {
+        frames: incoming,
+        gate,
+    };
+    let out = begin_socket(url, token.clone(), incoming).await?;
     Ok(Socket {
         out: Writer::Dedicated(out),
         frames,
@@ -1576,7 +1643,11 @@ async fn punched_socket(
             .await;
         pump_token.cancel();
         if let Some(Err(error)) = outcome {
-            Incoming::Dedicated(incoming).end(error);
+            Incoming::Dedicated {
+                frames: incoming,
+                gate: RedialGate::default(),
+            }
+            .end(error);
         }
     }));
     Ok(Socket {

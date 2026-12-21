@@ -54,7 +54,7 @@ async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
             "the socket kept talking after terminal error"
         );
     });
-    let mut socket = connect_socket(&url, CancellationToken::new())
+    let mut socket = connect_socket(&url, CancellationToken::new(), RedialGate::default())
         .await
         .unwrap();
     let frame = tokio::time::timeout(WAIT, socket.recv())
@@ -98,7 +98,7 @@ async fn an_unreadable_control_frame_ends_the_socket_with_its_parse_error() {
             .unwrap();
         while let Some(Ok(_)) = ws.next().await {}
     });
-    let mut socket = connect_socket(&url, CancellationToken::new())
+    let mut socket = connect_socket(&url, CancellationToken::new(), RedialGate::default())
         .await
         .unwrap();
     let error = tokio::time::timeout(WAIT, socket.recv())
@@ -121,7 +121,7 @@ async fn error_after_close(frame: Option<(u16, &'static str)>) -> SocketError {
         ws.close(frame).await.unwrap();
         while let Some(Ok(_)) = ws.next().await {}
     });
-    let mut socket = connect_socket(&url, CancellationToken::new())
+    let mut socket = connect_socket(&url, CancellationToken::new(), RedialGate::default())
         .await
         .unwrap();
     let error = tokio::time::timeout(WAIT, socket.recv())
@@ -160,7 +160,9 @@ async fn signing_out_ends_open_sockets() {
         );
     });
     let client = CancellationToken::new();
-    let mut socket = connect_socket(&url, client.child_token()).await.unwrap();
+    let mut socket = connect_socket(&url, client.child_token(), RedialGate::default())
+        .await
+        .unwrap();
     client.cancel();
     let read = tokio::time::timeout(WAIT, socket.recv()).await.unwrap();
     assert!(
@@ -168,6 +170,149 @@ async fn signing_out_ends_open_sockets() {
         "a reader must wake when the client signs out"
     );
     relay.await.unwrap();
+}
+
+fn disconnected_client(core_url: &str) -> RelayClient {
+    RelayClient {
+        route: Arc::new(Route {
+            gate: RedialGate::default(),
+            presence: std::sync::Mutex::new(None),
+            punched: std::sync::Mutex::new(None),
+            carrier: Carrier::Relay {
+                base_url: "ws://127.0.0.1:1".to_owned(),
+            },
+            account: "acct_00000000000000000000000000".to_owned(),
+            machine: "mch_11111111111111111111111111".to_owned(),
+            forge_pub: [0; 32],
+            issuer: TicketIssuer::Person {
+                core: CoreSessionClient::new(core_url).unwrap(),
+                session: SessionToken::new("session".to_owned()),
+            },
+        }),
+        unary: Arc::new(tokio::sync::Mutex::new(None)),
+        hop: Some(RelayHop::Hosted),
+        cancel: CancellationToken::new(),
+        exchange_deadline: EXCHANGE_DEADLINE,
+    }
+}
+
+#[tokio::test]
+async fn a_ticket_refusal_is_shared_by_stored_reads_and_subscriptions() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::clone(&hits);
+    let server = test_support::http::StubServer::serve(axum::Router::new().route(
+        "/v1/relay/ticket",
+        axum::routing::post(move || {
+            requests.fetch_add(1, Ordering::Relaxed);
+            async {
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    axum::Json(serde_json::json!({
+                        "error": {"code": "quota_exceeded", "message": "quota", "request_id": "r1"}
+                    })),
+                )
+            }
+        }),
+    ))
+    .await;
+    let client = disconnected_client(server.url());
+    for method in ["GET", "HEAD"] {
+        let error = client
+            .clone()
+            .raw_bytes(method, "/content", None, 1024)
+            .await
+            .unwrap_err();
+        assert_eq!(error.relay_close(), Some(RelayClose::OverQuota));
+    }
+    let error = client.subscribe("/events").await.unwrap_err();
+    assert_eq!(error.relay_close(), Some(RelayClose::OverQuota));
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+    client.allow_manual_retry();
+    let next = client.subscribe("/events").await.unwrap_err();
+    assert_eq!(next.relay_close(), Some(RelayClose::OverQuota));
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_failures_do_not_shorten_a_hold_or_reconnect_a_removed_machine() {
+    let gate = RedialGate::default();
+    gate.observe(RelayClose::OverQuota);
+    tokio::time::advance(HELD_REDIAL.checked_sub(Duration::from_secs(1)).unwrap()).await;
+    gate.observe(RelayClose::RoomFull);
+    assert_eq!(gate.blocked(), Some(RelayClose::OverQuota));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(gate.blocked(), None);
+    gate.observe(RelayClose::Replaced);
+    gate.observe(RelayClose::Revoked);
+    gate.observe(RelayClose::Protocol);
+    tokio::time::advance(HELD_REDIAL * 2).await;
+    assert_eq!(gate.blocked(), Some(RelayClose::Revoked));
+    gate.release();
+    assert_eq!(gate.blocked(), None);
+}
+
+#[tokio::test]
+async fn a_relay_hold_survives_a_resumed_route_but_leaves_direct_paths_open() {
+    let client = disconnected_client("http://127.0.0.1:1");
+    client.route.gate.observe(RelayClose::OverQuota);
+    assert!(
+        client.fresh(client.carrier()).redial_blocked(),
+        "resuming the Editor forgot the Relay's refusal"
+    );
+    let direct = Carrier::Direct {
+        endpoint: crate::endpoint::Endpoint {
+            kind: crate::endpoint::EndpointKind::Lan,
+            address: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            port: 1,
+        },
+    };
+    assert!(
+        !client.fresh(direct).redial_blocked(),
+        "a spent Relay quota closed the direct path"
+    );
+}
+
+#[tokio::test]
+async fn an_idle_channel_remembers_why_the_relay_closed_it() {
+    let (listener, url) = listen().await;
+    let server = test_support::http::StubServer::serve(axum::Router::new()).await;
+    let client = disconnected_client(server.url());
+    let relay = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.close(Some(tungstenite::protocol::CloseFrame {
+            code: 4002.into(),
+            reason: "machine-revoked".into(),
+        }))
+        .await
+        .unwrap();
+    });
+    let stopped = client.cancel.child_token();
+    let socket = connect_socket(&url, stopped.clone(), client.route.gate.clone())
+        .await
+        .unwrap();
+    let channel = ChannelId::new(7).unwrap();
+    *client.unary.lock().await = Some(Conn {
+        socket,
+        hop: Some(RelayHop::Hosted),
+        channel,
+        noise: confirmed_pair(&channel.to_string()),
+        pending: VecDeque::new(),
+        reassembly: Reassembly::new(),
+        stream_decoder: None,
+    });
+    tokio::time::timeout(WAIT, stopped.cancelled())
+        .await
+        .unwrap();
+    relay.await.unwrap();
+    let error = client
+        .raw_bytes("GET", "/content", None, 1024)
+        .await
+        .unwrap_err();
+    assert_eq!(error.relay_close(), Some(RelayClose::Revoked));
+    let subscription = client.subscribe("/events").await.unwrap_err();
+    assert_eq!(subscription.relay_close(), Some(RelayClose::Revoked));
 }
 
 #[tokio::test]
@@ -180,26 +325,7 @@ async fn signing_out_during_subscribe_ends_it() {
         reached.send(()).unwrap();
         std::future::pending::<()>().await;
     });
-    let client = RelayClient {
-        route: Arc::new(Route {
-            presence: std::sync::Mutex::new(None),
-            punched: std::sync::Mutex::new(None),
-            carrier: Carrier::Relay {
-                base_url: "ws://127.0.0.1:1".to_owned(),
-            },
-            account: "acct_00000000000000000000000000".to_owned(),
-            machine: "mch_11111111111111111111111111".to_owned(),
-            forge_pub: [0; 32],
-            issuer: TicketIssuer::Person {
-                core: CoreSessionClient::new(&core_url).unwrap(),
-                session: SessionToken::new("session".to_owned()),
-            },
-        }),
-        unary: Arc::new(tokio::sync::Mutex::new(None)),
-        hop: Some(RelayHop::Hosted),
-        cancel: CancellationToken::new(),
-        exchange_deadline: EXCHANGE_DEADLINE,
-    };
+    let client = disconnected_client(&core_url);
     let subscribing = tokio::spawn({
         let client = client.clone();
         async move {
@@ -274,6 +400,7 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
     });
     let route = Route {
         presence: std::sync::Mutex::new(None),
+        gate: RedialGate::default(),
         punched: std::sync::Mutex::new(None),
         carrier: Carrier::Relay { base_url: url },
         account: "acct_01".to_owned(),
@@ -380,7 +507,7 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
     });
     let channel = ChannelId::new(7).unwrap();
     let conn = Conn {
-        socket: connect_socket(&url, CancellationToken::new())
+        socket: connect_socket(&url, CancellationToken::new(), RedialGate::default())
             .await
             .unwrap(),
         hop: Some(RelayHop::Hosted),
@@ -391,24 +518,9 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         stream_decoder: None,
     };
     let client = RelayClient {
-        route: Arc::new(Route {
-            presence: std::sync::Mutex::new(None),
-            punched: std::sync::Mutex::new(None),
-            carrier: Carrier::Relay {
-                base_url: "ws://127.0.0.1:1".to_owned(),
-            },
-            account: "acct_00000000000000000000000000".to_owned(),
-            machine: "mch_11111111111111111111111111".to_owned(),
-            forge_pub: [0; 32],
-            issuer: TicketIssuer::Person {
-                core: CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
-                session: SessionToken::new("session".to_owned()),
-            },
-        }),
         unary: Arc::new(tokio::sync::Mutex::new(Some(conn))),
-        hop: Some(RelayHop::Hosted),
-        cancel: CancellationToken::new(),
         exchange_deadline: Duration::from_millis(100),
+        ..disconnected_client("http://127.0.0.1:1")
     };
     let first = tokio::time::timeout(WAIT, client.raw_bytes("PUT", "/drafts/thread", None, 1024))
         .await
@@ -459,7 +571,7 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
         push: false,
         origin: std::sync::Weak::new(),
         conn: Conn {
-            socket: connect_socket(&url, CancellationToken::new())
+            socket: connect_socket(&url, CancellationToken::new(), RedialGate::default())
                 .await
                 .unwrap(),
             hop: Some(RelayHop::Hosted),

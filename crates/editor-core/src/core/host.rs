@@ -698,6 +698,18 @@ impl HostData {
             .send_modify(|subscription| subscription.change(demand));
     }
     pub(crate) fn retry_now(&self) {
+        if self
+            .client
+            .relay()
+            .is_none_or(|relay| !relay.redial_blocked())
+        {
+            self.retry.notify_one();
+        }
+    }
+    pub(crate) fn retry_manually(&self) {
+        if let Some(relay) = self.client.relay() {
+            relay.allow_manual_retry();
+        }
         self.retry.notify_one();
     }
     pub const fn fleet_activity(&self) -> Option<artisan_api::Activity> {

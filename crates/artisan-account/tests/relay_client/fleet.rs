@@ -67,7 +67,7 @@ async fn concurrent_calls_and_events_on_twenty_forges_share_one_socket_and_recon
                 let fleet = &fleet;
                 let url = &url;
                 async move {
-                    fleet.open(url, &format!("machine-{}", ticket / 2), &ticket.to_string(), CancellationToken::new()).await
+                    fleet.open(url, &format!("machine-{}", ticket / 2), &ticket.to_string(), CancellationToken::new(), RedialGate::default()).await
                 }
             })).await.unwrap();
             for (ticket, socket) in (0..40_u8).zip(&mut sockets) {
@@ -126,11 +126,23 @@ async fn dropping_one_subscription_leaves_its_sibling_live_until_sign_out() {
         });
         let token = CancellationToken::new();
         let first = fleet
-            .open(&url, "first", "ticket-one", token.child_token())
+            .open(
+                &url,
+                "first",
+                "ticket-one",
+                token.child_token(),
+                RedialGate::default(),
+            )
             .await
             .unwrap();
         let mut second = fleet
-            .open(&url, "second", "ticket-two", token.child_token())
+            .open(
+                &url,
+                "second",
+                "ticket-two",
+                token.child_token(),
+                RedialGate::default(),
+            )
             .await
             .unwrap();
         drop(first);
@@ -201,7 +213,7 @@ async fn a_missing_pong_releases_every_route_on_a_half_open_connection() {
         let url = format!("ws://{}/v1/fleet/test", listener.local_addr().unwrap());
         let fleet = Fleet::default();
         let (sockets, accepted) = tokio::join!(
-            try_join_all(["one", "two"].into_iter().map(|machine| fleet.open(&url, machine, "ticket", CancellationToken::new()))),
+            try_join_all(["one", "two"].into_iter().map(|machine| fleet.open(&url, machine, "ticket", CancellationToken::new(), RedialGate::default()))),
             async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
         );
         let mut ws = accepted.unwrap();
@@ -232,12 +244,12 @@ async fn a_network_switch_releases_a_stuck_handshake_and_shares_one_new_socket()
         let opening = {
             let fleet = fleet.clone();
             let url = url.clone();
-            tokio::spawn(async move { fleet.open(&url, "stale", "initial", CancellationToken::new()).await })
+            tokio::spawn(async move { fleet.open(&url, "stale", "initial", CancellationToken::new(), RedialGate::default()).await })
         };
         let (_hung, _) = listener.accept().await.unwrap();
         fleet.suspend();
         assert!(matches!(opening.await.unwrap(), Err(OpenFailure::Socket(SocketError::Ended))));
-        assert!(matches!(fleet.open(&url, "asleep", "background", CancellationToken::new()).await, Err(OpenFailure::Socket(SocketError::Ended))));
+        assert!(matches!(fleet.open(&url, "asleep", "background", CancellationToken::new(), RedialGate::default()).await, Err(OpenFailure::Socket(SocketError::Ended))));
         fleet.resume();
         let worker = tokio::spawn(async move {
             for _ in 0..2 {
@@ -257,7 +269,7 @@ async fn a_network_switch_releases_a_stuck_handshake_and_shares_one_new_socket()
             let mut sockets = try_join_all((0..20).map(|machine| {
                 let url = &url;
                 let fleet = &fleet;
-                async move { fleet.open(url, &machine.to_string(), "fresh", CancellationToken::new()).await }
+                async move { fleet.open(url, &machine.to_string(), "fresh", CancellationToken::new(), RedialGate::default()).await }
             })).await.unwrap();
             for socket in &mut sockets {
                 assert!(matches!(socket.recv().await.unwrap(), Inbound::Challenge { nonce } if nonce == "online"));
@@ -287,7 +299,13 @@ async fn a_socket_survives_subscription_replacement_and_retires_on_pause_or_idle
                 let fleet = Fleet::default();
                 let session = CancellationToken::new();
                 let (started, accepted) = tokio::join!(
-                    fleet.open(&url, "mini", "state", session.child_token()),
+                    fleet.open(
+                        &url,
+                        "mini",
+                        "state",
+                        session.child_token(),
+                        RedialGate::default()
+                    ),
                     async {
                         tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
                             .await
@@ -309,7 +327,13 @@ async fn a_socket_survives_subscription_replacement_and_retires_on_pause_or_idle
                 assert_eq!(release["_tag"], "Close");
                 assert_eq!(release["route"], first["route"]);
                 let stream = fleet
-                    .open(&url, "mini", "events", session.child_token())
+                    .open(
+                        &url,
+                        "mini",
+                        "events",
+                        session.child_token(),
+                        RedialGate::default(),
+                    )
                     .await
                     .unwrap();
                 let subscribed = next(&mut server).await;
@@ -366,8 +390,8 @@ async fn an_overloaded_reader_releases_only_its_route_and_the_foreground_keeps_r
             ws
         });
         let parent = CancellationToken::new();
-        let stopped = fleet.open(&url, "idle", "first", parent.child_token()).await.unwrap();
-        let mut active = fleet.open(&url, "active", "second", parent.child_token()).await.unwrap();
+        let stopped = fleet.open(&url, "idle", "first", parent.child_token(), RedialGate::default()).await.unwrap();
+        let mut active = fleet.open(&url, "active", "second", parent.child_token(), RedialGate::default()).await.unwrap();
         let server = server.await.unwrap();
         assert!(stopped.token.is_cancelled());
         assert!(!active.token.is_cancelled());
@@ -375,4 +399,45 @@ async fn an_overloaded_reader_releases_only_its_route_and_the_foreground_keeps_r
         parent.cancel();
         drop(server);
     })).await.expect("an idle computer cannot stall a busy sibling or force it to redial");
+}
+
+#[tokio::test]
+async fn a_refusal_on_the_shared_socket_blocks_only_its_own_machine_before_anyone_reads_it() {
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/fleet/test", listener.local_addr().unwrap());
+        let fleet = Fleet::default();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            for _ in 0..2 {
+                assert!(ws.next().await.unwrap().unwrap().is_text());
+            }
+            ws.send(Message::Text(
+                r#"{"_tag":"Closed","route":1,"code":4002}"#.into(),
+            ))
+            .await
+            .unwrap();
+            drop(ws.next().await);
+        });
+        let removed = RedialGate::default();
+        let kept = RedialGate::default();
+        let token = CancellationToken::new();
+        let first = fleet
+            .open(&url, "removed", "one", token.child_token(), removed.clone())
+            .await
+            .unwrap();
+        let second = fleet
+            .open(&url, "kept", "two", token.child_token(), kept.clone())
+            .await
+            .unwrap();
+        first.token.cancelled().await;
+        assert_eq!(removed.blocked(), Some(RelayClose::Revoked));
+        assert_eq!(kept.blocked(), None);
+        drop((first, second));
+        token.cancel();
+        server.await.unwrap();
+    })
+    .await
+    .expect("the Relay refuses one machine while the other keeps its route");
 }

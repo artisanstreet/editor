@@ -1,5 +1,6 @@
 use super::{
-    Inbound, OpenFailure, Outbound, RelayClose, Socket, SocketError, Writer, begin_socket, control,
+    Inbound, OpenFailure, Outbound, RedialGate, RelayClose, Socket, SocketError, Writer,
+    begin_socket, control,
 };
 use crate::Frame;
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,7 @@ enum Reply {
 struct Reader {
     frames: mpsc::Sender<Result<Inbound, SocketError>>,
     token: CancellationToken,
+    gate: RedialGate,
 }
 
 impl Drop for Reader {
@@ -70,6 +72,9 @@ impl Router {
         let readers = self.readers();
         if let Some(reader) = readers.get(&route) {
             let terminal = frame.is_err();
+            if let Err(error) = &frame {
+                reader.gate.observe_failure(error);
+            }
             if reader.frames.try_send(frame).is_err() || terminal {
                 reader.token.cancel();
             }
@@ -106,6 +111,7 @@ impl Router {
         let error = Arc::new(error);
         let readers = std::mem::take(&mut *self.readers());
         for reader in readers.into_values() {
+            reader.gate.observe_failure(&error);
             if reader
                 .frames
                 .try_send(Err(SocketError::Fleet(Arc::clone(&error))))
@@ -265,6 +271,7 @@ impl Fleet {
         machine: &str,
         ticket: &str,
         token: CancellationToken,
+        gate: RedialGate,
     ) -> Result<Socket, OpenFailure> {
         let network = self
             .network()
@@ -272,7 +279,7 @@ impl Fleet {
             .ok_or(OpenFailure::Socket(SocketError::Ended))?;
         network
             .stop
-            .run_until_cancelled(network.open(url, machine, ticket, token))
+            .run_until_cancelled(network.open(url, machine, ticket, token, gate))
             .await
             .ok_or(OpenFailure::Socket(SocketError::Ended))?
     }
@@ -285,6 +292,7 @@ impl Network {
         machine: &str,
         ticket: &str,
         parent: CancellationToken,
+        gate: RedialGate,
     ) -> Result<Socket, OpenFailure> {
         let token = parent.child_token();
         let mut connection = self.connection.lock().await;
@@ -339,6 +347,7 @@ impl Network {
             Reader {
                 frames: incoming,
                 token: token.clone(),
+                gate,
             },
         );
         if link.token.is_cancelled() {

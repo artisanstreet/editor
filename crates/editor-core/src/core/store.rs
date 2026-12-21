@@ -51,11 +51,14 @@ enum Dial {
         failures: u32,
         _task: AbortOnDropHandle<()>,
     },
-    Waiting {
-        failures: u32,
-        _timer: AbortOnDropHandle<()>,
-    },
+    Waiting(RedialTimer),
+    Held(RedialTimer),
+    Removed,
     Refused,
+}
+struct RedialTimer {
+    failures: u32,
+    _timer: AbortOnDropHandle<()>,
 }
 struct Opened {
     id: HostId,
@@ -1220,8 +1223,8 @@ impl Core {
             .dials
             .iter()
             .filter_map(|(id, dial)| match dial {
-                Dial::Waiting { failures, .. } => Some((id.clone(), *failures)),
-                Dial::Opening { .. } | Dial::Refused => None,
+                Dial::Waiting(timer) => Some((id.clone(), timer.failures)),
+                Dial::Opening { .. } | Dial::Held(_) | Dial::Removed | Dial::Refused => None,
             })
             .collect();
         for (id, failures) in waiting {
@@ -1232,7 +1235,7 @@ impl Core {
     pub fn connect_machine(&mut self, machine_id: &str) {
         let id = HostId(machine_id.to_owned());
         if let Some(host) = self.hosts.get(&id) {
-            host.retry_now();
+            host.retry_manually();
             return;
         }
         self.dials.remove(&id);
@@ -1376,12 +1379,16 @@ impl Core {
             return;
         }
         let failures = match self.dials.get(&opened.id) {
-            Some(Dial::Opening { failures, .. } | Dial::Waiting { failures, .. }) => *failures,
-            Some(Dial::Refused) | None => 0,
+            Some(Dial::Opening { failures, .. }) => *failures,
+            Some(Dial::Waiting(timer) | Dial::Held(timer)) => timer.failures,
+            Some(Dial::Refused | Dial::Removed) | None => 0,
         };
         let result = match opened.outcome {
             DialOutcome::Due => {
-                if matches!(self.dials.get(&opened.id), Some(Dial::Waiting { .. })) {
+                if matches!(
+                    self.dials.get(&opened.id),
+                    Some(Dial::Waiting(_) | Dial::Held(_))
+                ) {
                     self.dials.remove(&opened.id);
                     self.dial_after(&opened.id, failures);
                 }
@@ -1392,9 +1399,12 @@ impl Core {
         let (config, client) = match result {
             Ok(opened) => opened,
             Err(error) => {
-                if failures == 0 {
-                    self.account
-                        .report("Couldn't connect to this Forge.", &error);
+                let fault = error.relay_close().and_then(ForgeFault::of_close);
+                if failures == 0 || fault.is_some() {
+                    self.account.report(
+                        fault.map_or("Couldn't connect to this Forge.", ForgeFault::sentence),
+                        &error,
+                    );
                 }
                 tracing::warn!(
                     host = %opened.id,
@@ -1402,15 +1412,20 @@ impl Core {
                     error = %::diagnostics::chain(&error),
                     "couldn't open the connection to Forge"
                 );
-                let close = error.relay_close();
-                let dial = match error.redial().delay(redial_delay(failures)) {
-                    Some(delay) => {
-                        self.wait_to_redial(opened.id.clone(), opened.generation, failures, delay)
-                    }
-                    None => Dial::Refused,
+                let schedule = |delay| {
+                    self.wait_to_redial(opened.id.clone(), opened.generation, failures, delay)
+                };
+                let backoff = redial_delay(failures);
+                let dial = match error.redial() {
+                    Redial::Backoff => Dial::Waiting(schedule(backoff)),
+                    Redial::Hold => Dial::Held(schedule(
+                        backoff.max(artisan_account::relay_client::HELD_REDIAL),
+                    )),
+                    Redial::Stop if fault == Some(ForgeFault::Removed) => Dial::Removed,
+                    Redial::Stop => Dial::Refused,
                 };
                 self.dials.insert(opened.id, dial);
-                if close.and_then(ForgeFault::of_close) == Some(ForgeFault::Removed) {
+                if fault == Some(ForgeFault::Removed) {
                     self.account.check_machines();
                 }
                 return;
@@ -1502,7 +1517,13 @@ impl Core {
         *generation += 1;
         *generation
     }
-    fn wait_to_redial(&self, id: HostId, generation: u64, failures: u32, delay: Duration) -> Dial {
+    fn wait_to_redial(
+        &self,
+        id: HostId,
+        generation: u64,
+        failures: u32,
+        delay: Duration,
+    ) -> RedialTimer {
         let sender = self.opened.sender();
         let timer = runtime().spawn(async move {
             let outcome = match artisan_runtime::sleep(delay).await {
@@ -1520,7 +1541,7 @@ impl Core {
                 })
                 .await;
         });
-        Dial::Waiting {
+        RedialTimer {
             failures: failures.saturating_add(1),
             _timer: AbortOnDropHandle::new(timer),
         }
@@ -1806,8 +1827,9 @@ impl Core {
                 }
                 Effect::Account(event) => {
                     if event == AccountEvent::Synced {
-                        self.dials
-                            .retain(|_, dial| matches!(dial, Dial::Opening { .. }));
+                        self.dials.retain(|_, dial| {
+                            matches!(dial, Dial::Opening { .. } | Dial::Held(_) | Dial::Removed)
+                        });
                     }
                     self.reconcile();
                     receive(self, CoreEvent::Account(event));

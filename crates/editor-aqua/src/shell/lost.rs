@@ -238,9 +238,15 @@ pub fn slices(origin: f32, width: f32, scale: f32, ink: impl Fn(f32) -> f32) -> 
     slices
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Presentation {
+    phase: Phase,
+    drawn_at: Instant,
+}
+
 #[derive(Debug, Default)]
 pub struct LostScreen {
-    phase: Option<Phase>,
+    presented: Option<Presentation>,
     ever_live: bool,
     settings: Rc<Cell<bool>>,
     fix: Rc<RefCell<Option<(HostId, Fix)>>>,
@@ -326,27 +332,27 @@ impl LostScreen {
             Screen::Computers | Screen::RemoteDesktop { .. }
         ) || (!self.ever_live && core.opening_saved_conversation())
         {
-            self.phase = Some(Phase::Connected);
+            self.reset();
             return Phase::Connected;
         }
         let reach = reach(core);
         self.ever_live |= reach == Reach::Live;
         let warm = self.ever_live || has_warm_connecting_host(core);
-        let phase = self
-            .phase
-            .unwrap_or(Phase::Connected)
-            .next(reach, warm, now, reduced);
-        self.phase = Some(phase);
+        let phase = self.phase().next(reach, warm, now, reduced);
+        self.presented = Some(Presentation {
+            phase,
+            drawn_at: now,
+        });
         phase
     }
 
     pub(crate) const fn reset(&mut self) {
-        self.phase = None;
+        self.presented = None;
     }
 
     #[must_use]
     fn phase(&self) -> Phase {
-        self.phase.unwrap_or(Phase::Connected)
+        self.presented.map_or(Phase::Connected, |view| view.phase)
     }
 
     pub fn dispatch(&mut self, core: &mut Core) {
@@ -418,8 +424,14 @@ impl LostScreen {
     }
 
     #[must_use]
-    pub(crate) fn deadline(&self, now: Instant, reduced: bool) -> Option<Instant> {
-        self.phase().deadline(now, reduced)
+    pub(crate) fn deadline(&self, reduced: bool) -> Option<Instant> {
+        let view = self.presented?;
+        view.phase.deadline(view.drawn_at, reduced)
+    }
+
+    #[must_use]
+    pub(crate) fn needs_redraw(&self, now: Instant, reduced: bool) -> bool {
+        self.animating(reduced) || self.deadline(reduced).is_some_and(|due| now >= due)
     }
 
     #[must_use]

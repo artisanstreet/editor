@@ -18,7 +18,7 @@ impl RootViews {
         let pause_thread_motion = reduced || matches!(shell.core.screen(), Screen::Settings(_));
         let now = shell.core.clock().now();
         if let Some(deadline) = [
-            self.lost.deadline(now, reduced),
+            self.lost.deadline(reduced),
             self.departures.deadline(now),
             self.thread_loading.deadline(now, pause_thread_motion),
         ]
