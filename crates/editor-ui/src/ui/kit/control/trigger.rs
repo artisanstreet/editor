@@ -141,47 +141,60 @@ impl Trigger {
 
     #[must_use]
     pub fn build(self) -> Element {
+        self.render(false)
+    }
+
+    #[must_use]
+    pub fn build_select(self) -> Element {
+        self.render(true)
+    }
+
+    fn render(self, select: bool) -> Element {
         let theme = self.theme;
-        let pad = Space::S8.px();
-        let mut button = bare_button().gap(Space::S8.px()).style(
-            Style::new()
-                .height(Length::Px(self.size.height()))
-                .min_width(Length::Px(0.0))
-                .align(AlignItems::CENTER)
-                .padding_insets(Insets {
-                    left: pad,
-                    right: pad,
-                    top: 0.0,
-                    bottom: 0.0,
-                })
-                .radius(Length::Px(Radius::Field.px())),
-        );
-        if !self.disabled {
-            button = button.child(live::layer(
-                Hover::Neutral,
-                &theme,
-                Radius::Field.px(),
-                self.open,
-            ));
-        }
-        match self.lead {
-            Some(Lead::Glyph(icon)) => {
-                button = button.child(source_asset_glyph(
-                    icon,
-                    IconSize::Md.px(),
-                    theme.colors.text.to_reference_paint(),
+        let lead = match self.lead {
+            Some(Lead::Glyph(icon)) => Some(source_asset_glyph(
+                icon,
+                IconSize::Md.px(),
+                theme.colors.text.to_reference_paint(),
+            )),
+            Some(Lead::Avatar(avatar)) => Some(avatar),
+            None => None,
+        };
+        let words = Self::words(&theme, &self.label, self.detail.as_deref());
+        let mut button = if select {
+            crate::ui::select::select_button(&theme, lead, words)
+        } else {
+            let pad = Space::S8.px();
+            let mut button = bare_button().gap(Space::S8.px()).style(
+                Style::new()
+                    .height(Length::Px(self.size.height()))
+                    .min_width(Length::Px(0.0))
+                    .align(AlignItems::CENTER)
+                    .padding_insets(Insets {
+                        left: pad,
+                        right: pad,
+                        top: 0.0,
+                        bottom: 0.0,
+                    })
+                    .radius(Length::Px(Radius::Field.px())),
+            );
+            if !self.disabled {
+                button = button.child(live::layer(
+                    Hover::Neutral,
+                    &theme,
+                    Radius::Field.px(),
+                    self.open,
                 ));
             }
-            Some(Lead::Avatar(avatar)) => button = button.child(avatar),
-            None => {}
-        }
-        button = button
-            .child(Self::words(&theme, &self.label, self.detail.as_deref()))
-            .child(source_asset_glyph(
+            if let Some(lead) = lead {
+                button = button.child(lead);
+            }
+            button.child(words).child(source_asset_glyph(
                 AssetId::TABLER_CHEVRON_DOWN,
                 IconSize::Sm.px(),
                 theme.colors.text_muted.to_reference_paint(),
-            ));
+            ))
+        };
         if self.disabled {
             button = button.opacity(Opacity::Disabled.alpha());
         } else if let Some(handler) = self.on_activate {

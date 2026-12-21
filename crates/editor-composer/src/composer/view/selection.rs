@@ -48,7 +48,7 @@ pub fn trigger(
 ) -> Element {
     let model = current.and_then(|config| picker::configured_model(host, config));
     super::selection_trigger(
-        key,
+        Some(key),
         theme,
         current,
         model,

@@ -248,19 +248,11 @@ pub(crate) fn model_trigger(
     dispatch: Option<Dispatch>,
     detailed: bool,
 ) -> Element {
-    selection_trigger(
-        "composer-model",
-        theme,
-        config,
-        model,
-        fallback,
-        dispatch,
-        detailed,
-    )
+    selection_trigger(None, theme, config, model, fallback, dispatch, detailed)
 }
 
 fn selection_trigger(
-    key: &'static str,
+    settings_key: Option<&'static str>,
     theme: &ArtisanTheme,
     config: Option<&artisan_api::EngineConfig>,
     model: Option<&artisan_api::Model>,
@@ -282,7 +274,12 @@ fn selection_trigger(
     let details = config
         .filter(|_| detailed)
         .map_or_default(|config| model_details(config, model));
-    let mut trigger = Trigger::new(key, *theme, TriggerSize::Sm, name);
+    let mut trigger = Trigger::new(
+        settings_key.unwrap_or("composer-model"),
+        *theme,
+        TriggerSize::Sm,
+        name,
+    );
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
     }
@@ -290,9 +287,14 @@ fn selection_trigger(
         trigger = trigger.lead(Lead::Glyph(engine_icon(theme, config.engine)));
     }
     let trigger = match dispatch {
-        Some(dispatch) => trigger
-            .on_activate(move || dispatch(ComposerAction::ToggleModel))
-            .build(),
+        Some(dispatch) => {
+            let trigger = trigger.on_activate(move || dispatch(ComposerAction::ToggleModel));
+            if settings_key.is_some() {
+                trigger.build_select()
+            } else {
+                trigger.build()
+            }
+        }
         None => trigger.build().disabled(true).focusable(false),
     };
     Container::new()
