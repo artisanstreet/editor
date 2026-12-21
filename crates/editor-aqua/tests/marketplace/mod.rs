@@ -383,6 +383,7 @@ fn mounted_search_routes_keyboard_selection_and_escape() {
         );
         let bounds = app.tree().rect(control).unwrap();
         app.handle_input(&InputEvent::PointerMove(aqua_core::PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: aqua_core::PointerKind::Mouse,
             position: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
@@ -403,6 +404,7 @@ fn mounted_search_routes_keyboard_selection_and_escape() {
             ])
         );
         app.handle_input(&InputEvent::PointerMove(aqua_core::PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: aqua_core::PointerKind::Mouse,
             position: aqua_core::Point::new(0.0, 0.0),
@@ -436,6 +438,7 @@ fn mounted_search_routes_keyboard_selection_and_escape() {
     app.tree_mut().set_focused(None);
     app.handle_input(&InputEvent::PointerDown(
         aqua_core::PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: aqua_core::PointerKind::Mouse,
             position: aqua_core::Point::new(bounds.x - 8.0, bounds.y + bounds.h / 2.0),
@@ -791,6 +794,7 @@ fn a_long_name_is_truncated_so_its_row_keeps_its_controls_and_shows_in_full_on_h
     assert_eq!(full_names(&app), 1, "no tooltip before the pointer rests");
     app.handle_input(&aqua_core::InputEvent::PointerMove(
         aqua_core::PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: aqua_core::PointerKind::Mouse,
             position: aqua_core::Point::new(

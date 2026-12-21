@@ -342,6 +342,7 @@ fn tapping_outside_a_menu_closes_it_while_one_of_its_tooltips_is_showing() {
     let tap = |position| {
         InputEvent::PointerDown(
             PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
                 contact: 1,
                 kind: PointerKind::Touch,
                 position,

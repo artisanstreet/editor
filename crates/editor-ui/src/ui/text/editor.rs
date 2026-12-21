@@ -809,11 +809,7 @@ impl Editor {
         let target = if word {
             let boundaries = aqua_text::navigation::WordBoundaries::new(&self.text);
             if forward {
-                boundaries.next(
-                    &self.text,
-                    cursor,
-                    aqua_text::navigation::WordBehavior::platform(),
-                )
+                boundaries.next(&self.text, cursor, word_behavior())
             } else {
                 boundaries.previous(&self.text, cursor)
             }
@@ -906,10 +902,15 @@ impl Editor {
             self.select_to(index);
         } else {
             self.selection = if unit == aqua_text::navigation::SelectionUnit::Word {
-                aqua_text::navigation::WordBoundaries::new(&self.text)
-                    .selection_range(unit, &self.text, index, false)
+                aqua_text::navigation::WordBoundaries::new(&self.text).selection_range(
+                    unit,
+                    &self.text,
+                    index,
+                    false,
+                    word_behavior(),
+                )
             } else {
-                unit.range_at(&self.text, index)
+                unit.range_at(&self.text, index, word_behavior())
             };
             self.reversed = false;
             self.anchor = None;
@@ -924,8 +925,13 @@ impl Editor {
         if unit == aqua_text::navigation::SelectionUnit::Character {
             self.select_to(index);
         } else {
-            let target = aqua_text::navigation::WordBoundaries::new(&self.text)
-                .selection_range(unit, &self.text, index, true);
+            let target = aqua_text::navigation::WordBoundaries::new(&self.text).selection_range(
+                unit,
+                &self.text,
+                index,
+                true,
+                word_behavior(),
+            );
             self.reversed = target.start < origin.start;
             self.selection = if self.reversed {
                 target.start..origin.end
@@ -994,11 +1000,7 @@ impl Editor {
                 let target = if word {
                     let boundaries = aqua_text::navigation::WordBoundaries::new(&self.text);
                     if forward {
-                        boundaries.next(
-                            &self.text,
-                            cursor,
-                            aqua_text::navigation::WordBehavior::platform(),
-                        )
+                        boundaries.next(&self.text, cursor, word_behavior())
                     } else {
                         boundaries.previous(&self.text, cursor)
                     }
@@ -1098,6 +1100,10 @@ pub(crate) fn grapheme_prefix(text: &str, max: usize) -> &str {
         model.prev_grapheme(max)
     };
     slice(text, ..end)
+}
+
+fn word_behavior() -> aqua_text::navigation::WordBehavior {
+    aqua_text::navigation::WordBehavior::for_conventions(aqua::keys::conventions())
 }
 
 fn utf16_offset_to_utf8(text: &str, target: usize) -> Option<usize> {

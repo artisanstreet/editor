@@ -114,6 +114,7 @@ fn hover_lights(item: RowItem) -> bool {
     let mut move_to = |position| {
         app.handle_input(&aqua_core::InputEvent::PointerMove(
             aqua_core::PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
                 contact: 0,
                 kind: aqua_core::PointerKind::Mouse,
                 position,

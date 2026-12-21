@@ -39,6 +39,7 @@ fn sidebar_swipes_can_turn_into_thread_drags_until_release() {
     let bounds = Rect::from_edges(0.0, 0.0, 280.0, 600.0);
     let now = web_time::Instant::now();
     let pointer = |dx: f32, dy: f32| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(100.0 + dx, 100.0 + dy),
@@ -103,6 +104,7 @@ fn cancelling_a_turn_returns_to_the_current_list_and_releases_the_thread() {
     let now = web_time::Instant::now();
     let mut offer = |input| gesture.offer(&input, bounds, now, true, true);
     let pointer = |x| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(x, 100.0),

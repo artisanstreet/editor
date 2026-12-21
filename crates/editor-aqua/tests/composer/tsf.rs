@@ -80,6 +80,7 @@ impl Rig {
             window: window_id(),
             event: InputEvent::PointerDown(
                 PointerEvent {
+                    detail: aqua_core::PointerDetail::NOT_REPORTED,
                     contact: 0,
                     kind: PointerKind::Mouse,
                     position: Point::new(20.0, 20.0),

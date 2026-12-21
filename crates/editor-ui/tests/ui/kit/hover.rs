@@ -177,6 +177,7 @@ fn moving_between_rows_releases_the_previous_surface_even_with_motion_disabled()
         (120.0, vec![]),
     ] {
         app.handle_input(&InputEvent::PointerMove(PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: PointerKind::Mouse,
             position: Point::new(30.0, y),

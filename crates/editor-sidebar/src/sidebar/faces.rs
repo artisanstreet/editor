@@ -84,7 +84,9 @@ impl Gesture {
             InputEvent::PointerCancel { contact } if self.contact() != Some(*contact) => {
                 return GestureStep::Pass;
             }
-            InputEvent::Focused(false) | InputEvent::PointerCancel { .. } => {
+            InputEvent::PointerLeft
+            | InputEvent::Focused(false)
+            | InputEvent::PointerCancel { .. } => {
                 let was_dragging = matches!(*self, Self::Dragging { .. });
                 *self = Self::Idle;
                 return if was_dragging {
@@ -97,6 +99,7 @@ impl Gesture {
             InputEvent::PointerUp(pointer, PointerButton::Primary) => (pointer, true),
             InputEvent::PointerDown(..)
             | InputEvent::PointerUp(..)
+            | InputEvent::Gesture { .. }
             | InputEvent::Scroll { .. }
             | InputEvent::KeyDown(_)
             | InputEvent::KeyUp(_)

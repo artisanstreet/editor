@@ -1,4 +1,5 @@
 use aqua::Instant;
+use aqua_core::ScrollDelta;
 use editor_aqua::ui::text::wheel_glide::{WheelGlide, WheelInput};
 use std::time::Duration;
 
@@ -19,19 +20,21 @@ fn settle(glide: &mut WheelGlide, mut offset: f32, max: f32) -> (f32, usize) {
 }
 
 #[test]
-fn whole_lines_are_notches_and_fractions_are_precise() {
-    assert!(matches!(
-        WheelInput::classify(16.0),
-        Some(WheelInput::Notch(distance)) if (distance - 77.665_64).abs() < 0.01
-    ));
-    assert!(matches!(
-        WheelInput::classify(-32.0),
-        Some(WheelInput::Notch(distance)) if distance < -150.0
-    ));
-    assert_eq!(WheelInput::classify(7.5), Some(WheelInput::Precise(7.5)));
-    assert_eq!(WheelInput::classify(24.0), Some(WheelInput::Precise(24.0)));
-    assert_eq!(WheelInput::classify(0.0), None);
-    assert_eq!(WheelInput::classify(f32::NAN), None);
+fn wheel_units_distinguish_fractional_notches_and_whole_pixel_gestures() {
+    let lines = |y| WheelInput::classify(ScrollDelta::Lines { x: 0.0, y });
+    let pixels = |y| WheelInput::classify(ScrollDelta::Pixels { x: 0.0, y });
+    let Some(WheelInput::Notch(whole)) = lines(-1.0) else {
+        panic!("a wheel notch must travel the full distance");
+    };
+    let Some(WheelInput::Notch(quarter)) = lines(-0.25) else {
+        panic!("fractional notches must keep their wheel units");
+    };
+    assert!(whole < -70.0);
+    assert!((whole - 4.0 * quarter).abs() < 0.001);
+    assert_eq!(pixels(16.0), Some(WheelInput::Precise(16.0)));
+    assert_eq!(pixels(7.5), Some(WheelInput::Precise(7.5)));
+    assert_eq!(pixels(0.0), None);
+    assert_eq!(lines(f32::NAN), None);
 }
 
 #[test]
@@ -48,7 +51,7 @@ fn a_notch_glides_down_over_several_frames_to_its_distance() {
 #[test]
 fn resampling_a_frame_does_not_move_the_list_again() {
     let mut glide = WheelGlide::default();
-    let input = WheelInput::classify(16.0).unwrap();
+    let input = WheelInput::classify(ScrollDelta::Lines { x: 0.0, y: 1.0 }).unwrap();
     glide.push_down(300.0, input, 500.0, Instant::ZERO);
     let frame = Instant::ZERO + Duration::from_millis(56);
     let offset = glide.step_down(300.0, 500.0, frame).unwrap();

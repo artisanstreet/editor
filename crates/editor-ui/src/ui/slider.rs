@@ -195,7 +195,7 @@ impl Slider {
         };
         let state = Rc::clone(&self.state);
         let layout = LayoutStyle {
-            height: Length::Px(20.0),
+            height: aqua_ui::style::Extent::Length(Length::Px(20.0)),
             min_width: Length::Px(80.0),
             flex_grow: 1.0,
             ..LayoutStyle::default()

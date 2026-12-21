@@ -77,6 +77,8 @@ pub(super) fn translate(input: &InputEvent, keyboard: Keyboard) -> Option<Input>
         InputEvent::PointerMove(_)
         | InputEvent::PointerDown(..)
         | InputEvent::PointerUp(..)
+        | InputEvent::Gesture { .. }
+        | InputEvent::PointerLeft
         | InputEvent::Scroll { .. }
         | InputEvent::ModifiersChanged(_)
         | InputEvent::TextInput { .. }
@@ -218,6 +220,8 @@ impl Keys {
             InputEvent::PointerMove(_)
             | InputEvent::PointerDown(..)
             | InputEvent::PointerUp(..)
+            | InputEvent::Gesture { .. }
+            | InputEvent::PointerLeft
             | InputEvent::Scroll { .. }
             | InputEvent::ModifiersChanged(_)
             | InputEvent::TextInput { .. }

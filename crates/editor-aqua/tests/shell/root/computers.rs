@@ -46,6 +46,7 @@ fn click(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, key: &str
     app.ui.ui_mut().layout().unwrap();
     let bounds = keyed(app.ui.ui(), key).unwrap_or_else(|| panic!("cannot reach {key}"));
     let pointer = PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
@@ -61,6 +62,7 @@ fn click(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, key: &str
         window_id(),
         &InputEvent::PointerUp(
             PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
                 buttons: 0,
                 ..pointer
             },
@@ -235,8 +237,10 @@ fn scrolling_the_rail_grid_opens_a_computer_below_the_fold_and_reaches_its_keybo
         let before = keyed(ui, key).unwrap();
         assert!(before.y > 480.0, "the target must start below the fold");
         ui.handle_input(&InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: Point::new(320.0, 320.0),
-            delta: ScrollDelta { x: 0.0, y: 600.0 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: 600.0 },
         });
         ui.build_frame().unwrap();
         let after = keyed(ui, key).unwrap();

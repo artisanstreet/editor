@@ -61,6 +61,7 @@ fn row_center(app: &aqua::UiApp, id: &str) -> Point {
 fn press_and_release(app: &mut aqua::UiApp, at: Point) {
     use aqua_core::{InputEvent, PointerButton, PointerEvent, PointerKind};
     let pointer = PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: at,

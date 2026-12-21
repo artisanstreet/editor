@@ -123,6 +123,7 @@ fn answer_headings_are_exposed_with_their_level() {
             | Role::Checkbox
             | Role::Switch
             | Role::RadioButton
+            | Role::TextArea
             | Role::TextField
             | Role::List
             | Role::ListBox

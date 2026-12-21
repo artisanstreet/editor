@@ -132,6 +132,7 @@ fn mounted() -> (UiTree, Shared, aqua_core::NodeId) {
 
 fn pointer(x: f32, y: f32, buttons: u8) -> PointerEvent {
     PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(x, y),
@@ -146,8 +147,10 @@ fn wheel_over_diagram_zooms_both_directions_without_modifiers_and_stops_bubbling
         let outcome = route_input(
             &mut tree,
             &InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at: Point::new(100.0, 100.0),
-                delta: ScrollDelta { x: 0.0, y: delta },
+                delta: ScrollDelta::Pixels { x: 0.0, y: delta },
             },
             |_, _| true,
         );
@@ -452,8 +455,10 @@ fn reset_appears_after_pan_or_zoom_and_restores_the_original_view() {
     update(
         &mut app,
         InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: Point::new(100.0, 100.0),
-            delta: ScrollDelta { x: 0.0, y: -16.0 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: -16.0 },
         },
     );
     assert!(state.borrow().zoom > 1.0);

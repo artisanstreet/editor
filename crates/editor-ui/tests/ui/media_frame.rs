@@ -334,6 +334,7 @@ fn attachment_controls_work_through_shimmer_and_failure_overlays() {
     app.set_viewport(480.0, 200.0, 1.25);
     app.build_frame().unwrap();
     let pointer = |position, buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position,

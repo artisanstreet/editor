@@ -56,8 +56,10 @@ fn settings_scroll(viewport: Size, scale: f32) {
     let close = keyed_node(app, "settings-close").unwrap();
     let header = app.tree().visual_rect(close).unwrap();
     app.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-        delta: ScrollDelta { x: 0.0, y: 120.0 },
+        delta: ScrollDelta::Pixels { x: 0.0, y: 120.0 },
     });
     app.build_frame().unwrap();
     assert!(
@@ -158,8 +160,10 @@ fn one_wheel_notch_glides_the_settings_page_as_far_as_a_thread() {
         glides.offer(
             app,
             &InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at: Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-                delta: ScrollDelta { x: 0.0, y: 16.0 },
+                delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
             },
             now,
         ),
@@ -282,8 +286,10 @@ fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
         glides.offer(
             app,
             &InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at: Point::new(scroller_rect.x + 12.0, scroller_rect.y + 12.0),
-                delta: ScrollDelta { x: 0.0, y: 16.0 },
+                delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
             },
             now,
         ),

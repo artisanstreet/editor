@@ -167,7 +167,9 @@ impl Viewer {
             | InputEvent::Scroll { .. } => {
                 self.viewport.pointer(event, &layout, self.settings.actual)
             }
-            InputEvent::PointerCancel { .. }
+            InputEvent::Gesture { .. }
+            | InputEvent::PointerLeft
+            | InputEvent::PointerCancel { .. }
             | InputEvent::KeyDown(_)
             | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)
@@ -253,14 +255,16 @@ impl Viewport {
                     Some(Input::Click { x, y, button, down })
                 })
             }
-            InputEvent::Scroll { at, delta } => {
+            InputEvent::Scroll { at, delta, .. } => {
                 position(*at)?;
                 Some(Input::Wheel {
-                    x: scroll_delta(delta.x),
-                    y: scroll_delta(delta.y),
+                    x: scroll_delta(delta.logical().x),
+                    y: scroll_delta(delta.logical().y),
                 })
             }
-            InputEvent::PointerCancel { .. }
+            InputEvent::Gesture { .. }
+            | InputEvent::PointerLeft
+            | InputEvent::PointerCancel { .. }
             | InputEvent::KeyDown(_)
             | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)

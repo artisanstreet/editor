@@ -1602,7 +1602,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                         .is_none_or(|window| self.views.resize_needs_rebuild(&self.shell, &window));
                 self.drain(ctx, id, rebuild);
             }
-            WindowEvent::ScaleChanged(..) => self.drain(ctx, id, true),
+            WindowEvent::ScaleChanged(..) | WindowEvent::Fullscreen(..) => {
+                self.drain(ctx, id, true)
+            }
             WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
                 let system =
                     editor_ui::preferences::SystemAccess::from_os(ctx.system_preferences());

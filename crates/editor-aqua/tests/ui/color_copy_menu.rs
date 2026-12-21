@@ -153,6 +153,7 @@ fn open_menu(
 
 fn mouse(at: Point, buttons: u8) -> aqua_core::PointerEvent {
     aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: aqua_core::PointerKind::Mouse,
         position: at,
@@ -241,8 +242,10 @@ fn presses_scrolls_and_blur_outside_the_menu_close_it() {
         ),
         (
             InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at: outside,
-                delta: ScrollDelta { x: 0.0, y: -40.0 },
+                delta: ScrollDelta::Pixels { x: 0.0, y: -40.0 },
             },
             false,
         ),

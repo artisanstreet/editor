@@ -586,6 +586,7 @@ fn a_settings_field_takes_focus_far_from_its_short_placeholder() {
     let field = field.expect("the form has a field");
     let bounds = app.tree().visual_rect(field).unwrap();
     let press = |buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(bounds.x + 200.0, bounds.y + bounds.h / 2.0),

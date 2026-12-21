@@ -214,6 +214,8 @@ impl ColorCopyMenuHost {
             InputEvent::Focused(false) => Some(false),
             InputEvent::PointerDown(..)
             | InputEvent::Scroll { .. }
+            | InputEvent::PointerLeft
+            | InputEvent::Gesture { .. }
             | InputEvent::Focused(true)
             | InputEvent::PointerMove(_)
             | InputEvent::PointerUp(..)

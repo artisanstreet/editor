@@ -143,6 +143,7 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
         .unwrap();
     let rect = app.tree().rect(row).unwrap();
     app.handle_input(&InputEvent::PointerMove(PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(rect.w.mul_add(0.5, rect.x), rect.h.mul_add(0.5, rect.y)),

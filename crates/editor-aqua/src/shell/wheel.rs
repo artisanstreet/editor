@@ -241,10 +241,11 @@ fn closer_scroller(ui: &UiApp, hit: Option<NodeId>, surface: NodeId, delta_y: f3
 
 impl WheelGlides {
     pub(super) fn beyond_transcript(&self, ui: &UiApp, input: &InputEvent) -> Option<f32> {
-        let InputEvent::Scroll { at, delta } = input else {
+        let InputEvent::Scroll { at, delta, .. } = input else {
             return None;
         };
-        let wheel = WheelInput::classify(delta.y)?;
+        let wheel = WheelInput::classify(*delta)?;
+        let delta = delta.logical();
         let metrics = Surface::metrics(ui, Surface::Transcript.node(ui)?)?;
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let distance = if reduced || delta.x != 0.0 {
@@ -263,8 +264,8 @@ impl WheelGlides {
     }
 
     pub fn offer(&mut self, ui: &UiApp, input: &InputEvent, now: Instant) -> Option<Surface> {
-        let (at, delta) = match input {
-            InputEvent::Scroll { at, delta } => (at, delta),
+        let (at, scroll) = match input {
+            InputEvent::Scroll { at, delta, .. } => (at, delta),
             InputEvent::PointerMove(pointer) | InputEvent::PointerUp(pointer, _) => {
                 self.pointer = Some(*pointer);
                 return None;
@@ -275,12 +276,14 @@ impl WheelGlides {
             }
             InputEvent::PointerDown(..)
             | InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft
             | InputEvent::Focused(false) => {
                 self.glide(Surface::Select).cancel();
                 self.pointer = None;
                 return None;
             }
-            InputEvent::KeyUp(_)
+            InputEvent::Gesture { .. }
+            | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)
             | InputEvent::Focused(true)
             | InputEvent::TextInput { .. }
@@ -288,6 +291,7 @@ impl WheelGlides {
             | InputEvent::ImeReplace { .. }
             | InputEvent::ImeSelect { .. } => return None,
         };
+        let delta = scroll.logical();
         let hit = {
             let _tm = crate::shell::application::Tm::new("wheel.hit");
             aqua_ui::events::hit_test(ui.tree(), *at)
@@ -318,7 +322,7 @@ impl WheelGlides {
         let (surface, metrics) = chosen.or(fallback)?;
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let glide = self.glide(surface);
-        match WheelInput::classify(delta.y) {
+        match WheelInput::classify(*scroll) {
             Some(input) if !reduced && delta.x == 0.0 => {
                 glide.push_down(metrics.offset, input, metrics.max, now);
                 Some(surface)

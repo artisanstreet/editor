@@ -248,6 +248,7 @@ fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
     assert_eq!(actions.borrow().len(), 3);
     actions.borrow_mut().clear();
     let pointer = |buttons| aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: aqua_core::PointerKind::Mouse,
         position: aqua_core::Point::new(100.0, 70.0),
@@ -270,6 +271,7 @@ fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
     actions.borrow_mut().clear();
     app.handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
     app.handle_input(&InputEvent::PointerMove(aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         position: aqua_core::Point::new(470.0, 350.0),
         ..pointer(1)
     }));

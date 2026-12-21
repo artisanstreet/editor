@@ -52,6 +52,7 @@ fn click(app: &mut UiApp, key: &str) {
         bounds.h.mul_add(0.5, bounds.y),
     );
     let pointer = |buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position,

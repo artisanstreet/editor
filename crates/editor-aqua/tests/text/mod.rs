@@ -107,13 +107,14 @@ fn word_and_paragraph_drags_extend_by_the_original_unit() {
     let mut editor = Editor::new("one two three\nlast", Mode::Document);
     editor.pointer_down(5, false, 2);
     editor.pointer_drag(1);
-    let expected_end = if aqua_text::navigation::WordBehavior::platform()
-        == aqua_text::navigation::WordBehavior::SkipSpaces
-    {
-        8
-    } else {
-        7
-    };
+    let expected_end =
+        if aqua_text::navigation::WordBehavior::for_conventions(aqua::keys::conventions())
+            == aqua_text::navigation::WordBehavior::SkipSpaces
+        {
+            8
+        } else {
+            7
+        };
     assert_eq!(editor.selection(), 0..expected_end);
     assert!(editor.selection_reversed());
     editor.pointer_up();
@@ -159,6 +160,7 @@ fn mounted_input_and_composition_edit_editor_once() {
     let (controller, mut runtime, node, events) = mounted("", Mode::Prompt, 400.0);
     runtime.handle_input(&InputEvent::TextInput { text: "a".into() });
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
+        clauses: Vec::new(),
         marked: "候".into(),
         cursor: Some((3, 3)),
     }));
@@ -186,10 +188,12 @@ fn mounted_preedit_without_cursor_stays_provisional_until_commit() {
 
     let (controller, mut runtime, _, events) = mounted("", Mode::SingleLine, 400.0);
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
+        clauses: Vec::new(),
         marked: "候".into(),
         cursor: None,
     }));
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
+        clauses: Vec::new(),
         marked: "候補".into(),
         cursor: None,
     }));
@@ -218,6 +222,7 @@ fn mounted_composition_cancel_restores_the_text_it_replaced() {
     controller.state().borrow_mut().set_selection(1..3, true);
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Start));
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
+        clauses: Vec::new(),
         marked: "候".into(),
         cursor: Some((3, 3)),
     }));
@@ -302,6 +307,7 @@ fn text_inserted_right_after_a_composition_survives_its_update_commit_and_cancel
 
     let compose = |marked: &str| {
         InputEvent::Ime(ImeEvent::Update {
+            clauses: Vec::new(),
             marked: marked.into(),
             cursor: Some((marked.len(), marked.len())),
         })
@@ -639,7 +645,9 @@ fn mounted_pointer_placement_changes_authoritative_selection() {
     use editor_aqua::ui::theme::ArtisanTheme;
 
     let controller = EditorController::new(Editor::new("hello", Mode::Document), |_| {});
-    let mut runtime = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    let fonts = SharedFonts::new();
+    editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
+    let mut runtime = aqua::UiApp::new(fonts, SharedRuns::new());
     runtime
         .mount(|_| controller.element(Mode::Document, &ArtisanTheme::resolved(), ""))
         .unwrap();
@@ -652,14 +660,26 @@ fn mounted_pointer_placement_changes_authoritative_selection() {
         .find(|node| runtime.tree().editor_snapshot(*node).is_some())
         .unwrap();
     let bounds = runtime.tree().rect(node).unwrap();
-    let pointer = PointerEvent {
-        contact: 0,
-        kind: PointerKind::Mouse,
-        position: Point::new(bounds.x + 1.0, bounds.y + 8.0),
-        buttons: 1,
+    let click = |runtime: &mut aqua::UiApp, x, y| {
+        let pointer = PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
+            contact: 0,
+            kind: PointerKind::Mouse,
+            position: Point::new(bounds.x + x, bounds.y + y),
+            buttons: 1,
+        };
+        runtime.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Primary));
+        runtime.handle_input(&InputEvent::PointerUp(
+            PointerEvent {
+                buttons: 0,
+                ..pointer
+            },
+            PointerButton::Primary,
+        ));
     };
-    runtime.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Primary));
-    runtime.handle_input(&InputEvent::PointerUp(pointer, PointerButton::Primary));
+    click(&mut runtime, 1.0, 1.0);
+    assert_eq!(controller.state().borrow().caret(), Some(5));
+    click(&mut runtime, 12.0, 22.0);
     assert_eq!(controller.state().borrow().caret(), Some(0));
     assert_eq!(
         runtime
@@ -1070,6 +1090,7 @@ fn suggestion_hint_preserves_prompt_focus_and_tab_accepts_full_text() {
     assert!(runtime.tree().traverse().into_iter().any(|node| matches!(&runtime.tree().get(node).unwrap().kind, NodeKind::Text(text) if text.text() == suggestion)));
     let bounds = runtime.tree().rect(leaf).unwrap();
     let pointer = PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(bounds.x + 15.0, bounds.y + 16.0),
@@ -1111,7 +1132,7 @@ fn prompt_keeps_its_name_while_a_suggestion_replaces_the_placeholder() {
         .tree()
         .emit_semantics()
         .into_iter()
-        .filter(|node| node.role == aqua_core::Role::TextField)
+        .filter(|node| node.role == aqua_core::Role::TextArea)
         .map(|node| node.label)
         .collect();
     assert_eq!(names, ["Write"]);
@@ -1140,7 +1161,7 @@ fn prompt_keeps_its_name_as_the_placeholder_rotates() {
                 .tree()
                 .emit_semantics()
                 .into_iter()
-                .filter(|node| node.role == aqua_core::Role::TextField)
+                .filter(|node| node.role == aqua_core::Role::TextArea)
                 .map(|node| (node.label, node.description)),
         );
     }
@@ -1292,6 +1313,7 @@ fn secondary_text_click_reports_shaped_byte_without_selecting() {
     let node = runtime.tree().root().unwrap();
     let caret = runtime.text_position_rect(node, 6).unwrap();
     let pointer = PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(caret.x + 1.0, caret.y + caret.h / 2.0),

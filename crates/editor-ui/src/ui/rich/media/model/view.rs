@@ -718,10 +718,16 @@ impl ModelBlock {
         let cancel = on_entry(state, id, &services.invalidate, |entry, ()| {
             entry.drag.take().is_some()
         });
-        let zoom = on_entry(state, id, &services.invalidate, |entry, factor: f32| {
-            entry.zoom(factor);
-            true
-        });
+        let zoom = Rc::new(on_entry(
+            state,
+            id,
+            &services.invalidate,
+            |entry, factor: f32| {
+                entry.zoom(factor);
+                true
+            },
+        ));
+        let pinch = Rc::clone(&zoom);
         self.press_input(element, id, state, services)
             .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
                 if let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input {
@@ -743,6 +749,13 @@ impl ModelBlock {
                     ..InputResponse::default()
                 }
             })
+            .on_input(
+                InputKind::Gesture,
+                EventPhase::Bubble,
+                crate::ui::preferences::magnify(move |_, factor| {
+                    pinch(factor);
+                }),
+            )
             .on_input(InputKind::Scroll, EventPhase::Bubble, move |event| {
                 let RoutedInput::Native(InputEvent::Scroll { delta, .. }) = &event.input else {
                     return InputResponse::default();
@@ -752,7 +765,7 @@ impl ModelBlock {
                 {
                     return InputResponse::default();
                 }
-                zoom((-delta.y * 0.0025).exp());
+                zoom((-delta.logical().y * 0.0025).exp());
                 InputResponse {
                     stop_propagation: true,
                     ..InputResponse::handled()

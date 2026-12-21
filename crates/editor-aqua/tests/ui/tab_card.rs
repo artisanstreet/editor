@@ -56,7 +56,7 @@ fn tab_card_prepaints_measured_tab_before_paint_and_updates_after_layout() {
         .unwrap();
     let child = app.tree().get(tab).unwrap().children[0];
     let mut style = app.tree().get(child).unwrap().style.clone();
-    style.width = Length::Px(120.0);
+    style.width = aqua_ui::style::Extent::Length(Length::Px(120.0));
     app.tree_mut().set_style(child, style);
     app.build_frame().unwrap();
     assert_ne!(before, shell(&mut app));
