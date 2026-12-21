@@ -10,6 +10,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+const HANDOFF: Duration = Duration::from_secs(2);
+
 #[derive(Serialize)]
 #[serde(tag = "_tag")]
 enum Request<'a> {
@@ -140,8 +142,11 @@ impl Link {
         }))
     }
 
-    fn close(&self, route: NonZeroU32) {
-        let removed = self.router.readers().remove(&route);
+    async fn release(&self, route: NonZeroU32, parent: &CancellationToken) {
+        let (removed, last) = {
+            let mut readers = self.router.readers();
+            (readers.remove(&route), readers.is_empty())
+        };
         if removed.is_some()
             && let Err(error) = (Request::Close { route })
                 .encode()
@@ -150,6 +155,18 @@ impl Link {
             tracing::debug!(%route, %error, "could not release a Relay route");
             self.router.end(error);
             self.token.cancel();
+        }
+        if last && removed.is_some() {
+            tokio::select! {
+                biased;
+                () = parent.cancelled() => {}
+                () = self.token.cancelled() => {}
+                elapsed = artisan_runtime::sleep(HANDOFF) => {
+                    if let Err(error) = elapsed {
+                        tracing::warn!(%route, %error, "could not keep the idle Relay socket for a replacement route");
+                    }
+                }
+            }
         }
     }
 }
@@ -267,8 +284,9 @@ impl Network {
         url: &str,
         machine: &str,
         ticket: &str,
-        token: CancellationToken,
+        parent: CancellationToken,
     ) -> Result<Socket, OpenFailure> {
+        let token = parent.child_token();
         let mut connection = self.connection.lock().await;
         let available = match &*connection {
             Connection::Connected { link, next } => link
@@ -338,7 +356,7 @@ impl Network {
             tokio::select! {
                 biased;
                 () = link.token.cancelled() => { link.router.readers().remove(&route); }
-                () = cancelled.cancelled() => link.close(route),
+                () = cancelled.cancelled() => link.release(route, &parent).await,
             }
         };
         #[cfg(not(target_arch = "wasm32"))]

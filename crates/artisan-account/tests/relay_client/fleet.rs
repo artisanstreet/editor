@@ -271,3 +271,69 @@ async fn a_network_switch_releases_a_stuck_handshake_and_shares_one_new_socket()
         worker.await.unwrap();
     }).await.expect("switching networks cancels the old handshake and every old reader");
 }
+
+#[tokio::test]
+async fn a_socket_survives_subscription_replacement_and_retires_on_pause_or_idle() {
+    enum Release {
+        Pause,
+        Idle,
+    }
+    for release_after in [Release::Pause, Release::Idle] {
+        timeout(
+            WAIT,
+            Box::pin(async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("ws://{}", listener.local_addr().unwrap());
+                let fleet = Fleet::default();
+                let session = CancellationToken::new();
+                let (started, accepted) = tokio::join!(
+                    fleet.open(&url, "mini", "state", session.child_token()),
+                    async {
+                        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                            .await
+                            .unwrap()
+                    }
+                );
+                let mut server = accepted;
+                drop(listener);
+                let next = async |server: &mut tokio_tungstenite::WebSocketStream<
+                    tokio::net::TcpStream,
+                >| {
+                    let received = server.next().await.unwrap().unwrap();
+                    serde_json::from_str::<serde_json::Value>(received.to_text().unwrap()).unwrap()
+                };
+                let first = next(&mut server).await;
+                assert_eq!(first["ticket"], "state");
+                drop(started.unwrap());
+                let release = next(&mut server).await;
+                assert_eq!(release["_tag"], "Close");
+                assert_eq!(release["route"], first["route"]);
+                let stream = fleet
+                    .open(&url, "mini", "events", session.child_token())
+                    .await
+                    .unwrap();
+                let subscribed = next(&mut server).await;
+                assert_eq!(subscribed["ticket"], "events");
+                assert_ne!(subscribed["route"], first["route"]);
+                drop(stream);
+                assert_eq!(next(&mut server).await["_tag"], "Close");
+                match release_after {
+                    Release::Pause => fleet.suspend(),
+                    Release::Idle => {
+                        tokio::time::pause();
+                        tokio::time::advance(Duration::from_millis(2100)).await;
+                        tokio::time::resume();
+                    }
+                }
+                assert!(!matches!(
+                    timeout(Duration::from_secs(1), server.next())
+                        .await
+                        .expect("socket should close after pause or idle timeout"),
+                    Some(Ok(Message::Text(_) | Message::Binary(_)))
+                ));
+            }),
+        )
+        .await
+        .expect("the socket survives a change of request and closes once idle");
+    }
+}
