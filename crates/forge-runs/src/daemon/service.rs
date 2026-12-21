@@ -4,10 +4,11 @@ use crate::Hub;
 use artisan_api::daemon::board::{Activity, Board, Condition, Entry, Source};
 use artisan_api::daemon::{BOARD, ENABLED, HOUR, PROFILE, Profile, Role};
 use artisan_api::{
-    CreateThread, EngineConfig, EngineId, Event, Item, ItemKind, ProjectId, Seq, Timestamp,
-    ToolKind,
+    CreateThread, EngineConfig, EngineId, Event, ItemKind, ProjectId, Seq, Timestamp, ToolKind,
 };
-use forge_store::daemon::{ChangesError, ReadBoardError, ReminderError, UpdateBoardError};
+use forge_store::daemon::{
+    ChangesError, Observation, ReadBoardError, ReminderError, UpdateBoardError,
+};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 #[derive(Debug, thiserror::Error)]
@@ -209,7 +210,7 @@ async fn process(
                 active.observed = through;
                 break;
             };
-            let cursor = last.seq;
+            let cursor = last.item.seq;
             if pending == Wake::Observe && active.profile != hub.daemon_profile().await? {
                 hub.inner.daemon.notify_one();
                 return Ok(None);
@@ -317,14 +318,14 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
 async fn observe(
     hub: &Hub,
     active: &Active,
-    items: Vec<Item>,
+    items: Vec<Observation>,
     cursor: Seq,
 ) -> Result<(), ServiceError> {
     let mut entries = Vec::new();
     let mut events = Vec::new();
     let mut threads = std::collections::BTreeMap::new();
     let mut batch = stimuli::Batch::default();
-    for item in items {
+    for Observation { item, input_cutoff } in items {
         let thread = match threads.entry(item.thread_id.clone()) {
             std::collections::btree_map::Entry::Occupied(old) => old.into_mut(),
             std::collections::btree_map::Entry::Vacant(slot) => {
@@ -342,16 +343,19 @@ async fn observe(
         {
             let text = briefing::compact(&hub.store().resolve_text(text).await?, 700);
             if !text.is_empty() && text != "On it." {
-                entries.push(Entry {
-                    project: thread.project_id.clone(),
-                    source: Source {
-                        thread: item.thread_id,
-                        item: item.id,
-                        seq: item.seq,
+                entries.push((
+                    input_cutoff,
+                    Entry {
+                        project: thread.project_id.clone(),
+                        source: Source {
+                            thread: item.thread_id,
+                            item: item.id,
+                            seq: item.seq,
+                        },
+                        text,
+                        at: item.updated_at,
                     },
-                    text,
-                    at: item.updated_at,
-                });
+                ));
             }
         } else if let Some(event) = batch.observe(hub, thread, &item, &active.profile).await? {
             events.push(event);
@@ -362,8 +366,10 @@ async fn observe(
     hub.store()
         .update_daemon(move |board| {
             if board.activation == since && board.cursor < cursor {
-                for entry in entries {
-                    board.update(entry, now);
+                for (input_cutoff, entry) in entries {
+                    if input_cutoff > board.reset_after(&entry.project) {
+                        board.update(entry, now);
+                    }
                 }
                 for event in events {
                     event.apply(board, now);

@@ -714,3 +714,67 @@ async fn a_scheduled_reminder_arrives_while_the_summary_model_is_still_thinking(
     .await;
     assert_eq!(latest.home()[0].source.item, message);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_during_a_turn_excludes_its_late_answer_from_home_and_the_next_model() {
+    use forge_store::memories::{MemoryKind, MemoryScope, NewMemory};
+    let (sent, mut turns) = mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let gate = Arc::clone(&release);
+    let fixture = setup(Arc::new(move |turn, io| {
+        let sent = sent.clone();
+        let gate = Arc::clone(&gate);
+        Box::pin(async move {
+            let key = turn.input.id.to_string();
+            sent.send((turn.session_id, turn.input.text)).unwrap();
+            gate.notified().await;
+            io.emit(reply(&key, "Vermilion was chosen.")).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let project = ready(&fixture).await;
+    let store = fixture.hub.store();
+    let scope = MemoryScope::Project(project.clone());
+    let memory = NewMemory::new(
+        scope.clone(),
+        "palette",
+        MemoryKind::Project,
+        "Color",
+        "Vermilion",
+    )
+    .unwrap();
+    let name = memory.entry().name.clone();
+    store.remember(memory).await.unwrap();
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("Which palette?"))
+        .await
+        .unwrap();
+    tokio::time::timeout(LIVENESS, turns.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.forget(&scope, &name).await.unwrap());
+    release.notify_one();
+    fixture.settled().await;
+    let reply = fixture
+        .items()
+        .await
+        .into_iter()
+        .find(|item| matches!(item.kind, ItemKind::AssistantMessage { .. }))
+        .unwrap();
+    let board = board_when(&fixture, |board| board.cursor >= reply.seq).await;
+    assert!(!board.recent.contains_key(&project));
+    release.notify_one();
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("New topic"))
+        .await
+        .unwrap();
+    fixture.settled().await;
+    let (session, text) = turns.try_recv().unwrap();
+    assert!(session.is_none());
+    assert!(!text.contains("Vermilion") && !text.contains("Which palette?"));
+    assert!(text.ends_with("New topic"));
+}

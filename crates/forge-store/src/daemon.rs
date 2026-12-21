@@ -24,6 +24,34 @@ operation_error!(ActiveError(StorageError), "read active threads of {project}", 
 operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
 operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Observation {
+    pub item: Item,
+    pub input_cutoff: Seq,
+}
+
+fn observations(
+    conn: &rusqlite::Connection,
+    step: &'static str,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<Observation>, StorageError> {
+    let mut statement = conn.prepare_cached(sql).at(step)?;
+    let rows = statement
+        .query_map(params, |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Seq>(1)?))
+        })
+        .at(step)?;
+    rows.map(|row| {
+        let (body, input_cutoff) = row.at(step)?;
+        Ok(Observation {
+            item: read::from_body(&body)?,
+            input_cutoff,
+        })
+    })
+    .collect()
+}
+
 pub(crate) fn delegated(
     conn: &rusqlite::Connection,
     chat: &ThreadId,
@@ -155,9 +183,9 @@ impl Store {
         &self,
         after: Seq,
         through: Seq,
-    ) -> Result<Vec<Item>, ChangesError> {
+    ) -> Result<Vec<Observation>, ChangesError> {
         self.read(move |conn| {
-            read::many(
+            observations(
                 conn,
                 "daemon/changes.sql",
                 include_str!("sql/daemon/changes.sql"),
@@ -210,10 +238,10 @@ impl Store {
         id: &ThreadId,
         before: Seq,
         limit: u32,
-    ) -> Result<Vec<Item>, RecentError> {
+    ) -> Result<Vec<Observation>, RecentError> {
         let thread = id.clone();
         self.read(move |conn| {
-            read::many(
+            observations(
                 conn,
                 "daemon/recent.sql",
                 include_str!("sql/daemon/recent.sql"),

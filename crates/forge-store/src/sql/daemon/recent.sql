@@ -1,4 +1,6 @@
-SELECT body
+SELECT body, CASE WHEN kind_type = 'assistant_message' AND run_id IS NOT NULL
+    THEN coalesce((SELECT json_extract(runs.body, '$.input_cutoff') FROM runs WHERE runs.id = items.run_id), position)
+    ELSE position END
 FROM items
 WHERE thread_id = ?1 AND position < ?2 AND status = 'done'
   AND ((kind_type = 'user_message' AND json_extract(body,'$.kind.from_agent') IS NULL)

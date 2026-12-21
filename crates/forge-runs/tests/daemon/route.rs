@@ -265,7 +265,10 @@ async fn verify_delegated_usage_and_replies(fixture: &Fixture) {
         .await
         .unwrap();
     assert_eq!(
-        history.iter().filter_map(Item::preview).collect::<Vec<_>>(),
+        history
+            .iter()
+            .filter_map(|event| event.item.preview())
+            .collect::<Vec<_>>(),
         vec!["Fixed. Both checks passed.", "Please fix the color"]
     );
     let items = fixture.items().await;

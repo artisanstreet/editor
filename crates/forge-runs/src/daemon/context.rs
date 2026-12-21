@@ -24,7 +24,7 @@ pub(crate) enum ContextError {
 pub(crate) fn reusable(previous: &Run, run: &Run, reset: Seq, now: Timestamp) -> bool {
     if previous.engine != run.engine
         || previous.seat != run.seat
-        || previous.seq <= reset
+        || previous.input_cutoff <= reset
         || previous
             .config
             .as_ref()
@@ -63,9 +63,13 @@ pub(super) async fn history(
         .store()
         .daemon_recent(&thread.id, before.min(i64::MAX.unsigned_abs()), count)
         .await?;
-    for message in messages {
+    for observation in messages {
+        let message = observation.item;
         if message.seq <= reset || remaining == 0 {
             break;
+        }
+        if observation.input_cutoff <= reset {
+            continue;
         }
         let (speaker, text) = match &message.kind {
             ItemKind::UserMessage { text, .. } => ("User", text),

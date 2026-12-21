@@ -76,7 +76,10 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
     let head = store.head();
     assert_eq!(
         store.daemon_changes(start, head).await.unwrap(),
-        std::slice::from_ref(&reply)
+        [forge_store::daemon::Observation {
+            input_cutoff: reply.position,
+            item: reply.clone()
+        }]
     );
     store
         .update_daemon(move |board| board.cursor = head)
@@ -89,7 +92,7 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
     let cursor = store.daemon_board().await.unwrap().cursor;
     let changes = store.daemon_changes(cursor, store.head()).await.unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].id, draft.id);
+    assert_eq!(changes[0].item.id, draft.id);
     assert_eq!(
         store.daemon_recent(&chat, reply.position, 8).await.unwrap(),
         changes

@@ -440,8 +440,9 @@ async fn recovered(
         let Some(last) = changes.last() else {
             break;
         };
-        after = last.seq;
-        for item in changes {
+        after = last.item.seq;
+        for change in changes {
+            let item = change.item;
             if let ItemKind::Tool {
                 tool: ToolKind::Shell { command, cwd, .. },
                 exit_code: Some(0),
