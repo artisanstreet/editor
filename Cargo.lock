@@ -132,7 +132,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ae"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-account",
  "artisan-api",
@@ -954,7 +954,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "artisan-account"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-api",
  "artisan-runtime",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "artisan-api"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "artisan-folders"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "axum",
  "fuser",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "artisan-markdown-index"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-api",
  "pulldown-cmark",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "artisan-mentions"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "divan",
  "workspace-hack",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "artisan-paths"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "hex",
  "rustix",
@@ -1073,7 +1073,7 @@ dependencies = [
 
 [[package]]
 name = "artisan-payload"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "flate2",
  "tempfile",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "artisan-runtime"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "futures",
  "thiserror 2.0.20",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "artisan-updates"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-paths",
  "diagnostics",
@@ -1648,7 +1648,7 @@ dependencies = [
 
 [[package]]
 name = "build-info"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "bumpalo"
@@ -2367,7 +2367,7 @@ dependencies = [
 
 [[package]]
 name = "diagnostics"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "addr2line 0.27.1",
  "artisan-paths",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "editor-aqua"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-a11y-uia",
@@ -2632,14 +2632,14 @@ dependencies = [
 
 [[package]]
 name = "editor-assets"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "workspace-hack",
 ]
 
 [[package]]
 name = "editor-audio"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-runtime",
  "block2 0.6.2",
@@ -2666,7 +2666,7 @@ dependencies = [
 
 [[package]]
 name = "editor-composer"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-core",
@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "editor-conversation"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-core",
@@ -2740,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "editor-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "artisan-account",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "editor-inspector"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-core",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "editor-marketplace"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-core",
@@ -2818,7 +2818,7 @@ dependencies = [
 
 [[package]]
 name = "editor-settings"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-core",
@@ -2849,7 +2849,7 @@ dependencies = [
 
 [[package]]
 name = "editor-sidebar"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-core",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "editor-sources"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-text",
@@ -2893,7 +2893,7 @@ dependencies = [
 
 [[package]]
 name = "editor-speech"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-paths",
  "cpal",
@@ -2924,7 +2924,7 @@ dependencies = [
 
 [[package]]
 name = "editor-ui"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aqua",
  "aqua-core",
@@ -3021,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "editor-web"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-account",
  "artisan-api",
@@ -3367,7 +3367,7 @@ checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
 name = "forge"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-api",
  "artisan-paths",
@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "forge-browser"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-account",
  "artisan-api",
@@ -3424,7 +3424,7 @@ dependencies = [
 
 [[package]]
 name = "forge-content"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-api",
  "hex",
@@ -3436,7 +3436,7 @@ dependencies = [
 
 [[package]]
 name = "forge-desktop"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-api",
  "ashpd",
@@ -3461,7 +3461,7 @@ dependencies = [
 
 [[package]]
 name = "forge-engines"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-api",
  "artisan-mentions",
@@ -3509,7 +3509,7 @@ dependencies = [
 
 [[package]]
 name = "forge-http"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-account",
  "artisan-api",
@@ -3563,7 +3563,7 @@ dependencies = [
 
 [[package]]
 name = "forge-isolation"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "diagnostics",
  "libc",
@@ -3578,7 +3578,7 @@ dependencies = [
 
 [[package]]
 name = "forge-mcp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-account",
  "artisan-api",
@@ -3605,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "forge-runs"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-api",
  "artisan-paths",
@@ -3642,7 +3642,7 @@ dependencies = [
 
 [[package]]
 name = "forge-store"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "artisan-api",
  "artisan-markdown-index",
@@ -7990,7 +7990,7 @@ dependencies = [
 
 [[package]]
 name = "test-support"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "accesskit_consumer",
  "aqua",
@@ -9924,7 +9924,7 @@ dependencies = [
 
 [[package]]
 name = "workspace-hack"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aho-corasick",
  "aqua-ime-tsf",

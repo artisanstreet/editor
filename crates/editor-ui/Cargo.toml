@@ -92,7 +92,7 @@ tree-sitter-lua.workspace = true
 tree-sitter-powershell.workspace = true
 tree-sitter-sequel.workspace = true
 tree-sitter-swift.workspace = true
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
 ufbx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net", "fs"] }
 
