@@ -1208,7 +1208,7 @@ function rhythm(samples,rate){
  const n=Math.ceil(samples.length*100/rate)
  const bass=new Float32Array(n),air=new Float32Array(n),level=new Float32Array(n),flux=new Float32Array(n)
  const low=1-Math.exp(-2*Math.PI*146/rate),mid=1-Math.exp(-2*Math.PI*2200/rate)
- let l=0,m=0,a=0,prev=0
+ let l=0,m=0,a=0
  for(let i=0;i<n;i++){
   let b=0,h=0,e=0
   const start=Math.floor(i*rate/100),end=Math.min(samples.length,Math.floor((i+1)*rate/100))
@@ -1223,9 +1223,20 @@ function rhythm(samples,rate){
   bass[i]=Math.sqrt(b/count)
   air[i]=Math.sqrt(h/count)
   level[i]=Math.sqrt(e/count)
-  const power=Math.log1p(55*bass[i])+.46*Math.log1p(45*air[i])+.32*Math.log1p(32*level[i])
-  flux[i]=Math.max(0,power-prev)
-  prev=.72*power+.28*prev
+ }
+ for(const [band,weight] of [[bass,1],[air,1.15],[level,.72]]){
+  let history=0
+  for(let i=0;i<n;i++){
+   const power=Math.log1p(48*band[i])
+   flux[i]+=weight*Math.max(0,power-history-.045)
+   history=Math.max(power,history*.76+power*.24)
+  }
+ }
+ const onsets=flux.slice()
+ for(let i=0;i<n;i++){
+  let sum=0
+  for(let j=Math.max(0,i-15);j<=Math.min(n-1,i+15);j++)sum+=onsets[j]
+  flux[i]=Math.min(3,Math.max(0,onsets[i]-sum/24))
  }
  const envelope=new Float32Array(n)
  for(let i=0;i<n;i++){
@@ -1258,18 +1269,37 @@ function rhythm(samples,rate){
   for(let tempo=70;tempo<=190;tempo+=.25){
    const period=6000/tempo
    const score=.56*at(period)+.29*at(2*period)+.15*at(3*period)
-   const weight=1-.12*Math.abs(Math.log2(tempo/122))+(Math.abs(prior-tempo)<2?.055:0)
+   const weight=1-.05*Math.abs(Math.log2(tempo/122))+(Math.abs(prior-tempo)<2?.055:0)
    if(score*weight>best){best=score*weight;bpm=tempo;raw=score}
   }
   if(bpm>=78&&bpm<=95&&at(3000/bpm)>.87*raw&&at(9000/bpm)>.84*raw)bpm*=2
   const background=mean*mean/(width*total+1e-8)
   const strength=(raw-background)/Math.max(.02,1-background)
-  if(attacks<width/135||strength<.27||volume/width<.0006||width<155||!bpm){
-   windows.push(null)
-   prior=0
+  const audible=attacks>=width/135&&volume/width>=.0006&&width>=155
+  prior=audible&&strength>=.11?bpm:0
+  windows.push({start,end,bpm,strength,audible})
+ }
+ const votes=new Map()
+ let totalVotes=0
+ for(const w of windows){
+  if(!w.audible||w.strength<.11)continue
+  const key=Math.round(w.bpm)
+  votes.set(key,(votes.get(key)||0)+w.strength)
+  totalVotes+=w.strength
+ }
+ const winner=[...votes].sort((a,b)=>b[1]-a[1])[0]
+ const anchor=winner&&winner[1]>=totalVotes*.38?winner[0]:0
+ let previous=null
+ for(const w of windows){
+  const {start,end}=w
+  const related=[1,.5,2,2/3,1.5].some(f=>Math.abs(w.bpm-anchor*f)<1.8)
+  if(anchor&&(related||w.strength<.19))w.bpm=anchor
+  if(!w.audible||(!anchor&&w.strength<.11)){
+   w.bpm=0
+   previous=null
    continue
   }
-  const period=6000/bpm
+  const period=6000/w.bpm
   let peak=0,phase=0
   for(let shift=0;shift<period;shift+=.5){
    let score=0,count=0
@@ -1279,25 +1309,38 @@ function rhythm(samples,rate){
     count++
    }
    score/=Math.sqrt(count)
+   if(previous&&previous.bpm===w.bpm)score*=1+.46*Math.cos(2*Math.PI*(start+shift-previous.phase)/period)
    if(score>peak){peak=score;phase=start+shift}
   }
-  prior=bpm
-  windows.push({period,bpm,phase,strength})
+  w.period=period
+  w.phase=phase
+  previous=w
  }
  const beats=[]
  let last=-Infinity
  for(let i=0;i<windows.length;i++){
   const section=windows[i]
-  if(!section)continue
   const {period,phase,bpm,strength}=section
   const start=Math.max(0,200*i-100),end=Math.min(n,start+(i?200:100))
-  for(let t=phase+Math.ceil(((i?start:-4)-phase)/period)*period;t<end;t+=period){
+  if(!section.audible)continue
+  const pulses=[]
+  if(bpm){
+   for(let t=phase+Math.ceil(((i?start:-4)-phase)/period)*period;t<end;t+=period)pulses.push(t)
+  }else{
+   for(let t=start;t<end;t++){
+    if(t-last<32||flux[t]<.19)continue
+    let strongest=true
+    for(let k=t-16;k<=t+16;k++)if(flux[k]>flux[t])strongest=false
+    if(strongest)pulses.push(t)
+   }
+  }
+  for(const t of pulses){
    let hit=Math.max(0,Math.round(t)),score=0
    for(let j=hit-5;j<=Math.round(t)+5;j++){
     const value=(flux[j]||0)*Math.exp(-.085*(j-t)**2)
     if(value>score){score=value;hit=j}
    }
-   if(hit-last<period*.66)continue
+   if(hit>=n-2||hit-last<(bpm?period*.66:32))continue
    let kick=0,snap=0,power=0,old=0
    for(let j=hit;j<hit+12;j++){
     kick=Math.max(kick,bass[j]||0)
@@ -1306,7 +1349,7 @@ function rhythm(samples,rate){
    }
    for(let j=hit-150;j<hit-15;j++)old+=(level[j]||0)/135
    if(power<.0008)continue
-   beats.push({time:hit/100,bpm,period:period/100,strength,kick,snap,power,old,score})
+   beats.push({time:hit/100,bpm,period:bpm?period/100:.48,strength:bpm?Math.max(.26,strength):.32,kick,snap,power,old,score})
    last=hit
   }
  }
@@ -1459,7 +1502,7 @@ function dance(steps,time,shape,face){
 }
 function paintMusic(time){
  const frame=dance(music.analysis||[],time,state.shape,state.face)
- const label=!music.analysis?'Analyzing…':!music.analysis.length?'No beat':frame?frame.bpm+' BPM':'Listening…'
+ const label=!music.analysis?'Analyzing…':!music.analysis.length?'No beat':frame?.bpm?frame.bpm+' BPM':frame?'Pulse':'Listening…'
  if($('#speed').textContent!==label)$('#speed').textContent=label
  if(!reduced.matches){
   const f=transforms(frame?.pose||pose('idle',0,state.face))
@@ -1547,7 +1590,7 @@ async function loadMusic(file){
    music.worker=null
    music.analysis=e.data
    if(!music.analysis.length)notify('No steady beat detected')
-   if(!music.source)$('#speed').textContent=music.analysis.length?Math.round(music.analysis[0].bpm)+' BPM':'No beat'
+   if(!music.source)$('#speed').textContent=music.analysis.length?(music.analysis[0].bpm?Math.round(music.analysis[0].bpm)+' BPM':'Pulse'):'No beat'
   }
   worker.onerror=()=>{
    worker.terminate()
