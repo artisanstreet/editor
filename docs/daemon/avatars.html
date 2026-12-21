@@ -263,6 +263,10 @@ function reflectMetal(out,index,material,table,u,v,w,ao){
 }
 const extent=[2.18,2.18,2.44,2.72,2.63,2.46]
 const lift=[0,0,-.151,0,-.132,-.17]
+const spacing=[.289,.265,.26,.279,.308,.263,.27,.246,.25,.26,.24,.258]
+const eyeSizes=[.156,.127,.156,.179,.161,.235]
+const antennaHeights=[.788,.742,.81,.673,.552,.596,.54,.81,.662,.76,.791,.775]
+const crownHeights=[.58,.75,.756,.674,.55,.602,.538,.8,.68,.754,.77,.73]
 const heights=[.023,-.095,-.07,-.09,-.045,-.17,-.055,-.055,.028,.016,-.06,-.024]
 function render(canvas,s,n,bodyOnly=false,quality=false){
  canvas.width=canvas.height=n
@@ -277,17 +281,17 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
  const parts=new Uint8Array(n*n)
  const eyeline=heights[shape]
  const single=s.face===5
- const space=single?0:[.289,.265,.26,.279,.308,.263,.27,.246,.25,.26,.24,.258][shape]
- const size=[.156,.127,.156,.179,.161,.235][s.face]
+ const space=single?0:spacing[shape]
+ const size=eyeSizes[s.face]
  const eyeZ=Math.sqrt(Math.max(.01,field(space,eyeline,shape)))
  const eyeDepth=eyeZ+.058
- const top=[.788,.742,.81,.673,.552,.596,.54,.81,.662,.76,.791,.775][shape]
+ const top=antennaHeights[shape]
  const extra=bodyOnly?0:s.extra
  const shine=s.material===0?.76:.94
- const baseY=[.58,.75,.756,.674,.55,.602,.538,.8,.68,.754,.77,.73][shape]
+ const baseY=crownHeights[shape]
  const bodyMetal=s.layer==='eyes'?null:conductors[s.material]
  const metalMap=bodyMetal?ggxTable(bodyMetal[3],quality):null
- const crownMap=extra===2&&s.layer!=='eyes'?ggxTable(conductors[3][3],quality):null
+ const crownMap=(s.probe===7||extra===2)&&s.layer!=='eyes'?ggxTable(conductors[3][3],quality):null
  const surface=new Float32Array(n*n)
  let hitDepth=0
  function hit(x,y,v){
@@ -368,7 +372,7 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
   for(let i=1;i<n-1;i++){
    const x=co(i),p=j*n+i
    if(s.layer==='eyes'&&(Math.abs(y-eyeline)>.36||Math.abs(x)>.57))continue
-   const v=s.layer==='eyes'?0:field(x,y,shape)
+   const v=s.layer==='eyes'||s.probe?0:field(x,y,shape)
    surface[p]=v
    parts[p]=hit(x,y,v)
    z[p]=hitDepth
@@ -378,7 +382,7 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
  for(let j=1;j<n-1;j++){
   const y=co(j)+offset
   for(let i=1;i<n-1;i++){
-   const p=j*n+i,k=parts[p]
+   const p=j*n+i,k=s.probe||parts[p]
    if(!k)continue
    const x=co(i),a=Math.abs(x),d=z[p]
    const slope=b=>(surf(p-b,k)?z[p-b]:parts[p-b]?d:0)-(surf(p+b,k)?z[p+b]:parts[p+b]?d:0)
@@ -386,8 +390,14 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
    const factor=body?1/(4*unit*d):1/(2*unit)
    let u=body?(surface[p-1]-surface[p+1])*factor:slope(1)*factor
    let v=body?(surface[p-n]-surface[p+n])*factor:slope(n)*factor
-   const w=1/Math.sqrt(1+u*u+v*v)
+   let w=1/Math.sqrt(1+u*u+v*v)
    u*=w;v*=w
+   if(s.probe){
+    const du=2*i/(n-1)-1,dv=2*j/(n-1)-1
+    const radial=Math.min(1,du*du+dv*dv)
+    const f=Math.sqrt((2-radial)/Math.max(1,du*du+dv*dv))
+    u=du*f;v=dv*f;w=1-radial
+   }
    let ao=1
    if(body&&!bodyOnly){
     const dx=(x-(x<0?-space:space))/size-s.lookX*.24
@@ -432,6 +442,7 @@ function render(canvas,s,n,bodyOnly=false,quality=false){
    out[p*4+3]=255
   }
  }
+ if(s.probe)return new Uint32Array(out.buffer)
  const nearby=[0,1,-1,n,-n,n+1,n-1,1-n,-n-1]
  const pixels=new Uint32Array(out.buffer)
  const steps=quality?6:4
@@ -646,7 +657,8 @@ function panel(){
  lockButtons()
 }
 function update(){
- if(behavior!=='idle'&&behaviorFace!==state.face)play(behavior)
+ if(behavior==='done')play('idle')
+ else if(behavior!=='idle'&&behaviorFace!==state.face)play(behavior)
  const focused=document.activeElement
  const focusInPanel=focused.closest('#detail')
  const index=focusInPanel?[...focusInPanel.querySelectorAll('button,input')].indexOf(focused):-1
@@ -670,6 +682,7 @@ function update(){
 }
 let previous=null,queued=false
 function preview(patch){
+ if(behavior==='done')play('idle')
  if(!('lookX' in patch))invalidate()
  previous??=state
  state={...state,...patch}
@@ -793,6 +806,193 @@ $('#save').onclick=()=>{
   }),true)
  })
 }
+const turnCanvas=document.createElement('canvas')
+const turnMini=document.createElement('canvas')
+bodyLayer.parentElement.append(turnCanvas)
+$('#miniBody').parentElement.append(turnMini)
+let turnFrame=0
+function showTurn(amount){
+ turnCanvas.hidden=turnMini.hidden=!amount
+ const opacity=amount===1?'0':''
+ for(const node of [bodyLayer,gaze,$('#miniBody'),$('#miniGaze')])node.style.opacity=opacity
+ turnCanvas.style.opacity=turnMini.style.opacity=String(amount)
+}
+function endTurn(){
+ cancelAnimationFrame(turnFrame)
+ showTurn(0)
+}
+function turnGeometry(s,n){
+ const step=extent[s.extra]/n
+ const half=n/2,offset=lift[s.extra]
+ const layers=[]
+ const probe=document.createElement('canvas')
+ const textures=new Map()
+ const top=antennaHeights[s.shape],base=crownHeights[s.shape]
+ const space=s.face===5?0:spacing[s.shape],eyeY=heights[s.shape],size=eyeSizes[s.face]
+ const body=(x,y)=>field(x,y,s.shape)
+ function solid(kind,depth,left,right,low,high,test,samples=26){
+  if(!textures.has(kind))textures.set(kind,render(probe,{...s,probe:kind},256,true))
+  const origin=Math.max(0,Math.floor(half+(low-offset)/step))
+  const limit=Math.min(n,Math.ceil(half+(high-offset)/step))
+  const rows=new Uint32Array(limit-origin+1)
+  const data=new Float32Array((limit-origin)*(samples+1)*18)
+  const pitch=(right-left)/samples
+  let count=0
+  function vertex(x,y,d){
+   const z=Math.sqrt(Math.max(0,d))
+   const h=.0005
+   const u=test(x-h,y)-test(x+h,y),v=test(x,y-h)-test(x,y+h)
+   const w=4*h*z
+   const scale=1/Math.sqrt(u*u+v*v+w*w+1e-24)
+   data[count++]=x/step
+   data[count++]=z/step
+   data[count++]=u*scale
+   data[count++]=v*scale
+   data[count++]=w*scale
+   data[count++]=d<0?0:1
+  }
+  for(let j=origin;j<limit;j++){
+   const y=(j+.5-half)*step+offset
+   let prev=test(left,y)
+   for(let i=1;i<=samples;i++){
+    const x=left+i*pitch
+    const d=test(x,y)
+    if((prev>0)!==(d>0)){
+     const edge=x-pitch*d/(d-prev)
+     vertex(edge,y,0)
+     if(d<=0)data[count-1]=0
+    }
+    if(d>0)vertex(x,y,d)
+    prev=d
+   }
+   rows[j-origin+1]=count
+  }
+  layers.push({data,rows,origin,limit,center:depth/step,texture:textures.get(kind)})
+ }
+ function ellipsoid(k,x,y,z,w,h,d,tilt=0){
+  const span=h+Math.abs(tilt*w)
+  solid(k,z,x-w-.001,x+w+.001,y-span,y+span,(a,b)=>oval(a-x,b-y+tilt*(a-x),w,h,d))
+ }
+ solid(1,0,-1,1,-.94,.94,body,196)
+ for(const side of s.face===5?[1]:[-1,1]){
+  const shut=s.face===2||s.face===3||(s.face===4&&side===1)
+  const x=side*space+(shut?0:s.lookX*.24*size)
+  const y=eyeY+(shut?0:s.lookY*.29*size)
+  const z=Math.sqrt(body(x,y))
+  const slit=s.face===0||s.face===4
+  const height=size*(slit?1.19:1.055),width=size*(slit?.633:1)
+  if(shut){
+   solid(3,z+.026,x-size,x+size,y-size,y+size,(a,b)=>{
+    const ex=(a-x)/size,ey=(b-y)/size
+    const c=s.face===2?ey+.32-.74*ex*ex:ey-.16+.31*ex*ex
+    return (.027-sq(Math.max(0,Math.abs(ex)-.78))-sq(c))*size*size
+   },48)
+  }else{
+   const eye=(a,b)=>1-sq((a-x)/width)-((b-y)/height)**(slit?4:2)
+   solid(3,z-.012,x-width-.001,x+width+.001,y-height,y+height,(a,b)=>eye(a,b)*sq(size*.68),42)
+   const radius=size*(s.face===1?.21:.12)
+   const px=x-size*(s.face===1?.29:.18),py=y-size*(s.face===1?.39:.56)
+   ellipsoid(4,px,py,z-.008+size*.68*Math.sqrt(eye(px,py)),radius,radius,.012)
+  }
+ }
+ if(s.extra===1){
+  for(let i=0;i<180;i++){
+   const t=i*Math.PI/90,x=.946*Math.cos(t),z=.946*Math.sin(t)
+   ellipsoid(6,x,.31*z-.29*x,z,.032,.016,.032)
+  }
+  ellipsoid(2,.82,-.094,.466,.09,.09,.09)
+ }
+ if(s.extra===2){
+  const y=.126-base
+  solid(7,.19,-.35,.35,y-.36,y+.04,(x,b)=>{
+   const h=b-y,a=Math.abs(x)
+   const valley=Math.max(.35-1.41*a,.084+1.04*(a-.19))
+   return Math.min(sq(.279-.16*h)-x*x,.03-h,h+valley)
+  },88)
+  for(const side of [-1,0,1])ellipsoid(7,side*.31,y-(side?.215:.346),.19,.044,.044,.044)
+  ellipsoid(8,0,y-.073,.46,.047,.064,.038)
+ }
+ if(s.extra===3)for(const sign of [-1,1]){
+  ellipsoid(9,sign*.87,-.19,-.17,.381,.129,.155,.67*sign)
+  ellipsoid(9,sign*.83,-.014,-.17,.36,.128,.138,.21*sign)
+  ellipsoid(9,sign*.755,.157,-.17,.31,.118,.115,-.23*sign)
+ }
+ if(s.extra===4)for(const side of [-1,1]){
+  solid(5,0,side*.33-.2,side*.33+.2,-top-.24,-top+.32,(x,y)=>sq(.025)-sq(x-side*(.33-.36*(y+top+.1))))
+  ellipsoid(6,side*.38,-top-.216,0,.103,.103,.103)
+ }
+ if(s.extra===5){
+  solid(10,0,-.06,.06,-base-.22,-base+.16,(x,y)=>sq(.025)-sq(x-.026*Math.sin(14*(y+base))))
+  ellipsoid(10,.171,-base-.241,0,.195,.114,.102,.54)
+  ellipsoid(11,-.148,-base-.178,0,.157,.092,.085,-.46)
+ }
+ return layers
+}
+function turnRenderer(s){
+ const n=1024
+ const layers=turnGeometry(s,n)
+ turnCanvas.width=turnCanvas.height=n
+ const ctx=turnCanvas.getContext('2d')
+ const image=ctx.createImageData(n,n)
+ const pixels=new Uint32Array(image.data.buffer)
+ const depth=new Float32Array(n*n)
+ return angle=>{
+  pixels.fill(0)
+  depth.fill(-Infinity)
+  const cos=Math.cos(angle),sin=Math.sin(angle)
+  for(const {data,rows,origin,limit,center,texture} of layers){
+   for(let j=origin;j<limit;j++){
+    const end=rows[j-origin+1]
+    const start=rows[j-origin]
+    if(start===end)continue
+    for(let sign=-1;sign<=1;sign+=2){
+     let x=0,z=0,u=0,v=0,w=0
+     for(let i=start;i<end;i+=6){
+      const a=data[i],b=center+sign*data[i+1]
+      const nextX=a*cos+b*sin+n/2-.5,nextZ=b*cos-a*sin
+      const nextU=data[i+2]*cos+sign*data[i+4]*sin
+      const nextV=data[i+3],nextW=sign*data[i+4]*cos-data[i+2]*sin
+      if(i>start&&data[i-1]&&sign*(nextX-x)>0){
+       const first=Math.max(0,Math.ceil(Math.min(x,nextX)))
+       const last=Math.min(n,Math.ceil(Math.max(x,nextX)))
+       for(let col=first;col<last;col++){
+        const t=(col-x)/(nextX-x)
+        const p=j*n+col,d=mix(z,nextZ,t)
+        if(d<=depth[p])continue
+        const scale=127/Math.sqrt(1+Math.max(0,mix(w,nextW,t)))
+        const tx=Math.floor(128+scale*mix(u,nextU,t))
+        const ty=Math.floor(128+scale*mix(v,nextV,t))
+        depth[p]=d
+        pixels[p]=texture[clamp(ty,1,254)*256+clamp(tx,1,254)]
+       }
+      }
+      x=nextX;z=nextZ;u=nextU;v=nextV;w=nextW
+     }
+    }
+   }
+  }
+  ctx.putImageData(image,0,0)
+  thumbnail(turnCanvas,turnMini)
+ }
+}
+let storedTurn
+function prepareTurn(){
+ const key=JSON.stringify(state)
+ if(storedTurn?.key!==key)storedTurn={key,draw:turnRenderer(state)}
+}
+function startTurn(clock){
+ function tick(){
+  if(animations[0]!==clock)return
+  const t=clock.currentTime/1000
+  if(t>=1.35){showTurn(0);return}
+  const angle=360*ease((t-.19)/.91)-13*bell(t,.2,.072,.123)+9*bell(t,1.06,.082,.107)-2.9*bell(t,1.225,.07,.069)
+  const amount=ease(Math.abs(angle-(t<.645?0:360))/6)
+  if(amount>0)storedTurn.draw(angle*Math.PI/180)
+  showTurn(amount)
+  turnFrame=requestAnimationFrame(tick)
+ }
+ turnFrame=requestAnimationFrame(tick)
+}
 const behaviors={
  idle:{label:'Idle',duration:0},
  thinking:{label:'Thinking',duration:5,repeat:true},
@@ -856,17 +1056,16 @@ function pose(mode,t,face){
  }else if(mode==='done'){
   const hop=jump(t,.235,1.026),bounce=jump(t,1.095,1.405)
   const wind=bell(t,.198,.079,.125)
-  const turn=clamp((t-.195)/.91)
   const land=bell(t,1.052,.061,.075)
   const settle=bell(t,1.41,.051,.071)
   x=-1.24*wind+1.33*hop-1.12*bounce
   y=-7.65*hop-1.7*bounce
-  angle=-17*wind+360*ease(turn)+11.1*bell(t,1.053,.099,.116)-4.1*bell(t,1.254,.076,.102)+1.22*settle
+  angle=0
   squash=.103*wind-.052*bell(t,.334,.063,.127)+.018*bell(t,.675,.146)-.031*bell(t,.958,.092,.051)+.099*land-.024*bell(t,1.18,.066)+.034*settle
   dx=-1.28*wind+1.63*bell(t,.312,.072,.174)
   dy=-1.45*wind+1.37*land
   lids=1-blink(t,1.038)
-  skew=-3.2*wind+2.1*land-.76*settle
+  skew=0
  }else if(mode==='sleep'){
   const cycle=2*Math.PI*t/5.6
   const breathe=phase=>.5-.5*Math.cos(phase+.32*Math.sin(phase))
@@ -893,6 +1092,8 @@ let behavior='idle',behaviorFace=state.face,animations=[],transition=[],samplePo
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 function play(mode){
  if(typeof mode!=='string'||!Object.hasOwn(behaviors,mode))return
+ endTurn()
+ if(mode==='done'&&!reduced.matches)prepareTurn()
  const clock=transition[0]??animations[0]
  const elapsed=(clock?.currentTime??0)/1000
  const rest=pose('idle',0,state.face)
@@ -948,6 +1149,7 @@ function play(mode){
  }
  if(mode==='done'){
   const spin=animations[0]
+  startTurn(spin)
   spin.onfinish=()=>{if(animations[0]===spin)play('idle')}
  }
  if(document.hidden)for(const a of [...animations,...transition])a.pause()
