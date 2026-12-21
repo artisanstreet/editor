@@ -228,13 +228,13 @@ impl Controls {
         &self,
         prefs: &Preferences,
         theme: &ArtisanTheme,
-        emit: Rc<dyn Fn(ViewAction)>,
+        emit: &Rc<dyn Fn(ViewAction)>,
     ) -> [Popup; 4] {
         [
-            self.quality.popup(prefs.quality, theme, &emit),
-            self.limit.popup(prefs.limit, theme, &emit),
-            self.size.popup(prefs.actual, theme, &emit),
-            self.keyboard.popup(prefs.keyboard, theme, &emit),
+            self.quality.popup(prefs.quality, theme, emit),
+            self.limit.popup(prefs.limit, theme, emit),
+            self.size.popup(prefs.actual, theme, emit),
+            self.keyboard.popup(prefs.keyboard, theme, emit),
         ]
     }
 

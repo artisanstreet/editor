@@ -230,6 +230,8 @@ impl EditorPreferences {
         };
         let curated = stored("curated_models").and_then(Value::as_bool);
         Self {
+            remote_desktops: serde_json::from_value(declared(artisan_api::desktop::SETTINGS_KEY))
+                .expect("invariant: validated remote desktop preferences decode"),
             theme: match stored("theme").and_then(Value::as_str) {
                 Some("light") => ThemePreference::Light,
                 Some("dark") => ThemePreference::Dark,
@@ -240,8 +242,6 @@ impl EditorPreferences {
             },
             notifications: switch("notifications"),
             cache_warnings: switch("cache_warnings"),
-            remote_desktops: serde_json::from_value(declared(artisan_api::desktop::SETTINGS_KEY))
-                .expect("invariant: validated remote desktop preferences decode"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),
             hide_bad_model_options: curated.map_or_else(
