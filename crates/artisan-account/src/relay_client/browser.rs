@@ -4,8 +4,8 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
 use super::{
-    Frame, Inbound, OpenFailure, Outbound, PING_INTERVAL, RELAY_PING, RELAY_PONG, RelayClose,
-    ServerFrame, Socket, SocketError,
+    Frame, Inbound, OpenFailure, Outbound, PING_INTERVAL, RELAY_PING, RELAY_PONG, RedialGate,
+    RelayClose, ServerFrame, Socket, SocketError,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -180,6 +180,7 @@ impl Drop for BrowserSocket {
 pub(super) async fn connect_socket(
     url: &str,
     token: CancellationToken,
+    gate: RedialGate,
 ) -> Result<Socket, OpenFailure> {
     let connect = |source| OpenFailure::Connect {
         url: url.to_owned(),
@@ -195,6 +196,9 @@ pub(super) async fn connect_socket(
             .run_until_cancelled(socket.pump(outgoing, &incoming))
             .await;
         if let Some(Err(error)) = result {
+            if let Some(close) = error.relay_close() {
+                gate.observe(close);
+            }
             publish(&incoming, Err(error));
         }
         pump_token.cancel();

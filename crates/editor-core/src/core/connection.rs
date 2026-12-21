@@ -346,7 +346,7 @@ pub async fn run(
             tokio::select! {
                 Ok(()) = artisan_runtime::sleep(wait) => {},
                 () = retry.notified() => {},
-                _ = observed.changed() => {},
+                _ = observed.changed(), if Redial::after(close) == Redial::Backoff => {},
             }
         } else {
             tracing::warn!(

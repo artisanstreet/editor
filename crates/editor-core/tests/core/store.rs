@@ -441,6 +441,61 @@ fn a_relayed_forge_that_failed_to_open_is_dialled_again_without_a_click() {
     });
 }
 
+#[test]
+fn focus_and_sync_leave_a_refused_relay_alone_until_a_manual_retry() {
+    use test_support::editor::account::{TicketRefusal, refuse_next_ticket};
+    for (refusal, reason) in [
+        (TicketRefusal::Quota, "remote data"),
+        (TicketRefusal::Forbidden, "removed"),
+    ] {
+        let mut stubbed = test_support::editor::core::StubbedHost::start(
+            test_support::editor::forge::empty_state(),
+            axum::Router::new(),
+        );
+        stubbed.core.account_mut().set_relay_enabled(false);
+        stubbed.settle("the Forge to disconnect", |core, host| {
+            core.host(host).is_none()
+        });
+        let account = &stubbed.core.account().profile().unwrap().account_id;
+        refuse_next_ticket(account, refusal);
+        stubbed.core.account_mut().set_relay_enabled(true);
+        stubbed.settle("the refused ticket to be reported", |core, _| {
+            core.account().last_error().is_some()
+        });
+        let headline = stubbed
+            .core
+            .account()
+            .last_error()
+            .unwrap()
+            .headline()
+            .to_owned();
+        stubbed.core.reconnect_now();
+        assert!(
+            !stubbed.core.machine_connecting(&stubbed.host.0),
+            "focus retried {refusal:?}"
+        );
+        stubbed.core.account_mut().refresh();
+        test_support::wait::wait_until("the account to refresh", Duration::from_secs(10), || {
+            stubbed.core.drain().iter().any(|event| {
+                matches!(
+                    event,
+                    editor_core::CoreEvent::Account(editor_core::AccountEvent::Synced)
+                )
+            })
+        });
+        assert!(
+            !stubbed.core.machine_connecting(&stubbed.host.0)
+                && stubbed.core.host(&stubbed.host).is_none(),
+            "sync retried {refusal:?}"
+        );
+        assert!(headline.contains(reason), "{headline}");
+        stubbed.core.connect_machine(&stubbed.host.0);
+        stubbed.settle("the requested reconnection", |core, host| {
+            core.host(host).is_some_and(editor_core::HostData::is_live)
+        });
+    }
+}
+
 fn joins_while_the_editor_is_open(notice: impl FnOnce(&mut Core)) {
     let mut stubbed = test_support::editor::core::StubbedHost::start(
         test_support::editor::forge::empty_state(),
