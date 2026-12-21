@@ -9856,6 +9856,7 @@ dependencies = [
  "aho-corasick",
  "aqua-ime-tsf",
  "arrayvec",
+ "ashpd",
  "axum",
  "base64 0.22.1",
  "bitflags 2.13.1",
