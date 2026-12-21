@@ -392,11 +392,15 @@ fn conversation_row(
     .selected(selected)
     .disabled(available.is_none())
     .on_activate(move || emit(action.clone()));
-    if let Some(thread) = available
-        && let Some(indicator) =
-            crate::sidebar::row::indicator(theme, crate::sidebar::list::row_state(host, thread))
-    {
-        item = item.trailing(indicator);
+    if let Some(thread) = available {
+        let state = if host.pending_worker(&id).is_some() {
+            crate::sidebar::list::RowState::Waiting
+        } else {
+            crate::sidebar::list::row_state(host, thread)
+        };
+        if let Some(indicator) = crate::sidebar::row::indicator(theme, state) {
+            item = item.trailing(indicator);
+        }
     }
     item.build()
 }

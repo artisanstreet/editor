@@ -124,30 +124,102 @@ fn pending(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> Vec<Element> {
     tasks.sort_by_key(|(_, thread)| std::cmp::Reverse(thread.activity_at));
     tasks
         .into_iter()
-        .map(|(host, thread)| {
-            let key = format!("daemon-review-{}-{}", host.id, thread.id);
-            let navigate = open(host, thread.id.clone());
-            let review = Rc::clone(emit);
-            let title = label(host, &thread.project_id);
-            let detail = thread
-                .title
-                .as_deref()
-                .unwrap_or("A task is waiting for your answer.");
-            ui::row(
-                theme,
-                title,
-                detail,
-                Some(ui::button(
-                    theme,
-                    key,
-                    "Review",
-                    ButtonTone::Neutral,
-                    false,
-                    move || review(navigate.clone()),
-                )),
-            )
-        })
+        .map(|(host, thread)| review(host, thread, theme, emit))
         .collect()
+}
+
+pub(super) fn review(
+    host: &HostData,
+    thread: &artisan_api::Thread,
+    theme: &ArtisanTheme,
+    emit: &Emit,
+) -> Element {
+    let key = format!("daemon-review-{}-{}", host.id, thread.id);
+    let navigate = open(host, thread.id.clone());
+    let review = Rc::clone(emit);
+    let title = label(host, &thread.project_id);
+    let detail = thread
+        .title
+        .as_deref()
+        .unwrap_or("A task is waiting for your answer.");
+    ui::row(
+        theme,
+        title,
+        detail,
+        Some(ui::button(
+            theme,
+            key,
+            "Review",
+            ButtonTone::Neutral,
+            false,
+            move || review(navigate.clone()),
+        )),
+    )
+}
+
+pub(super) fn history(
+    host: &HostData,
+    thread: &artisan_api::Thread,
+    theme: &ArtisanTheme,
+    emit: &Emit,
+    quote: &Draft,
+    stop: impl Fn() + 'static,
+) -> Element {
+    let id = thread.project_id.conversation();
+    let navigate = open(host, id.clone());
+    let actions = Rc::clone(emit);
+    let draft = Rc::clone(quote);
+    let owner = host.id.clone();
+    let instance = host.instance();
+    let title = thread.title.as_deref().unwrap_or("Conversation");
+    let topic = format!("{title} (thread {})", thread.id);
+    let ready = host.threads.contains_key(&id);
+    let chat = ui::button(
+        theme,
+        "daemon-discuss",
+        "Discuss in chat",
+        ButtonTone::Primary,
+        !ready,
+        move || {
+            *draft.borrow_mut() = Some(Quote {
+                host: owner.clone(),
+                instance,
+                thread: id.clone(),
+                text: topic.clone(),
+            });
+            actions(navigate.clone());
+        },
+    );
+    let working = host.is_working(&thread.id);
+    let buttons = ui::actions()
+        .children(working.then(|| {
+            ui::button(
+                theme,
+                "daemon-stop-task",
+                "Stop",
+                ButtonTone::Neutral,
+                !host.is_live(),
+                stop,
+            )
+        }))
+        .child(chat)
+        .build();
+    let state = if working {
+        "Working"
+    } else if thread.is_drone() {
+        "Task history"
+    } else {
+        "Conversation history"
+    };
+    ui::card(
+        theme,
+        vec![ui::row(
+            theme,
+            state,
+            label(host, &thread.project_id),
+            Some(buttons),
+        )],
+    )
 }
 
 fn briefing(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> (Vec<Element>, String) {

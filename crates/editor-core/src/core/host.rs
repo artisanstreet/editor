@@ -593,10 +593,23 @@ impl HostData {
             .get(thread)
             .is_some_and(|items| !items.is_empty())
     }
+    pub fn pending_worker(&self, conversation: &ThreadId) -> Option<&Thread> {
+        self.waiting
+            .iter()
+            .filter(|(_, items)| !items.is_empty())
+            .filter_map(|(id, _)| self.threads.get(id))
+            .filter(|thread| {
+                !thread.archived && thread.parent_thread_id.as_ref() == Some(conversation)
+            })
+            .min_by_key(|thread| thread.activity_at)
+    }
+
     pub fn steer_interrupts(&self, thread: &ThreadId) -> bool {
-        self.runs
-            .get(thread)
-            .is_some_and(|run| run.status().is_live() && run.engine == EngineId::Claude)
+        !thread.is_daemon()
+            && self
+                .runs
+                .get(thread)
+                .is_some_and(|run| run.status().is_live() && run.engine == EngineId::Claude)
             && self
                 .turn_holders
                 .get(thread)

@@ -138,17 +138,21 @@ fn measured_composer(
             .cloned();
         composer.placeholder(host, question.as_ref())
     };
-    let card = owner.surface(
-        theme,
-        host,
-        &crate::composer::hosts::host_choices(core),
-        placeholder,
-        parts.questionnaires,
-        parts.attachments,
-        parts.mention_overlay,
-        parts.thread_error,
-        core.clock().now(),
-    );
+    let card = if let Some(history) = workspace.history_footer(core, host, theme) {
+        history
+    } else {
+        owner.surface(
+            theme,
+            host,
+            &crate::composer::hosts::host_choices(core),
+            placeholder,
+            parts.questionnaires,
+            parts.attachments,
+            parts.mention_overlay,
+            parts.thread_error,
+            core.clock().now(),
+        )
+    };
     let measure = aqua_ui::element::Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_prepaint(move |tree, node| {
@@ -175,6 +179,17 @@ fn measured_composer(
         .style(Style::new().transform(aqua_core::Transform2D::translate(0.0, shift)));
     if let Some(above) = above_composer {
         column = column.child(above);
+    }
+    if core.daemon_enabled()
+        && let Some(id) = core.workspace_screen().thread().filter(|id| id.is_daemon())
+        && let Some(worker) = host.pending_worker(id)
+    {
+        column = column.child(super::daemon::review(
+            host,
+            worker,
+            theme,
+            &workspace.sidebar_emit(false),
+        ));
     }
     Ok(column
         .child(card)

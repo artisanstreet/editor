@@ -1685,6 +1685,31 @@ impl Workspace {
         Rc::new(move |action| actions.borrow_mut().push_back(action))
     }
 
+    pub(super) fn history_footer(
+        &self,
+        core: &Core,
+        host: &crate::core::HostData,
+        theme: &crate::ui::theme::ArtisanTheme,
+    ) -> Option<aqua_ui::element::Element> {
+        let thread = core.workspace_screen().thread()?;
+        if !core.daemon_enabled() || thread.is_daemon() || host.is_waiting(thread) {
+            return None;
+        }
+        let actions = Rc::clone(&self.composer_actions);
+        Some(super::daemon::history(
+            host,
+            host.threads.get(thread)?,
+            theme,
+            &self.sidebar_emit(false),
+            &self.daemon_quote,
+            move || {
+                actions
+                    .borrow_mut()
+                    .push_back(crate::composer::view::ComposerAction::Stop);
+            },
+        ))
+    }
+
     pub(crate) fn home_view(
         &self,
         core: &Core,
