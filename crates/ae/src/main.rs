@@ -176,7 +176,7 @@ enum ForgeCommand {
     Restart,
     #[command(about = "Whether Forge runs, its account and engines, and any problems")]
     Status,
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[command(
         about = "Install Artisan Screen and request screen and input permissions on this Mac",
         hide = true
@@ -316,13 +316,13 @@ enum ForgeServiceError {
     Stop(#[from] service::StopError),
     #[error(transparent)]
     Restart(#[from] service::RestartError),
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[error("the Artisan Screen installer at {binary:?} exited with {status}")]
     ScreenExit {
         binary: PathBuf,
         status: std::process::ExitStatus,
     },
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[error("start the Artisan Screen installer with Forge at {}", binary.display())]
     InstallScreen {
         binary: PathBuf,
@@ -464,7 +464,7 @@ fn forge_service(command: &ForgeCommand, json: bool) -> Result<(), ForgeServiceE
         None => format!("Forge is running on {address}"),
     };
     match command {
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         ForgeCommand::InstallScreen => {
             use std::os::unix::process::CommandExt as _;
             let mut command = std::process::Command::new(&binary);
