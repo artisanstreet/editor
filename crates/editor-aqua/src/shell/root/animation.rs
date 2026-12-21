@@ -256,7 +256,7 @@ impl RootViews {
         let reduced = Self::reduced(ui);
         let now = shell.core.clock().now();
         self.animate_overlays(shell, ui, ctx, window, now);
-        let connecting = self.lost.animating(reduced);
+        let connecting = self.lost.needs_redraw(now, reduced);
         if let Some(key) = self.thread_loading.animated_key(
             now,
             reduced || matches!(shell.core.screen(), Screen::Settings(_)),
