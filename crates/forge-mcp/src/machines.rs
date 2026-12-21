@@ -1,4 +1,6 @@
-use artisan_account::relay_client::{DialRelayError, RelayCallError, RelayClient, TicketIssuer};
+use artisan_account::relay_client::{
+    DialRelayError, Fleet, RelayCallError, RelayClient, TicketIssuer,
+};
 use artisan_account::{CoreMachineClient, ReachableMachine, network::NetworkError};
 use artisan_api::{AgentState, ItemId, PeerAgent, PeerWatch};
 use forge_runs::{Hub, WatchedAgent};
@@ -16,6 +18,7 @@ pub enum Machines {
 pub struct Enrolled {
     core: CoreMachineClient,
     relay_base: String,
+    fleet: Fleet,
     routes: tokio::sync::Mutex<HashMap<String, RelayClient>>,
     lanes: std::sync::Mutex<HashMap<String, Vec<RelayClient>>>,
     watching: std::sync::Mutex<HashSet<ItemId>>,
@@ -63,6 +66,7 @@ impl Machines {
         Self::Enrolled(Arc::new(Enrolled {
             core,
             relay_base,
+            fleet: Fleet::default(),
             routes: tokio::sync::Mutex::new(HashMap::new()),
             lanes: std::sync::Mutex::new(HashMap::new()),
             watching: std::sync::Mutex::new(HashSet::new()),
@@ -336,7 +340,10 @@ impl Enrolled {
             self.core.account_id(),
             &machine.id,
             &machine.key_x,
-            TicketIssuer::Machine(self.core.clone()),
+            TicketIssuer::Machine {
+                core: self.core.clone(),
+                fleet: self.fleet.clone(),
+            },
         )
         .await?)
     }

@@ -448,7 +448,10 @@ pub enum TicketIssuer {
         core: CoreSessionClient,
         session: SessionToken,
     },
-    Machine(crate::CoreMachineClient),
+    Machine {
+        core: crate::CoreMachineClient,
+        fleet: Fleet,
+    },
 }
 
 impl TicketIssuer {
@@ -462,7 +465,7 @@ impl TicketIssuer {
                 core.issue_relay_ticket(session, target_machine_id, cnf_x_b64u)
                     .await
             }
-            Self::Machine(core) => core.dial_ticket(target_machine_id, cnf_x_b64u).await,
+            Self::Machine { core, .. } => core.dial_ticket(target_machine_id, cnf_x_b64u).await,
         }
     }
 }
@@ -1123,13 +1126,13 @@ impl Route {
             Carrier::Relay { base_url } => {
                 let base = ws_base(&base_url, &self.account, &self.machine)?;
                 let mut socket = match &self.issuer {
-                    TicketIssuer::Editor { fleet, .. } => {
+                    TicketIssuer::Editor { fleet, .. } | TicketIssuer::Machine { fleet, .. } => {
                         let url = format!("{base}/v1/fleet/{}", self.account);
                         fleet
                             .open(&url, &self.machine, ticket, parent.child_token())
                             .await?
                     }
-                    TicketIssuer::Machine(_) | TicketIssuer::Person { .. } => {
+                    TicketIssuer::Person { .. } => {
                         let url = format!("{base}/v1/route/{}/{}", self.account, self.machine);
                         connect_socket(&url, parent.child_token()).await?
                     }

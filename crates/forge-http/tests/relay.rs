@@ -564,21 +564,80 @@ async fn authenticate_side(
     Ok((sink, source))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "_tag")]
+enum FleetRequest {
+    Open {
+        route: u32,
+        machine: String,
+        ticket: String,
+    },
+    Authenticate {
+        route: u32,
+        sig: String,
+    },
+    Close {
+        route: u32,
+    },
+}
+
 async fn bridge(listener: tokio::net::TcpListener) {
     let (mut forge_sink, mut forge_source) = admit_side(&listener, "forge").await;
-    let (mut client_sink, mut client_source) = admit_side(&listener, "client").await;
+    let stream = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+        .await
+        .unwrap();
+    drop(listener);
+    let (mut client_sink, mut client_source) = stream.split();
+    let mut routes = HashMap::<ChannelId, u32>::new();
     loop {
         tokio::select! {
-            Some(Ok(message)) = forge_source.next() => {
-                if matches!(message, Ws::Binary(_)) {
-                    client_sink.send(message).await.unwrap();
+            Some(Ok(message)) = forge_source.next() => match message {
+                Ws::Binary(data) => {
+                    let channel = Frame::decode(&data).unwrap().channel;
+                    if let Some(route) = routes.get(&channel) {
+                        let mut reply = route.to_be_bytes().to_vec();
+                        reply.extend_from_slice(&data);
+                        client_sink.send(Ws::Binary(reply.into())).await.unwrap();
+                    }
                 }
-            }
-            Some(Ok(message)) = client_source.next() => {
-                if matches!(message, Ws::Binary(_)) {
-                    forge_sink.send(message).await.unwrap();
+                Ws::Text(text) if text.as_str() == RELAY_PING => {
+                    forge_sink.send(Ws::Text(RELAY_PONG.into())).await.unwrap();
                 }
-            }
+                Ws::Close(_) => return,
+                Ws::Ping(_) | Ws::Pong(_) | Ws::Text(_) | Ws::Frame(_) => {}
+            },
+            Some(Ok(message)) = client_source.next() => match message {
+                Ws::Binary(packet) => {
+                    let (id, data) = packet.split_first_chunk::<4>().unwrap();
+                    let channel = Frame::decode(data).unwrap().channel;
+                    routes.insert(channel, u32::from_be_bytes(*id));
+                    forge_sink.send(Ws::Binary(packet.slice(4..))).await.unwrap();
+                }
+                Ws::Text(text) if text.as_str() == RELAY_PING => {
+                    client_sink.send(Ws::Text(RELAY_PONG.into())).await.unwrap();
+                }
+                Ws::Text(text) => {
+                    let (route, reply) = match serde_json::from_str::<FleetRequest>(&text).unwrap() {
+                        FleetRequest::Open { route, machine, ticket } => {
+                            assert_eq!(machine, MACHINE);
+                            assert_eq!(ticket, "rtk_dial");
+                            (route, ServerFrame::Challenge { nonce: "bm9uY2U".into() })
+                        }
+                        FleetRequest::Authenticate { route, sig } => {
+                            assert!(!sig.is_empty());
+                            (route, ServerFrame::Ready { role: RelayRole::Client, forge_online: true, quota_remaining_bytes: 1_000_000, hop: RelayHop::Hosted })
+                        }
+                        FleetRequest::Close { route } => {
+                            routes.retain(|_, id| *id != route);
+                            continue;
+                        }
+                    };
+                    let control = serde_json::json!({"_tag":"Control", "route":route, "text":serde_json::to_string(&reply).unwrap()});
+                    client_sink.send(Ws::Text(control.to_string().into())).await.unwrap();
+                }
+                Ws::Close(_) => return,
+                Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_) => {}
+            },
             else => return,
         }
     }
@@ -692,6 +751,42 @@ async fn linked_machines(
         relay,
         serving,
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_discovery_and_project_access_share_one_peer_connection() {
+    #[derive(serde::Deserialize)]
+    struct Projects {
+        projects: Vec<artisan_api::Project>,
+    }
+    let machines = two_machines(
+        test_app(),
+        artisan_api::EngineId::Codex,
+        artisan_api::ThreadId::new(),
+    )
+    .await;
+    let others = machines.reach.others().await.unwrap();
+    let [mini] = others.as_slice() else {
+        panic!("expected just the Mac")
+    };
+    let reach = &machines.reach;
+    let (browsers, workspace) = tokio::time::timeout(WAIT, async {
+        tokio::try_join!(
+            reach.call_alone::<Vec<forge_browser::PeerBrowser>>(
+                mini,
+                "GET",
+                "/browsers",
+                None,
+                65536
+            ),
+            reach.call_alone::<Projects>(mini, "GET", "/state?compact=true", None, 65536),
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(browsers.is_empty());
+    assert_eq!(workspace.projects[0].id, machines.mini_project);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1229,7 +1324,10 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
     );
     tokio::time::timeout(WAIT, async {
         let mut stream = client.subscribe("/events?view=sidebar").await.unwrap();
-        assert!(stream.supports_push(), "a subscribed Editor can leave delivery to this Forge");
+        assert!(
+            stream.supports_push(),
+            "a subscribed Editor can leave delivery to this Forge"
+        );
         drop(core);
         for view in ["activity", "sidebar", "activity"] {
             stream = client
