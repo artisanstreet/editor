@@ -26,6 +26,7 @@ type SharedEditor = Rc<RefCell<Editor>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
+    Pearl,
     Name,
     Personality,
     Project,
@@ -41,6 +42,7 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Avatar(Avatar),
+    Appearance(artisan_api::daemon::Appearance),
     Initiative(Initiative),
     Notifications(bool),
     Quiet(Option<QuietHours>),
@@ -66,6 +68,8 @@ pub enum OptionValue {
 
 #[derive(Clone, Debug)]
 pub enum Action {
+    Groove(bool),
+    PreviewGroove,
     Select(OptionValue),
     Open(&'static str, bool),
     Begin(Field, String),
@@ -98,6 +102,8 @@ struct Editing {
 
 #[derive(Default)]
 pub(super) struct Form {
+    preview: std::cell::Cell<bool>,
+    groove_failed: std::cell::Cell<bool>,
     target: Option<(HostId, HostInstance, SettingsPage)>,
     scope: Option<ProjectId>,
     role: Option<Role>,
@@ -113,6 +119,14 @@ pub(super) struct Form {
 }
 
 impl SettingsController {
+    pub fn report_groove_failure(&self, failed: bool) -> bool {
+        self.daemon.groove_failed.replace(failed) != failed
+    }
+
+    pub fn take_groove_preview(&self) -> bool {
+        self.daemon.preview.take()
+    }
+
     pub fn show_daemon_activity(&mut self, core: &mut Core, chat: &ThreadId) {
         if core.workspace_screen().thread() != Some(chat) {
             return;
@@ -283,6 +297,11 @@ fn set_text(
         }
     };
     match field {
+        Field::Pearl => {
+            profile.appearance.pearl = value
+                .parse::<artisan_api::daemon::Pearl>()
+                .map_err(|error| error.to_string())?
+        }
         Field::Name => profile.name = value.trim().to_owned(),
         Field::Personality => profile.personality = value,
         Field::Instructions => assignment(profile, scope, role).instructions = value,
@@ -317,6 +336,7 @@ fn change_profile(
     change: Change,
 ) -> Result<Profile, String> {
     match change {
+        Change::Appearance(value) => profile.appearance = value,
         Change::Avatar(avatar) => profile.avatar = avatar,
         Change::Pause(value) => profile.paused = value,
         Change::Initiative(value) => match scope {
@@ -424,6 +444,8 @@ fn apply(controller: &mut SettingsController, core: &mut Core, change: Change) {
 pub(super) fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Action) {
     let form = &mut controller.daemon;
     match action {
+        Action::PreviewGroove => form.preview.set(true),
+        Action::Groove(on) => controller.set_editor_setting(core, "daemon_groove", on.into()),
         Action::Open(key, open) => {
             if open {
                 form.open = Some(key);

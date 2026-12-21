@@ -34,7 +34,7 @@ pub(super) enum RunError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ConnectError {
+pub enum ConnectError {
     #[error("No audio output: PulseAudio is not running")]
     NotRunning,
     #[error("No audio output: couldn't connect to PulseAudio at {}", socket.display())]
@@ -159,7 +159,7 @@ enum Cookie {
     Unreadable(PathBuf, std::io::Error),
 }
 
-fn connect() -> Result<Client, ConnectError> {
+pub(crate) fn connect() -> Result<Client, ConnectError> {
     let socket = server_socket().ok_or(ConnectError::NotRunning)?;
     let connection =
         UnixStream::connect(&socket).map_err(|source| ConnectError::Socket { socket, source })?;

@@ -96,11 +96,105 @@ pub enum Initiative {
 #[serde(rename_all = "snake_case")]
 pub enum Avatar {
     #[default]
+    Studio,
     Robot,
     Sun,
     Moon,
     Bolt,
     User,
+}
+
+macro_rules! choices {
+    ($name:ident, $first:ident, $($rest:ident),+) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            #[default]
+            $first,
+            $($rest),+
+        }
+        impl $name {
+            pub const ALL: &'static [Self] = &[Self::$first, $(Self::$rest),+];
+        }
+    };
+}
+
+choices!(
+    Shape, Wisp, Orb, Bloom, Squircle, Pebble, Heart, Kitten, Star, Cloud, Pear, Gem, Drop
+);
+choices!(
+    Finish,
+    Glacier,
+    Aurora,
+    Orchid,
+    Sunset,
+    Ember,
+    Citrus,
+    Lagoon,
+    Moonstone,
+    Obsidian,
+    Iridescent,
+    Chrome,
+    Gold,
+    PurpleGold,
+    CandyRed,
+    BlackTitanium,
+    Custom
+);
+choices!(Eyes, Rune, Button, Joy, Sleepy, Wink, Cyclops);
+choices!(Extra, None, Orbit, Crown, Wings, Antenna, Sprout);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Appearance {
+    pub shape: Shape,
+    pub finish: Finish,
+    pub eyes: Eyes,
+    pub extra: Extra,
+    pub pearl: Pearl,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Pearl(pub [u8; 3], pub [u8; 3]);
+
+impl Default for Pearl {
+    fn default() -> Self {
+        Self([148, 250, 239], [102, 96, 246])
+    }
+}
+
+impl std::fmt::Display for Pearl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self([r, g, b], [x, y, z]) = *self;
+        write!(f, "#{r:02X}{g:02X}{b:02X} #{x:02X}{y:02X}{z:02X}")
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Enter two six-digit colors, for example #94FAEF #6660F6.")]
+pub struct InvalidPearl;
+
+impl std::str::FromStr for Pearl {
+    type Err = InvalidPearl;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        fn rgb(input: Option<&str>) -> Result<[u8; 3], InvalidPearl> {
+            let input = input.ok_or(InvalidPearl)?;
+            let hex = input.strip_prefix('#').unwrap_or(input);
+            if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(InvalidPearl);
+            }
+            let [_, r, g, b] = u32::from_str_radix(hex, 16)
+                .expect("invariant: six hexadecimal digits fit in u32")
+                .to_be_bytes();
+            Ok([r, g, b])
+        }
+        let mut words = value.split_whitespace();
+        let pair = Self(rgb(words.next())?, rgb(words.next())?);
+        if words.next().is_some() {
+            return Err(InvalidPearl);
+        }
+        Ok(pair)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, PartialOrd, Ord, Hash)]
@@ -221,6 +315,7 @@ pub struct ProjectOptions {
 pub struct Profile {
     pub name: String,
     pub avatar: Avatar,
+    pub appearance: Appearance,
     pub personality: String,
     pub initiative: Initiative,
     pub notifications: bool,
@@ -240,6 +335,7 @@ impl Default for Profile {
         Self {
             name: "Bev".into(),
             avatar: Avatar::default(),
+            appearance: Appearance::default(),
             personality: String::new(),
             initiative: Initiative::Passive,
             notifications: true,

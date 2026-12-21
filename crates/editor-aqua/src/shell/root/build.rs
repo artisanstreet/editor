@@ -375,8 +375,11 @@ impl RootViews {
                         let project = host.projects.get(&thread.project_id)?;
                         let mut title = crate::frame::projects::title_of(thread.title.as_deref());
                         workspace.titles.reveal(id, &mut title, now, reduced);
-                        let daemon = (shell.core.daemon_enabled() && thread.is_daemon())
-                            .then(|| host.settings.daemon_profile().avatar);
+                        let daemon =
+                            (shell.core.daemon_enabled() && thread.is_daemon()).then(|| {
+                                let profile = host.settings.daemon_profile();
+                                (profile.avatar, profile.appearance)
+                            });
                         if daemon.is_some() && project.id.is_scratch() {
                             title.clone_from(&host.settings.daemon_profile().name);
                         }

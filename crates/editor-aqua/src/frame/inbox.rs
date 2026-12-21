@@ -352,12 +352,13 @@ pub(super) fn avatar(
     theme: &ArtisanTheme,
     project: &artisan_api::ProjectId,
     mark: &crate::ui::project_mark::Mark,
-    icon: artisan_api::daemon::Avatar,
+    (icon, look): (artisan_api::daemon::Avatar, artisan_api::daemon::Appearance),
 ) -> Element {
     use artisan_api::daemon::Avatar;
     use editor_assets::AssetId;
     if project.is_scratch() {
         let glyph = match icon {
+            Avatar::Studio => return editor_ui::companion::view(look, 24.),
             Avatar::Robot => AssetId::TABLER_BOT_ID,
             Avatar::Sun => AssetId::TABLER_SUN,
             Avatar::Moon => AssetId::TABLER_MOON,
@@ -392,7 +393,8 @@ fn conversation_row(
         thread: id.clone(),
     };
     let emit = Rc::clone(emit);
-    let icon = avatar(theme, project, &mark, host.settings.daemon_profile().avatar);
+    let profile = host.settings.daemon_profile();
+    let icon = avatar(theme, project, &mark, (profile.avatar, profile.appearance));
     let indicator = available.and_then(|thread| {
         let state = if host.pending_worker(&id).is_some() {
             crate::sidebar::list::RowState::Waiting

@@ -32,7 +32,8 @@ impl Field {
     pub(super) const fn mode(self) -> Mode {
         match self {
             Self::Personality | Self::Project | Self::Instructions => Mode::Document,
-            Self::Name
+            Self::Pearl
+            | Self::Name
             | Self::Limit
             | Self::ProjectLimit
             | Self::Background
@@ -43,6 +44,7 @@ impl Field {
     }
     const fn key(self) -> &'static str {
         match self {
+            Self::Pearl => "pearl",
             Self::Name => "name",
             Self::Personality => "personality",
             Self::Project => "project",
@@ -165,7 +167,7 @@ impl Panel<'_> {
             let summary = if value.is_empty() {
                 hint.to_owned()
             } else if field.mode() == Mode::SingleLine && field != Field::Name {
-                format!("{value}  ·  {hint}")
+                format!("{value}  {hint}")
             } else {
                 let mut preview = value.split_whitespace().collect::<Vec<_>>().join(" ");
                 if preview.len() > 220 {

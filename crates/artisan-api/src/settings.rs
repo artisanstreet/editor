@@ -420,6 +420,15 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "daemon_groove",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Bool,
+        default: "false",
+        label: "Groove",
+        description: "Move the assistant to audio playing on this computer.",
+        needs_approval: true,
+    },
+    SettingDecl {
         key: "cache_warnings",
         owner: SettingOwner::Editor,
         kind: SettingKind::Bool,

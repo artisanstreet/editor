@@ -477,3 +477,31 @@ fn a_malformed_dollar_budget_never_increases_paid_access() {
         assert_eq!(profile.metered_cents, 0);
     }
 }
+
+#[test]
+fn editing_pearl_colors_preserves_rgb_channels_and_rejects_partial_input() {
+    use artisan_api::daemon::Pearl;
+    let colors = " #94faef  6660f6 ".parse::<Pearl>().unwrap();
+    assert_eq!(colors.to_string(), "#94FAEF #6660F6");
+    for invalid in [
+        "112233",
+        "#fff #202020",
+        "112233 33445566",
+        "zz0033 774411",
+        "112233 445566 778899",
+    ] {
+        assert!(invalid.parse::<Pearl>().is_err());
+    }
+}
+
+#[test]
+fn profiles_from_before_avatar_studio_keep_their_icon_when_edited() {
+    use artisan_api::daemon::{Avatar, Finish};
+    let mut profile: Profile =
+        serde_json::from_value(json!({"avatar":"moon","name":"Bev"})).unwrap();
+    assert_eq!(profile.avatar, Avatar::Moon);
+    profile.appearance.finish = Finish::PurpleGold;
+    let restored: Profile =
+        serde_json::from_value(serde_json::to_value(&profile).unwrap()).unwrap();
+    assert_eq!(restored, profile);
+}

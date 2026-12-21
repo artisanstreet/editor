@@ -37,7 +37,7 @@ pub use crate::ui::project_mark::Mark;
 pub struct Tab {
     pub id: ThreadId,
     pub project: ProjectId,
-    pub daemon: Option<artisan_api::daemon::Avatar>,
+    pub daemon: Option<(artisan_api::daemon::Avatar, artisan_api::daemon::Appearance)>,
     pub trail: Vec<(ItemId, String)>,
     pub title: String,
     pub location: Option<String>,

@@ -187,6 +187,7 @@ impl ThemePreference {
 pub struct EditorPreferences {
     pub theme: ThemePreference,
     pub notifications: Switch,
+    pub daemon_groove: Switch,
     pub cache_warnings: Switch,
     pub lower_refresh_rate: Switch,
     pub graphics_vsync: Switch,
@@ -238,6 +239,7 @@ impl EditorPreferences {
                     .map_or(ThemePreference::System, ThemePreference::from_dark),
             },
             notifications: switch("notifications"),
+            daemon_groove: switch("daemon_groove"),
             cache_warnings: switch("cache_warnings"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),

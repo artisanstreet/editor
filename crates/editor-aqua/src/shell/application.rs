@@ -206,6 +206,7 @@ pub struct ShellApplication<V> {
     pub version_anchor: Option<String>,
     pub gear_anchor: Option<String>,
     pub usage_deadline: Option<Instant>,
+    companion: super::companion::Companion,
     pub fit_launch: bool,
     #[cfg(all(windows, feature = "capture"))]
     pub captured_transition: Option<aqua_core::scene::HslSnapshotTransition>,
@@ -483,6 +484,14 @@ impl<V: SectionViews> ShellApplication<V> {
             }
         }
         self.schedule_workspace_clocks(ctx, id);
+        if let Some(workspace) = self.shell.entry.workspace() {
+            causes.note(
+                Cause::WorkspaceActions,
+                workspace
+                    .settings
+                    .report_groove_failure(self.companion.failed()),
+            );
+        }
         self.sync_composer_motion(ctx, id);
     }
 
@@ -633,6 +642,7 @@ impl<V: SectionViews> ShellApplication<V> {
             version_anchor: None,
             gear_anchor: None,
             usage_deadline: None,
+            companion: Default::default(),
             fit_launch: false,
             #[cfg(all(windows, feature = "capture"))]
             captured_transition: None,
@@ -886,6 +896,7 @@ impl<V: SectionViews> ShellApplication<V> {
             self.shell.preferences.theme().typography.tracking_em,
         ));
         let build_span = crate::core::diagnostics::rebuild_stats::span("rb_build");
+        self.companion.prepare(&self.shell);
         let built = self.views.build(&mut self.shell, self.ui.ui_mut(), &window);
         drop(build_span);
         aqua_core::checkpoint::reach();
@@ -1842,7 +1853,17 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn build_scene(&mut self, window: &ObservedWindowState, now: Instant) -> Option<Instant> {
         let _tm = Tm::new("scene");
-        let deadline = self.ui.build_scene(window, now);
+        let reduced =
+            self.ui.ui().host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+        let next = self
+            .companion
+            .step(&self.shell, self.ui.ui_mut(), reduced, now);
+        let deadline = self
+            .ui
+            .build_scene(window, now)
+            .into_iter()
+            .chain(next)
+            .min();
         if self.views.glide_active() {
             Some(now)
         } else {
