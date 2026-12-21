@@ -41,6 +41,7 @@ http = "=1.5.0"
 tokio = { workspace = true, features = ["rt", "macros"] }
 
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+editor-audio.workspace = true
 futures.workspace = true
 pulseaudio.workspace = true
 

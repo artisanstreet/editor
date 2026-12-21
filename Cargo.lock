@@ -2590,6 +2590,8 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pulseaudio",
  "rodio",
+ "rustix",
+ "tempfile",
  "test-support",
  "thiserror 2.0.20",
  "tracing",
