@@ -1277,10 +1277,14 @@ mod tests {
                 || sandbox.installed.display().to_string(),
                 ToOwned::to_owned,
             );
+            let unloaded = sandbox.root.path().join("launchd-unloaded");
             let calls = recording(
                 &sandbox,
                 "launchctl",
-                &format!("if [ \"$1\" = print ]; then echo '\tprogram = {running}'; fi"),
+                &format!(
+                    "case \"$1\" in\nbootout) : > '{unloaded}';;\nprint) if [ -f '{unloaded}' ]; then exit 113; fi; echo '\tprogram = {running}';;\nesac",
+                    unloaded = unloaded.display()
+                ),
             );
 
             let removed = sandbox.ae(&["uninstall", "forge", "--yes"]);
@@ -1332,5 +1336,154 @@ mod tests {
             )
         );
         assert!(!data.exists(), "the Editor's data is gone");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn launchd(sandbox: &Sandbox, bootstrap: &str) -> PathBuf {
+        let state = sandbox.root.path().join("launchd");
+        recording(
+            sandbox,
+            "launchctl",
+            &format!(
+                r#"state='{state}'
+case "$1" in
+print)
+    [ -f "$state.program" ] || exit 113
+    printf '\tprogram = %s\n' "$(cat "$state.program")"
+    if [ -f "$state.pid" ]; then printf '\tpid = %s\n' "$(cat "$state.pid")"; fi;;
+bootstrap)
+    {bootstrap}
+    [ -f "$state.program" ] && exit 5
+    agent=$3
+    set --
+    while IFS= read -r argument; do set -- "$@" "$argument"; done <<ARGUMENTS
+$(sed -n '/<array>/,/<\/array>/p' "$agent" | sed -n 's/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' | sed 's/&lt;/</g;s/&gt;/>/g;s/&amp;/\&/g')
+ARGUMENTS
+    printf '%s' "$1" > "$state.program"
+    "$@" > /dev/null 2>&1 &
+    echo $! > "$state.pid";;
+bootout)
+    [ -f "$state.program" ] || exit 3
+    if [ -f "$state.pid" ]; then kill -TERM "$(cat "$state.pid")"; fi
+    rm -f "$state.program" "$state.pid";;
+esac"#,
+                state = state.display()
+            ),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn agent(sandbox: &Sandbox) -> PathBuf {
+        sandbox
+            .root
+            .path()
+            .join("home/Library/LaunchAgents/com.artisanstreet.forge.plist")
+    }
+
+    #[cfg(target_os = "macos")]
+    fn install_forge(sandbox: &Sandbox) -> Output {
+        let stage = sandbox.stage_forge(&forge_binary());
+        sandbox.ae(&[
+            "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
+        ])
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_installed_forge_runs_under_launchd_with_its_log_and_stopping_it_unloads_the_job() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let calls = launchd(&sandbox, "");
+
+        let installed = install_forge(&sandbox);
+
+        assert!(installed.status.success(), "{}", said(&installed));
+        assert!(sandbox.listening(), "launchd started Forge");
+        let log = App::Forge
+            .dir_under(&artisan_street(sandbox.root.path()))
+            .join("data/forge.log");
+        let definition = std::fs::read_to_string(agent(&sandbox)).expect("read the launch agent");
+        assert!(
+            definition.contains(&format!(
+                "<string>--log</string>\n\t\t<string>{}</string>",
+                log.display()
+            )),
+            "{definition}"
+        );
+        assert!(
+            log.is_file(),
+            "the Forge launchd started writes the log status points at"
+        );
+        let asked = std::fs::read_to_string(&calls).expect("ae asked launchd to start Forge");
+        assert!(
+            asked.lines().any(|call| call.starts_with("bootstrap gui/")
+                && call.ends_with(&agent(&sandbox).display().to_string())),
+            "{asked}"
+        );
+
+        let stopped = sandbox.ae(&["forge", "stop"]);
+
+        assert!(stopped.status.success(), "{}", said(&stopped));
+        assert!(!sandbox.listening(), "Forge stopped");
+        let asked = std::fs::read_to_string(&calls).expect("ae asked launchd to stop Forge");
+        assert!(
+            asked.lines().any(|call| call.starts_with("bootout gui/")
+                && call.ends_with("/com.artisanstreet.forge")),
+            "a job left loaded would be started again by launchd: {asked}"
+        );
+
+        let started = sandbox.ae(&["forge", "start"]);
+
+        assert!(started.status.success(), "{}", said(&started));
+        assert!(sandbox.listening(), "launchd started Forge again");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn starting_forge_renews_an_agent_from_before_it_was_supervised_and_keeps_its_path() {
+        let sandbox = Sandbox::new();
+        launchd(&sandbox, "");
+        std::fs::create_dir_all(agent(&sandbox).parent().expect("the agent has a folder"))
+            .expect("create the LaunchAgents folder");
+        std::fs::write(
+            agent(&sandbox),
+            format!(
+                "<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>com.artisanstreet.forge</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{}</string>\n\t</array>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key><string>/opt/tools/bin:/usr/bin:/bin</string>\n\t</dict>\n\t<key>RunAtLoad</key><true/>\n</dict>\n</plist>\n",
+                sandbox.installed.display()
+            ),
+        )
+        .expect("write the earlier agent");
+
+        let started = sandbox.ae(&["forge", "start"]);
+
+        assert!(started.status.success(), "{}", said(&started));
+        assert!(sandbox.listening(), "launchd started Forge");
+        let renewed = std::fs::read_to_string(agent(&sandbox)).expect("read the launch agent");
+        assert!(renewed.contains("<key>KeepAlive</key>"), "{renewed}");
+        assert!(renewed.contains("<string>--log</string>"), "{renewed}");
+        assert!(
+            renewed.contains("<key>PATH</key><string>/opt/tools/bin:/usr/bin:/bin</string>"),
+            "{renewed}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_forge_launchd_cannot_start_still_starts_and_says_it_is_not_supervised() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        launchd(
+            &sandbox,
+            "echo 'Bootstrap failed: 125: Domain does not support specified action' >&2; exit 125",
+        );
+
+        let installed = install_forge(&sandbox);
+
+        let told = said(&installed);
+        assert!(installed.status.success(), "{told}");
+        assert!(sandbox.listening(), "Forge started without launchd");
+        assert!(
+            told.contains("isn't restarted if it stops unexpectedly"),
+            "{told}"
+        );
+        assert!(told.contains("Domain does not support"), "{told}");
     }
 }
