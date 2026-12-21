@@ -944,7 +944,7 @@ impl ForgeClient {
             || path.to_string_lossy().into_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let parts = web_sys::js_sys::Array::new();
+        let parts = js_sys::Array::new();
         let mut offset = 0;
         while offset < source.bytes {
             let range = self
