@@ -7,9 +7,11 @@ const COMPOSER: &str = "Message";
 fn assert_focus_returns_to_the_composer(editor: &test_support::scenario::Editor, after: &str) {
     let focused = editor.view(|view| view.focused());
     assert!(
-        focused
-            .as_ref()
-            .is_some_and(|focused| focused.role == Role::TextInput && !focused.disabled),
+        focused.as_ref().is_some_and(|focused| {
+            focused.role == Role::MultilineTextInput
+                && focused.label.as_deref() == Some(COMPOSER)
+                && !focused.disabled
+        }),
         "focus returns to the composer after {after}, not {focused:?}"
     );
 }
@@ -32,7 +34,7 @@ fn a_message_sent_from_the_composer_streams_its_reply_into_the_thread() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
         .open(Opening::Thread("thread-a"));
-    editor.click(Role::TextInput, COMPOSER);
+    editor.click(Role::MultilineTextInput, COMPOSER);
     editor.type_text("Say hello");
     insta::assert_snapshot!(
         "drafted",
@@ -45,7 +47,7 @@ fn a_message_sent_from_the_composer_streams_its_reply_into_the_thread() {
     editor.settle("the sent message to leave the composer", |view| {
         view.shows("Say hello")
             && view
-                .find(Role::TextInput, COMPOSER)
+                .find(Role::MultilineTextInput, COMPOSER)
                 .is_some_and(|composer| !composer.disabled)
     });
     assert_focus_returns_to_the_composer(&editor, "Send");
@@ -61,9 +63,8 @@ fn a_message_sent_from_the_composer_streams_its_reply_into_the_thread() {
     );
     assert!(
         editor.view(|view| view
-            .all(Role::TextInput)
-            .iter()
-            .all(|input| input.value.as_deref().is_none_or(str::is_empty))),
+            .find(Role::MultilineTextInput, COMPOSER)
+            .is_some_and(|input| input.value.as_deref().is_none_or(str::is_empty))),
         "the sent draft leaves the composer"
     );
     assert_eq!(editor.engine().launches(), 1, "one message runs one turn");
@@ -74,8 +75,8 @@ fn a_draft_set_by_assistive_tech_can_be_sent() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
         .open(Opening::Thread("thread-a"));
-    editor.click(Role::TextInput, COMPOSER);
-    editor.set_value(Role::TextInput, COMPOSER, "Say hello");
+    editor.click(Role::MultilineTextInput, COMPOSER);
+    editor.set_value(Role::MultilineTextInput, COMPOSER, "Say hello");
     editor.settle("the set draft to enable Send", |view| {
         view.find(Role::Button, "Send message")
             .is_some_and(|send| !send.disabled)
@@ -92,7 +93,7 @@ fn stop_ends_the_turn_and_continue_picks_the_work_back_up() {
     let mut editor = Scenario::replaying(EngineId::Claude, "stop-before-acknowledgement")
         .thread("thread-a", "Parser")
         .open(Opening::Thread("thread-a"));
-    editor.click(Role::TextInput, COMPOSER);
+    editor.click(Role::MultilineTextInput, COMPOSER);
     editor.type_text("Refactor the parser");
     editor.press(Key::Named(NamedKey::Enter), Modifiers::NONE);
     insta::assert_snapshot!(
@@ -132,7 +133,7 @@ fn stopping_returns_a_queued_message_to_the_composer_instead_of_dropping_it() {
     let mut editor = Scenario::replaying(EngineId::Claude, "stop-with-queued-message")
         .thread("thread-a", "Parser")
         .open(Opening::Thread("thread-a"));
-    editor.click(Role::TextInput, COMPOSER);
+    editor.click(Role::MultilineTextInput, COMPOSER);
     editor.type_text("Refactor the parser");
     editor.press(Key::Named(NamedKey::Enter), Modifiers::NONE);
     editor.settle("the turn to start", |view| {
@@ -145,7 +146,7 @@ fn stopping_returns_a_queued_message_to_the_composer_instead_of_dropping_it() {
         |view| {
             view.shows("Reading the parser before changing it.")
                 && view
-                    .find(Role::TextInput, COMPOSER)
+                    .find(Role::MultilineTextInput, COMPOSER)
                     .is_some_and(|composer| composer.value.as_deref().is_none_or(str::is_empty))
         },
     );
@@ -154,7 +155,7 @@ fn stopping_returns_a_queued_message_to_the_composer_instead_of_dropping_it() {
         view.shows("Stopped after")
             && !view.shows("Not sent")
             && view
-                .find(Role::TextInput, COMPOSER)
+                .find(Role::MultilineTextInput, COMPOSER)
                 .is_some_and(|composer| composer.value.as_deref() == Some("Also rename the module"))
             && view.find(Role::Button, "Send message").is_some()
     });
@@ -170,7 +171,7 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
     let mut editor = Scenario::replaying(EngineId::OpenCode, "permission")
         .thread("thread-a", "Echo")
         .open(Opening::Thread("thread-a"));
-    editor.click(Role::TextInput, COMPOSER);
+    editor.click(Role::MultilineTextInput, COMPOSER);
     editor.type_text("Echo hello");
     editor.press(Key::Named(NamedKey::Enter), Modifiers::NONE);
     insta::assert_snapshot!(

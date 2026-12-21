@@ -29,7 +29,7 @@ fn a_lost_forge_drops_out_of_the_workspace_and_its_thread_comes_back_with_it() {
         view.shows("Forge is unavailable")
             && view.find_showing(Role::List, "Greeting").is_none()
             && view.find_showing(Role::List, "Studio work").is_some()
-            && view.find(Role::TextInput, "Message").is_some()
+            && view.find(Role::MultilineTextInput, "Message").is_some()
             && view.find(Role::ProgressIndicator, "Artisan").is_none()
     });
     assert!(!settled.contains("Greeting"), "{settled}");
@@ -60,7 +60,8 @@ fn a_window_with_no_forge_left_tells_assistive_tech_why() {
     editor.shows("Message");
     editor.stop_forge();
     let settled = editor.settle("the loading screen to explain", |view| {
-        view.find(Role::TextInput, "Message").is_none() && loading_screen_explains_outage(*view)
+        view.find(Role::MultilineTextInput, "Message").is_none()
+            && loading_screen_explains_outage(*view)
     });
     assert!(
         !settled.contains("Greeting"),
@@ -145,7 +146,7 @@ fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_
         .expect("the transcript is laid out");
     let composer = editor
         .view(|view| {
-            view.find(Role::TextInput, "Message")
+            view.find(Role::MultilineTextInput, "Message")
                 .and_then(|found| found.bounds)
         })
         .expect("the composer is laid out");

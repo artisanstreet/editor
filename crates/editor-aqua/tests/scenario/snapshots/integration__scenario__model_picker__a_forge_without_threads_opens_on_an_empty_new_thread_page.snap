@@ -16,14 +16,12 @@ Group "Artisan Editor" [focused]
   Group "Working threads"
   Button "Test" [collapsed]
     Label "Test"
-  Button "Minimize window"
-  Button "Maximize window"
-  Button "Close window"
   ComboBox "No model" [collapsed]
     Label "No model"
   ComboBox "Project" [collapsed]
     Label "Project"
+  Button "Attach files"
   ScrollView
-    TextInput "Message"
+    MultilineTextInput "Message"
   Group "Composer actions"
     Button "Send message" [disabled]

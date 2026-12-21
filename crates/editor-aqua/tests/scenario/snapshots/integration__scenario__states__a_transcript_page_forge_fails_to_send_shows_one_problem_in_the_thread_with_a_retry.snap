@@ -8,7 +8,8 @@ expression: "settled.lines().skip_while(|line|\n!line.contains(HEADLINE)).collec
   Label "Details"
   ComboBox "No model" [collapsed]
     Label "No model"
+  Button "Attach files"
   ScrollView
-    TextInput "Message"
+    MultilineTextInput "Message"
   Group "Composer actions"
     Button "Send message" [disabled]

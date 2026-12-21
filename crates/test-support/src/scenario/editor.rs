@@ -184,8 +184,16 @@ fn duration_length(text: &str) -> usize {
 }
 
 fn steady(text: &str) -> String {
+    let text = text.replace(
+        concat!(
+            "  Button \"Minimize window\"\n",
+            "  Button \"Maximize window\"\n",
+            "  Button \"Close window\"\n",
+        ),
+        "",
+    );
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = text.as_str();
     while let Some((at, lead)) = [" for ", " after "]
         .into_iter()
         .filter_map(|lead| rest.find(lead).map(|at| (at, lead)))
