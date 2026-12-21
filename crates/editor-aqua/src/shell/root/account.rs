@@ -61,6 +61,7 @@ impl RootViews {
                         ),
                     }
                 }
+                Effect::OpenPalette => shell.open_palette(ctx, window),
                 Effect::OpenSettings => shell.core.navigate(crate::core::Screen::Settings(
                     crate::core::SettingsPage::General,
                 )),
