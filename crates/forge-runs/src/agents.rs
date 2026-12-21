@@ -2,9 +2,9 @@ use crate::error::{self, ErrorClass, Refused};
 use crate::{CancelError, Hub, InputError, SendError};
 pub use artisan_api::AgentState;
 use artisan_api::{
-    CreateThread, EngineConfig, EngineId, InstallState, Item, ItemId, ItemKind, PeerAgent,
-    PeerWatch, Permissions, RunStatus, SendMessage, SenderMachine, SignInState, Status, Thread,
-    ThreadId,
+    BlobHash, CreateThread, EngineConfig, EngineId, InstallState, Item, ItemId, ItemKind,
+    PeerAgent, PeerWatch, Permissions, RunStatus, SendMessage, SenderMachine, SignInState, Status,
+    Thread, ThreadId,
 };
 use forge_store::NewItem;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,89 @@ pub struct SpawnAgent {
     pub permissions: Option<Permissions>,
     #[serde(default)]
     pub background: bool,
+    #[serde(default)]
+    pub images: Vec<BlobHash>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadMessage {
+    pub text: String,
+    pub images: Vec<BlobHash>,
+}
+
+impl ThreadMessage {
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.images.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigChange {
+    pub harness: Option<EngineId>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub speed: Option<String>,
+    pub variant: Option<String>,
+    pub context_window: Option<u64>,
+    pub options: Option<serde_json::Map<String, serde_json::Value>>,
+    pub permissions: Option<Permissions>,
+}
+
+impl ConfigChange {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.harness.is_none()
+            && self.model.is_none()
+            && self.effort.is_none()
+            && self.speed.is_none()
+            && self.variant.is_none()
+            && self.context_window.is_none()
+            && self.options.is_none()
+            && self.permissions.is_none()
+    }
+}
+
+fn reconfigure(
+    current: &EngineConfig,
+    acting: Permissions,
+    change: ConfigChange,
+    status: &artisan_api::EngineStatus,
+) -> Result<(EngineConfig, Vec<String>), Refused> {
+    let asked = change.permissions;
+    let (mut config, mut warnings) = resolve(
+        current,
+        &SpawnAgent {
+            harness: change.harness,
+            model: change.model,
+            effort: change.effort,
+            speed: change.speed,
+            variant: change.variant,
+            context_window: change.context_window,
+            options: change.options,
+            ..SpawnAgent::default()
+        },
+        status,
+    )?;
+    config.permissions = match (asked, acting) {
+        (None, _) => current.permissions,
+        (Some(Permissions::Auto), _) => Permissions::Auto,
+        (Some(Permissions::Full), Permissions::Full) => Permissions::Full,
+        (Some(Permissions::Full), Permissions::Auto) => {
+            if current.permissions == Permissions::Auto {
+                warnings.push("Permissions stay auto: this thread runs with auto.".to_owned());
+            }
+            current.permissions
+        }
+    };
+    Ok((config, warnings))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,6 +561,41 @@ impl MessageAgentError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum ReconfigureThreadError {
+    #[error("thread {caller} cannot change the settings of thread {thread}")]
+    Refused {
+        caller: ThreadId,
+        thread: ThreadId,
+        #[source]
+        refused: Refused,
+    },
+    #[error("thread {caller} does not exist")]
+    CallerNotFound { caller: ThreadId },
+    #[error("thread {thread} disappeared while its settings changed")]
+    Vanished { thread: ThreadId },
+    #[error(transparent)]
+    ReadThread(#[from] forge_store::ReadThreadError),
+    #[error("save the settings of thread {thread}")]
+    Update {
+        thread: ThreadId,
+        #[source]
+        source: Box<crate::UpdateError>,
+    },
+}
+
+impl ReconfigureThreadError {
+    #[must_use]
+    pub const fn class(&self) -> ErrorClass {
+        match self {
+            Self::Refused { .. } => ErrorClass::Conflict,
+            Self::CallerNotFound { .. } | Self::Vanished { .. } => ErrorClass::NotFound,
+            Self::Update { source, .. } => source.class(),
+            Self::ReadThread(_) => ErrorClass::Internal,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum CancelAgentError {
     #[error(transparent)]
     Lookup(#[from] AgentLookupError),
@@ -653,7 +771,7 @@ impl Hub {
                 SendMessage {
                     id: ItemId::new(),
                     text: request.prompt,
-                    images: Vec::new(),
+                    images: request.images,
                     config: None,
                     draft: None,
                     steer: artisan_api::Steer::Queue,
@@ -721,14 +839,14 @@ impl Hub {
                 spawned_by: None,
             })
             .await?;
-        if !request.prompt.trim().is_empty() {
+        if !request.prompt.trim().is_empty() || !request.images.is_empty() {
             let first_line = request.prompt.lines().next().unwrap_or_default().trim();
             self.accept_message(
                 &thread.id,
                 SendMessage {
                     id: ItemId::new(),
                     text: request.prompt.clone(),
-                    images: Vec::new(),
+                    images: request.images.clone(),
                     config: None,
                     draft: None,
                     steer: artisan_api::Steer::Queue,
@@ -755,7 +873,7 @@ impl Hub {
         &self,
         caller: &ThreadId,
         thread: &ThreadId,
-        text: String,
+        message: ThreadMessage,
     ) -> Result<Item, SendAsAgentError> {
         let store = self.store();
         let from = store
@@ -776,8 +894,8 @@ impl Hub {
             thread,
             SendMessage {
                 id: ItemId::new(),
-                text,
-                images: Vec::new(),
+                text: message.text,
+                images: message.images,
                 config: None,
                 draft: None,
                 steer: artisan_api::Steer::Queue,
@@ -1389,20 +1507,70 @@ impl Hub {
         &self,
         caller: &ThreadId,
         id: &str,
-        text: String,
+        message: ThreadMessage,
     ) -> Result<AgentInfo, MessageAgentError> {
         let (item, child) = self.agent_item(caller, id).await?;
         let child = here(caller, &item, child)?;
-        if text.trim().is_empty() {
+        if message.is_empty() {
             return Err(MessageAgentError::Empty {
                 caller: caller.clone(),
                 agent: id.to_owned(),
             });
         }
-        self.send_as_agent(caller, &child, text)
+        self.send_as_agent(caller, &child, message)
             .await
             .map_err(|error| MessageAgentError::Send(Box::new(error)))?;
         Ok(self.refresh_agent(item, &AgentChild::Here(child)).await?)
+    }
+
+    pub async fn reconfigure_thread(
+        &self,
+        caller: &ThreadId,
+        thread: &ThreadId,
+        change: ConfigChange,
+    ) -> Result<(Thread, Vec<String>), ReconfigureThreadError> {
+        let refused = |refused| ReconfigureThreadError::Refused {
+            caller: caller.clone(),
+            thread: thread.clone(),
+            refused,
+        };
+        let store = self.store();
+        let from =
+            store
+                .thread(caller)
+                .await?
+                .ok_or_else(|| ReconfigureThreadError::CallerNotFound {
+                    caller: caller.clone(),
+                })?;
+        let target = store
+            .thread(thread)
+            .await?
+            .ok_or_else(|| refused(Refused(format!("There is no thread {thread}."))))?;
+        let engine = change.harness.unwrap_or(target.config.engine);
+        let (config, warnings) = reconfigure(
+            &target.config,
+            self.acting_config(&from).permissions,
+            change,
+            &self.engines().status(engine),
+        )
+        .map_err(refused)?;
+        let updated = self
+            .update_thread(
+                thread,
+                artisan_api::UpdateThread {
+                    config: Some(config),
+                    ..artisan_api::UpdateThread::default()
+                },
+            )
+            .await
+            .map_err(|source| ReconfigureThreadError::Update {
+                thread: thread.clone(),
+                source: Box::new(source),
+            })?
+            .ok_or_else(|| ReconfigureThreadError::Vanished {
+                thread: thread.clone(),
+            })?;
+        Ok((updated, warnings))
     }
 
     pub async fn cancel_agent(

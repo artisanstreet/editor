@@ -4952,7 +4952,7 @@ async fn an_agents_message_to_a_full_access_thread_goes_without_asking_and_names
     let target = second_thread(&fixture, Permissions::Full).await;
     let delivered = fixture
         .hub
-        .send_as_agent(&caller, &target, "/compact and fix #1".into())
+        .send_as_agent(&caller, &target, ThreadMessage::text("/compact and fix #1"))
         .await
         .unwrap();
     assert!(

@@ -8,6 +8,7 @@ use std::io::{BufReader, Read as _, Seek as _};
 pub enum ImageTarget {
     ProjectIcon,
     Generated,
+    Attached,
 }
 
 impl ImageTarget {
@@ -16,7 +17,7 @@ impl ImageTarget {
         let short = width.min(height);
         let edge = match self {
             Self::ProjectIcon => Edge::SMALLEST.pixels(),
-            Self::Generated => {
+            Self::Generated | Self::Attached => {
                 let bound = (MAX_IMAGE_PIXELS * u64::from(long) / u64::from(short)).isqrt();
                 u32::try_from(bound.min(u64::from(MAX_IMAGE_SIDE)))
                     .expect("invariant: an image edge fits in u32")

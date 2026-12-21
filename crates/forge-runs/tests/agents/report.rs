@@ -260,7 +260,11 @@ async fn a_follow_up_cancelled_before_it_runs_settles_without_reporting_again() 
         .set_phase(runtime::Phase::Standby);
     let info = fixture
         .hub
-        .message_agent(&fixture.thread_id, agent.as_str(), "One more thing.".into())
+        .message_agent(
+            &fixture.thread_id,
+            agent.as_str(),
+            ThreadMessage::text("One more thing."),
+        )
         .await
         .unwrap();
     assert_eq!(info.state, AgentState::Working);

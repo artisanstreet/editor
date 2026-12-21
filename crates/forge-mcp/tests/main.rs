@@ -10,6 +10,8 @@ mod server;
 mod servers;
 #[path = "skills.rs"]
 mod skills;
+#[path = "threads.rs"]
+mod threads;
 #[path = "tools.rs"]
 mod tools;
 #[path = "usage.rs"]
