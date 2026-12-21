@@ -1,3 +1,4 @@
+use artisan_account::relay_client::RelayClose;
 use artisan_api::{ApiError, ErrorCode, Failure};
 
 #[derive(Debug, thiserror::Error)]
@@ -196,6 +197,19 @@ pub enum RelayClientError {
     Task(#[source] tokio::task::JoinError),
 }
 
+impl RelayClientError {
+    #[must_use]
+    pub fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Connect(unreached) => unreached
+                .failures
+                .iter()
+                .find_map(|failed| failed.error().relay_close()),
+            Self::Task(_) => None,
+        }
+    }
+}
+
 impl CallError {
     #[must_use]
     pub fn refused(&self) -> Option<&Failure> {
@@ -256,9 +270,30 @@ pub enum ForgeFault {
     Unreadable,
     TooLarge,
     Failed,
+    Removed,
+    OverQuota,
 }
 
 impl ForgeFault {
+    #[must_use]
+    pub(crate) const fn of_close(close: RelayClose) -> Option<Self> {
+        match close {
+            RelayClose::Revoked | RelayClose::Forbidden => Some(Self::Removed),
+            RelayClose::OverQuota => Some(Self::OverQuota),
+            RelayClose::Replaced
+            | RelayClose::Unauthenticated
+            | RelayClose::Protocol
+            | RelayClose::SendFailed
+            | RelayClose::RoomFull
+            | RelayClose::Other { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn of_relay(close: Option<RelayClose>) -> Self {
+        close.and_then(Self::of_close).unwrap_or(Self::Unreachable)
+    }
+
     #[must_use]
     pub(crate) const fn of(failure: &Failure) -> Self {
         match failure {
@@ -305,6 +340,8 @@ impl ForgeFault {
             Self::Unreadable => "Forge's answer couldn't be read.",
             Self::TooLarge => "It's too large to bring over from Forge.",
             Self::Failed => "Forge ran into a problem.",
+            Self::Removed => "This computer was removed from your account.",
+            Self::OverQuota => "Your account has used all of this month's remote data.",
         }
     }
 }
@@ -320,9 +357,8 @@ impl CallFailure {
             }
             Self::Relay(error) => match &*error.failure {
                 Relay::Refused(error) => ForgeFault::of(&error.failure),
-                Relay::Closed | Relay::Open(_) | Relay::Exchange(_) | Relay::TimedOut => {
-                    ForgeFault::Unreachable
-                }
+                Relay::Open(_) | Relay::Exchange(_) => ForgeFault::of_relay(error.relay_close()),
+                Relay::Closed | Relay::TimedOut => ForgeFault::Unreachable,
                 Relay::TooLarge { .. } => ForgeFault::TooLarge,
                 Relay::Decode(_) | Relay::Bytes(_) => ForgeFault::Unreadable,
             },

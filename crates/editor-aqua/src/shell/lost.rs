@@ -536,6 +536,8 @@ fn has_warm_connecting_host(core: &Core) -> bool {
 
 const BACK: &str = "We're doing everything we can to get it back online.";
 const RECONNECT: &str = "We'll reconnect as soon as it's back online.";
+const REMOVED: &str = "Sign in on that computer to add it again.";
+const OVER_QUOTA: &str = "Your account has used all of this month's remote data.";
 
 fn stuck(core: &Core) -> Option<(&HostData, Outage)> {
     fn outage(host: &HostData) -> Option<(&HostData, Outage)> {
@@ -620,6 +622,14 @@ fn advise(
         Outage::ForgeStalled => advice("Forge isn't answering.".to_owned(), BACK, None),
         Outage::MachineOffline { machine } => {
             advice(format!("{machine} is offline."), RECONNECT, None)
+        }
+        Outage::MachineRemoved { machine } => advice(
+            format!("{machine} was removed from your account."),
+            REMOVED,
+            None,
+        ),
+        Outage::OverQuota { machine } => {
+            advice(format!("{machine} can't be reached."), OVER_QUOTA, None)
         }
     }
 }

@@ -415,3 +415,44 @@ fn a_forge_that_accepts_connections_but_never_answers_is_not_called_stopped() {
         );
     });
 }
+
+#[test]
+fn only_ordinary_drops_redial_on_the_short_backoff() {
+    use artisan_account::relay_client::{HELD_REDIAL, RelayClose};
+    let ordinary = connection::redial_wait(1, None).expect("an ordinary drop is redialed");
+    assert!(ordinary <= Duration::from_secs(1), "{ordinary:?}");
+    for close in [
+        RelayClose::Unauthenticated,
+        RelayClose::SendFailed,
+        RelayClose::RoomFull,
+        RelayClose::Other { code: 1001 },
+    ] {
+        assert_eq!(
+            connection::redial_wait(1, Some(close)),
+            Some(ordinary),
+            "{close:?}"
+        );
+    }
+    for close in [RelayClose::Revoked, RelayClose::Forbidden] {
+        for attempt in [1, 4, 40] {
+            assert_eq!(
+                connection::redial_wait(attempt, Some(close)),
+                None,
+                "{close:?}"
+            );
+        }
+    }
+    for close in [
+        RelayClose::OverQuota,
+        RelayClose::Replaced,
+        RelayClose::Protocol,
+    ] {
+        for attempt in [1, 4, 40] {
+            assert_eq!(
+                connection::redial_wait(attempt, Some(close)),
+                Some(HELD_REDIAL),
+                "{close:?}"
+            );
+        }
+    }
+}

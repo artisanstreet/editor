@@ -59,6 +59,16 @@ fn a_greyed_machine_is_headed_by_what_actually_keeps_it_away() {
             ForgeFault::Unresponsive,
             "Studio is unavailable",
         ),
+        (
+            "10.255.255.1:47900",
+            ForgeFault::Removed,
+            "Studio was removed",
+        ),
+        (
+            "10.255.255.1:47900",
+            ForgeFault::OverQuota,
+            "Studio is unavailable",
+        ),
     ];
     for (address, fault, expected) in cases {
         assert_eq!(heading(address, fault), expected, "{fault:?} at {address}");

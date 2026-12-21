@@ -4,6 +4,7 @@ use crate::core::host::HostMessage;
 use crate::core::hosts::HostId;
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::runtime::runtime;
+use artisan_account::relay_client::{Redial, RelayClose};
 use artisan_api::{Envelope, Event, Seq, ThreadId};
 use futures::StreamExt as _;
 use sse_core::{SseDecoder, SseEvent, SseStream, SseStreamError};
@@ -145,6 +146,39 @@ impl SessionError {
         }
     }
 
+    fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::State(error) => match &*error.failure {
+                crate::core::client::CallFailure::Relay(error) => error.relay_close(),
+                crate::core::client::CallFailure::Build(_)
+                | crate::core::client::CallFailure::Reach(_)
+                | crate::core::client::CallFailure::Answer(_)
+                | crate::core::client::CallFailure::Read(_)
+                | crate::core::client::CallFailure::Preview(_)
+                | crate::core::client::CallFailure::ReserveResource { .. }
+                | crate::core::client::CallFailure::WriteResource { .. }
+                | crate::core::client::CallFailure::Decode(_)
+                | crate::core::client::CallFailure::Inconsistent { .. }
+                | crate::core::client::CallFailure::Incompatible { .. }
+                | crate::core::client::CallFailure::StreamingBody
+                | crate::core::client::CallFailure::EncodeBody(_)
+                | crate::core::client::CallFailure::Task(_) => None,
+            },
+            Self::Subscribe(error) => error.relay_close(),
+            Self::RelayEvent(error) => error.relay_close(),
+            Self::OpenTimedOut { .. }
+            | Self::Open(_)
+            | Self::Refused(_)
+            | Self::Read(_)
+            | Self::Silent { .. }
+            | Self::FrameTooLarge { .. }
+            | Self::InvalidEvent(_)
+            | Self::UnsequencedSetting { .. }
+            | Self::ProtocolChanged { .. }
+            | Self::Encode(_) => None,
+        }
+    }
+
     fn fault(&self) -> Option<ForgeFault> {
         match self {
             Self::State(error) => Some(error.fault()),
@@ -156,14 +190,17 @@ impl SessionError {
                 artisan_account::relay_client::CallFailure::Refused(error) => {
                     Some(ForgeFault::of(&error.failure))
                 }
+                artisan_account::relay_client::CallFailure::Open(_)
+                | artisan_account::relay_client::CallFailure::Exchange(_) => {
+                    error.relay_close().and_then(ForgeFault::of_close)
+                }
                 artisan_account::relay_client::CallFailure::Closed
-                | artisan_account::relay_client::CallFailure::Open(_)
-                | artisan_account::relay_client::CallFailure::Exchange(_)
                 | artisan_account::relay_client::CallFailure::TimedOut
                 | artisan_account::relay_client::CallFailure::Decode(_)
                 | artisan_account::relay_client::CallFailure::Bytes(_)
                 | artisan_account::relay_client::CallFailure::TooLarge { .. } => None,
             },
+            Self::RelayEvent(error) => error.relay_close().and_then(ForgeFault::of_close),
             Self::OpenTimedOut { .. }
             | Self::Open(_)
             | Self::Read(_)
@@ -171,7 +208,6 @@ impl SessionError {
             | Self::FrameTooLarge { .. }
             | Self::InvalidEvent(_)
             | Self::UnsequencedSetting { .. }
-            | Self::RelayEvent(_)
             | Self::Encode(_) => None,
         }
     }
@@ -246,7 +282,7 @@ pub async fn run(
         if updates.receiver_gone() {
             return;
         }
-        let (reason, fault) = match result {
+        let (reason, fault, close) = match result {
             Ok(End::Reset) => {
                 cursor.since = None;
                 cursor.engines_revision = None;
@@ -263,6 +299,7 @@ pub async fn run(
             Ok(End::Dropped) => return,
             Ok(End::Closed) => (
                 crate::core::Problem::new("Forge closed its event stream."),
+                None,
                 None,
             ),
             Err(error) => {
@@ -281,6 +318,7 @@ pub async fn run(
                         &error,
                     ),
                     fault,
+                    error.relay_close(),
                 )
             }
         };
@@ -304,12 +342,25 @@ pub async fn run(
         {
             return;
         }
-        tokio::select! {
-            Ok(()) = artisan_runtime::sleep(backoff(attempt.get())) => {},
-            () = retry.notified() => {},
-            _ = observed.changed() => {},
+        if let Some(wait) = redial_wait(attempt.get(), close) {
+            tokio::select! {
+                Ok(()) = artisan_runtime::sleep(wait) => {},
+                () = retry.notified() => {},
+                _ = observed.changed() => {},
+            }
+        } else {
+            tracing::warn!(
+                close = close.as_ref().map(tracing::field::display),
+                "the Relay turned this computer away for good; waiting to be asked before reconnecting"
+            );
+            retry.notified().await;
         }
     }
+}
+
+#[must_use]
+pub fn redial_wait(attempt: u32, close: Option<RelayClose>) -> Option<Duration> {
+    Redial::after(close).delay(backoff(attempt))
 }
 
 enum Opening {

@@ -84,6 +84,44 @@ async fn an_unreadable_control_frame_ends_the_socket_with_its_parse_error() {
     relay.abort();
 }
 
+async fn error_after_close(frame: Option<(u16, &'static str)>) -> SocketError {
+    let (listener, url) = listen().await;
+    let relay = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let frame = frame.map(|(code, reason)| tungstenite::protocol::CloseFrame {
+            code: code.into(),
+            reason: reason.into(),
+        });
+        ws.close(frame).await.unwrap();
+        while let Some(Ok(_)) = ws.next().await {}
+    });
+    let mut socket = connect_socket(&url, CancellationToken::new())
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(WAIT, socket.recv())
+        .await
+        .unwrap()
+        .unwrap_err();
+    relay.abort();
+    error
+}
+
+#[tokio::test]
+async fn a_relay_close_frame_ends_the_socket_with_its_reason() {
+    for (code, reason, close) in [
+        (4002, "machine-revoked", RelayClose::Revoked),
+        (4429, "quota-exceeded", RelayClose::OverQuota),
+        (4001, "forge-replaced", RelayClose::Replaced),
+        (4777, "from-a-newer-relay", RelayClose::Other { code: 4777 }),
+    ] {
+        let error = error_after_close(Some((code, reason))).await;
+        assert_eq!(error.relay_close(), Some(close), "{error:?}");
+    }
+    let error = error_after_close(None).await;
+    assert!(matches!(error, SocketError::PeerClosed), "{error:?}");
+}
+
 #[tokio::test]
 async fn signing_out_ends_open_sockets() {
     let (listener, url) = listen().await;

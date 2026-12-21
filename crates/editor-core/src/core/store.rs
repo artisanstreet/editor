@@ -4,6 +4,7 @@ use crate::core::{
     ForgeClient,
     access::{self, EntryGate},
     account::{Account, AccountEvent, LocalForge},
+    client::ForgeFault,
     config_file::{ReadConfigError, UpdateConfigError},
     delivery::{AdmissionOrder, Delivery},
     host::{HostData, HostEvent, HostInstance},
@@ -23,6 +24,7 @@ use crate::core::{
 };
 use aqua::mailbox::SendError;
 use artisan_account::network::telemetry::TelemetryEvent;
+use artisan_account::relay_client::{Redial, RelayClose};
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use std::{
@@ -114,15 +116,32 @@ pub enum DialError {
 }
 
 impl DialError {
-    const fn retryable(&self) -> bool {
+    fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Relay { source, .. } => source.relay_close(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::NoIdentity { .. }
+            | Self::Client { .. }
+            | Self::CheckLocal { .. }
+            | Self::Pair(_) => None,
+            Self::SignedOut { .. } | Self::Schedule { .. } | Self::Save { .. } => None,
+        }
+    }
+
+    fn redial(&self) -> Redial {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Self::NoIdentity { .. } | Self::Client { .. } | Self::CheckLocal { .. } => false,
+            Self::NoIdentity { .. } | Self::Client { .. } | Self::CheckLocal { .. } => Redial::Stop,
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Pair(_) => true,
-            Self::SignedOut { .. } | Self::Schedule { .. } => false,
-            Self::Relay { source, .. } => !matches!(**source, services::OpenRelayError::Off { .. }),
-            Self::Save { .. } => true,
+            Self::Pair(_) => Redial::Backoff,
+            Self::SignedOut { .. } | Self::Schedule { .. } => Redial::Stop,
+            Self::Relay { source, .. } => match **source {
+                services::OpenRelayError::Off { .. } => Redial::Stop,
+                services::OpenRelayError::Key { .. }
+                | services::OpenRelayError::Ticket { .. }
+                | services::OpenRelayError::Dial { .. } => Redial::after(source.relay_close()),
+            },
+            Self::Save { .. } => Redial::Backoff,
         }
     }
 }
@@ -1170,12 +1189,17 @@ impl Core {
                     error = %::diagnostics::chain(&error),
                     "couldn't open the connection to Forge"
                 );
-                let dial = if error.retryable() {
-                    self.wait_to_redial(opened.id.clone(), opened.generation, failures)
-                } else {
-                    Dial::Refused
+                let close = error.relay_close();
+                let dial = match error.redial().delay(redial_delay(failures)) {
+                    Some(delay) => {
+                        self.wait_to_redial(opened.id.clone(), opened.generation, failures, delay)
+                    }
+                    None => Dial::Refused,
                 };
                 self.dials.insert(opened.id, dial);
+                if close.and_then(ForgeFault::of_close) == Some(ForgeFault::Removed) {
+                    self.account.check_machines();
+                }
                 return;
             }
         };
@@ -1289,9 +1313,8 @@ impl Core {
         *generation += 1;
         *generation
     }
-    fn wait_to_redial(&self, id: HostId, generation: u64, failures: u32) -> Dial {
+    fn wait_to_redial(&self, id: HostId, generation: u64, failures: u32, delay: Duration) -> Dial {
         let sender = self.opened.sender();
-        let delay = redial_delay(failures);
         let timer = runtime().spawn(async move {
             let outcome = match artisan_runtime::sleep(delay).await {
                 Ok(()) => DialOutcome::Due,
@@ -1636,9 +1659,13 @@ impl Core {
                         && let Some(host) = self.hosts.get_mut(&id)
                     {
                         let live = host.is_live();
+                        let removed = host.removed_from_account();
                         if live != host.reported_live {
                             host.reported_live = live;
                             self.events.push(CoreEvent::HostsChanged);
+                        }
+                        if removed {
+                            self.account.check_machines();
                         }
                     }
                     receive(self, CoreEvent::Host { host: id, event });

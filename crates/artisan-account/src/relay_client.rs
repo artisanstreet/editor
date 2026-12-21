@@ -29,10 +29,12 @@ use crate::{
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod close;
 #[cfg(target_arch = "wasm32")]
 use artisan_runtime::timeout as with_deadline;
 #[cfg(target_arch = "wasm32")]
 use browser::{SocketCause, connect_socket};
+pub use close::{HELD_REDIAL, Redial, RelayClose};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::time::timeout as with_deadline;
 #[cfg(not(target_arch = "wasm32"))]
@@ -267,12 +269,125 @@ pub enum SocketError {
     Read(#[source] SocketCause),
     #[error("the Relay closed the connection")]
     PeerClosed,
+    #[error("the Relay closed the connection: {0}")]
+    Closed(RelayClose),
     #[cfg(not(target_arch = "wasm32"))]
     #[error("send on the punched path")]
     PunchedWrite(#[source] quinn::WriteError),
     #[cfg(not(target_arch = "wasm32"))]
     #[error(transparent)]
     PunchedRead(#[from] crate::punch::ReadFrameError),
+}
+
+impl SocketError {
+    #[must_use]
+    pub const fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Closed(close) => Some(*close),
+            Self::Frame(_)
+            | Self::Control(_)
+            | Self::Encode(_)
+            | Self::Ended
+            | Self::ChannelClosed { .. }
+            | Self::Refused { .. }
+            | Self::Send(_)
+            | Self::Read(_)
+            | Self::PeerClosed => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::PunchedWrite(_) | Self::PunchedRead(_) => None,
+        }
+    }
+}
+
+impl ExchangeError {
+    #[must_use]
+    pub const fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Socket(error) => error.relay_close(),
+            Self::Noise(_)
+            | Self::StrayFrame { .. }
+            | Self::StrayOpen { .. }
+            | Self::StrayControl { .. }
+            | Self::Reassembly(_)
+            | Self::Encode(_)
+            | Self::Answer(_)
+            | Self::Event(_)
+            | Self::Decompress(_)
+            | Self::DecompressedTooLarge { .. }
+            | Self::CorruptStreamFrame => None,
+        }
+    }
+}
+
+impl OpenFailure {
+    #[must_use]
+    pub fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Socket(error) => error.relay_close(),
+            Self::Handshake(error) => error.relay_close(),
+            Self::Ticket(error) => RelayClose::of_ticket_refusal(error),
+            Self::Key(_)
+            | Self::TimedOut
+            | Self::Random(_)
+            | Self::Route { .. }
+            | Self::RelayUrl { .. }
+            | Self::Connect { .. }
+            | Self::Admission { .. }
+            | Self::Noise(_) => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Punched { .. } => None,
+        }
+    }
+}
+
+impl OpenChannelError {
+    #[must_use]
+    pub fn relay_close(&self) -> Option<RelayClose> {
+        self.failure.relay_close()
+    }
+}
+
+impl ConnectRelayError {
+    #[must_use]
+    pub fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Open(error) => error.relay_close(),
+            Self::ForgeKey(_) | Self::ForgeKeyLength { .. } => None,
+        }
+    }
+}
+
+impl CallFailure {
+    #[must_use]
+    pub fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Open(error) => error.relay_close(),
+            Self::Exchange(error) => error.relay_close(),
+            Self::Closed
+            | Self::TimedOut
+            | Self::Refused(_)
+            | Self::Decode(_)
+            | Self::Bytes(_)
+            | Self::TooLarge { .. } => None,
+        }
+    }
+}
+
+impl RelayCallError {
+    #[must_use]
+    pub fn relay_close(&self) -> Option<RelayClose> {
+        self.failure.relay_close()
+    }
+}
+
+impl EventStreamError {
+    #[must_use]
+    pub const fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Exchange { source, .. } => source.relay_close(),
+            Self::Closed | Self::Ended { .. } | Self::Silent { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1290,7 +1405,10 @@ async fn run_pump(
                         }
                     }
                     Ws::Ping(data) => sink.send(Ws::Pong(data)).await.map_err(SocketError::Send)?,
-                    Ws::Close(_) => return Err(SocketError::PeerClosed),
+                    Ws::Close(Some(frame)) => {
+                        return Err(SocketError::Closed(RelayClose::from_code(u16::from(frame.code))));
+                    }
+                    Ws::Close(None) => return Err(SocketError::PeerClosed),
                     Ws::Pong(_) | Ws::Frame(_) => {}
                 }
             }
