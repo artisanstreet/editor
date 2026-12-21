@@ -334,7 +334,7 @@ impl Store {
             {
                 tx.post_daemon(
                     agent.thread_id.clone(),
-                    ItemId(format!("ack-{run}")),
+                    crate::daemon::acknowledgement(run),
                     Some(run.clone()),
                     "On it.".to_owned(),
                 )?;
@@ -1091,6 +1091,9 @@ fn answer(
 
 impl Tx<'_> {
     pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
+        if new.thread_id.is_daemon() {
+            self.normalize_acknowledgement(&mut new)?;
+        }
         let native_id = new.native_id.clone();
         let old = read::item(self, &new.id)?;
         if let ItemKind::Agent { label, .. } = &mut new.kind {

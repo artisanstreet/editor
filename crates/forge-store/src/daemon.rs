@@ -137,7 +137,36 @@ impl Store {
     }
 }
 
+pub(crate) fn acknowledgement(run: &RunId) -> ItemId {
+    ItemId(format!("ack-{run}"))
+}
+
 impl Tx<'_> {
+    pub(crate) fn normalize_acknowledgement(&self, item: &mut NewItem) -> Result<(), WriteFailure> {
+        if item.status == Status::Done
+            && let Some(run) = &item.run_id
+            && let ItemKind::AssistantMessage {
+                text: artisan_api::TextContent::Inline(text),
+                phase,
+            } = &mut item.kind
+            && *phase == Phase::Final
+            && text
+                .trim()
+                .trim_end_matches(['.', '!', '…'])
+                .eq_ignore_ascii_case("On it")
+        {
+            let id = acknowledgement(run);
+            if item.id != id
+                && read::item(self, &id)?.is_some_and(|prior| {
+                    prior.thread_id == item.thread_id && prior.run_id.as_ref() == Some(run)
+                })
+            {
+                *phase = Phase::Commentary;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn post_daemon(
         &mut self,
         thread: ThreadId,

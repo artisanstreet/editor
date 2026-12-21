@@ -176,6 +176,7 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
             if turn.input.text.ends_with("Please fix the color") {
                 sent.send(()).unwrap();
                 wait.notified().await;
+                io.emit(reply("accepted", "On it.")).await;
             } else if turn.thread_id.is_daemon() {
                 assert!(turn.input.text.contains("Both checks passed"));
                 io.emit(reply("reported", "Fixed. Both checks passed."))
@@ -223,7 +224,14 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
     assert_eq!(
         items
             .iter()
-            .filter(|item| item.preview() == Some("On it."))
+            .filter(|item| item.preview() == Some("On it.")
+                && matches!(
+                    item.kind,
+                    ItemKind::AssistantMessage {
+                        phase: Phase::Final,
+                        ..
+                    }
+                ))
             .count(),
         1
     );
