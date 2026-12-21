@@ -79,6 +79,7 @@ pub(super) struct ScrollState {
 pub(super) struct Menus {
     pub(super) color_menu: Option<crate::ui::color_copy_menu::ColorCopyMenuHost>,
     pub(super) selection_menu: Option<(aqua_core::Point, String)>,
+    pub(super) touch_selection: Cell<bool>,
     pub(super) color_scope: Option<crate::conversation::presentation::PresentationScope>,
     pub(super) color_effects: Rc<RefCell<VecDeque<crate::ui::color_copy_menu::ColorCopyEffect>>>,
 }

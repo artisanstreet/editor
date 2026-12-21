@@ -1,5 +1,7 @@
 #[path = "root/computers.rs"]
 mod computers;
+#[path = "root/touch.rs"]
+mod touch;
 #[path = "root/transcript.rs"]
 mod transcript;
 

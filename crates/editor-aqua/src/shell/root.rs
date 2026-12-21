@@ -476,6 +476,9 @@ impl SectionViews for RootViews {
         }
         self.intercept_input(shell, ui, input, now)
     }
+    fn touch_selected(&self) {
+        self.menus.touch_selection.set(true);
+    }
     fn build(
         &mut self,
         shell: &mut Shell,

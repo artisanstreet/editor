@@ -109,7 +109,14 @@ impl RootViews {
         ctx: &AppCtx<'_>,
     ) -> bool {
         use crate::ui::rich::actions::{CopyEntry, ShowCopyMenu};
-        let Some((position, text)) = self.menus.selection_menu.take() else {
+        let touched =
+            self.menus.touch_selection.replace(false) && self.media_views.image_preview.is_none();
+        let requested = self
+            .menus
+            .selection_menu
+            .take()
+            .or_else(|| touched.then(|| selection_anchor(ui)).flatten());
+        let Some((position, text)) = requested else {
             return false;
         };
         self.menus.dispose(ui);
@@ -158,4 +165,10 @@ impl RootViews {
             }
         }
     }
+}
+
+fn selection_anchor(ui: &UiApp) -> Option<(aqua_core::Point, String)> {
+    let text = ui.selected_text().filter(|text| !text.trim().is_empty())?;
+    let last = ui.selection_rects().into_iter().next_back()?;
+    Some((aqua_core::Point::new(last.x, last.bottom()), text))
 }
