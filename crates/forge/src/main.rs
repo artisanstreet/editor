@@ -167,12 +167,22 @@ fn restart_after_a_crash(
     cli: &Cli,
     paths: &artisan_paths::Paths,
 ) -> std::process::ExitCode {
-    match restart::ended(forge, paths.data()) {
-        Ok(restart::Verdict::Leave) => return std::process::ExitCode::SUCCESS,
-        Ok(restart::Verdict::Restart) => {}
-        Err(error) => return failed(&error),
+    let decision = restart::ended(forge, paths.data());
+    if matches!(decision, Ok(restart::Verdict::Leave)) {
+        return std::process::ExitCode::SUCCESS;
     }
     if let Err(error) = init_tracing(cli.log.as_deref()) {
+        if let Err(cause) = decision {
+            report(format_args!("{}", diagnostics::chain(&cause)));
+        }
+        return failed(&error);
+    }
+    if let Err(error) = decision {
+        tracing::error!(
+            forge,
+            error = diagnostics::chain(&error),
+            "check whether to restart Forge"
+        );
         return failed(&error);
     }
     tracing::warn!(
