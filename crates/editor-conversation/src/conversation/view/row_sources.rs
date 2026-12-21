@@ -96,7 +96,7 @@ impl RowSourceAction {
         if owner.identity().is_none_or(|(_, current)| current != scope) {
             return (false, None);
         }
-        match self.action {
+        let (changed, effect) = match self.action {
             RowSourceActionKind::Content(action) if action.matches_item(item) => {
                 let (changed, effect) = owner.sources.borrow_mut().dispatch_changed(core, action);
                 let effect = effect.map(|effect| match effect {
@@ -162,7 +162,11 @@ impl RowSourceAction {
             RowSourceActionKind::Content(_)
             | RowSourceActionKind::Questions(_)
             | RowSourceActionKind::QuestionDetail { .. } => (false, None),
+        };
+        if changed {
+            owner.invalidate_revision();
         }
+        (changed, effect)
     }
 }
 
@@ -237,6 +241,7 @@ impl RowSourceExport {
                     }
                 }
             }
+            owner.invalidate_revision();
         }
     }
 }
@@ -329,6 +334,10 @@ impl RowOwner {
                 }
             }
         }
-        (sources || questions || detail_changed, effects)
+        let changed = sources || questions || detail_changed;
+        if changed {
+            self.invalidate_revision();
+        }
+        (changed, effects)
     }
 }

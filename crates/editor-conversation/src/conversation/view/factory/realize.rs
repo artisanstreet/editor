@@ -81,6 +81,7 @@ impl RowFactory {
         self.content_keyed.set(false);
         self.settled.borrow_mut().remove(key);
         let row_owner = self.row_cache.borrow().candidate(key);
+        row_owner.track_settled(&self.settled);
         *row_owner.stored_leaf.borrow_mut() = None;
         row_owner.motion.borrow_mut().begin_frame();
         row_owner
