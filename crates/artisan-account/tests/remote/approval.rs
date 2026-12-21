@@ -2,8 +2,9 @@ use super::*;
 use std::future::{pending, ready};
 use tokio::time::Instant;
 
-fn refused(code: &str) -> NetworkError {
+fn refused(status: u16, code: &str) -> NetworkError {
     NetworkError::Core {
+        status,
         action: "collect the approved sign-in",
         code: code.to_owned(),
         message: code.to_owned(),
@@ -54,11 +55,11 @@ async fn a_pending_reply_resets_retries_and_approval_returns_the_session() {
 async fn expired_or_refused_requests_and_missing_cookies_are_not_redeemed_twice() {
     let start = Instant::now();
     assert!(matches!(
-        wait(|| ready(Err(refused("unauthorized")))).await,
+        wait(|| ready(Err(refused(401, "unauthorized")))).await,
         Err(ApprovalError::Lapsed(_))
     ));
     assert!(matches!(
-        wait(|| ready(Err(refused("rate_limited")))).await,
+        wait(|| ready(Err(refused(429, "rate_limited")))).await,
         Err(ApprovalError::Check(_))
     ));
     assert!(matches!(

@@ -76,23 +76,28 @@ fn ordinary_drops_redial_after_the_callers_backoff() {
 
 #[test]
 fn a_ticket_core_refuses_reads_as_the_close_the_relay_would_have_sent() {
-    let refused = |code: &str| NetworkError::Core {
+    let refused = |status, code: &str| NetworkError::Core {
+        status,
         action: "issue a Relay ticket",
         code: code.to_owned(),
         message: String::new(),
         request_id: "request".to_owned(),
     };
     assert_eq!(
-        RelayClose::of_ticket_refusal(&refused("quota_exceeded")),
+        RelayClose::of_ticket_refusal(&refused(429, "quota_exceeded")),
         Some(RelayClose::OverQuota)
     );
     assert_eq!(
-        RelayClose::of_ticket_refusal(&refused("forbidden")),
+        RelayClose::of_ticket_refusal(&refused(403, "forbidden")),
         Some(RelayClose::Forbidden)
     );
-    for code in ["unauthorized", "rate_limited", "internal"] {
+    for (status, code) in [
+        (401, "unauthorized"),
+        (429, "rate_limited"),
+        (500, "internal"),
+    ] {
         assert_eq!(
-            RelayClose::of_ticket_refusal(&refused(code)),
+            RelayClose::of_ticket_refusal(&refused(status, code)),
             None,
             "{code}"
         );
