@@ -147,7 +147,10 @@ async fn coalesces_failures_and_withdraws_recovered_tests_before_using_any_model
     let last = test_result(&fixture, "npm test", false).await;
     let board = board_when(&fixture, |board| board.cursor >= last.seq).await;
     assert_eq!(board.pending.len(), 1);
-    let passed = test_result(&fixture, "npm test", true).await;
+    let other = test_result(&fixture, "npm test -- another-suite", true).await;
+    let still_failing = board_when(&fixture, |board| board.cursor >= other.seq).await;
+    assert_eq!(still_failing.pending, board.pending);
+    let passed = test_result(&fixture, "npm  test", true).await;
     let board = board_when(&fixture, |board| board.cursor >= passed.seq).await;
     assert!(board.pending.is_empty() && board.ledger.roles.is_empty());
 }
@@ -427,4 +430,64 @@ async fn answering_while_home_is_being_written_withdraws_the_question_and_cancel
     assert_eq!(board.home().len(), 1);
     assert_eq!(board.home()[0].text, "Blue it is.");
     assert!(board.activity.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passing_again_during_triage_suppresses_the_stale_alert() {
+    struct Triage {
+        entered: Arc<Notify>,
+        ready: Arc<Notify>,
+    }
+    impl Harness for Triage {
+        fn run(&self, _turn: Turn, _io: RunIo) -> BoxFuture<'static, Outcome> {
+            panic!("the test recovered during triage")
+        }
+
+        fn maintenance(
+            &self,
+            _turn: Turn,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>>
+        {
+            let entered = Arc::clone(&self.entered);
+            let ready = Arc::clone(&self.ready);
+            Box::pin(async move {
+                entered.notify_one();
+                ready.notified().await;
+                Ok(forge_engines::SideReply {
+                    text: "ALERT".into(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let fixture = setup_with(Arc::new(Triage {
+        entered: Arc::clone(&entered),
+        ready: Arc::clone(&release),
+    }))
+    .await;
+    ready(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .set_setting(PROFILE.into(), json!({"initiative":"proactive"}))
+        .await
+        .unwrap();
+    let command = "cargo test -p editor-core";
+    let failed = test_result(&fixture, command, false).await;
+    let board = board_when(&fixture, |board| board.cursor >= failed.seq).await;
+    assert_eq!(board.pending.len(), 1);
+    fixture.clock.advance(60_000);
+    fixture.hub.inner.daemon.notify_one();
+    tokio::time::timeout(LIVENESS, entered.notified())
+        .await
+        .unwrap();
+    let passed = test_result(&fixture, command, true).await;
+    release.notify_one();
+    board_when(&fixture, |board| {
+        board.cursor >= passed.seq && board.pending.is_empty()
+    })
+    .await;
+    assert!(store.item(&board.pending[0].id).await.unwrap().is_none());
 }

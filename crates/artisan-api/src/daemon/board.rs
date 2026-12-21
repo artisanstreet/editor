@@ -78,7 +78,8 @@ pub enum Trigger {
     Test {
         source: Source,
         command: String,
-        revision: String,
+        suite: [u8; 32],
+        revision: Option<String>,
     },
     Check {
         revision: String,

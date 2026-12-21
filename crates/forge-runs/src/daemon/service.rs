@@ -8,7 +8,7 @@ use artisan_api::{
     ToolKind,
 };
 use forge_store::daemon::{ChangesError, PostError, ReadBoardError, UpdateBoardError};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 #[derive(Debug, thiserror::Error)]
 enum ServiceError {
@@ -48,36 +48,63 @@ enum ActionError {
     Poll(#[from] stimuli::PollError),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Wake {
-    Reload,
-    Observe,
-    Schedule,
     Skip,
+    Schedule,
+    Observe,
+    Reload,
 }
 
 fn wake(event: &Event, active: bool) -> Wake {
-    if matches!(event, Event::Reset) || matches!(event, Event::Setting{key,..} if key==ENABLED) {
+    if matches!(event, Event::Reset)
+        || matches!(event, Event::Setting { key, .. } if key == ENABLED)
+    {
         return Wake::Reload;
     }
     if !active {
         return Wake::Skip;
     }
     if matches!(event, Event::Project { .. })
-        || matches!(event, Event::ThreadRemoved{thread_id} if thread_id.is_daemon())
-        || matches!(event,Event::Setting{key,..} if key==PROFILE)
+        || matches!(event, Event::ThreadRemoved { thread_id } if thread_id.is_daemon())
+        || matches!(event, Event::Setting { key, .. } if key == PROFILE)
     {
         return Wake::Reload;
     }
-    if matches!(event,Event::Setting{key,..} if key==BOARD) {
+    if matches!(event, Event::Setting { key, .. } if key == BOARD) {
         return Wake::Schedule;
     }
-    if matches!(event,Event::Item{item} if item.status.is_terminal() && matches!(item.kind,ItemKind::AssistantMessage{..} | ItemKind::Tool{tool:ToolKind::Shell{..},..}))
-        || matches!(event,Event::ItemState{status,..} if status.is_terminal())
+    if let Event::Item { item } = event
+        && item.status.is_terminal()
+        && (item.thread_id.is_daemon() && matches!(item.kind, ItemKind::AssistantMessage { .. })
+            || matches!(
+                item.kind,
+                ItemKind::Tool {
+                    tool: ToolKind::Shell { .. },
+                    ..
+                }
+            ))
     {
         return Wake::Observe;
     }
+    if matches!(event, Event::ItemState { status, .. } if status.is_terminal()) {
+        return Wake::Observe;
+    }
     Wake::Skip
+}
+
+fn queued(feed: &forge_store::Subscription, active: bool, mut pending: Wake) -> Wake {
+    for _ in 0..128 {
+        match feed.try_recv() {
+            Ok(envelope) => pending = pending.max(wake(&envelope.event, active)),
+            Err(TryRecvError::Lagged(skipped)) => {
+                tracing::debug!(skipped, "rescan Daemon changes");
+                return Wake::Reload;
+            }
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        }
+    }
+    pending
 }
 
 struct Active {
@@ -88,40 +115,42 @@ struct Active {
 
 impl Hub {
     pub(crate) fn start_daemon(&self) {
-        let mut feed = self.store().subscribe();
+        let feed = self.store().subscribe();
         let hub = self.clone();
-        self.inner.tasks.spawn(async move {
-            let mut active=None;
-            let mut due=None;
-            let mut pending=Wake::Reload;
-            loop {
-                if pending!=Wake::Skip {
-                    if hub.inner.shutdown.is_cancelled(){break;}
-                    due=match process(&hub,&mut active,pending).await {
-                        Ok(next)=>next,
-                        Err(error)=>{
-                            tracing::error!("update Daemon: {}",diagnostics::chain(&error));
-                            active=None;
-                            Some(hub.store().now().saturating_add(30_000))
-                        }
-                    };
+        self.inner.tasks.spawn(async move { run(hub, feed).await });
+    }
+}
+
+async fn run(hub: Hub, mut feed: forge_store::Subscription) {
+    let mut active = None;
+    let mut due = None;
+    let mut pending = Wake::Reload;
+    while !hub.inner.shutdown.is_cancelled() {
+        pending = queued(&feed, active.is_some(), pending);
+        if pending != Wake::Skip {
+            due = match process(&hub, &mut active, pending).await {
+                Ok(next) => next,
+                Err(error) => {
+                    tracing::error!("update Daemon: {}", diagnostics::chain(&error));
+                    active = None;
+                    Some(hub.store().now().saturating_add(30_000))
                 }
-                pending=tokio::select! {
-                    biased;
-                    ()=hub.inner.shutdown.cancelled()=>break,
-                    ()=hub.inner.daemon.notified()=>Wake::Reload,
-                    ()=schedule::wait(hub.store().now(),due)=>if active.is_some(){Wake::Schedule}else{Wake::Reload},
-                    message=feed.recv()=>match message {
-                        Ok(envelope)=>wake(&envelope.event,active.is_some()),
-                        Err(RecvError::Lagged(skipped))=>{
-                            tracing::debug!(skipped,"rescan Daemon changes");
-                            Wake::Reload
-                        }
-                        Err(RecvError::Closed)=>break,
-                    }
-                };
+            };
+        }
+        pending = tokio::select! {
+            biased;
+            () = hub.inner.shutdown.cancelled() => break,
+            () = hub.inner.daemon.notified() => Wake::Reload,
+            () = schedule::wait(hub.store().now(), due) => if active.is_some() { Wake::Schedule } else { Wake::Reload },
+            message = feed.recv() => match message {
+                Ok(envelope) => wake(&envelope.event, active.is_some()),
+                Err(RecvError::Lagged(skipped)) => {
+                    tracing::debug!(skipped, "rescan Daemon changes");
+                    Wake::Reload
+                }
+                Err(RecvError::Closed) => break,
             }
-        });
+        };
     }
 }
 
@@ -137,6 +166,7 @@ async fn process(
         *state = None;
         return Ok(None);
     }
+    let through = hub.store().head();
     if pending == Wake::Reload {
         let since = hub.store().daemon_start().await?;
         if since == 0 {
@@ -155,7 +185,6 @@ async fn process(
         return Ok(None);
     };
     if matches!(pending, Wake::Reload | Wake::Observe) {
-        let through = hub.store().head();
         while active.observed < through {
             let items = hub.store().daemon_changes(active.observed, through).await?;
             let Some(last) = items.last() else {
@@ -163,6 +192,10 @@ async fn process(
                 break;
             };
             let cursor = last.seq;
+            if pending == Wake::Observe && active.profile != hub.daemon_profile().await? {
+                hub.inner.daemon.notify_one();
+                return Ok(None);
+            }
             observe(hub, active, items, cursor).await?;
             active.observed = cursor;
             if hub.inner.shutdown.is_cancelled() {
@@ -253,9 +286,17 @@ async fn observe(
 ) -> Result<(), ServiceError> {
     let mut entries = Vec::new();
     let mut events = Vec::new();
+    let mut threads = std::collections::BTreeMap::new();
+    let mut batch = stimuli::Batch::default();
     for item in items {
-        let Some(thread) = hub.store().thread(&item.thread_id).await? else {
-            continue;
+        let thread = match threads.entry(item.thread_id.clone()) {
+            std::collections::btree_map::Entry::Occupied(old) => old.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let Some(thread) = hub.store().thread(&item.thread_id).await? else {
+                    continue;
+                };
+                slot.insert(thread)
+            }
         };
         if thread.archived {
             continue;
@@ -266,7 +307,7 @@ async fn observe(
             let text = briefing::compact(&hub.store().resolve_text(text).await?, 700);
             if !text.is_empty() && text != "On it." {
                 entries.push(Entry {
-                    project: thread.project_id,
+                    project: thread.project_id.clone(),
                     source: Source {
                         thread: item.thread_id,
                         item: item.id,
@@ -276,7 +317,7 @@ async fn observe(
                     at: item.updated_at,
                 });
             }
-        } else if let Some(event) = stimuli::observe(hub, &thread, &item, &active.profile).await? {
+        } else if let Some(event) = batch.observe(hub, thread, &item, &active.profile).await? {
             events.push(event);
         }
     }

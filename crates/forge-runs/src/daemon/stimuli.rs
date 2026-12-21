@@ -24,6 +24,10 @@ pub(super) enum ObserveError {
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RespondError {
     #[error(transparent)]
+    Changed(#[from] forge_store::daemon::ChangesError),
+    #[error(transparent)]
+    Thread(#[from] forge_store::ReadThreadError),
+    #[error(transparent)]
     Project(#[from] forge_store::ReadProjectError),
     #[error(transparent)]
     ReadOutput(#[from] forge_store::ResolveTextError),
@@ -83,33 +87,54 @@ fn test_command(raw: &str) -> Option<String> {
 
 pub(super) enum Signal {
     Raised(ProjectId, Trigger),
-    Passed(ProjectId, String),
+    Passed(ProjectId, [u8; 32]),
 }
 
-fn revision(trigger: &Trigger) -> &str {
+fn revision(trigger: &Trigger) -> Option<&str> {
     match trigger {
-        Trigger::Test { revision, .. }
-        | Trigger::Check { revision, .. }
-        | Trigger::Review { revision, .. } => revision,
+        Trigger::Test { revision, .. } => revision.as_deref(),
+        Trigger::Check { revision, .. } | Trigger::Review { revision, .. } => Some(revision),
     }
 }
 
 fn fingerprint(project: &ProjectId, trigger: &Trigger) -> String {
-    let (kind, label) = match trigger {
-        Trigger::Test { command, .. } => ("local", command),
-        Trigger::Check { name, .. } => ("check", name),
-        Trigger::Review { review, .. } => ("review", review),
+    let (kind, label): (&str, &[u8]) = match trigger {
+        Trigger::Test { suite, .. } => ("local", suite),
+        Trigger::Check { name, .. } => ("check", name.as_bytes()),
+        Trigger::Review { review, .. } => ("review", review.as_bytes()),
     };
-    hex::encode(Sha256::digest(
-        format!("{project}\0{kind}\0{}\0{label}", revision(trigger)).as_bytes(),
-    ))
+    let mut digest = Sha256::new();
+    digest.update(project.as_str());
+    digest.update([0]);
+    digest.update(kind);
+    digest.update([0]);
+    if let Some(head) = revision(trigger) {
+        digest.update(head);
+    }
+    digest.update([0]);
+    digest.update(label);
+    hex::encode(digest.finalize())
+}
+
+fn suite_key(command: &str, cwd: Option<&str>) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    if let Some(path) = cwd {
+        digest.update(path);
+    }
+    for word in command.split_ascii_whitespace() {
+        digest.update([0]);
+        digest.update(word);
+    }
+    digest.finalize().into()
 }
 
 impl Signal {
     pub(super) fn apply(self, board: &mut Board, now: Timestamp) {
         match self {
-            Self::Passed(project, command) => {
-                board.pending.retain(|event|event.project!=project||!matches!(&event.trigger,Trigger::Test{command:task,..} if task==&command));
+            Self::Passed(project, suite) => {
+                board.pending.retain(|event| {
+                    event.project != project || !matches!(&event.trigger, Trigger::Test {suite:failed, ..} if *failed==suite)
+                });
             }
             Self::Raised(project, trigger) => {
                 board.seen.retain(|_, at| now.saturating_sub(*at) < DAY);
@@ -148,69 +173,102 @@ fn watched(board: &Board, project: &ProjectId, condition: &Condition) -> bool {
         .any(|watch| watch.project == *project && watch.condition == *condition)
 }
 
-pub(super) async fn observe(
-    hub: &Hub,
-    thread: &Thread,
-    item: &Item,
-    profile: &Profile,
-) -> Result<Option<Signal>, ObserveError> {
-    let ItemKind::Tool {
-        tool: ToolKind::Shell { command, .. },
-        exit_code,
-        ..
-    } = &item.kind
-    else {
-        return Ok(None);
-    };
-    let id = &thread.project_id;
-    if id.is_scratch() || thread.is_automatic_repair() {
-        return Ok(None);
-    }
-    if profile.initiative(id) == Initiative::Passive
-        && !watched(&hub.store().daemon_board().await?, id, &Condition::Tests)
-    {
-        return Ok(None);
-    }
-    let Some(command) = test_command(&hub.store().resolve_text(command).await?) else {
-        return Ok(None);
-    };
-    if *exit_code == Some(0) && item.status == Status::Done {
-        return Ok(Some(Signal::Passed(id.clone(), command)));
-    }
-    if profile.paused
-        || exit_code.is_none() && item.status != Status::Failed
-        || hub.store().now().saturating_sub(item.updated_at) > DAY
-    {
-        return Ok(None);
-    }
-    let Some(project) = hub
-        .store()
-        .project(id)
-        .await?
-        .filter(|project| !project.removed)
-    else {
-        return Ok(None);
-    };
-    let revision = match repository::revision(&project).await {
-        Ok(revision) => revision,
-        Err(error) => {
-            tracing::debug!(project=%id,"test run without a verifiable revision: {}",diagnostics::chain(&error));
-            String::new()
+#[derive(Default)]
+pub(super) struct Batch {
+    watched: Option<std::collections::BTreeSet<ProjectId>>,
+    revisions: std::collections::BTreeMap<ProjectId, Option<String>>,
+}
+
+impl Batch {
+    async fn subscribed(&mut self, hub: &Hub, project: &ProjectId) -> Result<bool, ObserveError> {
+        if let Some(watched) = &self.watched {
+            return Ok(watched.contains(project));
         }
-    };
-    let source = Source {
-        thread: item.thread_id.clone(),
-        item: item.id.clone(),
-        seq: item.seq,
-    };
-    Ok(Some(Signal::Raised(
-        id.clone(),
-        Trigger::Test {
-            source,
-            command,
-            revision,
-        },
-    )))
+        let watches = hub.store().daemon_board().await?.watches;
+        let projects = watches
+            .into_values()
+            .filter(|watch| matches!(watch.condition, Condition::Tests))
+            .map(|watch| watch.project)
+            .collect();
+        Ok(self.watched.insert(projects).contains(project))
+    }
+
+    pub(super) async fn observe(
+        &mut self,
+        hub: &Hub,
+        thread: &Thread,
+        item: &Item,
+        profile: &Profile,
+    ) -> Result<Option<Signal>, ObserveError> {
+        let ItemKind::Tool {
+            tool: ToolKind::Shell { command, cwd, .. },
+            exit_code,
+            ..
+        } = &item.kind
+        else {
+            return Ok(None);
+        };
+        let id = &thread.project_id;
+        if id.is_scratch() || thread.is_automatic_repair() {
+            return Ok(None);
+        }
+        if profile.initiative(id) == Initiative::Passive && !self.subscribed(hub, id).await? {
+            return Ok(None);
+        }
+        if command.byte_len() > 512 {
+            return Ok(None);
+        }
+        let raw = hub.store().resolve_text(command).await?;
+        let Some(command) = test_command(&raw) else {
+            return Ok(None);
+        };
+        let suite = suite_key(&raw, cwd.as_deref());
+        if *exit_code == Some(0) && item.status == Status::Done {
+            return Ok(Some(Signal::Passed(id.clone(), suite)));
+        }
+        if profile.paused
+            || exit_code.is_none() && item.status != Status::Failed
+            || hub.store().now().saturating_sub(item.updated_at) > DAY
+        {
+            return Ok(None);
+        }
+        let revision = match self.revisions.entry(id.clone()) {
+            std::collections::btree_map::Entry::Occupied(value) => value.get().clone(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let Some(project) = hub
+                    .store()
+                    .project(id)
+                    .await?
+                    .filter(|project| !project.removed)
+                else {
+                    return Ok(None);
+                };
+                let revision = match repository::revision(&project).await {
+                    Ok(revision) => Some(revision),
+                    Err(error) => {
+                        tracing::debug!(project=%id,"test run without a verifiable revision: {}",diagnostics::chain(&error));
+                        None
+                    }
+                };
+
+                slot.insert(revision).clone()
+            }
+        };
+        let source = Source {
+            thread: item.thread_id.clone(),
+            item: item.id.clone(),
+            seq: item.seq,
+        };
+        Ok(Some(Signal::Raised(
+            id.clone(),
+            Trigger::Test {
+                source,
+                command,
+                suite,
+                revision,
+            },
+        )))
+    }
 }
 
 fn message(trigger: &Trigger) -> String {
@@ -339,11 +397,15 @@ async fn propose(
     }
 }
 
-async fn launch(hub: &Hub, incident: &Incident, command: &str) -> Result<(), RespondError> {
+async fn launch(
+    hub: &Hub,
+    incident: &Incident,
+    command: &str,
+    head: &str,
+) -> Result<(), RespondError> {
     let project = &incident.project;
     let prompt = format!(
-        "An opted-in test repair on revision {}. Verify the revision and a clean tree first. The last {command} failed. Reproduce locally, make only a small reversible project fix, and rerun the affected tests. Stop if you cannot reproduce it, changes overlap, or the task requires network, credentials, installing packages, deleting files, changing permissions, a commit, publishing or a new job. Do not change the tests to mask the failure. Report evidence and leave changes for review.",
-        revision(&incident.trigger)
+        "An opted-in test repair on revision {head}. Verify the revision and a clean tree first. The last {command} failed. Reproduce locally, make only a small reversible project fix, and rerun the affected tests. Stop if you cannot reproduce it, changes overlap, or the task requires network, credentials, installing packages, deleting files, changing permissions, a commit, publishing or a new job. Do not change the tests to mask the failure. Report evidence and leave changes for review.",
     );
     let request = SpawnAgent {
         task: format!("Investigate {command}"),
@@ -362,6 +424,45 @@ async fn launch(hub: &Hub, incident: &Incident, command: &str) -> Result<(), Res
         Some(worker.thread),
     )
     .await
+}
+
+async fn recovered(
+    hub: &Hub,
+    incident: &Incident,
+    mut after: artisan_api::Seq,
+) -> Result<bool, RespondError> {
+    let Trigger::Test { suite, .. } = &incident.trigger else {
+        return Ok(false);
+    };
+    let through = hub.store().head();
+    while after < through {
+        let changes = hub.store().daemon_changes(after, through).await?;
+        let Some(last) = changes.last() else {
+            break;
+        };
+        after = last.seq;
+        for item in changes {
+            if let ItemKind::Tool {
+                tool: ToolKind::Shell { command, cwd, .. },
+                exit_code: Some(0),
+                ..
+            } = item.kind
+                && item.status == Status::Done
+                && command.byte_len() <= 512
+                && suite_key(&hub.store().resolve_text(&command).await?, cwd.as_deref()) == *suite
+                && hub
+                    .store()
+                    .thread(&item.thread_id)
+                    .await?
+                    .is_some_and(|thread| {
+                        thread.project_id == incident.project && !thread.is_automatic_repair()
+                    })
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(super) async fn respond(
@@ -391,7 +492,9 @@ pub(super) async fn respond(
         return finish(hub, incident, "Project removed.", None).await;
     };
     let head = revision(&incident.trigger);
-    if !head.is_empty() && repository::revision(&project).await? != head {
+    if let Some(expected) = head
+        && repository::revision(&project).await? != expected
+    {
         return finish(
             hub,
             incident,
@@ -408,17 +511,42 @@ pub(super) async fn respond(
     };
     if !hub.enabled(ENABLED).await
         || profile != &hub.daemon_profile().await?
-        || !hub.store().daemon_board().await?.pending.contains(incident)
+        || profile.quiet(id, hub.store().now())
     {
         return Ok(());
     }
+    let current = hub.store().daemon_board().await?;
+    if !current.pending.contains(incident) {
+        return Ok(());
+    }
+    if explicit && !watched(&current, id, &subscription(&incident.trigger)) {
+        return finish(hub, incident, "Watch no longer active.", None).await;
+    }
+    if action == Initiative::Proactive
+        && let Some(expected) = head
+        && repository::revision(&project).await? != expected
+    {
+        return finish(
+            hub,
+            incident,
+            "A newer revision superseded this update.",
+            None,
+        )
+        .await;
+    }
+    if recovered(hub, incident, board.cursor).await? {
+        return finish(hub, incident, "A newer run passed.", None).await;
+    }
+    if action == Initiative::Proactive && busy(hub, id).await? {
+        return defer(hub, incident).await;
+    }
     if let Trigger::Test { command, .. } = &incident.trigger {
         if action == Initiative::Cracked
-            && !head.is_empty()
+            && let Some(head) = head
             && repository::clean(&project).await?
             && !busy(hub, id).await?
         {
-            return launch(hub, incident, command).await;
+            return launch(hub, incident, command, head).await;
         }
         if action != Initiative::Passive {
             text.push_str(" Want me to take a look?");
