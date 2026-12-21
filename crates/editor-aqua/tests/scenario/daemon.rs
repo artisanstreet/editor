@@ -109,3 +109,42 @@ fn the_chat_name_opens_the_right_activity_and_keeps_the_draft_when_returning() {
     editor.click(Role::Button, "Activity for Bev");
     editor.shows("Add a watch");
 }
+
+#[test]
+fn a_project_reply_reaches_home_and_can_be_quoted_in_a_personal_draft_without_sending() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "daemon-reply")
+        .signed_in_claude("claude-haiku-5-5")
+        .thread("old", "Old")
+        .open(Opening::Thread("old"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.shows("Message Bev");
+    editor.click(Role::Button, "Bev");
+    editor.click(Role::TextInput, "Message");
+    editor.type_text("Keep this thought");
+    editor.click(Role::Button, "Project");
+    editor.click(Role::TextInput, "Message");
+    editor.type_text("Say hello");
+    editor.click(Role::Button, "Send message");
+    editor.settle("a completed reply in the project", |view| {
+        view.shows("Hello from the replay.") && view.find(Role::Button, "Stop").is_none()
+    });
+    editor.click(Role::Button, "Home");
+    editor.shows("Latest updates");
+    editor.click(Role::Button, "Discuss");
+    editor.settle("the quoted update in the restored personal draft", |view| {
+        view.find(Role::TextInput, "Message")
+            .and_then(|input| input.value)
+            .is_some_and(|text| {
+                text.contains("Keep this thought")
+                    && text.contains("Hello from the replay.")
+                    && text.contains("daemon-project/")
+            })
+    });
+    assert_eq!(
+        editor.engine().launches(),
+        1,
+        "discussing a project update only prepares a draft"
+    );
+}

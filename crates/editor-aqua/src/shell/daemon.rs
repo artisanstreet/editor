@@ -17,7 +17,7 @@ use std::{cell::RefCell, rc::Rc};
 
 type Emit = Rc<dyn Fn(ViewAction)>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Quote {
     host: HostId,
     instance: HostInstance,
@@ -63,7 +63,35 @@ fn label(host: &HostData, project: &ProjectId) -> String {
         )
 }
 
-fn update(host: &HostData, entry: &Entry, theme: &ArtisanTheme, emit: &Emit) -> Element {
+fn quote_action(
+    target: &HostData,
+    thread: ThreadId,
+    text: String,
+    emit: &Emit,
+    quote: &Draft,
+) -> impl Fn() + 'static {
+    let send = Rc::clone(emit);
+    let draft = Rc::clone(quote);
+    let navigate = open(target, thread.clone());
+    let topic = Quote {
+        host: target.id.clone(),
+        instance: target.instance(),
+        thread,
+        text,
+    };
+    move || {
+        *draft.borrow_mut() = Some(topic.clone());
+        send(navigate.clone());
+    }
+}
+
+fn update(
+    host: &HostData,
+    entry: &Entry,
+    theme: &ArtisanTheme,
+    emit: &Emit,
+    discuss: Element,
+) -> Element {
     let id = entry.project.conversation();
     let unavailable = !host.can_open_conversation(&id);
     let navigate = open(host, id);
@@ -101,6 +129,7 @@ fn update(host: &HostData, entry: &Entry, theme: &ArtisanTheme, emit: &Emit) -> 
         .style(Style::new().align(AlignItems::CENTER))
         .child(name)
         .children((!theme.form.phone()).then(|| ui::desc(theme, caption.clone())))
+        .child(discuss)
         .child(button)
         .build();
     ui::block(
@@ -172,11 +201,6 @@ pub(super) fn history(
     stop: impl Fn() + 'static,
 ) -> Element {
     let id = thread.project_id.conversation();
-    let navigate = open(host, id.clone());
-    let actions = Rc::clone(emit);
-    let draft = Rc::clone(quote);
-    let owner = host.id.clone();
-    let instance = host.instance();
     let title = thread.title.as_deref().unwrap_or("Conversation");
     let topic = format!("{title} (thread {})", thread.id);
     let ready = host.can_open_conversation(&id);
@@ -186,15 +210,7 @@ pub(super) fn history(
         "Discuss in chat",
         ButtonTone::Primary,
         !ready,
-        move || {
-            *draft.borrow_mut() = Some(Quote {
-                host: owner.clone(),
-                instance,
-                thread: id.clone(),
-                text: topic.clone(),
-            });
-            actions(navigate.clone());
-        },
+        quote_action(host, id, topic, emit, quote),
     );
     let working = host.is_working(&thread.id);
     let buttons = ui::actions()
@@ -228,7 +244,13 @@ pub(super) fn history(
     )
 }
 
-fn briefing(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> (Vec<Element>, String) {
+fn briefing(
+    core: &Core,
+    target: &HostData,
+    theme: &ArtisanTheme,
+    emit: &Emit,
+    quote: &Draft,
+) -> Vec<Element> {
     let mut entries = core
         .hosts()
         .map(|(_, host)| host)
@@ -248,16 +270,28 @@ fn briefing(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> (Vec<Element>, St
         })
         .collect::<Vec<_>>();
     entries.sort_by_key(|(_, entry, rank)| (*rank, std::cmp::Reverse(entry.at)));
-    let mut rows = Vec::new();
-    let mut context = Vec::new();
-    for (host, entry, _) in entries.into_iter().take(6) {
-        let name = label(host, &entry.project);
-        let id = &entry.source.item;
-        let thread = &entry.source.thread;
-        context.push(format!("{name} · {} ({thread}/{id})", entry.text));
-        rows.push(update(host, entry, theme, emit));
-    }
-    (rows, context.join("\n"))
+    let personal = ProjectId::scratch().conversation();
+    let disabled = !target.can_open_conversation(&personal);
+    entries
+        .into_iter()
+        .take(5)
+        .map(|(host, entry, _)| {
+            let name = label(host, &entry.project);
+            let text = format!(
+                "{name} · {} ({}/{})",
+                entry.text, entry.source.thread, entry.source.item
+            );
+            let discuss = ui::button(
+                theme,
+                format!("daemon-quote-{}-{}", host.id, entry.project),
+                "Discuss",
+                ButtonTone::Quiet,
+                disabled,
+                quote_action(target, personal.clone(), text, emit, quote),
+            );
+            update(host, entry, theme, emit, discuss)
+        })
+        .collect()
 }
 
 fn section(theme: &ArtisanTheme, title: &str, rows: Vec<Element>) -> Option<Element> {
@@ -269,24 +303,11 @@ fn section(theme: &ArtisanTheme, title: &str, rows: Vec<Element>) -> Option<Elem
     })
 }
 
-fn actions(
-    host: &HostData,
-    theme: &ArtisanTheme,
-    emit: &Emit,
-    quote: &Draft,
-    text: String,
-) -> Element {
+fn actions(host: &HostData, theme: &ArtisanTheme, emit: &Emit) -> Element {
     let personal = ProjectId::scratch().conversation();
-    let name = &host.settings.daemon_profile().name;
-    let key = host.id.clone();
-    let instance = host.instance();
     let ready = host.can_open_conversation(&personal);
-    let ask = if text.is_empty() {
-        format!("Message {name}")
-    } else {
-        format!("Ask {name}")
-    };
-    let draft = Rc::clone(quote);
+    let navigate = open(host, personal);
+    let ask = format!("Message {}", host.settings.daemon_profile().name);
     let send = Rc::clone(emit);
     let plus = Rc::clone(emit);
     let activity = Rc::clone(emit);
@@ -299,21 +320,7 @@ fn actions(
             ask,
             ButtonTone::Primary,
             !ready,
-            move || {
-                if !text.is_empty() {
-                    *draft.borrow_mut() = Some(Quote {
-                        host: key.clone(),
-                        instance,
-                        thread: personal.clone(),
-                        text: text.clone(),
-                    });
-                }
-                send(ViewAction::OpenThread {
-                    host: key.clone(),
-                    instance,
-                    thread: personal.clone(),
-                });
-            },
+            move || send(navigate.clone()),
         ))
         .child(ui::button(
             theme,
@@ -347,7 +354,7 @@ pub(super) fn home(
     quote: &Draft,
 ) -> Element {
     let waiting = pending(core, theme, emit);
-    let (items, summary) = briefing(core, theme, emit);
+    let items = briefing(core, host, theme, emit, quote);
     let empty = waiting.is_empty() && items.is_empty();
     let name = &host.settings.daemon_profile().name;
     let title = if empty {
@@ -382,7 +389,7 @@ pub(super) fn home(
         .child(header)
         .children(section(theme, "Needs you", waiting))
         .children(section(theme, "Latest updates", items))
-        .child(actions(host, theme, emit, quote, summary))
+        .child(actions(host, theme, emit))
         .build();
     let space = if theme.form.phone() {
         Space::S12

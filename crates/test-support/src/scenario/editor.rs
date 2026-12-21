@@ -57,6 +57,7 @@ struct Seed {
 pub struct Scenario {
     engine: EngineId,
     case: &'static str,
+    claude_model: Option<&'static str>,
     forges: Vec<Seed>,
 }
 
@@ -88,8 +89,20 @@ impl Scenario {
         Self {
             engine,
             case,
+            claude_model: None,
             forges: vec![Seed::named("Forge")],
         }
+    }
+
+    #[must_use]
+    pub fn signed_in_claude(mut self, model: &'static str) -> Self {
+        assert_eq!(
+            self.engine,
+            EngineId::Claude,
+            "a Claude model requires a Claude replay"
+        );
+        self.claude_model = Some(model);
+        self
     }
 
     #[must_use]
@@ -281,6 +294,16 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
             scenario.engine,
             scenario.case,
         ));
+        if let Some(model) = scenario.claude_model {
+            let catalog = forge_data.join("engines/claude/home/.claude/cache/model-catalog");
+            std::fs::create_dir_all(&catalog)
+                .expect("create the replayed Claude catalog directory");
+            let account = serde_json::json!({
+                "catalog":{"surface":"cc","config":{"id":"cc","models":[{"id":model,"name":model}]}}
+            });
+            std::fs::write(catalog.join("replay-cc.json"), account.to_string())
+                .expect("write the replayed Claude catalog");
+        }
         let (reservation, loopback) = reserve();
         let forge = runtime
             .block_on(ForgeServer::start(forge_data, loopback))
