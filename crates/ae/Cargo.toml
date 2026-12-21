@@ -44,6 +44,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "
 thiserror.workspace = true
 tracing.workspace = true
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+keyring = { version = "=3.6.3", features = ["windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+
 [build-dependencies]
 artisan-payload.workspace = true
 build-info.workspace = true

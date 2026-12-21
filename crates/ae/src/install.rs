@@ -2660,6 +2660,7 @@ fn remove_chosen(mut chosen: Vec<App>, purge: bool) -> Result<(), RemoveChosenEr
             remaining.push(app);
         }
     }
+    let removes_forge = chosen.contains(&App::Forge);
     let mut deferred = false;
     for app in chosen {
         deferred |= ui::task(
@@ -2670,6 +2671,9 @@ fn remove_chosen(mut chosen: Vec<App>, purge: bool) -> Result<(), RemoveChosenEr
         .map_err(|source| RemoveChosenError::App { app, source })?;
     }
     drop(installing);
+    if removes_forge {
+        crate::firewall::run_after_uninstall();
+    }
     if purges_claude_ai_browser(purge, &remaining) {
         ui::task(
             "Removing the claude.ai browser profile",
@@ -2711,7 +2715,6 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
             platform::close_processes(&[paths::binary(app)?, paths::launcher(app)?])
                 .map_err(RemoveAppError::Close)?;
             platform::remove_editor_integration()?;
-            #[cfg(target_os = "macos")]
             if purge {
                 forget_editor_session()?;
             }
@@ -2774,12 +2777,12 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
     Ok(false)
 }
 
-#[cfg(target_os = "macos")]
 fn forget_editor_session() -> Result<(), LocateError> {
     let data = paths::data(App::Editor)?;
     if let Err(error) = platform::keychain::forget_session(&data) {
         ui::warning(format!(
-            "The Editor's saved sign-in may still be in your Keychain: {}",
+            "The Editor's saved sign-in may still be in {}: {}",
+            platform::keychain::STORE,
             diagnostics::chain(&error)
         ));
     }

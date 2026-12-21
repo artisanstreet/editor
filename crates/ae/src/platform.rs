@@ -6,7 +6,6 @@ use artisan_paths::{App, EnvPathError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
 pub(crate) mod keychain;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -14,6 +13,7 @@ mod macos;
 pub(crate) use macos::{SignEditorError, sign_editor};
 
 const DESKTOP_FILE: &str = "artisan-editor.desktop";
+const LINK_SCHEME: &str = "x-scheme-handler/artisan";
 const EDITOR_ICON: &str = include_str!("../../editor-assets/app/artisan-editor.svg");
 const SHORTCUT: &str = "Artisan Editor.lnk";
 const PROTOCOL_KEY: &str = r"HKCU:\Software\Classes\artisan";
@@ -113,6 +113,14 @@ pub(crate) enum RemoveEditorIntegrationError {
     PowerShell(#[source] RunError),
     #[error(transparent)]
     Remove(#[from] RemoveError),
+    #[error("read which app opens artisan:// links from {}", path.display())]
+    ReadAssociations {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("stop the removed Editor from opening artisan:// links")]
+    WriteAssociations(#[from] WriteError),
     #[cfg(target_os = "macos")]
     #[error("remove the Editor's app bundle")]
     Bundle(#[from] macos::RemoveBundleError),
@@ -439,10 +447,7 @@ pub(crate) fn integrate_editor() -> Result<(), IntegrateEditorError> {
             &icon_file().map_err(IntegrateEditorError::Data)?,
             EDITOR_ICON,
         )?;
-        if let Err(error) = sys::run(
-            "xdg-mime",
-            &["default", DESKTOP_FILE, "x-scheme-handler/artisan"],
-        ) {
+        if let Err(error) = sys::run("xdg-mime", &["default", DESKTOP_FILE, LINK_SCHEME]) {
             tracing::debug!(
                 "couldn't register artisan:// links: {}",
                 diagnostics::chain(&error)
@@ -475,17 +480,80 @@ pub(crate) fn remove_editor_integration() -> Result<(), RemoveEditorIntegrationE
             ))
             .map_err(RemoveEditorIntegrationError::PowerShell)?;
         }
-        Ok(())
     } else if cfg!(target_os = "linux") {
         sys::remove(&icon_file().map_err(RemoveEditorIntegrationError::Data)?)?;
-        Ok(sys::remove(
-            &desktop_file().map_err(RemoveEditorIntegrationError::Data)?,
-        )?)
+        sys::remove(&desktop_file().map_err(RemoveEditorIntegrationError::Data)?)?;
+        for associations in association_files().map_err(RemoveEditorIntegrationError::Data)? {
+            forget_link_handler(&associations)?;
+        }
     } else {
         #[cfg(target_os = "macos")]
         macos::remove_bundle()?;
-        Ok(())
     }
+    Ok(())
+}
+
+fn association_files() -> Result<[PathBuf; 2], EnvPathError> {
+    Ok([
+        artisan_paths::xdg_config()?.join("mimeapps.list"),
+        artisan_paths::xdg_data()?.join("applications/mimeapps.list"),
+    ])
+}
+
+fn forget_link_handler(associations: &Path) -> Result<(), RemoveEditorIntegrationError> {
+    let text = match std::fs::read_to_string(associations) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(RemoveEditorIntegrationError::ReadAssociations {
+                path: associations.to_owned(),
+                source,
+            });
+        }
+    };
+    match without_link_handler(&text) {
+        Some(remaining) => Ok(sys::write(associations, &remaining)?),
+        None => Ok(()),
+    }
+}
+
+fn without_link_handler(associations: &str) -> Option<String> {
+    let mut remaining = String::with_capacity(associations.len());
+    let mut changed = false;
+    for line in associations.split_inclusive('\n') {
+        let entry = line.trim_end_matches(['\n', '\r']);
+        let ending = line
+            .strip_prefix(entry)
+            .expect("invariant: a line starts with its own text");
+        let handlers = entry
+            .split_once('=')
+            .filter(|(scheme, _)| scheme.trim() == LINK_SCHEME)
+            .map(|(_, handlers)| handlers);
+        let Some(handlers) = handlers.filter(|handlers| {
+            handlers
+                .split(';')
+                .any(|handler| handler.trim() == DESKTOP_FILE)
+        }) else {
+            remaining.push_str(line);
+            continue;
+        };
+        changed = true;
+        let others: Vec<&str> = handlers
+            .split(';')
+            .map(str::trim)
+            .filter(|handler| !handler.is_empty() && *handler != DESKTOP_FILE)
+            .collect();
+        if !others.is_empty() {
+            remaining.push_str(LINK_SCHEME);
+            remaining.push('=');
+            remaining.push_str(&others.join(";"));
+            if handlers.trim_end().ends_with(';') {
+                remaining.push(';');
+            }
+            remaining.push_str(ending);
+        }
+    }
+    changed.then_some(remaining)
 }
 
 fn protocol_command(editor: &Path) -> String {
@@ -509,7 +577,7 @@ fn icon_file() -> Result<PathBuf, EnvPathError> {
         .join("artisan-editor.svg"))
 }
 
-fn uninstall_key(app: App) -> String {
+pub(crate) fn uninstall_key(app: App) -> String {
     format!(
         r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ArtisanStreet.{}",
         app.id()
