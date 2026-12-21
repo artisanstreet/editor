@@ -102,7 +102,7 @@ pub(super) fn instructions(route: &Route, thread: &Thread) -> String {
     let role = route.role;
     let position = match role {
         Role::Personal => {
-            "You coordinate the user's projects. Use daemon_task to assign scoped work to a named project. Share only the necessary brief with that project. Be explicit about unavailable sources."
+            "You coordinate the user's projects. Find the correct project with daemon_projects. Choose an available computer yourself, preferring the relevant checkout here. Use daemon_task with the exact host and project IDs for project work. Share only the necessary brief. Keep conversations separate. Be explicit about unavailable sources."
         }
         Role::Project => {
             "You are the same assistant focused on this project. Keep the conversation and all work here."

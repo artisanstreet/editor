@@ -4,6 +4,8 @@ use forge_runs::{ErrorClass, error};
 #[derive(Debug, thiserror::Error)]
 pub enum ForgeError {
     #[error(transparent)]
+    Delegate(#[from] forge_runs::daemon::DelegateError),
+    #[error(transparent)]
     Daemon(#[from] forge_runs::daemon::ManageError),
     #[error(transparent)]
     AgentQuery(#[from] forge_runs::AgentQueryError),
@@ -121,6 +123,7 @@ impl ForgeError {
             Self::UpdateThread(error) => error::update_thread(&error.cause),
             Self::ReadThread(_)
             | Self::Daemon(_)
+            | Self::Delegate(_)
             | Self::ReadItem(_)
             | Self::TranscriptPage(_)
             | Self::AwaitingItems(_)

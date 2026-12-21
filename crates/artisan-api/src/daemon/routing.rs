@@ -5,7 +5,10 @@ use crate::{
     SignInState, Timestamp, UsageLimits,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize,
+)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Availability {
     #[error("Choose an installed model in Settings → Models.")]
     Missing,

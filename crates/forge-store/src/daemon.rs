@@ -142,7 +142,28 @@ pub(crate) fn acknowledgement(run: &RunId) -> ItemId {
 }
 
 impl Tx<'_> {
-    pub(crate) fn normalize_acknowledgement(&self, item: &mut NewItem) -> Result<(), WriteFailure> {
+    pub(crate) fn normalize_acknowledgement(
+        &mut self,
+        item: &mut NewItem,
+        initial: bool,
+    ) -> Result<(), WriteFailure> {
+        if initial
+            && matches!(
+                item.kind,
+                ItemKind::Agent {
+                    thread: Some(_),
+                    ..
+                }
+            )
+            && let Some(run) = &item.run_id
+        {
+            self.post_daemon(
+                item.thread_id.clone(),
+                acknowledgement(run),
+                Some(run.clone()),
+                "On it.".to_owned(),
+            )?;
+        }
         if item.status == Status::Done
             && let Some(run) = &item.run_id
             && let ItemKind::AssistantMessage {

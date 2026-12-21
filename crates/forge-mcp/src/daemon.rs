@@ -1,7 +1,10 @@
+mod relay;
 use crate::Tool;
+use crate::machines::Machines;
 use crate::tools::{CallToolError, approve, forge};
 use artisan_api::daemon::board::Condition;
 use artisan_api::daemon::control::{Manage, Report, WatchRequest};
+use artisan_api::daemon::relay::Brief;
 use artisan_api::daemon::workspace::Request;
 use artisan_api::{ItemId, ProjectId, Thread, Timestamp};
 use forge_runs::{Hub, Refused, SpawnAgent};
@@ -11,11 +14,21 @@ use serde_json::{Value, json};
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
+            name: "daemon_projects",
+            description: "Find the user's projects on connected computers with Daemon enabled. Prefer a matching local project. Use each destination's host and project IDs only with daemon_task.",
+            properties: || json!({}),
+            required: &[],
+            output_schema: None,
+            read_only: true,
+            destructive: false,
+        },
+        Tool {
             name: "daemon_task",
-            description: "Delegate a scoped task to one project on this computer. Use list_projects to find its exact ID. Include only the necessary brief. The result comes back here automatically.",
+            description: "Delegate a scoped task to a project. Use daemon_projects for available IDs from the personal conversation. Inside a project use its own ID and omit host. Include only the necessary brief. Results return here automatically.",
             properties: || {
                 json!({
                     "project":{"type":"string","description":"An existing project ID"},
+                    "host":{"type":"string","description":"Destination ID from daemon_projects. Defaults to here."},
                     "task":{"type":"string","minLength":1,"maxLength":120},
                     "prompt":{"type":"string","minLength":1,"maxLength":16384}
                 })
@@ -104,6 +117,7 @@ impl Watch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Delegate {
+    host: Option<String>,
     project: ProjectId,
     task: String,
     prompt: String,
@@ -127,11 +141,15 @@ async fn manage(hub: &Hub, request: Manage) -> Result<Value, CallToolError> {
 
 pub(crate) async fn call(
     hub: &Hub,
+    machines: &Machines,
     thread: &Thread,
     name: &str,
     arguments: &Value,
 ) -> Result<Option<Value>, CallToolError> {
-    if !matches!(name, "daemon_workspace" | "daemon_watch" | "daemon_task") {
+    if !matches!(
+        name,
+        "daemon_workspace" | "daemon_watch" | "daemon_task" | "daemon_projects"
+    ) {
         return Ok(None);
     }
     let store = hub.store();
@@ -181,36 +199,45 @@ pub(crate) async fn call(
             )
             .await?
         }
+        "daemon_projects" if project.is_scratch() => relay::projects(hub, machines).await?,
+        "daemon_projects" => {
+            return Err(Refused("This conversation is scoped to a single project.".into()).into());
+        }
         "daemon_task" => {
             let Delegate {
+                host,
                 project: target,
                 task,
                 prompt,
             } = decode(arguments)?;
-            if target.is_scratch()
-                || !project.is_scratch() && project != target
-                || task.trim().is_empty()
-                || prompt.trim().is_empty()
-                || task.len() > 480
-                || prompt.len() > 65_536
-            {
-                return Err(
-                    Refused("Give a brief and an available project in scope.".to_owned()).into(),
-                );
+            let destination = host.as_deref().unwrap_or("here");
+            if !project.is_scratch() && (project != target || destination != "here") {
+                return Err(Refused("That project is outside this conversation.".into()).into());
             }
-            let child = hub
-                .daemon_task(
+            let brief = Brief {
+                project: target,
+                task,
+                prompt,
+            };
+            brief
+                .validate()
+                .map_err(|reason| Refused(reason.to_string()))?;
+            let child = if destination == "here" {
+                hub.daemon_task(
                     &thread.id,
-                    target,
+                    brief.project,
                     SpawnAgent {
-                        task,
-                        prompt,
+                        task: brief.task,
+                        prompt: brief.prompt,
                         background: true,
                         ..SpawnAgent::default()
                     },
                 )
                 .await
-                .map_err(forge("delegate to the project"))?;
+                .map_err(forge("delegate to the project"))?
+            } else {
+                relay::delegate(hub, machines, thread, destination, brief).await?
+            };
             json!({"agent":child.agent,"thread":child.thread,"task":child.task,"state":child.state})
         }
         _ => unreachable!("invariant: Daemon tool {name} was matched before decoding"),

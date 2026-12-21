@@ -1,7 +1,8 @@
 pub mod board;
 pub mod control;
-pub mod workspace;
+pub mod relay;
 mod routing;
+pub mod workspace;
 pub use routing::{Availability, Catalog, Selection};
 
 use crate::{EngineId, ProjectId, ThreadId, Timestamp};

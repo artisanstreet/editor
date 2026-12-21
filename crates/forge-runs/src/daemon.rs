@@ -5,6 +5,8 @@ pub use workspace::WorkspaceError;
 mod briefing;
 mod context;
 mod inference;
+mod relay;
+pub use relay::DelegateError;
 mod route;
 mod schedule;
 mod service;

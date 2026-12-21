@@ -333,3 +333,85 @@ async fn a_large_session_is_warm_until_its_reported_expiry() {
     assert!(session.is_none());
     assert!(text.contains("The branch is blue") && text.contains("Remember the branch"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_uses_the_destination_worker_and_only_the_origin_reports_the_result() {
+    use artisan_api::daemon::relay::{Brief, Reply};
+    use artisan_api::{AgentState, PeerWatch};
+    let fixture = setup(Arc::new(|turn, io| {
+        Box::pin(async move {
+            assert_eq!(turn.engine, EngineId::Codex);
+            assert_eq!(turn.config.permissions, Permissions::Auto);
+            assert!(turn.input.text.ends_with("Verify the build"));
+            io.emit(reply("verified", "It passes.")).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let hub = &fixture.hub;
+    hub.store()
+        .set_setting(
+            PROFILE.into(),
+            json!({"roles":{"drone":{
+                "preferred":{"engine":"codex","model":"ollama/local"}
+            }}}),
+        )
+        .await
+        .unwrap();
+    let project = hub
+        .store()
+        .thread(&fixture.thread_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .project_id;
+    let task = hub
+        .receive_daemon_task(Brief {
+            project,
+            task: "Check".into(),
+            prompt: "Verify the build".into(),
+        })
+        .await
+        .unwrap();
+    let Reply::Started { thread, config } = task else {
+        panic!("unexpected reply: {task:?}")
+    };
+    assert_eq!(config.engine, EngineId::Codex);
+    assert!(
+        hub.store()
+            .thread(&thread)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_drone()
+    );
+    let result = hub
+        .watch_thread(
+            &thread,
+            PeerWatch {
+                after: Some(AgentState::Working),
+                wait_seconds: 10,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.state, AgentState::Done, "{result:?}");
+    assert_eq!(result.result.as_deref(), Some("It passes."));
+    fixture
+        .wait_for(|items| {
+            items.iter().any(|item| {
+                matches!(
+                    item.kind,
+                    ItemKind::Agent {
+                        background: false,
+                        ..
+                    }
+                ) && item.status.is_terminal()
+            })
+        })
+        .await;
+    assert!(!fixture.items().await.iter().any(|item| matches!(
+        item.kind,
+        ItemKind::AssistantMessage { .. } | ItemKind::UserMessage { .. }
+    )));
+}

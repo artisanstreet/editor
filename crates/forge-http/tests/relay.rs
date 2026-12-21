@@ -1778,3 +1778,87 @@ async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() 
         .unwrap()
         .expect("the direct listener stops cleanly");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_finds_connected_projects_and_respects_the_receiving_computers_policy() {
+    use artisan_api::daemon::ENABLED;
+    use serde_json::{Value, json};
+    let mut machines = two_machines(
+        test_app(),
+        artisan_api::EngineId::Codex,
+        artisan_api::ThreadId::new(),
+    )
+    .await;
+    machines.caller = artisan_api::ProjectId::scratch().conversation();
+    let remote = machines.mini_project.conversation();
+    for (app, thread) in [
+        (&machines.desktop, &machines.caller),
+        (&machines.mini, &remote),
+    ] {
+        let store = app.hub.store();
+        store
+            .set_setting(ENABLED.to_owned(), true.into())
+            .await
+            .unwrap();
+        test_support::wait::while_progressing(
+            "the personal and project assistants",
+            WAIT,
+            || store.head(),
+            || async { store.thread(thread).await.unwrap() },
+        )
+        .await;
+    }
+    let found: Value = serde_json::from_str(&text(
+        &call_tool(&machines, "daemon_projects", json!({})).await,
+    ))
+    .unwrap();
+    let project = &found["destinations"][1];
+    assert_eq!(
+        project,
+        &json!({"host":MACHINE,"projects":[{"name":"editor","project":machines.mini_project}]})
+    );
+    let request = json!({
+        "project":machines.mini_project,
+        "host":MACHINE,
+        "task":"Review",
+        "prompt":"Check the change."
+    });
+    let denied = call_tool(&machines, "daemon_task", request.clone()).await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert!(
+        denied["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("installed model"),
+        "{denied}"
+    );
+    machines
+        .mini
+        .hub
+        .store()
+        .set_setting(ENABLED.into(), false.into())
+        .await
+        .unwrap();
+    let declined = call_tool(&machines, "daemon_task", request).await;
+    assert!(
+        declined["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Daemon is off"),
+        "{declined}"
+    );
+    let found: Value = serde_json::from_str(&text(
+        &call_tool(&machines, "daemon_projects", json!({})).await,
+    ))
+    .unwrap();
+    assert_eq!(found["destinations"].as_array().unwrap().len(), 1);
+    assert!(
+        machines
+            .desktop
+            .hub
+            .agents(&machines.caller)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -329,16 +329,6 @@ impl Store {
                 check_daemon_capacity(tx, &child.project_id, &agent.thread_id)?;
             }
             check_capacity(tx, &agent.thread_id)?;
-            if agent.thread_id.is_daemon()
-                && let Some(run) = &agent.run_id
-            {
-                tx.post_daemon(
-                    agent.thread_id.clone(),
-                    crate::daemon::acknowledgement(run),
-                    Some(run.clone()),
-                    "On it.".to_owned(),
-                )?;
-            }
             let agent = tx.upsert_item(agent)?;
             let child = tx.create_thread(child)?;
             let (prompt, _, _) =
@@ -1091,11 +1081,11 @@ fn answer(
 
 impl Tx<'_> {
     pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
-        if new.thread_id.is_daemon() {
-            self.normalize_acknowledgement(&mut new)?;
-        }
         let native_id = new.native_id.clone();
         let old = read::item(self, &new.id)?;
+        if new.thread_id.is_daemon() {
+            self.normalize_acknowledgement(&mut new, old.is_none())?;
+        }
         if let ItemKind::Agent { label, .. } = &mut new.kind {
             let kept = label
                 .take()

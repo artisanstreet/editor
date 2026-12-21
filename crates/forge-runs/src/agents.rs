@@ -567,6 +567,7 @@ struct Assignment {
 
 enum Destination {
     Local,
+    Peer,
     Project(artisan_api::ProjectId),
     Incident(ItemId),
 }
@@ -615,6 +616,14 @@ impl Hub {
             .await
     }
 
+    pub(crate) async fn start_for_peer(
+        &self,
+        parent: &ThreadId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Peer).await
+    }
+
     pub(crate) async fn repair(
         &self,
         parent: &ThreadId,
@@ -652,8 +661,12 @@ impl Hub {
             )));
         }
         let automatic = matches!(destination, Destination::Incident(_));
+        let peer = matches!(destination, Destination::Peer);
         let (project_id, agent) = match destination {
             Destination::Local => (thread.project_id.clone(), ItemId::new()),
+            Destination::Peer if thread.is_daemon() && !thread.project_id.is_scratch() => {
+                (thread.project_id.clone(), ItemId::new())
+            }
             Destination::Project(project)
                 if thread.is_daemon()
                     && (thread.project_id.is_scratch() || project == thread.project_id) =>
@@ -661,7 +674,7 @@ impl Hub {
                 (project, ItemId::new())
             }
             Destination::Incident(id) if thread.is_daemon() => (thread.project_id.clone(), id),
-            Destination::Project(_) | Destination::Incident(_) => {
+            Destination::Peer | Destination::Project(_) | Destination::Incident(_) => {
                 return Err(refused(Refused(
                     "That project is outside this conversation.".into(),
                 )));
@@ -681,7 +694,7 @@ impl Hub {
             )
             .map_err(refused)?
         };
-        let run_id = if automatic {
+        let run_id = if automatic || peer {
             None
         } else {
             self.running_run(parent).await?
@@ -719,6 +732,7 @@ impl Hub {
                 .ok_or_else(|| SpawnAgentError::ParentNotFound {
                     parent: parent.clone(),
                 })?;
+        let peer = matches!(destination, Destination::Peer);
         let Assignment {
             project_id,
             agent,
@@ -745,7 +759,7 @@ impl Hub {
                         agent_id: None,
                         context_used: None,
                         model: config.model.clone(),
-                        background: thread.is_daemon() || request.background,
+                        background: !peer && (thread.is_daemon() || request.background),
                         result: None,
                         label: None,
                         engine: Some(engine),

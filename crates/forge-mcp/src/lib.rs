@@ -91,13 +91,38 @@ impl ArtisanMcp {
         let thread = found.ok_or_else(|| {
             Refused("The thread this MCP address was issued to no longer exists.".to_owned())
         })?;
-        if let Some(value) = daemon::call(&self.hub, &thread, name, &arguments).await? {
+        let canonical = names::canonical(name);
+        if thread.is_drone()
+            && matches!(
+                canonical,
+                "spawn_agent"
+                    | "create_thread"
+                    | "set_setting"
+                    | "set_global_prompt"
+                    | "set_harness_default_model"
+            )
+        {
+            return Err(Refused(
+                "Report back to the assistant instead of starting or configuring other work."
+                    .into(),
+            )
+            .into());
+        }
+        if thread.is_daemon()
+            && (canonical == "create_thread"
+                || canonical == "spawn_agent"
+                    && arguments.get("host").and_then(Value::as_str) != Some("here"))
+        {
+            return Err(Refused("Use daemon_task to delegate to another project.".into()).into());
+        }
+        if let Some(value) =
+            daemon::call(&self.hub, &self.machines, &thread, name, &arguments).await?
+        {
             return Ok(ToolResult::structured(value)?);
         }
         if let Some(value) = awareness::call(&self.hub, caller, name, arguments.clone()).await? {
             return Ok(ToolResult::structured(value)?);
         }
-        let canonical = names::canonical(name);
         if canonical == "read_agent" && name != "agent_read" {
             let agent = arguments
                 .get("agent")
@@ -162,7 +187,13 @@ impl ToolSet for ArtisanMcp {
     fn tools_for(&self, caller: &ThreadId) -> Vec<Tool> {
         let mut tools = self.tools();
         if caller.is_daemon() {
-            tools.extend(daemon::tools());
+            tools.retain(|tool| names::canonical(tool.name) != "create_thread");
+            let personal = *caller == artisan_api::ProjectId::scratch().conversation();
+            tools.extend(
+                daemon::tools()
+                    .into_iter()
+                    .filter(|tool| personal || tool.name != "daemon_projects"),
+            );
         }
         tools
     }
