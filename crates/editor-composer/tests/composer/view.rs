@@ -748,6 +748,83 @@ fn regrouping_a_default_variant_keeps_its_binding_and_does_not_change_the_fallba
     );
 }
 
+#[test]
+fn the_only_custom_compaction_window_can_be_reset_without_resetting_context_or_effort() {
+    use super::model_options::tunings;
+    use crate::composer::picker::{Axis, PickerState};
+    use artisan_api::{
+        ContextWindow, CustomizationScope, EngineConfig, EngineId, Model, ModelCustomization,
+    };
+
+    let model = Model {
+        id: "review".into(),
+        context_window: Some(1_000_000),
+        context_windows: vec![
+            ContextWindow {
+                tokens: 1_000_000,
+                override_tokens: None,
+            },
+            ContextWindow {
+                tokens: 500_000,
+                override_tokens: Some(500_000),
+            },
+        ],
+        efforts: vec!["high".into(), "medium".into()],
+        ..Model::default()
+    };
+    let mut config = EngineConfig {
+        model: Some(model.id.clone()),
+        effort: Some("high".into()),
+        ..EngineConfig::new(EngineId::Claude)
+    };
+    config
+        .options
+        .insert("context_window".into(), 500_000.into());
+    let mut picker = PickerState::default();
+    picker.customizations.push(ModelCustomization {
+        name: "Review limit".into(),
+        scope: CustomizationScope::default(),
+        axis: Axis::Compaction,
+        native_id: "120000".into(),
+        label: Some("Early".into()),
+        semantic: None,
+        hidden: None,
+    });
+    let compaction = |config| {
+        tunings(&picker, config, &model)
+            .into_iter()
+            .find(|row| row.axis == Axis::Compaction)
+            .unwrap()
+    };
+    let pinned = compaction(&config)
+        .options
+        .into_iter()
+        .find(|option| option.apply.compaction_window_override().is_some())
+        .unwrap()
+        .apply;
+    assert_eq!(pinned.compaction_window_override(), Some(120_000));
+    assert!(
+        super::model_details(&pinned, Some(&model), &picker.customizations)
+            .iter()
+            .any(|label| label == "Early compact")
+    );
+    let reopened = compaction(&pinned);
+    assert!(reopened.choosable());
+    let restored = reopened
+        .options
+        .into_iter()
+        .find(|option| !option.selected && option.apply.compaction_window_override().is_none())
+        .unwrap()
+        .apply;
+    assert_eq!(restored, config);
+    assert!(
+        compaction(&restored)
+            .options
+            .iter()
+            .any(|option| option.selected && option.apply.compaction_window_override().is_none())
+    );
+}
+
 fn antigravity_with_two_models() -> artisan_api::EngineStatus {
     artisan_api::EngineStatus {
         discovery: artisan_api::DiscoveryState::Fresh { observed_at: 0 },
