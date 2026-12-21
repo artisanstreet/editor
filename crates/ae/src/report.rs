@@ -28,6 +28,7 @@ pub(crate) enum Failure {
     Devices,
     RevokeDevice,
     Account,
+    Computers,
     Login,
     Logout,
     Enroll,
@@ -57,6 +58,7 @@ impl From<&AeError> for Failure {
             AeError::Pair(_) => Self::Pair,
             AeError::Devices(_) => Self::Devices,
             AeError::Unpair(_) => Self::RevokeDevice,
+            AeError::Account(crate::account::AccountError::Computers(_)) => Self::Computers,
             AeError::Account(crate::account::AccountError::Show(_)) => Self::Account,
             AeError::Login(_) | AeError::Account(crate::account::AccountError::Login(_)) => {
                 Self::Login

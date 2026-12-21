@@ -179,6 +179,22 @@ fn route(method: &str, path: &str, polls: &AtomicUsize) -> (u16, String) {
                 }),
             )
         }
+    } else if method == "GET" && path == "/v1/machines" {
+        let entry = |id: &str, label: &str, revoked: Option<&str>| {
+            serde_json::json!({
+                "id": id, "label": label,
+                "created_at": "2026-06-01T00:00:00Z", "revoked_at": revoked,
+                "public_key": {"kty": "OKP", "crv": "Ed25519", "x": "not-for-display"}
+            })
+        };
+        (
+            200,
+            serde_json::json!({"machines": [
+                entry("mch_test00000000000000000003", "Old", Some("2026-11-07T00:00:00Z")),
+                entry("mch_test00000000000000000002", "Studio\nMac", None),
+                entry(MACHINE_ID, "Laptop", None)
+            ]}),
+        )
     } else if method == "GET" && path == "/v1/config/bundles/latest" {
         (200, serde_json::json!({ "bundle": null }))
     } else if method == "POST" && path == "/v1/machines/enrollments/confirm" {
@@ -355,19 +371,9 @@ fn enroll_status_confirm_json_lifecycle() {
 
 #[test]
 fn syncing_with_forge_stopped_reaches_core_instead_of_crashing() {
-    use base64::Engine as _;
     let home = tempfile::tempdir().unwrap();
     let core = FakeCore::start().unwrap();
-    let key = artisan_account::MachineKeypair::generate().unwrap();
-    let account = serde_json::json!({
-        "secret_b64u": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.secret()),
-        "public_b64u": key.public_b64u(),
-        "machine_id": MACHINE_ID,
-        "account_id": ACCOUNT_ID,
-    });
-    let path = account_file(home.path());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, account.to_string()).unwrap();
+    pair(home.path());
 
     let output = run(home.path(), &["account", "--core", &core.url, "sync"]).unwrap();
 
@@ -377,6 +383,48 @@ fn syncing_with_forge_stopped_reaches_core_instead_of_crashing() {
         stderr.contains("Core has no config bundle yet"),
         "stderr: {stderr}"
     );
+}
+
+fn pair(home: &std::path::Path) {
+    use base64::Engine as _;
+    let key = artisan_account::MachineKeypair::generate().expect("generate test machine key");
+    let account = serde_json::json!({
+        "secret_b64u": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.secret()),
+        "public_b64u": key.public_b64u(),
+        "machine_id": MACHINE_ID,
+        "account_id": ACCOUNT_ID,
+    });
+    let path = account_file(home);
+    std::fs::create_dir_all(path.parent().expect("account directory"))
+        .expect("create account directory");
+    std::fs::write(&path, account.to_string()).expect("write test account");
+}
+
+#[test]
+fn account_computers_distinguishes_this_machine_and_omits_revoked_entries_and_keys() {
+    let home = tempfile::tempdir().unwrap();
+    let core = FakeCore::start().unwrap();
+    let command = ["account", "--core", &core.url, "computers", "--json"];
+    let unpaired = run(home.path(), &command).unwrap();
+    assert!(!unpaired.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&unpaired.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "computers");
+    pair(home.path());
+    let list = stdout_json(&run(home.path(), &command).unwrap()).unwrap();
+    assert_eq!(
+        list,
+        serde_json::json!([
+            {"id": MACHINE_ID, "label": "Laptop", "current": true},
+            {"id": "mch_test00000000000000000002", "label": "Studio\nMac", "current": false}
+        ])
+    );
+    let output = run(home.path(), &command[..4]).unwrap();
+    assert!(output.status.success());
+    let table = String::from_utf8(output.stdout).unwrap();
+    assert!(table.contains("Laptop"));
+    assert!(table.contains("Studio Mac"));
+    assert!(!table.contains("not-for-display"));
+    assert!(!table.contains("Old"));
 }
 
 #[test]

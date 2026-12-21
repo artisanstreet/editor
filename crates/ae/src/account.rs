@@ -1,3 +1,4 @@
+mod computers;
 mod login;
 mod logout;
 mod membership;
@@ -33,6 +34,8 @@ pub(crate) enum AccountCommand {
         about = "Sign in and pair this computer, so your Editors and other computers can reach it"
     )]
     Login(LoginArgs),
+    #[command(about = "List the computers on your account", alias = "machines")]
+    Computers,
     #[command(about = "Take this computer off your account")]
     Logout {
         #[arg(long, short, help = "Don't ask to confirm")]
@@ -109,6 +112,8 @@ pub(crate) enum AccountFileError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AccountError {
+    #[error(transparent)]
+    Computers(#[from] computers::ListError),
     #[error(transparent)]
     Show(#[from] membership::ShowError),
     #[error(transparent)]
@@ -332,6 +337,10 @@ pub(crate) fn run(args: &AccountArgs, json: bool) -> Result<crate::report::Reply
         return Ok(Reply::Reported);
     };
     match command {
+        AccountCommand::Computers => {
+            computers::list(core, json)?;
+            return Ok(Reply::Reported);
+        }
         AccountCommand::Login(args) => login(core, args)?,
         AccountCommand::Logout { yes } => logout::logout(core, *yes)?,
         AccountCommand::Enroll { label, replace } => {
