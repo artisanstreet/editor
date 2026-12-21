@@ -2,6 +2,7 @@ use crate::account::AccountReport;
 use crate::{install, platform, service, wsl};
 use artisan_api::{EngineId, InstallState};
 use artisan_paths::App;
+use forge_http::endpoints::DirectPort;
 use forge_store::admin::{Admin, AdminError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -192,31 +193,16 @@ fn paired_devices(problems: &mut Vec<String>) -> Option<usize> {
 }
 
 #[cfg(unix)]
-fn health(problems: &mut Vec<String>, log: Option<&str>) -> bool {
-    let checked = App::Forge
-        .data()
-        .map_err(|error| diagnostics::chain(&error))
-        .and_then(|data| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| {
-                    format!(
-                        "start the health check runtime: {}",
-                        diagnostics::chain(&error)
-                    )
-                })?
-                .block_on(forge_http::upgrade::health(&data))
-                .map_err(|error| diagnostics::chain(&error))
-        });
-    match checked {
-        Ok(_) => true,
+fn health(problems: &mut Vec<String>, log: Option<&str>) -> Option<forge_http::upgrade::Health> {
+    match service::check_health() {
+        Ok(health) => Some(health),
         Err(error) => {
             problems.push(format!(
-                "Forge isn't healthy: {error}; see {}",
+                "Forge isn't healthy: {}; see {}",
+                diagnostics::chain(&error),
                 log.unwrap_or("its log")
             ));
-            false
+            None
         }
     }
 }
@@ -314,8 +300,11 @@ fn local() -> Report {
     }
 }
 
-fn direct_connections(problems: &mut Vec<String>) -> Option<crate::firewall::Direct> {
-    match crate::firewall::expected() {
+fn direct_connections(
+    problems: &mut Vec<String>,
+    port: DirectPort,
+) -> Option<crate::firewall::Direct> {
+    match crate::firewall::expected(port) {
         Ok(direct) => Some(direct),
         Err(error) => {
             problems.push(format!(
@@ -388,9 +377,18 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         }
     };
     #[cfg(unix)]
-    let healthy = running.then(|| health(problems, log.as_deref()));
+    let (healthy, port) = {
+        let report = running.then(|| health(problems, log.as_deref())).flatten();
+        (
+            running.then_some(report.is_some()),
+            report.and_then(|report| report.direct_port),
+        )
+    };
     #[cfg(not(unix))]
-    let healthy = health(problems, log.as_deref(), address, running && listening);
+    let (healthy, port) = (
+        health(problems, log.as_deref(), address, running && listening),
+        None,
+    );
     if !running {
         problems.push("Forge isn't running; run `ae forge start`".to_owned());
     } else if let Some(address) = address.filter(|_| !listening) {
@@ -400,7 +398,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         ));
     }
     let devices = paired_devices(problems);
-    let direct = direct_connections(problems);
+    let direct = direct_connections(problems, port.unwrap_or(DirectPort::Primary));
     let account = match AccountReport::read() {
         Ok(account) => Some(account),
         Err(error) => {

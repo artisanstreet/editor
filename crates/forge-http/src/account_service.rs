@@ -1,4 +1,4 @@
-use crate::endpoints::{DIRECT_PORT, FALLBACK_DIRECT_PORT, Stack};
+use crate::endpoints::{DIRECT_PORT, DirectPort, FALLBACK_DIRECT_PORT, Stack};
 use artisan_account::relay_client::{Redial, RelayClose};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -87,6 +87,7 @@ pub(crate) async fn run(
     app: crate::routes::App,
     shutdown: tokio_util::sync::CancellationToken,
     tasks: tokio_util::task::TaskTracker,
+    direct_port: tokio::sync::watch::Sender<Option<DirectPort>>,
 ) {
     let identity = match crate::sync::load_machine_identity(&data_dir) {
         Ok(Some(identity)) => identity,
@@ -118,7 +119,7 @@ pub(crate) async fn run(
         app.hub.clone(),
         shutdown.clone(),
     ));
-    spawn_direct(&identity, &app, &shutdown, &tasks).await;
+    spawn_direct(&identity, &app, &shutdown, &tasks, direct_port).await;
     let Some(url) = relay_url() else {
         tracing::info!("AST_RELAY_URL is empty; the Relay connector stays off");
         return;
@@ -186,28 +187,28 @@ async fn bind_direct(port: u16) -> Result<(tokio::net::TcpListener, Stack), Dire
 struct DirectListener {
     listener: tokio::net::TcpListener,
     stack: Stack,
-    port: u16,
+    selection: DirectPort,
 }
 
 async fn bind_first_free(
     preferred: u16,
     fallback: u16,
 ) -> Result<DirectListener, DirectListenError> {
-    let (port, (listener, stack)) = match bind_direct(preferred).await {
-        Ok(bound) => (preferred, bound),
+    let (selection, (listener, stack)) = match bind_direct(preferred).await {
+        Ok(bound) => (DirectPort::Primary, bound),
         Err(error) => {
             tracing::info!(
                 error = diagnostics::chain(&error),
                 fallback,
                 "trying the fallback port for direct connections"
             );
-            (fallback, bind_direct(fallback).await?)
+            (DirectPort::Fallback, bind_direct(fallback).await?)
         }
     };
     Ok(DirectListener {
         listener,
         stack,
-        port,
+        selection,
     })
 }
 
@@ -216,6 +217,7 @@ async fn spawn_direct(
     app: &crate::routes::App,
     shutdown: &tokio_util::sync::CancellationToken,
     tasks: &tokio_util::task::TaskTracker,
+    direct_port: tokio::sync::watch::Sender<Option<DirectPort>>,
 ) {
     let bound = async {
         let core = crate::core::CoreClient::new(&crate::core::core_base_url(None))?;
@@ -236,8 +238,10 @@ async fn spawn_direct(
     let DirectListener {
         listener,
         stack,
-        port,
+        selection,
     } = direct;
+    let port = selection.number();
+    direct_port.send_modify(|active| *active = Some(selection));
     tracing::info!(machine = %identity.machine_id, port, ?stack, "listening for direct connections");
     tasks.spawn(
         crate::endpoints::Publisher {
@@ -263,6 +267,7 @@ async fn spawn_direct(
         if let Err(error) = crate::relay::serve_direct(listener, peer, shutdown).await {
             tracing::warn!(%machine, error = diagnostics::chain(&error), "direct connections stopped");
         }
+        direct_port.send_modify(|active| *active = None);
     });
 }
 

@@ -539,19 +539,7 @@ async fn start_services(
             }
         }
     });
-    if let Some(control) = control {
-        generation::start(hub, control, shutdown, drain, tasks);
-    }
-    if hub.generation().is_none() {
-        tasks.spawn(account_service::run(
-            data_dir.to_path_buf(),
-            routes_app,
-            shutdown.clone(),
-            tasks.clone(),
-        ));
-    } else {
-        generation::start_primary_services(data_dir.to_path_buf(), routes_app, shutdown, tasks);
-    }
+    generation::start(data_dir.to_path_buf(), routes_app, control, drain);
     let watching = hub.mcp().watch_server_changes();
     let stop = shutdown.clone();
     tasks.spawn(async move {

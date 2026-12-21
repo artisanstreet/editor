@@ -327,7 +327,7 @@ async fn a_backend_that_dies_is_replaced_before_anyone_connects() {
     });
     assert_ne!(restarted.pid, gateway.backend.pid);
     let serving = upgrade::health(&running.data).await.unwrap();
-    assert_eq!(serving.backend.id, restarted.id);
+    assert_eq!(serving.gateway.backend.id, restarted.id);
     upgrade::stop(&running.data).await.unwrap();
 }
 

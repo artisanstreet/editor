@@ -116,6 +116,12 @@ pub enum HealthyError {
         #[source]
         source: runtime::PeerError,
     },
+    #[error("read the health response from generation {generation}")]
+    Decode {
+        generation: String,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("generation {generation} has an incompatible runtime protocol")]
     Protocol { generation: String },
     #[error("generation {generation} requires an incompatible database schema or recall index")]
@@ -295,7 +301,17 @@ pub(super) async fn ready<T: serde::de::DeserializeOwned>(
     }
 }
 
-pub(super) async fn healthy(member: &Member) -> Result<(), HealthyError> {
+#[derive(serde::Deserialize)]
+struct BackendHealth {
+    protocol: u32,
+    schema: usize,
+    recall_index: i64,
+    direct_port: Option<crate::endpoints::DirectPort>,
+}
+
+pub(super) async fn healthy(
+    member: &Member,
+) -> Result<Option<crate::endpoints::DirectPort>, HealthyError> {
     let generation = || member.id.clone();
     let value = runtime::request(member, &Command::Health)
         .await
@@ -303,19 +319,24 @@ pub(super) async fn healthy(member: &Member) -> Result<(), HealthyError> {
             generation: generation(),
             source,
         })?;
-    if value["protocol"].as_u64() != Some(u64::from(runtime::PROTOCOL)) {
+    let health: BackendHealth =
+        serde_json::from_value(value).map_err(|source| HealthyError::Decode {
+            generation: generation(),
+            source,
+        })?;
+    if health.protocol != runtime::PROTOCOL {
         return Err(HealthyError::Protocol {
             generation: generation(),
         });
     }
-    if value["schema"].as_u64() != Some(forge_store::Store::schema_version() as u64)
-        || value["recall_index"].as_i64() != Some(forge_store::Store::recall_index_version())
+    if health.schema != forge_store::Store::schema_version()
+        || health.recall_index != forge_store::Store::recall_index_version()
     {
         return Err(HealthyError::Schema {
             generation: generation(),
         });
     }
-    Ok(())
+    Ok(health.direct_port)
 }
 
 pub(super) fn terminate(child: &mut ChildProcess) -> Result<(), TerminateError> {

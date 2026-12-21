@@ -1,5 +1,5 @@
 use crate::sys::{self, RunError};
-use forge_http::endpoints::DIRECT_PORT;
+use forge_http::endpoints::DirectPort;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -130,14 +130,13 @@ pub(crate) fn macos_allow(forge: &Path) -> String {
     format!("sudo {MACOS_FIREWALL} --add {forge} && sudo {MACOS_FIREWALL} --unblockapp {forge}")
 }
 
-fn ufw_allow() -> String {
-    format!("sudo ufw allow {DIRECT_PORT}/tcp")
+fn ufw_allow(port: DirectPort) -> String {
+    format!("sudo ufw allow {}/tcp", port.number())
 }
 
-fn firewalld_allow() -> String {
-    format!(
-        "sudo firewall-cmd --permanent --add-port={DIRECT_PORT}/tcp && sudo firewall-cmd --reload"
-    )
+fn firewalld_allow(port: DirectPort) -> String {
+    let port = port.number();
+    format!("sudo firewall-cmd --permanent --add-port={port}/tcp && sudo firewall-cmd --reload")
 }
 
 fn read(path: &str) -> Result<String, DirectError> {
@@ -151,7 +150,7 @@ fn read(path: &str) -> Result<String, DirectError> {
     }
 }
 
-fn firewalld() -> Result<Option<Direct>, DirectError> {
+fn firewalld(port: DirectPort) -> Result<Option<Direct>, DirectError> {
     match sys::output("firewall-cmd", &["--state"]) {
         Ok(_running) => {}
         Err(RunError::Failed { status, .. }) if status.code() != Some(FIREWALLD_NOT_RUNNING) => {}
@@ -159,8 +158,8 @@ fn firewalld() -> Result<Option<Direct>, DirectError> {
         Err(source @ RunError::PowerShell { .. }) => return Err(DirectError::Firewalld(source)),
     }
     let by = Guard::Firewalld;
-    let allow = firewalld_allow();
-    let port = format!("--query-port={DIRECT_PORT}/tcp");
+    let allow = firewalld_allow(port);
+    let port = format!("--query-port={}/tcp", port.number());
     Ok(Some(match sys::output("firewall-cmd", &[&port]) {
         Ok(_listed) => Direct::Open,
         Err(RunError::Failed { status, .. }) if status.code() == Some(FIREWALLD_SAYS_NO) => {
@@ -172,14 +171,14 @@ fn firewalld() -> Result<Option<Direct>, DirectError> {
     }))
 }
 
-fn on_linux() -> Result<Direct, DirectError> {
+fn on_linux(port: DirectPort) -> Result<Direct, DirectError> {
     if ufw_filters(&read(UFW_SETTINGS)?, &read(UFW_DEFAULTS)?) {
         return Ok(Direct::Unsure {
             by: Guard::Ufw,
-            allow: ufw_allow(),
+            allow: ufw_allow(port),
         });
     }
-    Ok(firewalld()?.unwrap_or(Direct::Open))
+    Ok(firewalld(port)?.unwrap_or(Direct::Open))
 }
 
 fn on_macos() -> Result<Direct, DirectError> {
@@ -218,13 +217,13 @@ fn through_windows() -> Result<Direct, DirectError> {
     })
 }
 
-pub(crate) fn expected() -> Result<Direct, DirectError> {
+pub(crate) fn expected(port: DirectPort) -> Result<Direct, DirectError> {
     if super::applies() {
         through_windows()
     } else if cfg!(target_os = "macos") {
         on_macos()
     } else {
-        on_linux()
+        on_linux(port)
     }
 }
 

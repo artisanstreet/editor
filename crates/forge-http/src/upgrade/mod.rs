@@ -20,6 +20,12 @@ pub struct Gateway {
     pub backend: Member,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Health {
+    pub gateway: Gateway,
+    pub direct_port: Option<crate::endpoints::DirectPort>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ready {
     pub gateway: Gateway,

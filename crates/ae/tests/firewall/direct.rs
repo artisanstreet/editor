@@ -69,7 +69,7 @@ fn status_names_the_firewall_and_the_command_that_lets_editors_through() {
     assert_eq!(
         Direct::Unsure {
             by: Guard::Ufw,
-            allow: ufw_allow(),
+            allow: ufw_allow(DirectPort::Primary),
         }
         .to_string(),
         "ufw is on and may block them; allow them with `sudo ufw allow 47910/tcp`"
@@ -77,9 +77,9 @@ fn status_names_the_firewall_and_the_command_that_lets_editors_through() {
     assert_eq!(
         Direct::Blocked {
             by: Guard::Firewalld,
-            allow: firewalld_allow(),
+            allow: firewalld_allow(DirectPort::Fallback),
         }
         .to_string(),
-        "blocked by firewalld; allow them with `sudo firewall-cmd --permanent --add-port=47910/tcp && sudo firewall-cmd --reload`"
+        "blocked by firewalld; allow them with `sudo firewall-cmd --permanent --add-port=27910/tcp && sudo firewall-cmd --reload`"
     );
 }

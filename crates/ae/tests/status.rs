@@ -14,6 +14,7 @@ const TOKEN: &str = "gateway-token";
 #[derive(Clone, Copy)]
 enum Backend {
     Healthy,
+    Fallback,
     Unhealthy,
 }
 
@@ -57,6 +58,10 @@ async fn serve_control(backend: Backend) -> String {
             let response: Response = match (authorized, backend) {
                 (false, _) => StatusCode::UNAUTHORIZED.into_response(),
                 (true, Backend::Healthy) => axum::Json(Ready { gateway: reply }).into_response(),
+                (true, Backend::Fallback) => axum::Json(serde_json::json!({
+                    "gateway": reply, "direct_port": "fallback"
+                }))
+                .into_response(),
                 (true, Backend::Unhealthy) => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "backend schema 1 does not match the gateway's schema 2",
@@ -93,8 +98,26 @@ async fn status(backend: Backend) -> Value {
     let _gateway = install_running_forge(dir.path(), control);
     let home = dir.path().to_owned();
     let output = tokio::task::spawn_blocking(move || {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let firewall = home.join("firewall-cmd");
+        std::fs::write(
+            &firewall,
+            r#"#!/bin/sh
+case "$1" in
+    --state|--query-port=47910/tcp) exit 0 ;;
+    --query-port=27910/tcp) exit 1 ;;
+    *) exit 253 ;;
+esac
+"#,
+        )
+        .expect("install the firewall probe");
+        std::fs::set_permissions(&firewall, std::fs::Permissions::from_mode(0o755))
+            .expect("enable the firewall probe");
         std::process::Command::new(test_support::built_binary!("ae"))
             .args(["status", "--json"])
+            .env_remove("WSL_DISTRO_NAME")
+            .env("PATH", &home)
             .env("HOME", home.join("home"))
             .env("XDG_DATA_HOME", home.join("data"))
             .env("XDG_CONFIG_HOME", home.join("config"))
@@ -168,4 +191,18 @@ fn status_reports_a_pid_file_it_cannot_read_instead_of_a_stopped_forge() {
             .is_some_and(|problem| problem.contains("\"forge\", not a process id"))),
         "{report}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_forges_open_port_does_not_mask_a_blocked_fallback_listener() {
+    let report = status(Backend::Fallback).await;
+    let direct = &report["forge"]["direct"];
+    let allow = direct["allow"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing firewall guidance: {direct}"));
+    assert!(allow.contains("27910/tcp"), "{allow}");
+    assert!(!allow.contains("47910"), "{allow}");
+    if direct["by"] == "firewalld" {
+        assert_eq!(direct["state"], "blocked");
+    }
 }

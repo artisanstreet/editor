@@ -1,3 +1,4 @@
+use crate::endpoints::DirectPort;
 use artisan_api::Envelope;
 use axum::{
     Json, Router,
@@ -19,7 +20,10 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{net::TcpListener, sync::Notify};
+use tokio::{
+    net::TcpListener,
+    sync::{Notify, watch},
+};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +70,7 @@ pub(crate) async fn prepare(
 
 #[derive(Clone)]
 struct Service {
+    direct_port: watch::Receiver<Option<DirectPort>>,
     hub: Hub,
     stop: CancellationToken,
 }
@@ -115,8 +120,11 @@ async fn control(
             });
             Ok(serde_json::Value::Null)
         }
-        command @ (Command::Health
-        | Command::Activate
+        Command::Health => service.hub.control(command).await.map(|mut reply| {
+            reply["direct_port"] = serde_json::json!(*service.direct_port.borrow());
+            reply
+        }),
+        command @ (Command::Activate
         | Command::Drain
         | Command::Accept { .. }
         | Command::Answer { .. }
@@ -150,8 +158,8 @@ struct Following {
     live: forge_store::Subscription,
     durable: forge_store::Subscription,
     commits: u64,
-    held: tokio::sync::watch::Receiver<u64>,
-    overlap: tokio::sync::watch::Receiver<Overlap>,
+    held: watch::Receiver<u64>,
+    overlap: watch::Receiver<Overlap>,
     holds: Option<BTreeSet<artisan_api::ThreadId>>,
     hub: Hub,
 }
@@ -246,14 +254,16 @@ async fn live(State(service): State<Service>, headers: HeaderMap) -> Response {
     Body::from_stream(stream).into_response()
 }
 
-pub(crate) fn start(
+fn start_control(
     hub: &Hub,
     listener: TcpListener,
+    direct_port: watch::Receiver<Option<DirectPort>>,
     stop: &CancellationToken,
     drain: &CancellationToken,
     tasks: &TaskTracker,
 ) {
     let service = Service {
+        direct_port,
         hub: hub.clone(),
         stop: drain.clone(),
     };
@@ -401,13 +411,36 @@ async fn relay_peer(hub: Hub, member: Member, stop: CancellationToken, wake: Arc
     }
 }
 
-pub(crate) fn start_primary_services(
+pub(crate) fn start(
     data: std::path::PathBuf,
     app: crate::routes::App,
-    stop: &CancellationToken,
-    tasks: &TaskTracker,
+    control: Option<TcpListener>,
+    drain: &CancellationToken,
 ) {
-    tasks.spawn(primary_services(data, app, stop.clone()));
+    let (report, port) = watch::channel(None);
+    let stop = app.shutdown.clone();
+    let tasks = app.tasks.clone();
+    match (app.hub.generation().cloned(), control) {
+        (Some(generation), Some(listener)) => {
+            start_control(&app.hub, listener, port, &stop, drain, &tasks);
+            tasks.spawn(primary_services(data, app, stop, generation, report));
+        }
+        (None, None) => {
+            tasks.spawn(crate::account_service::run(
+                data,
+                app,
+                stop,
+                tasks.clone(),
+                report,
+            ));
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            unreachable!(
+                "invariant: Forge in {} has a control listener exactly when registered as a generation",
+                data.display()
+            )
+        }
+    }
 }
 
 pub(crate) async fn while_active<F: Future<Output = ()>>(
@@ -424,7 +457,7 @@ pub(crate) async fn while_active<F: Future<Output = ()>>(
 }
 
 async fn settled(
-    overlap: &mut tokio::sync::watch::Receiver<Overlap>,
+    overlap: &mut watch::Receiver<Overlap>,
     condition: impl FnMut(&Overlap) -> bool,
 ) -> bool {
     overlap.wait_for(condition).await.is_ok()
@@ -434,10 +467,9 @@ async fn primary_services(
     data: std::path::PathBuf,
     app: crate::routes::App,
     stop: CancellationToken,
+    generation: forge_runs::runtime::Generation,
+    direct_port: watch::Sender<Option<DirectPort>>,
 ) {
-    let Some(generation) = app.hub.generation().cloned() else {
-        return;
-    };
     let mut overlap = generation.watch();
     loop {
         tokio::select! {
@@ -451,6 +483,7 @@ async fn primary_services(
             app.clone(),
             leadership.clone(),
             services.clone(),
+            direct_port.clone(),
         );
         let retention = crate::remove_inactive_threads(
             app.hub.clone(),

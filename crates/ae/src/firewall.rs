@@ -1,6 +1,6 @@
 use crate::sys;
 use base64::Engine as _;
-use forge_http::endpoints::{DIRECT_PORT, FALLBACK_DIRECT_PORT};
+use forge_http::endpoints::{DIRECT_PORT, DirectPort, FALLBACK_DIRECT_PORT};
 
 mod direct;
 pub(crate) use direct::{Direct, expected};
@@ -361,11 +361,25 @@ fn say(opening: Result<Opening, FirewallError>) -> Result<(), FirewallError> {
 }
 
 fn hint_after_install() {
-    match expected() {
+    #[cfg(target_os = "linux")]
+    let port = match crate::service::check_health() {
+        Ok(health) => health.direct_port.unwrap_or(DirectPort::Primary),
+        Err(error) => {
+            tracing::debug!(
+                error = diagnostics::chain(&error),
+                "could not check Forge's direct listener after installation"
+            );
+            DirectPort::Primary
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let port = DirectPort::Primary;
+    match expected(port) {
         Ok(Direct::Open) => {}
         Ok(blocked @ (Direct::Blocked { .. } | Direct::Unsure { .. })) => {
             crate::ui::warning(format!(
-                "Other computers reach this Forge through ADR until its direct port {DIRECT_PORT} is open: {blocked}"
+                "Other computers reach this Forge through ADR until its direct port {} is open: {blocked}",
+                port.number()
             ));
         }
         Err(error) => tracing::debug!(

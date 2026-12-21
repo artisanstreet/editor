@@ -55,7 +55,11 @@ async fn health(State(service): State<Service>, headers: HeaderMap) -> Response 
         }
     }
     match process::healthy(&gateway.backend).await {
-        Ok(()) => Json(Ready { gateway }).into_response(),
+        Ok(direct_port) => Json(super::Health {
+            gateway,
+            direct_port,
+        })
+        .into_response(),
         Err(error) => (StatusCode::SERVICE_UNAVAILABLE, diagnostics::chain(&error)).into_response(),
     }
 }

@@ -10,6 +10,6 @@ async fn a_second_forge_on_the_computer_listens_on_the_fallback_port() {
 
     let second = bind_first_free(taken, free).await.unwrap();
 
-    assert_eq!(second.port, free);
+    assert_eq!(second.selection, DirectPort::Fallback);
     assert_eq!(second.listener.local_addr().unwrap().port(), free);
 }

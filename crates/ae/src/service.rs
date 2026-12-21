@@ -355,6 +355,34 @@ fn data() -> Result<PathBuf, LocateError> {
     paths::data(App::Forge)
 }
 
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CheckHealthError {
+    #[error(transparent)]
+    Locate(#[from] LocateError),
+    #[error("start the health check runtime for Forge in {}", data.display())]
+    Runtime {
+        data: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Probe(#[from] forge_http::upgrade::HealthError),
+}
+
+#[cfg(unix)]
+pub(crate) fn check_health() -> Result<forge_http::upgrade::Health, CheckHealthError> {
+    let data = data()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|source| CheckHealthError::Runtime {
+            data: data.clone(),
+            source,
+        })?;
+    Ok(runtime.block_on(forge_http::upgrade::health(&data))?)
+}
+
 fn configured() -> Result<ForgeListen, AddressError> {
     let data = data()?;
     artisan_paths::forge_listen(&data).map_err(|source| AddressError::Read { data, source })
