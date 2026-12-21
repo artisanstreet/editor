@@ -18,6 +18,14 @@ pub(crate) enum EngineError {
     Runtime(#[source] std::io::Error),
     #[error(transparent)]
     Ask(#[from] AskError),
+    #[error("list published versions of {engine}")]
+    Versions {
+        engine: EngineId,
+        #[source]
+        source: forge_engines::ListVersionsError,
+    },
+    #[error(transparent)]
+    Select(#[from] forge_engines::InstallError),
     #[error("install {}", engine.display_name())]
     Install {
         engine: EngineId,
@@ -71,6 +79,19 @@ pub(crate) fn run(command: EngineCommand, json: bool) -> Result<crate::report::R
                 forge_http::credentials::apply(&data, &engines, None).await;
                 list(&engines, json).await?;
                 return Ok(crate::report::Reply::Reported);
+            }
+            EngineCommand::Versions { engine } => {
+                versions(&engines, engine, json).await?;
+                return Ok(crate::report::Reply::Reported);
+            }
+            EngineCommand::Pin { engine, version } => {
+                with_progress(&engines, engine, engines.use_version(engine, &version)).await?;
+                forge_http::credentials::apply(&data, &engines, None).await;
+                return Ok(selected(engine, &version, json));
+            }
+            EngineCommand::Rollback { engine } => {
+                let version = with_progress(&engines, engine, engines.rollback(engine)).await?;
+                return Ok(selected(engine, &version, json));
             }
             EngineCommand::Install { engines: chosen } => {
                 let chosen = if chosen.is_empty() {
@@ -133,6 +154,42 @@ pub(crate) fn run(command: EngineCommand, json: bool) -> Result<crate::report::R
         }
         Ok(crate::report::Reply::Complete)
     })
+}
+
+async fn versions(engines: &Engines, engine: EngineId, json: bool) -> Result<(), EngineError> {
+    let releases = engines
+        .list_versions(engine)
+        .await
+        .map_err(|source| EngineError::Versions { engine, source })?;
+    if json {
+        crate::report::write(&releases);
+    } else {
+        let rows: Vec<_> = releases
+            .iter()
+            .map(|item| {
+                let local = match (item.current, item.installed) {
+                    (true, _) => "Current",
+                    (false, true) => "Installed",
+                    (false, false) => "",
+                };
+                let support = if item.unsupported { "Unsupported" } else { "" };
+                vec![item.version.clone(), local.to_owned(), support.to_owned()]
+            })
+            .collect();
+        ui::print(ui::table(&["Version", "Local", "Support"], &rows));
+    }
+    Ok(())
+}
+
+fn selected(engine: EngineId, version: &str, json: bool) -> crate::report::Reply {
+    if json {
+        crate::report::write(
+            &serde_json::json!({ "engine": engine, "version": version, "pinned": true }),
+        );
+    } else {
+        ui::success(format!("{} is pinned to {version}.", engine.display_name()));
+    }
+    crate::report::Reply::Reported
 }
 
 async fn install(engines: &Engines, chosen: Vec<EngineId>) -> Result<(), EngineError> {

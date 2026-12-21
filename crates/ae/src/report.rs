@@ -37,6 +37,9 @@ pub(crate) enum Failure {
     Sync,
     EngineNotInstalled,
     EngineInstall,
+    EngineVersions,
+    EngineVersion,
+    NoPreviousVersion,
     EngineLogin,
     Engine,
 }
@@ -69,7 +72,16 @@ impl From<&AeError> for Failure {
             AeError::Account(crate::account::AccountError::Confirm(_)) => Self::Confirm,
             AeError::Account(crate::account::AccountError::Sync(_)) => Self::Sync,
             AeError::Engine(EngineError::NotInstalled(_)) => Self::EngineNotInstalled,
-            AeError::Engine(EngineError::Install { .. }) => Self::EngineInstall,
+            AeError::Engine(EngineError::Versions { .. }) => Self::EngineVersions,
+            AeError::Engine(EngineError::Select(forge_engines::InstallError::NoPrevious {
+                ..
+            })) => Self::NoPreviousVersion,
+            AeError::Engine(EngineError::Select(forge_engines::InstallError::Version(_))) => {
+                Self::EngineVersion
+            }
+            AeError::Engine(EngineError::Select(_) | EngineError::Install { .. }) => {
+                Self::EngineInstall
+            }
             AeError::Engine(EngineError::Login(_)) => Self::EngineLogin,
             AeError::Engine(_) => Self::Engine,
         }

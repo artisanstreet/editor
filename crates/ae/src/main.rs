@@ -200,8 +200,19 @@ pub enum EngineCommand {
     List,
     #[command(about = "Install engines (asks which)")]
     Install { engines: Vec<EngineId> },
-    #[command(about = "Update installed engines to their newest version (all unless named)")]
+    #[command(
+        about = "Update to the newest version and clear pins (all installed engines unless named)"
+    )]
     Update { engines: Vec<EngineId> },
+    #[command(about = "List published versions and show which ones are installed")]
+    Versions { engine: EngineId },
+    #[command(
+        visible_alias = "use",
+        about = "Install and pin an exact version until the next explicit update"
+    )]
+    Pin { engine: EngineId, version: String },
+    #[command(about = "Switch back to the previous installed version and pin it")]
+    Rollback { engine: EngineId },
     #[command(about = "Sign an engine in to its account (asks which)")]
     Login {
         engine: Option<EngineId>,
