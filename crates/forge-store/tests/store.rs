@@ -2109,6 +2109,65 @@ async fn turning_continue_after_restart_off_leaves_interrupted_turns_alone() {
 }
 
 #[tokio::test]
+async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut failed = live_run_with_session(&store, &thread).await;
+    failed
+        .finish(artisan_api::RunOutcome::Failed, None, now())
+        .unwrap();
+    let run = failed.id.clone();
+    let due = now() + 60_000;
+    let (_, parked) = store
+        .settle_run(forge_store::Settlement {
+            run: failed,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: Some(forge_store::Park {
+                continuation: artisan_api::Continuation::UsageLimit,
+                due_at: due,
+            }),
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+    assert!(parked);
+    assert!(
+        !store
+            .cancel_restart(thread.clone(), RunId::new(), due)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .cancel_restart(thread.clone(), run.clone(), due - 1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.next_parked().await.unwrap(), Some(due));
+    assert!(
+        store
+            .cancel_restart(thread.clone(), run.clone(), due)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.next_parked().await.unwrap(), None);
+    assert_eq!(
+        store.thread(&thread).await.unwrap().unwrap().parked_until,
+        None
+    );
+    store.request_continue(thread.clone()).await.unwrap();
+    assert!(
+        !store
+            .cancel_restart(thread.clone(), run, due)
+            .await
+            .unwrap()
+    );
+    assert!(store.continue_pending(&thread).await.unwrap());
+}
+
+#[tokio::test]
 async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;

@@ -145,6 +145,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/read", post(read_for_peer))
         .route("/threads/{id}/agent-watch", post(watch_for_peer))
         .route("/threads/{id}/cancel", post(cancel))
+        .route("/threads/{id}/restarts/{run}/{due}", delete(cancel_restart))
         .route("/threads/{id}/continue", post(continue_turn))
         .route("/threads/{id}/goal/clear", post(clear_goal))
         .route("/items/{id}/answer", post(answer))
@@ -672,6 +673,7 @@ route_errors! {
     ImageVariant(forge_store::ImageVariantError) => internal,
     Authorize(forge_store::AuthorizeError) => internal,
     AwaitingItems(forge_store::AwaitingItemsError) => internal,
+    Unpark(forge_store::UnparkError) => internal,
     TurnHolders(forge_store::TurnHoldersError) => internal,
     DismissRollback(forge_store::DismissRollbackError) => internal,
     CreateProject(forge_store::CreateProjectError) => |error| wire::create_project(&error.cause),
@@ -1497,6 +1499,17 @@ async fn watch_for_peer(
 
 async fn cancel(AppState(app): AppState<App>, Path(id): Path<String>) -> Result<StatusCode> {
     app.hub.cancel(&ThreadId(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cancel_restart(
+    AppState(app): AppState<App>,
+    Path((thread, run, due)): Path<(String, String, artisan_api::Timestamp)>,
+) -> Result<StatusCode> {
+    app.hub
+        .store()
+        .cancel_restart(ThreadId(thread), artisan_api::RunId(run), due)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

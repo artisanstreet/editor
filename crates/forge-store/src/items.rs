@@ -480,6 +480,28 @@ impl Store {
             })
     }
 
+    pub async fn cancel_restart(
+        &self,
+        thread: ThreadId,
+        run: RunId,
+        due_at: artisan_api::Timestamp,
+    ) -> Result<bool, UnparkError> {
+        let unparked = thread.clone();
+        self.write(move |tx| {
+            if read::thread(tx, &thread)?.and_then(|saved| saved.parked_until) != Some(due_at)
+                || read::latest_run(tx, &thread)?.is_none_or(|latest| latest.id != run)
+            {
+                return Ok(false);
+            }
+            tx.unpark(&thread)
+        })
+        .await
+        .map_err(|cause| UnparkError {
+            thread: unparked,
+            cause: Box::new(cause),
+        })
+    }
+
     pub async fn unpark(&self, thread: ThreadId) -> Result<bool, UnparkError> {
         let unparked = thread.clone();
         self.write(move |tx| tx.unpark(&thread))

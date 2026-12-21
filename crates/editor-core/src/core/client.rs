@@ -975,6 +975,19 @@ impl ForgeClient {
             .await
     }
 
+    pub async fn cancel_restart(
+        &self,
+        thread: &ThreadId,
+        run: &artisan_api::RunId,
+        due: artisan_api::Timestamp,
+    ) -> Result<(), CallError> {
+        self.call_empty(self.request(
+            reqwest::Method::DELETE,
+            &format!("/threads/{thread}/restarts/{run}/{due}"),
+        ))
+        .await
+    }
+
     pub async fn continue_turn(&self, thread: &ThreadId) -> Result<(), CallError> {
         self.call_empty(self.request(
             reqwest::Method::POST,

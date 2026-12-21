@@ -50,22 +50,22 @@ enum TurnUpdate {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum TurnCall {
     Stop,
     Continue,
     ClearGoal,
-    Unpark,
+    Unpark(RunId, artisan_api::Timestamp),
     Compact,
 }
 
 impl TurnCall {
-    const fn action(self) -> TurnAction {
+    const fn action(&self) -> TurnAction {
         match self {
             Self::Stop => TurnAction::Stop,
             Self::Continue => TurnAction::Continue,
             Self::ClearGoal => TurnAction::ClearGoal,
-            Self::Unpark => TurnAction::Unpark,
+            Self::Unpark(..) => TurnAction::Unpark,
             Self::Compact => TurnAction::Compact,
         }
     }
@@ -378,8 +378,16 @@ impl Composer {
     pub(crate) fn clear_goal(&mut self, host: &HostData) {
         self.turn_action(host, TurnCall::ClearGoal);
     }
-    pub(crate) fn unpark(&mut self, host: &HostData) {
-        self.turn_action(host, TurnCall::Unpark);
+    pub fn unpark(&mut self, host: &HostData) {
+        if let ComposerTarget::Thread { thread, .. } = &self.target
+            && let Some(run) = host.runs.get(thread)
+            && let Some(due) = host
+                .threads
+                .get(thread)
+                .and_then(|thread| thread.parked_until)
+        {
+            self.turn_action(host, TurnCall::Unpark(run.id.clone(), due));
+        }
     }
 
     pub(crate) fn continue_turn(&mut self, host: &HostData) {
@@ -420,7 +428,7 @@ impl Composer {
                     self.reclaim = ReclaimCancelled::Idle;
                 }
             }
-            TurnCall::ClearGoal | TurnCall::Unpark | TurnCall::Compact => {}
+            TurnCall::ClearGoal | TurnCall::Unpark(..) | TurnCall::Compact => {}
         }
         let thread = thread.clone();
         let client = host.client.clone();
@@ -428,9 +436,11 @@ impl Composer {
         let generation = self.target_generation;
         let delivery = self.turn_completions.sender();
         let issued = thread.clone();
+        let action = call.action();
         runtime().spawn(async move {
             let result = match call {
-                TurnCall::Stop | TurnCall::Unpark => client.cancel(&thread).await,
+                TurnCall::Stop => client.cancel(&thread).await,
+                TurnCall::Unpark(run, due) => client.cancel_restart(&thread, &run, due).await,
                 TurnCall::Continue => client.continue_turn(&thread).await,
                 TurnCall::ClearGoal => client.clear_goal(&thread).await,
                 TurnCall::Compact => client
@@ -454,12 +464,12 @@ impl Composer {
                     instance,
                     generation,
                     thread,
-                    action: call.action(),
+                    action,
                     error,
                 }))
                 .await;
         });
-        matches!(call, TurnCall::Stop).then_some(issued)
+        matches!(action, TurnAction::Stop).then_some(issued)
     }
 
     pub(crate) fn apply_permissions(
