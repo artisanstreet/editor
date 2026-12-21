@@ -41,6 +41,8 @@ pub enum Problem {
     Unavailable,
     NoVerifiedEmail,
     EmailTaken,
+    Lost,
+    Expired,
     Unfinished,
 }
 
@@ -52,6 +54,8 @@ impl Problem {
             "unavailable" => Self::Unavailable,
             "no-verified-email" => Self::NoVerifiedEmail,
             "email-taken" => Self::EmailTaken,
+            "lost" => Self::Lost,
+            "expired" => Self::Expired,
             _ => Self::Unfinished,
         }
     }
@@ -63,6 +67,8 @@ impl Problem {
             Self::Unavailable => "unavailable",
             Self::NoVerifiedEmail => "no-verified-email",
             Self::EmailTaken => "email-taken",
+            Self::Lost => "lost",
+            Self::Expired => "expired",
             Self::Unfinished => "unfinished",
         }
     }
@@ -80,6 +86,12 @@ impl Problem {
             ),
             Self::EmailTaken => {
                 "That email already signs in another way. Use the emailed link instead.".to_owned()
+            }
+            Self::Lost => format!(
+                "Your browser lost track of the {name} sign-in. Press the button to try again."
+            ),
+            Self::Expired => {
+                format!("The {name} sign-in took too long. Press the button to try again.")
             }
             Self::Unfinished => {
                 format!(

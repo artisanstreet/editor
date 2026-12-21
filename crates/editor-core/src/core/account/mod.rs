@@ -2,6 +2,7 @@ mod enrollment;
 mod fleet;
 mod local;
 use local::LocalAccount;
+pub mod failure;
 pub mod management;
 pub mod passkeys;
 pub(crate) mod watch;
@@ -287,7 +288,7 @@ enum Message {
     Finalized(u64, Result<SessionToken, NetworkError>),
     BrowserFailed(u64, Provider, BrowserFailure),
     PasskeyFailed(u64, PasskeySignInError),
-    PasskeyAdded(u64, Result<(), AddPasskeyError>),
+    PasskeyAdded(u64, failure::Attempt, Result<(), AddPasskeyError>),
     Synced(
         u64,
         Result<AccountProfile, NetworkError>,
@@ -296,7 +297,7 @@ enum Message {
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
     Request(u64, Result<(), NetworkError>, bool),
-    Managed(u64, Result<Outcome, NetworkError>),
+    Managed(u64, failure::Attempt, Result<Outcome, NetworkError>),
     MachinesChanged(u64),
 }
 
@@ -674,7 +675,7 @@ impl Account {
     }
     fn fail_sign_in(&mut self, error: &NetworkError) {
         self.phase = AccountPhase::Error {
-            message: plain_failure(error),
+            message: failure::sign_in_failure(error).to_owned(),
         };
         self.changed();
     }
@@ -1096,10 +1097,10 @@ impl Account {
                 self.passkey_failed(&error);
                 None
             }
-            Message::PasskeyAdded(generation, result)
+            Message::PasskeyAdded(generation, attempt, result)
                 if generation == self.management.generation =>
             {
-                self.passkey_added(result);
+                self.passkey_added(attempt, result);
                 None
             }
             Message::Synced(generation, result, quota, applied)
@@ -1127,8 +1128,10 @@ impl Account {
                 self.request_finished(result, remove);
                 None
             }
-            Message::Managed(generation, result) if generation == self.management.generation => {
-                self.managed(result);
+            Message::Managed(generation, attempt, result)
+                if generation == self.management.generation =>
+            {
+                self.managed(attempt, result);
                 None
             }
             Message::MachinesChanged(generation) => {
@@ -1184,7 +1187,7 @@ impl Account {
             }
             Ok(SignInStatus::Expired) => {
                 self.phase = AccountPhase::Error {
-                    message: "That sign-in request expired. Request a new link.".to_owned(),
+                    message: "That sign-in request expired. Start again.".to_owned(),
                 };
                 self.changed();
             }
@@ -1332,19 +1335,6 @@ impl BrowserFailure {
             }
         }
     }
-}
-
-fn plain_failure(error: &NetworkError) -> String {
-    match error.core_code() {
-        Some("bad_request") => "Core could not use that request. Check the email address.",
-        Some("unauthorized") => "That sign-in link is invalid or already used.",
-        Some("forbidden") => "The email link is not approved yet, or the second factor is missing.",
-        Some("gone") => "That sign-in request expired. Request a new link.",
-        Some("rate_limited") => "Too many attempts. Wait a while and try again.",
-        Some(_) => "Core could not do that right now. Try again in a bit.",
-        None => "Could not reach Core. Check the connection and try again.",
-    }
-    .to_owned()
 }
 
 impl std::fmt::Debug for AccountPhase {

@@ -1,5 +1,6 @@
 use super::{
-    AbortOnDropHandle, Account, Message, NetworkError, SessionEnd, SessionToken,
+    AbortOnDropHandle, Account, Message, NetworkError, SessionToken,
+    failure::Attempt,
     passkeys::{self, AddPasskeyError},
     runtime,
 };
@@ -76,6 +77,7 @@ impl Account {
         let Some((session, generation)) = self.begin_management() else {
             return;
         };
+        let attempt = Attempt::of(&change);
         let http = self.http.clone();
         let sender = self.delivery.sender();
         if matches!(change, Change::Reload) {
@@ -83,7 +85,9 @@ impl Account {
         }
         self.management.run(async move {
             let result = http.account_change(&session, change).await;
-            sender.offer(Message::Managed(generation, result)).await;
+            sender
+                .offer(Message::Managed(generation, attempt, result))
+                .await;
         });
         self.changed();
     }
@@ -108,17 +112,17 @@ impl Account {
         self.manage(Change::Reload);
     }
 
-    pub(super) fn passkey_added(&mut self, result: Result<(), AddPasskeyError>) {
+    pub(super) fn passkey_added(&mut self, attempt: Attempt, result: Result<(), AddPasskeyError>) {
         self.management.task = None;
         match result {
             Ok(()) => self.management_saved(),
             Err(AddPasskeyError::Challenge(source) | AddPasskeyError::Save(source))
-                if let Some(ended) = SessionEnd::of(&source) =>
+                if let Some(ended) = attempt.ended_session(&source) =>
             {
                 self.clear_session(Some(ended));
             }
             Err(error) => {
-                if let Some(message) = passkeys::add_failure(&error) {
+                if let Some(message) = passkeys::add_failure(attempt, &error) {
                     tracing::warn!(error = %diagnostics::chain(&error), "adding a passkey failed");
                     self.management.problem = Some(Problem::caused_by(message, &error));
                 }
@@ -127,7 +131,7 @@ impl Account {
         self.changed();
     }
 
-    pub(super) fn managed(&mut self, result: Result<Outcome, NetworkError>) {
+    pub(super) fn managed(&mut self, attempt: Attempt, result: Result<Outcome, NetworkError>) {
         let management = &mut self.management;
         management.task = None;
         match result {
@@ -135,23 +139,12 @@ impl Account {
             Ok(Outcome::Enrolling(enrollment)) => management.enrollment = Some(enrollment),
             Ok(Outcome::Disabled) => self.clear_session(None),
             Ok(Outcome::Saved) => self.management_saved(),
-            Err(error) if let Some(ended) = SessionEnd::of(&error) => {
+            Err(error) if let Some(ended) = attempt.ended_session(&error) => {
                 self.clear_session(Some(ended));
             }
             Err(error) => {
-                let message = match error.core_code() {
-                    Some("forbidden") => "Check your authenticator code and try again.",
-                    Some("conflict") => {
-                        "That change is unavailable. Check your username or keep another sign-in method."
-                    }
-                    Some("bad_request") => "Check the value you entered and try again.",
-                    Some("rate_limited") => "Too many requests. Wait a moment and try again.",
-                    Some(_) | None => {
-                        "Couldn’t reach your account. Check your connection and try again."
-                    }
-                };
                 tracing::warn!(error = %diagnostics::chain(&error), "account settings request failed");
-                management.problem = Some(Problem::caused_by(message, &error));
+                management.problem = Some(Problem::caused_by(attempt.failure(&error), &error));
             }
         }
         self.changed();
