@@ -35,6 +35,8 @@ struct ForgeReport {
     log: Option<String>,
     devices: Option<usize>,
     #[serde(default)]
+    direct: Option<crate::firewall::Direct>,
+    #[serde(default)]
     account: Option<AccountReport>,
     #[serde(default)]
     engines: Vec<EngineReport>,
@@ -293,6 +295,50 @@ fn local() -> Report {
     }
 }
 
+fn direct_connections(problems: &mut Vec<String>) -> Option<crate::firewall::Direct> {
+    match crate::firewall::expected() {
+        Ok(direct) => Some(direct),
+        Err(error) => {
+            problems.push(format!(
+                "Couldn't tell whether a firewall blocks direct connections: {}",
+                diagnostics::chain(&error)
+            ));
+            None
+        }
+    }
+}
+
+fn engine_reports(problems: &mut Vec<String>) -> Vec<EngineReport> {
+    match App::Forge.data() {
+        Ok(data) => {
+            let engines = forge_engines::Engines::new(&data);
+            EngineId::ALL
+                .iter()
+                .map(|engine| {
+                    let version = match engines.status(*engine).install {
+                        InstallState::Installed { version, .. } => Some(version),
+                        InstallState::Absent
+                        | InstallState::Downloading { .. }
+                        | InstallState::Verifying { .. }
+                        | InstallState::Failed { .. } => None,
+                    };
+                    EngineReport {
+                        engine: engine.as_str().to_owned(),
+                        version,
+                    }
+                })
+                .collect()
+        }
+        Err(error) => {
+            problems.push(format!(
+                "Couldn't list Forge's engines: {}",
+                diagnostics::chain(&error)
+            ));
+            Vec::new()
+        }
+    }
+}
+
 fn forge(problems: &mut Vec<String>) -> ForgeReport {
     let running = match service::is_running() {
         Ok(running) => running,
@@ -335,6 +381,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         ));
     }
     let devices = paired_devices(problems);
+    let direct = direct_connections(problems);
     let account = match AccountReport::read() {
         Ok(account) => Some(account),
         Err(error) => {
@@ -355,34 +402,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
             None
         }
     };
-    let engines: Vec<EngineReport> = match App::Forge.data() {
-        Ok(data) => {
-            let engines = forge_engines::Engines::new(&data);
-            EngineId::ALL
-                .iter()
-                .map(|engine| {
-                    let version = match engines.status(*engine).install {
-                        InstallState::Installed { version, .. } => Some(version),
-                        InstallState::Absent
-                        | InstallState::Downloading { .. }
-                        | InstallState::Verifying { .. }
-                        | InstallState::Failed { .. } => None,
-                    };
-                    EngineReport {
-                        engine: engine.as_str().to_owned(),
-                        version,
-                    }
-                })
-                .collect()
-        }
-        Err(error) => {
-            problems.push(format!(
-                "Couldn't list Forge's engines: {}",
-                diagnostics::chain(&error)
-            ));
-            Vec::new()
-        }
-    };
+    let engines = engine_reports(problems);
     ForgeReport {
         running,
         pid,
@@ -391,6 +411,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         healthy,
         log,
         devices,
+        direct,
         account,
         engines,
     }
@@ -443,6 +464,9 @@ fn print(report: &Report, distro: Option<&str>) {
             "           log: {}",
             forge.log.as_deref().unwrap_or("unknown")
         ));
+        if let Some(direct) = &forge.direct {
+            crate::ui::print(format_args!("           direct connections: {direct}"));
+        }
         if let Some(account) = &forge.account {
             crate::ui::print(format_args!("           account: {account}"));
         }

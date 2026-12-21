@@ -2,6 +2,9 @@ use crate::sys;
 use base64::Engine as _;
 use forge_http::endpoints::{DIRECT_PORT, FALLBACK_DIRECT_PORT};
 
+mod direct;
+pub(crate) use direct::{Direct, expected};
+
 const HOST_RULE: &str = "ArtisanForgeDirectPorts";
 const WSL_RULE: &str = "ArtisanForgeDirectPortsWsl";
 const WSL_VM_CREATOR: &str = "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}";
@@ -303,8 +306,24 @@ fn say(opening: Result<Opening, FirewallError>) -> Result<(), FirewallError> {
     }
 }
 
+fn hint_after_install() {
+    match expected() {
+        Ok(Direct::Open) => {}
+        Ok(blocked @ (Direct::Blocked { .. } | Direct::Unsure { .. })) => {
+            crate::ui::warning(format!(
+                "Other computers reach this Forge through ADR until its direct port {DIRECT_PORT} is open: {blocked}"
+            ));
+        }
+        Err(error) => tracing::debug!(
+            "couldn't tell whether a firewall blocks Forge's direct port: {}",
+            diagnostics::chain(&error)
+        ),
+    }
+}
+
 pub(crate) fn run_after_install() {
     if !applies() {
+        hint_after_install();
         return;
     }
     crate::ui::step(
