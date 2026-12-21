@@ -36,7 +36,7 @@ impl Engines {
         EngineId::ALL.into_iter().filter(move |engine| {
             crate::has_usage_reader(*engine)
                 && self.binary(*engine).is_some()
-                && self.slot(*engine).sign_in.needs_usage_poll(host)
+                && !self.slot(*engine).sign_in.signed_out_claude_on_wsl(host)
         })
     }
 
@@ -120,7 +120,7 @@ impl Engines {
             let now = tokio::time::Instant::now();
             for engine in EngineId::ALL {
                 if self.claim_due_discovery_retry(engine, now)
-                    && let Err(error) = self.refresh_models(engine).await
+                    && let Err(error) = self.retry_models(engine, Host::current()).await
                 {
                     tracing::info!(%engine, error = diagnostics::chain(&error), "retried model discovery failed");
                 }

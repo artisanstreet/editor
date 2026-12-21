@@ -964,10 +964,10 @@ impl SignIn {
     }
 
     #[must_use]
-    pub(crate) fn needs_usage_poll(&self, host: crate::wsl::Host) -> bool {
-        !(host == crate::wsl::Host::Wsl
+    pub(crate) fn signed_out_claude_on_wsl(&self, host: crate::wsl::Host) -> bool {
+        host == crate::wsl::Host::Wsl
             && self.engine == EngineId::Claude
-            && matches!(*self.state.borrow(), SignInState::SignedOut))
+            && matches!(*self.state.borrow(), SignInState::SignedOut)
     }
 
     #[must_use]
