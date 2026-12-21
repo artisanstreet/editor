@@ -915,7 +915,11 @@ impl Hub {
         if update.title.is_some() {
             self.inner.side.titled(thread_id);
         }
+        let archiving = update.archived == Some(true);
         let thread = self.store().update_thread(thread_id, update).await?;
+        if archiving && thread.is_some() {
+            self.end_parked_session(thread_id);
+        }
         if let Some(thread) = &thread
             && before.is_some_and(|before| before != thread.config.permissions)
         {

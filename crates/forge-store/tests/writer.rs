@@ -375,7 +375,7 @@ async fn a_queued_agent_report_holds_its_text_against_the_write_budget() {
         queued >= 8 * MIB,
         "a queued 8 MiB agent report counted as {queued} bytes"
     );
-    assert_eq!(settled.unwrap().0.thread_id, stalled.parent);
+    assert_eq!(settled.unwrap().unwrap().0.thread_id, stalled.parent);
 }
 
 #[tokio::test]

@@ -2108,14 +2108,11 @@ async fn turning_continue_after_restart_off_leaves_interrupted_turns_alone() {
     assert!(!store.continue_pending(&thread).await.unwrap());
 }
 
-#[tokio::test]
-async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, thread) = test_store(dir.path()).await;
-    let mut failed = live_run_with_session(&store, &thread).await;
+async fn park_usage_limit(store: &Store, thread: &ThreadId) -> (RunId, artisan_api::Timestamp) {
+    let mut failed = live_run_with_session(store, thread).await;
     failed
         .finish(artisan_api::RunOutcome::Failed, None, now())
-        .unwrap();
+        .expect("finish the limited run");
     let run = failed.id.clone();
     let due = now() + 60_000;
     let (_, parked) = store
@@ -2131,8 +2128,136 @@ async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
             background_work: false,
         })
         .await
+        .expect("schedule the retry");
+    assert!(parked, "the usage limit should schedule a retry");
+    (run, due)
+}
+
+#[tokio::test]
+async fn settling_or_archiving_revokes_an_already_observed_restart_and_late_wakes() {
+    for archive in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, thread) = test_store(dir.path()).await;
+        let (_, due) = park_usage_limit(&store, &thread).await;
+        let mut retry = run(&thread, RunStatus::Running);
+        retry.continuation = store.continue_request(&thread).await.unwrap();
+        assert_eq!(
+            retry.continuation,
+            Some(artisan_api::Continuation::UsageLimit)
+        );
+        let activity = store.thread(&thread).await.unwrap().unwrap().activity_seq;
+        let stale = store
+            .settle_thread(&thread, activity - 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stale.parked_until, Some(due));
+        let saved = if archive {
+            store
+                .update_thread(
+                    &thread,
+                    artisan_api::UpdateThread {
+                        archived: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap()
+        } else {
+            store
+                .settle_thread(&thread, activity)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(saved.parked_until, None);
+        assert_eq!(store.next_parked().await.unwrap(), None);
+        store.request_wake(thread.clone()).await.unwrap();
+        let report = forge_store::AgentReport {
+            thread: thread.clone(),
+            message: artisan_api::SendMessage {
+                id: ItemId::new(),
+                text: "late background result".into(),
+                images: Vec::new(),
+                config: None,
+                draft: None,
+                steer: artisan_api::Steer::Queue,
+            },
+            acceptance: Acceptance::default(),
+        };
+        assert!(store.settle_agent(None, report).await.unwrap().is_none());
+        assert!(
+            store
+                .pending_inputs(&thread)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(!store.continue_pending(&thread).await.unwrap());
+        assert!(store.claim_run(retry, None).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn settling_cancels_queued_inputs_and_immediate_retries_but_allows_fresh_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut queued = message(&thread, "queued", "queue me");
+    queued.status = Status::Running;
+    let (item, _) = store.insert_user_message(queued).await.unwrap();
+    let mut pending = run(&thread, RunStatus::Running);
+    pending.input_cutoff = item.seq;
+    store.request_continue(thread.clone()).await.unwrap();
+    let saved = store
+        .settle_thread(&thread, item.seq)
+        .await
+        .unwrap()
         .unwrap();
-    assert!(parked);
+    assert_eq!(saved.settled_seq, saved.activity_seq);
+    assert!(!store.continue_pending(&thread).await.unwrap());
+    assert!(
+        store
+            .pending_inputs(&thread)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .restore_undelivered_inputs(thread.clone())
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        store
+            .claim_run(pending.clone(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut fresh = message(&thread, "fresh", "start again");
+    fresh.status = Status::Running;
+    let (item, _) = store.insert_user_message(fresh).await.unwrap();
+    pending.input_cutoff = item.seq;
+    let started = store.claim_run(pending, None).await.unwrap().unwrap();
+    let live = store
+        .settle_thread(&thread, started.seq)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(live.settled_seq < live.activity_seq);
+    assert_eq!(store.pending_inputs(&thread).await.unwrap().items.len(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let (run, due) = park_usage_limit(&store, &thread).await;
     assert!(
         !store
             .cancel_restart(thread.clone(), RunId::new(), due)
