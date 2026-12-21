@@ -761,6 +761,10 @@ const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
+const SETTLE_DEADLINE: Duration = Duration::from_secs(25);
+
+const SETTLE_POLL: Duration = Duration::from_millis(50);
+
 enum Backend {
     Serving(Exited),
     Gone,
@@ -921,6 +925,7 @@ async fn drain(
         gateway: gateway(),
         source,
     };
+    let mut stopped = Vec::new();
     if !replaced {
         if read::<Gateway>(&service.registry.root().join("gateway.json"))
             .map_err(|source| DrainError::Record {
@@ -936,6 +941,7 @@ async fn drain(
             for member in &members {
                 request_logged(member, &Command::Stop).await;
             }
+            stopped = members;
         } else {
             request_logged(&service.gateway.backend, &Command::Stop).await;
         }
@@ -951,6 +957,40 @@ async fn drain(
             },
             () = backend.exited() => connections.abort_all(),
         }
+    }
+    if !replaced {
+        match tokio::time::timeout(
+            SETTLE_DEADLINE,
+            settled(&service.registry, &stopped, &mut backend),
+        )
+        .await
+        {
+            Ok(settled) => settled.map_err(peers)?,
+            Err(_elapsed) => tracing::warn!(
+                gateway = %service.gateway.id,
+                waited_s = SETTLE_DEADLINE.as_secs(),
+                "the gateway stops before its generations have settled"
+            ),
+        }
+    }
+    Ok(())
+}
+
+async fn settled(
+    registry: &Registry,
+    stopped: &[runtime::Member],
+    backend: &mut Backend,
+) -> Result<(), RegistryFileError> {
+    if matches!(backend, Backend::Serving(_)) {
+        backend.exited().await;
+    }
+    while registry
+        .list_peers()
+        .await?
+        .iter()
+        .any(|peer| stopped.iter().any(|member| member.id == peer.id))
+    {
+        tokio::time::sleep(SETTLE_POLL).await;
     }
     Ok(())
 }

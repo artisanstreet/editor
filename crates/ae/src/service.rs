@@ -238,6 +238,8 @@ pub(crate) enum StartError {
     Unit(#[from] UnitError),
     #[error("clear the processes the stopped Forge left in its service")]
     Leftovers(#[from] leftovers::LeftoversError),
+    #[error("repair Forge's service before starting it")]
+    Repair(#[source] AutostartError),
     #[error("start Forge's service")]
     Systemctl(#[source] RunError),
     #[error("Forge's service isn't active after starting{log}")]
@@ -515,7 +517,7 @@ fn unit_text(forge: &Path, mode: StopMode, path: Option<&str>) -> String {
         "[Unit]\nDescription=Artisan Forge\nAfter=network-online.target\n\n\
          [Service]\nType=notify\nNotifyAccess=all\nDelegate=yes\nDelegateSubgroup=forge\nExecStart={}\n{path}\
          Environment=GLIBC_TUNABLES=glibc.malloc.arena_max=2\n\
-         Restart=on-failure\nRestartSec=5\nTimeoutStartSec=180\nTimeoutStopSec=30\nKillMode={kill_mode}\nSendSIGKILL=no\n\n[Install]\nWantedBy=default.target\n",
+         Restart=on-failure\nRestartSec=5\nTimeoutStartSec=180\nTimeoutStopSec=30\nKillMode={kill_mode}\n\n[Install]\nWantedBy=default.target\n",
         unit_quote(&forge.to_string_lossy())
     )
 }
@@ -568,6 +570,34 @@ fn this_unit(mode: StopMode) -> Result<String, LocateError> {
 fn write_unit(mode: StopMode) -> Result<(), AutostartError> {
     let unit = unit_path().map_err(UnitError::Config)?;
     sys::write(&unit, &this_unit(mode)?).map_err(AutostartError::Write)
+}
+
+fn without_kill_refusal(unit: &str) -> Option<String> {
+    const REFUSAL: &str = "SendSIGKILL=no";
+    unit.lines().any(|line| line == REFUSAL).then(|| {
+        unit.split_inclusive('\n')
+            .filter(|line| line.trim_end() != REFUSAL)
+            .collect()
+    })
+}
+
+fn repaired_unit() -> Result<Option<String>, UnitError> {
+    if !uses_systemd()? {
+        return Ok(None);
+    }
+    let path = unit_path().map_err(UnitError::Config)?;
+    std::fs::read_to_string(&path)
+        .map(|unit| without_kill_refusal(&unit))
+        .map_err(|source| UnitError::Read { path, source })
+}
+
+pub(crate) fn repair_unit() -> Result<(), AutostartError> {
+    if let Some(unit) = repaired_unit()? {
+        let path = unit_path().map_err(UnitError::Config)?;
+        sys::write(&path, &unit).map_err(AutostartError::Write)?;
+        sys::run("systemctl", &["--user", "daemon-reload"])?;
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare_bootstrap_stop() -> Result<(), AutostartError> {
@@ -1072,6 +1102,7 @@ pub(crate) fn start(readiness: Readiness) -> Result<Option<u32>, StartError> {
 
 fn start_unlocked(readiness: Readiness) -> Result<Option<u32>, StartError> {
     if uses_systemd()? {
+        repair_unit().map_err(StartError::Repair)?;
         if !systemd_active().map_err(StartError::Systemctl)? {
             leftovers::clear(UNIT)?;
         }
@@ -1405,7 +1436,7 @@ fn wait_stopped(pid: u32, data: &Path, deadline: Duration) -> Result<bool, StopE
 
 pub(crate) fn restart() -> Result<Option<u32>, RestartError> {
     let _operation = operation_lock()?;
-    if uses_systemd()? {
+    if uses_systemd()? && repaired_unit()?.is_none() {
         sys::run("systemctl", &["--user", "restart", UNIT]).map_err(RestartError::Systemctl)?;
         if !systemd_active().map_err(RestartError::Systemctl)? {
             return Err(RestartError::Inactive { log: recent_log() });

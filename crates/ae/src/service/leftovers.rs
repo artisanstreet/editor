@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const CONTROL_GROUPS: &str = "/sys/fs/cgroup";
+const FORGE_SUBGROUP: &str = "forge";
 const UPDATE_WAITER: &str = "systemd-run";
 const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -45,9 +46,10 @@ pub(super) fn clear(unit: &str) -> Result<(), LeftoversError> {
         source,
     })?;
     match group.trim().strip_prefix('/') {
-        Some(group) if !group.is_empty() => {
-            settle(&Path::new(CONTROL_GROUPS).join(group), SETTLE_DEADLINE)
-        }
+        Some(group) if !group.is_empty() => settle(
+            &Path::new(CONTROL_GROUPS).join(group).join(FORGE_SUBGROUP),
+            SETTLE_DEADLINE,
+        ),
         _ => Ok(()),
     }
 }
