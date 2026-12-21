@@ -149,8 +149,56 @@ jobs:
             target/${{ matrix.target }}/release/*.pdb
           if-no-files-found: error
           retention-days: 90
-  editor:
+  decoder:
     needs: select
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: blacksmith-8vcpu-ubuntu-2404
+          - os: windows
+            runner: blacksmith-8vcpu-ubuntu-2404
+          - os: macos
+            runner: blacksmith-6vcpu-macos-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - name: Install decoder build dependencies
+        if: matrix.os != 'macos'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config nasm
+      - name: Install the Windows cross compiler
+        if: matrix.os == 'windows'
+        run: sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+      - name: Set up the macOS decoder build
+        if: matrix.os == 'macos'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/decoder"
+          "$RUNNER_TEMP/decoder/bin/python" -m pip install meson==1.7.2 ninja==1.11.1.4
+          echo "$RUNNER_TEMP/decoder/bin" >> "$GITHUB_PATH"
+          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+          command -v pkg-config || brew install pkgconf
+      - name: Build FFmpeg and FFprobe from the pinned sources
+        run: python3 src/release.py decoder --os ${{ matrix.os }} --sources video-source --output video
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: video-${{ matrix.os }}
+          path: video/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'linux'
+        with:
+          name: release-video-source
+          path: video-source/
+          if-no-files-found: error
+          retention-days: 7
+  editor:
+    needs: [select, decoder]
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
@@ -178,7 +226,14 @@ jobs:
           if (-not $sdk) { throw 'Windows SDK shader compilers are unavailable' }
           "AQUA_DXC=$(Join-Path $sdk.FullName 'x64\dxc.exe')" >> $env:GITHUB_ENV
           "AQUA_FXC=$(Join-Path $sdk.FullName 'x64\fxc.exe')" >> $env:GITHUB_ENV
-      - name: Build the Editor
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: video-${{ matrix.os }}
+          path: video
+      - name: Build the Editor with video decoding
+        env:
+          ARTISAN_FFMPEG_PAYLOAD: ${{ github.workspace }}/video/ffmpeg${{ matrix.suffix }}
+          ARTISAN_FFPROBE_PAYLOAD: ${{ github.workspace }}/video/ffprobe${{ matrix.suffix }}
         run: cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -203,6 +258,7 @@ jobs:
           python3 src/release.py attach --editor built/built-editor-linux/editor-aqua --ae built/built-ae-linux/ae
           python3 src/release.py attach --editor built/built-editor-windows/editor-aqua.exe --ae built/built-ae-windows/ae.exe --linux-ae built/built-ae-linux/ae
           python3 src/release.py package --binaries built/built-ae-linux --output dist --app ae --os linux --arch x86_64
+          python3 src/release.py package --binaries built/built-ae-windows --output dist --app ae --os windows --arch x86_64
           python3 src/release.py package --binaries built/built-ae-macos --output dist --app ae --os macos --arch aarch64
           python3 src/release.py package --binaries built/built-editor-linux --output dist --app editor --os linux --arch x86_64
           python3 src/release.py package --binaries built/built-editor-windows --output dist --app editor --os windows --arch x86_64

@@ -13,7 +13,7 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
         .insert(DecodedImage::from_rgba(2048, 2048, vec![255; 2048 * 2048 * 4]).unwrap())
         .unwrap();
     let clip = Arc::new(Clip {
-        file: tempfile::NamedTempFile::new().unwrap(),
+        input: decoder::Input::new(tempfile::NamedTempFile::new().unwrap()).unwrap(),
         audio: None,
         width: 1280,
         height: 720,
@@ -74,7 +74,7 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
 fn a_busy_window_catches_up_and_keeps_the_last_frame_when_playback_ends() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let clip = Arc::new(Clip {
-        file: tempfile::NamedTempFile::new().unwrap(),
+        input: decoder::Input::new(tempfile::NamedTempFile::new().unwrap()).unwrap(),
         audio: None,
         width: 1,
         height: 1,
@@ -119,7 +119,7 @@ fn a_busy_window_catches_up_and_keeps_the_last_frame_when_playback_ends() {
 fn video_with_previews(duration: Duration, wake: aqua::mailbox::Wake) -> Video {
     let assets = ImageAssets::default();
     let clip = Arc::new(Clip {
-        file: tempfile::NamedTempFile::new().unwrap(),
+        input: decoder::Input::new(tempfile::NamedTempFile::new().unwrap()).unwrap(),
         audio: None,
         width: 2,
         height: 1,

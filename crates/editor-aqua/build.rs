@@ -82,6 +82,8 @@ fn embed_notices() -> Result<(), Box<dyn Error>> {
             "notices/forge.txt",
             "notices/aws-lc-LICENSE.txt",
             "notices/fff-MIT.txt",
+            "notices/ffmpeg-LGPL-2.1.txt",
+            "notices/dav1d-BSD.txt",
         ]
         .map(|file| root.join(file)),
     );
