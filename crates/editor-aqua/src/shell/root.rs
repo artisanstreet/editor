@@ -456,6 +456,20 @@ impl SectionViews for RootViews {
         now: aqua::Instant,
     ) -> Option<bool> {
         #[cfg(not(target_arch = "wasm32"))]
+        if matches!(
+            input,
+            InputEvent::KeyDown(_)
+                | InputEvent::KeyUp(_)
+                | InputEvent::TextInput { .. }
+                | InputEvent::Ime(_)
+        ) && shell
+            .entry
+            .workspace()
+            .is_some_and(|workspace| workspace.settings.recording_shortcut())
+        {
+            return Some(true);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.desktop_input_allowed(shell) && self.desktop.captures(input) {
             return Some(true);
         }
@@ -508,6 +522,23 @@ impl SectionViews for RootViews {
         input: &InputEvent,
         consumed: bool,
     ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let InputEvent::KeyDown(key) = input
+            && let Some(workspace) = shell.entry.workspace_mut()
+            && workspace.settings.recording_shortcut()
+        {
+            if !key.repeat
+                && key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
+                && key.modifiers.is_empty()
+            {
+                workspace.settings.record_shortcut(&mut shell.core, None);
+            } else if let Some(chord) = desktop::shortcut(input) {
+                workspace
+                    .settings
+                    .record_shortcut(&mut shell.core, Some(chord));
+            }
+            return true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.desktop_input_allowed(shell)
             && let Some(changed) = self.desktop.input(shell, ctx, input, consumed)

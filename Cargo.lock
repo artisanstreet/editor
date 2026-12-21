@@ -3400,6 +3400,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-desktop"
+version = "0.0.4"
+dependencies = [
+ "artisan-api",
+ "ashpd",
+ "async-io",
+ "base64 0.22.1",
+ "cc",
+ "diagnostics",
+ "futures",
+ "getrandom 0.4.3",
+ "hex",
+ "image",
+ "pkg-config",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows 0.62.2",
+ "workspace-hack",
+]
+
+[[package]]
 name = "forge-engines"
 version = "0.0.4"
 dependencies = [
@@ -3462,6 +3487,7 @@ dependencies = [
  "ed25519-dalek",
  "forge-browser",
  "forge-computer",
+ "forge-desktop",
  "forge-engines",
  "forge-mcp",
  "forge-runs",

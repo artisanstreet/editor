@@ -36,6 +36,7 @@ const TOOLS: [(SettingsPage, Icon); 11] = [
     (SettingsPage::Account, Icon::User),
     (SettingsPage::About, Icon::Info),
     (SettingsPage::Hosts, Icon::Laptop),
+    (SettingsPage::RemoteDesktops, Icon::Terminal),
     (SettingsPage::Threads, Icon::Messages),
     (SettingsPage::GlobalPrompt, Icon::FileText),
     (SettingsPage::Memory, Icon::Brain),
@@ -174,8 +175,9 @@ pub fn build(
     let tools = TOOLS
         .iter()
         .filter(|(page, _)| {
-            *page != SettingsPage::Hosts
-                || host.is_none_or(|host| host.id != editor_core::HostId::local())
+            (*page != SettingsPage::Hosts
+                || host.is_none_or(|host| host.id != editor_core::HostId::local()))
+                && (*page != SettingsPage::RemoteDesktops || !cfg!(target_arch = "wasm32"))
         })
         .map(|&(page, icon)| Entry {
             page,
@@ -187,6 +189,7 @@ pub fn build(
         .width(Length::Pct(100.0))
         .style(
             Style::new()
+                .flex_shrink(0.0)
                 .gap(GROUP_GAP)
                 .padding_insets(aqua_core::Insets {
                     left: INSET,
@@ -199,8 +202,10 @@ pub fn build(
         .children((!engines.is_empty()).then(|| group(engines)))
         .build();
     Scroll::new()
+        .preserve_offset(true)
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
+        .style(Style::new().column())
         .child(rail)
         .build()
         .with_key("settings-dialog-nav")

@@ -61,6 +61,7 @@ let
       freetype
       wayland
       libxkbcommon
+      pipewire.dev
       libX11
       libxcb
     ]

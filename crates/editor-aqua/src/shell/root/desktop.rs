@@ -1,6 +1,6 @@
 mod display;
 mod input;
-mod preferences;
+pub(super) use input::shortcut;
 mod session;
 mod view;
 
@@ -11,9 +11,9 @@ use crate::ui::theme::ArtisanTheme;
 use aqua::prelude::{AquaWindowId, InputEvent, ObservedWindowState};
 use aqua_core::{Key, NamedKey};
 use aqua_ui::element::Element;
-use artisan_api::desktop::{Failure, Input, Poll, Quality, Support};
+use artisan_api::desktop::{Failure, Input, LayoutKeys, Poll, Preferences, Support};
 use display::{Display, Viewport};
-use preferences::{LayoutKeys, Limit, Preferences, Profile};
+
 use std::{cell::Cell, rc::Rc};
 use tokio::sync::mpsc;
 
@@ -26,11 +26,12 @@ pub(super) struct Desktop {
 
 struct Viewer {
     instance: HostInstance,
-    profile: Profile,
+    host: crate::core::HostId,
+    path: crate::core::ForgePath,
     settings: Preferences,
-    preferences_error: Option<Problem>,
+
     keys: input::Keys,
-    mapping: Mapping,
+
     state: State,
     viewport: Viewport,
     action: Rc<Cell<Option<Action>>>,
@@ -48,18 +49,13 @@ enum State {
 
 enum View {
     Connecting,
+    AwaitingApproval,
     Connected { display: Display, panel: Panel },
 }
 
 enum Panel {
     Desktop,
     Settings { transfer_error: Option<Problem> },
-}
-
-enum Mapping {
-    Idle,
-    Source,
-    Target(input::Chord),
 }
 
 #[derive(Clone, Copy)]
@@ -71,13 +67,6 @@ enum Action {
     Resume,
     CopyCommand,
     Clipboard(input::Clipboard),
-    Quality(Quality),
-    Keyboard(LayoutKeys),
-    Bandwidth(Limit),
-    Actual(bool),
-    Record,
-    StopRecording,
-    Remove(input::Chord),
 }
 
 impl Desktop {
@@ -95,13 +84,23 @@ impl Desktop {
                     .as_ref()
                     .is_some_and(|viewer| viewer.current(host)) =>
             {
-                self.viewer = Some(Viewer::new(host, core.files()));
+                self.viewer = Some(Viewer::new(
+                    host,
+                    &core.settings().preferences().remote_desktops,
+                ));
             }
             Some(host) => {
                 let viewer = self
                     .viewer
                     .as_mut()
                     .expect("invariant: a matching desktop viewer exists");
+                let settings = &core.settings().preferences().remote_desktops;
+                if viewer.settings != *settings {
+                    viewer.settings.clone_from(settings);
+                    viewer.viewport = Viewport::default();
+                    viewer.keys.clear();
+                    viewer.send(Input::Reset);
+                }
                 if !host.is_live() || !matches!(core.screen(), Screen::RemoteDesktop { .. }) {
                     viewer.reset();
                 }
@@ -119,9 +118,7 @@ impl Desktop {
         if !viewer.presenting() {
             return None;
         }
-        let host = shell
-            .core
-            .host_if_instance(&viewer.profile.host, viewer.instance)?;
+        let host = shell.core.host_if_instance(&viewer.host, viewer.instance)?;
         let theme = shell.preferences.theme();
         let width = crate::measure::narrow(window.inner_size.width * window.zoom)
             - crate::shell::layout::caption_controls(&theme).w;
@@ -132,7 +129,7 @@ impl Desktop {
 
     pub(super) fn page(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Option<Element> {
         let viewer = self.viewer.as_ref()?;
-        let host = core.host_if_instance(&viewer.profile.host, viewer.instance)?;
+        let host = core.host_if_instance(&viewer.host, viewer.instance)?;
         Some(view::page(theme, host, viewer, width))
     }
 
@@ -146,8 +143,7 @@ impl Desktop {
         );
         input::toggle(event)
             || self.viewer.as_ref().is_some_and(|viewer| {
-                (viewer.presenting() && (keys || matches!(event, InputEvent::Scroll { .. })))
-                    || (keys && !matches!(viewer.mapping, Mapping::Idle))
+                viewer.presenting() && (keys || matches!(event, InputEvent::Scroll { .. }))
             })
     }
 
@@ -182,9 +178,6 @@ impl Desktop {
         let host = core
             .host_if_instance(host, viewer.instance)
             .filter(|host| viewer.current(host))?;
-        if !matches!(viewer.mapping, Mapping::Idle) && matches!(event, InputEvent::KeyDown(_)) {
-            return Some(viewer.record(event, escape));
-        }
         if viewer.presenting() {
             if !host.is_live() {
                 viewer.reset();
@@ -196,12 +189,12 @@ impl Desktop {
                 }
                 return Some(true);
             }
-            return Some(viewer.forward(event));
+            return Some(viewer.forward(event, host.desktop));
         }
         if !consumed && escape {
             match &viewer.state {
                 State::Active {
-                    view: View::Connecting,
+                    view: View::Connecting | View::AwaitingApproval,
                     ..
                 } => {
                     viewer.reset();
@@ -225,8 +218,7 @@ impl Desktop {
         };
         let action = viewer.action.take();
         let core = &mut shell.core;
-        if !matches!(core.screen(), Screen::RemoteDesktop { host } if *host == viewer.profile.host)
-        {
+        if !matches!(core.screen(), Screen::RemoteDesktop { host } if *host == viewer.host) {
             return false;
         }
         if matches!(action, Some(Action::Back)) {
@@ -234,7 +226,7 @@ impl Desktop {
             return true;
         }
         let Some(host) = core
-            .host_if_instance(&viewer.profile.host, viewer.instance)
+            .host_if_instance(&viewer.host, viewer.instance)
             .filter(|host| viewer.current(host) && host.is_live())
         else {
             return viewer.reset();
@@ -268,29 +260,6 @@ impl Desktop {
                     }
                 }
                 Action::Clipboard(transfer) => viewer.clipboard(ctx, transfer),
-                Action::Record => viewer.mapping = Mapping::Source,
-                Action::StopRecording => viewer.mapping = Mapping::Idle,
-                Action::Quality(quality) => {
-                    viewer.settings.quality = quality;
-                    viewer.save();
-                }
-                Action::Keyboard(keyboard) => {
-                    viewer.settings.keyboard = keyboard;
-                    viewer.save();
-                }
-                Action::Bandwidth(limit) => {
-                    viewer.settings.limit = limit;
-                    viewer.save();
-                }
-                Action::Actual(actual) => {
-                    viewer.settings.actual = actual;
-                    viewer.viewport = Viewport::default();
-                    viewer.save();
-                }
-                Action::Remove(chord) => {
-                    viewer.settings.bindings.retain(|(from, _)| *from != chord);
-                    viewer.save();
-                }
             }
         }
         viewer.update(shell, ctx) || action.is_some()
@@ -298,25 +267,14 @@ impl Desktop {
 }
 
 impl Viewer {
-    fn new(host: &HostData, files: &crate::core::EditorFiles) -> Self {
-        let profile = Profile::new(host.id.clone(), host.client.path(), files);
-        let (settings, preferences_error) = match profile.load() {
-            Ok(settings) => (settings, None),
-            Err(error) => (
-                Preferences::default(),
-                Some(Problem::caused_by(
-                    "Couldn’t load the saved desktop settings.",
-                    &error,
-                )),
-            ),
-        };
+    fn new(host: &HostData, settings: &Preferences) -> Self {
         Self {
             instance: host.instance(),
-            profile,
-            settings,
-            preferences_error,
+            host: host.id.clone(),
+            path: host.client.path(),
+            settings: settings.clone(),
             keys: input::Keys::default(),
-            mapping: Mapping::Idle,
+
             state: State::Ready,
             viewport: Viewport::default(),
             action: Rc::default(),
@@ -324,9 +282,7 @@ impl Viewer {
     }
 
     fn current(&self, host: &HostData) -> bool {
-        self.profile.host == host.id
-            && self.instance == host.instance()
-            && self.profile.path == host.client.path()
+        self.host == host.id && self.instance == host.instance() && self.path == host.client.path()
     }
 
     fn connected(&self) -> bool {
@@ -353,12 +309,11 @@ impl Viewer {
     }
 
     fn reset(&mut self) -> bool {
-        let changed =
-            matches!(self.state, State::Active { .. }) || !matches!(self.mapping, Mapping::Idle);
+        let changed = matches!(self.state, State::Active { .. });
         if changed {
             self.state = State::Ready;
             self.keys.clear();
-            self.mapping = Mapping::Idle;
+
             self.viewport = Viewport::default();
         }
         changed
@@ -366,7 +321,6 @@ impl Viewer {
 
     fn connect(&mut self, host: &HostData, clock: &crate::core::Clock) {
         if !matches!(self.state, State::Active { .. }) {
-            self.mapping = Mapping::Idle;
             self.keys.clear();
             let (sender, updates) =
                 session::start(host.client.clone(), self.poll(Vec::new()), clock.clone());
@@ -385,44 +339,11 @@ impl Viewer {
         } = &mut self.state
         {
             *panel = next;
-            self.mapping = Mapping::Idle;
+
             self.keys.clear();
             self.viewport.release();
             self.send(Input::Reset);
         }
-    }
-
-    fn save(&mut self) {
-        self.mapping = Mapping::Idle;
-        self.preferences_error = self
-            .profile
-            .save(self.settings.clone())
-            .err()
-            .map(|error| Problem::caused_by("Couldn’t save the desktop settings.", &error));
-        self.keys.clear();
-        self.send(Input::Reset);
-    }
-
-    fn record(&mut self, event: &InputEvent, escape: bool) -> bool {
-        if escape {
-            self.mapping = Mapping::Idle;
-            return true;
-        }
-        let Some(chord) = input::Chord::shortcut(event) else {
-            return false;
-        };
-        match self.mapping {
-            Mapping::Source => self.mapping = Mapping::Target(chord),
-            Mapping::Target(source) => {
-                self.settings.bindings.retain(|(from, _)| *from != source);
-                if source != chord {
-                    self.settings.bindings.push((source, chord));
-                }
-                self.save();
-            }
-            Mapping::Idle => unreachable!("invariant: shortcut capture is in progress"),
-        }
-        true
     }
 
     fn clipboard(&mut self, ctx: &mut aqua::AppCtx<'_>, transfer: input::Clipboard) {
@@ -454,7 +375,9 @@ impl Viewer {
         };
         let delivery = updates.next();
         let support = match &delivery {
-            Ok(Ok(session::Delivery::Image { .. })) if matches!(view, View::Connecting) => {
+            Ok(Ok(session::Delivery::Image { .. }))
+                if matches!(view, View::Connecting | View::AwaitingApproval) =>
+            {
                 Some(Support::Mac)
             }
             Ok(Err(session::Error::Host(Failure::Permissions | Failure::Busy))) => {
@@ -467,11 +390,19 @@ impl Viewer {
         if let Some(support) = support {
             let host = shell
                 .core
-                .host_mut_if_instance(&self.profile.host, self.instance)
+                .host_mut_if_instance(&self.host, self.instance)
                 .expect("invariant: desktop updates belong to the current live Forge");
-            host.desktop = support;
+            if support != Support::Mac
+                || !matches!(host.desktop, Support::Windows | Support::Wayland)
+            {
+                host.desktop = support;
+            }
         }
         match delivery {
+            Ok(Ok(session::Delivery::AwaitingApproval)) => *view = View::AwaitingApproval,
+            Ok(Ok(session::Delivery::ClipboardFailed(error))) => {
+                self.clipboard_error(Problem::new(error.to_string()));
+            }
             Ok(Ok(session::Delivery::Clipboard(text))) => {
                 if let Err(error) = ctx.clipboard().set_text(text) {
                     self.clipboard_error(Problem::caused_by(
@@ -531,7 +462,7 @@ impl Viewer {
 fn problem(error: &session::Error) -> Problem {
     match error {
         session::Error::Host(Failure::Unsupported) => Problem::new(
-            "This computer can run threads, but desktop sharing requires a Mac with Artisan Screen.",
+            "Desktop sharing needs an active Windows or Wayland desktop, or Artisan Screen on an Apple silicon Mac.",
         ),
         session::Error::Host(Failure::Disabled) => {
             Problem::new("Artisan Screen couldn’t start. Finish setup on the Mac, then try again.")

@@ -315,6 +315,8 @@ impl Palette {
             ("Global prompt", SettingsPage::GlobalPrompt),
             ("Memory", SettingsPage::Memory),
             ("Skills and MCP servers", SettingsPage::Extensions),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("Remote Desktops", SettingsPage::RemoteDesktops),
             ("Speech", SettingsPage::Speech),
             ("Browser", SettingsPage::Section(SettingsSection::Browser)),
         ] {

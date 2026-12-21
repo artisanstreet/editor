@@ -377,6 +377,7 @@ impl Rejected {
                 | Value::InvalidSubagentLimit { key, .. }
                 | Value::NotAChoice { key, .. }
                 | Value::NotAnOption { key, .. }
+                | Value::RemoteDesktops { key, .. }
                 | Value::ModelCustomizations { key, .. }),
             ) => Failure::Setting(SettingFailure::InvalidValue {
                 key: (*key).to_owned(),
@@ -831,6 +832,8 @@ pub(crate) type Result<T> = std::result::Result<T, Failure>;
 struct WireMode {
     #[serde(default)]
     compact: bool,
+    #[serde(default)]
+    desktop_approval: bool,
 }
 
 fn strip_wire_runs(runs: &mut [artisan_api::Run]) {
@@ -929,7 +932,9 @@ async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Re
         account: Some(account()),
         head: snapshot.head,
         forge_version: app.forge_version.clone(),
-        desktop: crate::desktop::support().await,
+        desktop: forge_desktop::support()
+            .await
+            .advertised(wire.desktop_approval),
         protocol: artisan_api::PROTOCOL_VERSION,
         projects: snapshot.projects,
         threads: snapshot.threads,

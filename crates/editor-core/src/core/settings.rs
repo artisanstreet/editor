@@ -185,6 +185,7 @@ impl ThemePreference {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorPreferences {
+    pub remote_desktops: artisan_api::desktop::Preferences,
     pub theme: ThemePreference,
     pub notifications: Switch,
     pub cache_warnings: Switch,
@@ -229,6 +230,8 @@ impl EditorPreferences {
         };
         let curated = stored("curated_models").and_then(Value::as_bool);
         Self {
+            remote_desktops: serde_json::from_value(declared(artisan_api::desktop::SETTINGS_KEY))
+                .expect("invariant: validated remote desktop preferences decode"),
             theme: match stored("theme").and_then(Value::as_str) {
                 Some("light") => ThemePreference::Light,
                 Some("dark") => ThemePreference::Dark,

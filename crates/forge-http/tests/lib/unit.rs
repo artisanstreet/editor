@@ -2387,6 +2387,27 @@ async fn add_prompt(store: &Store, thread_id: &ThreadId, text: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn approval_required_hosts_remain_readable_by_legacy_editors() {
+    use artisan_api::desktop::Support;
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "desktop-compatibility").await;
+    let aware: State = get_json(&editor, "/state?compact=true&desktop_approval=true").await;
+    let legacy = match aware.desktop {
+        Support::Windows | Support::Wayland => Support::Unsupported,
+        Support::Mac | Support::MacSetupRequired | Support::Unsupported => aware.desktop,
+        Support::Unreported => panic!("a live Forge must report a desktop capability"),
+    };
+    for route in [
+        "/state",
+        "/state?compact=true",
+        "/state?desktop_approval=false",
+    ] {
+        let old: State = get_json(&editor, route).await;
+        assert_eq!(old.desktop, legacy);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn compact_queries_strip_done_runs_and_unused_run_fields_while_legacy_keeps_them() {
     use artisan_api::{ItemsPage, RunOutcome, ThreadsPage};
 

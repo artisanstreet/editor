@@ -117,7 +117,9 @@ impl Grid {
             .iter()
             .any(|computer| computer.connection.unsupported())
         {
-            Some("Remote desktop is available on Apple silicon Macs with Artisan Screen.")
+            Some(
+                "Remote desktop needs a signed-in Windows or Wayland desktop, or an Apple silicon Mac with Artisan Screen.",
+            )
         } else {
             None
         };

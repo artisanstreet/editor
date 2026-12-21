@@ -39,6 +39,7 @@ pub enum SettingsPage {
     Memory,
     Extensions,
     Speech,
+    RemoteDesktops,
     Account,
     Engine(EngineId),
 }
@@ -132,6 +133,7 @@ impl SettingsPage {
             | Self::Memory
             | Self::Extensions
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account
             | Self::Engine(_)) => page,
         }
@@ -164,6 +166,7 @@ impl SettingsPage {
             | Self::GlobalPrompt
             | Self::Memory
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account => Vec::new(),
         }
     }
@@ -180,6 +183,7 @@ impl SettingsPage {
             | Self::Memory
             | Self::Extensions
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account
             | Self::Engine(_) => true,
         }
@@ -195,6 +199,7 @@ impl SettingsPage {
         (Self::Memory, "memory"),
         (Self::Extensions, "extensions"),
         (Self::Speech, "speech"),
+        (Self::RemoteDesktops, "remote-desktops"),
         (Self::Engine(EngineId::ALL[0]), "engines"),
     ];
 
@@ -211,6 +216,7 @@ impl SettingsPage {
             Self::Memory => "Memory",
             Self::Extensions => "Extensions",
             Self::Speech => "Speech",
+            Self::RemoteDesktops => "Remote Desktops",
             Self::Engine(engine) => engine.display_name(),
         }
     }

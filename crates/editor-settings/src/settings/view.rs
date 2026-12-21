@@ -142,6 +142,7 @@ pub enum ViewAction {
     SetStreaming(&'static str),
     ArtworkMenu(bool),
     SetArtwork(editor_core::DisplayedArtwork),
+    Desktop(super::desktops::Action),
     SetFrameRate(bool),
     SetVsync(bool),
     SetNotifications(bool),
@@ -469,6 +470,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::SetArtwork(artwork) => {
             controller.set_editor_setting(core, "displayed_artwork", artwork.key().into());
         }
+        ViewAction::Desktop(action) => controller.desktop_action(core, action),
         ViewAction::SetFrameRate(enabled) => {
             controller.set_editor_setting(core, "lower_refresh_rate", enabled.into());
         }
@@ -617,9 +619,12 @@ const FOUND_ROWS: usize = 5;
 impl Scene<'_> {
     fn page(&self, page: SettingsPage) -> Element {
         let (theme, emit) = (self.theme, &self.emit);
-        let device_error = (page.parent() == SettingsPage::General)
-            .then(|| device_settings_error(self.controller, self.core, theme, Rc::clone(emit)))
-            .flatten();
+        let device_error = matches!(
+            page.parent(),
+            SettingsPage::General | SettingsPage::RemoteDesktops
+        )
+        .then(|| device_settings_error(self.controller, self.core, theme, Rc::clone(emit)))
+        .flatten();
         let host_failures = self
             .core
             .active_host()
@@ -652,6 +657,8 @@ impl Scene<'_> {
             (SettingsPage::Account, "profile identity avatar"),
             (SettingsPage::About, "version"),
             (SettingsPage::Hosts, "machines forges"),
+            #[cfg(not(target_arch = "wasm32"))]
+            (SettingsPage::RemoteDesktops, "screen sharing"),
             (SettingsPage::Speech, "voice dictation"),
         ];
         let engines = self
@@ -764,6 +771,7 @@ impl Scene<'_> {
                 super::account_view::page(controller, core, theme, self.account, emit)
             }
             SettingsPage::About => about(controller, theme, self.build_info, emit),
+            SettingsPage::RemoteDesktops => super::desktops::page(controller, core, theme, emit),
             SettingsPage::Speech => super::speech_view::page(controller, core, theme, emit),
             SettingsPage::Hosts => hosts(controller, theme, core, emit),
             SettingsPage::Section(_)
@@ -850,6 +858,7 @@ impl Scene<'_> {
             )
             | SettingsPage::Hosts
             | SettingsPage::About
+            | SettingsPage::RemoteDesktops
             | SettingsPage::Speech
             | SettingsPage::Account => unreachable!("invariant: {page:?} needs no Forge"),
         }

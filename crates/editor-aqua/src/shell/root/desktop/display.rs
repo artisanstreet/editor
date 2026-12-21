@@ -5,12 +5,12 @@ use crate::shell::layout::TITLEBAR_HEIGHT;
 use crate::ui::theme::ArtisanTheme;
 use aqua::images::{DecodedImage, ImageAssets, ImageHandle};
 use aqua::prelude::{InputEvent, ObservedWindowState};
-use aqua_core::{BackgroundPaint, Point, PointerButton};
+use aqua_core::{BackgroundPaint, Point, PointerButton, Rect};
 use aqua_ui::{
     element::{Container, Element, Media},
     style::Style,
 };
-use artisan_api::desktop::{Button, Input};
+use artisan_api::desktop::{Button, Input, Support};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct Display {
@@ -43,7 +43,7 @@ impl View {
             height,
         };
         let display = match self {
-            Self::Connecting => {
+            Self::Connecting | Self::AwaitingApproval => {
                 *self = Self::Connected {
                     display: create(),
                     panel: Panel::Desktop,
@@ -103,33 +103,30 @@ impl Viewer {
             .width(width)
             .height(self.viewport.size.1)
             .clip(true)
-            .child(
-                Container::new()
-                    .width(layout.width)
-                    .height(layout.height)
-                    .style(Style::new().absolute_at(Some(layout.x), Some(layout.y), None, None))
-                    .children(display.images.iter().map(|(&(x, y), (w, h, image))| {
-                        let width = exact(*w) * layout.scale;
-                        let height = exact(*h) * layout.scale;
+            .children(
+                display
+                    .images
+                    .iter()
+                    .map(|(&origin, (width, height, image))| {
+                        let bounds = self.viewport.tile(&layout, origin, (*width, *height));
                         Container::new()
-                            .width(width)
-                            .height(height)
+                            .width(bounds.w)
+                            .height(bounds.h)
                             .style(Style::new().absolute_at(
-                                Some(exact(x) * layout.scale),
-                                Some(exact(y) * layout.scale),
+                                Some(bounds.x),
+                                Some(bounds.y),
                                 None,
                                 None,
                             ))
                             .child(
                                 Media::new(image.clone())
-                                    .width(width)
-                                    .height(height)
-                                    .fit(aqua_core::image::ImageFit::Contain)
+                                    .width(bounds.w)
+                                    .height(bounds.h)
+                                    .fit(aqua_core::image::ImageFit::Fill)
                                     .build(),
                             )
                             .build()
-                    }))
-                    .build(),
+                    }),
             )
             .build();
         Some(
@@ -146,7 +143,7 @@ impl Viewer {
         )
     }
 
-    pub(super) fn forward(&mut self, event: &InputEvent) -> bool {
+    pub(super) fn forward(&mut self, event: &InputEvent, host: Support) -> bool {
         let State::Active {
             view:
                 View::Connected {
@@ -179,7 +176,7 @@ impl Viewer {
             | InputEvent::ImeSelect { .. }
             | InputEvent::Focused(_) => self.keys.action(
                 event,
-                self.settings.keyboard.mode(),
+                host.keyboard(self.settings.keyboard.mode()),
                 if self.settings.keyboard == LayoutKeys::Custom {
                     &self.settings.bindings
                 } else {
@@ -202,6 +199,25 @@ impl Viewport {
     pub(super) fn release(&mut self) {
         self.pan = None;
         self.held.clear();
+    }
+
+    fn tile(&self, layout: &Layout, origin: (u32, u32), size: (u32, u32)) -> Rect {
+        let axis = |offset: f32, start: u32, extent: u32| {
+            let edge = |at: u32| (exact(at).mul_add(layout.scale, offset) * self.scale).round();
+            let from = edge(start);
+            (
+                from / self.scale,
+                (edge(start + extent) - from) / self.scale,
+            )
+        };
+        let (x, w) = axis(layout.x, origin.0, size.0);
+        let (y, h) = axis(self.top + layout.y, origin.1, size.1);
+        Rect {
+            x,
+            y: y - self.top,
+            w,
+            h,
+        }
     }
 
     fn layout(&self, display: &Display, actual: bool) -> Layout {

@@ -137,6 +137,7 @@ fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
         "memory" => SettingsPage::Memory,
         "extensions" => SettingsPage::Extensions,
         "browser" => SettingsPage::Section(crate::core::SettingsSection::Browser),
+        "remote-desktops" => SettingsPage::RemoteDesktops,
         "speech" => SettingsPage::Speech,
         "account" => SettingsPage::Account,
         "claude" => SettingsPage::Engine(artisan_api::EngineId::Claude),
