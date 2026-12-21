@@ -34,6 +34,7 @@ mod close;
 use artisan_runtime::timeout as with_deadline;
 #[cfg(target_arch = "wasm32")]
 use browser::{SocketCause, connect_socket};
+use close::RedialGate;
 pub use close::{HELD_REDIAL, Redial, RelayClose};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::time::timeout as with_deadline;
@@ -69,6 +70,8 @@ pub struct OpenChannelError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenFailure {
+    #[error("redial suspended because {0}")]
+    Deferred(RelayClose),
     #[error("make a connection key")]
     Key(#[source] MachineKeyError),
     #[error("get a Relay ticket")]
@@ -326,6 +329,7 @@ impl OpenFailure {
             Self::Socket(error) => error.relay_close(),
             Self::Handshake(error) => error.relay_close(),
             Self::Ticket(error) => RelayClose::of_ticket_refusal(error),
+            Self::Deferred(close) => Some(*close),
             Self::Key(_)
             | Self::TimedOut
             | Self::Random(_)
@@ -538,6 +542,7 @@ impl RelayClient {
             .try_into()
             .map_err(|key: Vec<u8>| ConnectRelayError::ForgeKeyLength { bytes: key.len() })?;
         let route = Arc::new(Route {
+            gate: RedialGate::default(),
             #[cfg(not(target_arch = "wasm32"))]
             punched: std::sync::Mutex::new(None),
             carrier,
@@ -597,6 +602,15 @@ impl RelayClient {
             machine: machine_id.to_owned(),
             source: Box::new(source),
         })
+    }
+
+    #[must_use]
+    pub fn redial_blocked(&self) -> bool {
+        self.route.gate.blocked().is_some()
+    }
+
+    pub fn allow_manual_retry(&self) {
+        self.route.gate.release();
     }
 
     pub fn close_all(&self) {
@@ -742,7 +756,10 @@ impl RelayClient {
     async fn call(&self, request: &TunnelRequest) -> Result<TunnelResponse, CallFailure> {
         let mut unary = self.unary.lock().await;
         let mut result = self.call_once(&mut unary, request).await;
-        if result.is_err() && matches!(request.method.as_str(), "GET" | "HEAD") {
+        if matches!(request.method.as_str(), "GET" | "HEAD")
+            && let Err(error) = &result
+            && Redial::after(error.relay_close()) == Redial::Backoff
+        {
             result = self.call_once(&mut unary, request).await;
         }
         drop(unary);
@@ -755,7 +772,12 @@ impl RelayClient {
         request: &TunnelRequest,
     ) -> Result<TunnelResponse, CallFailure> {
         let mut conn = match unary.take().filter(Conn::usable) {
-            Some(conn) => conn,
+            Some(conn) => {
+                self.route
+                    .check_redial("unary")
+                    .map_err(CallFailure::Open)?;
+                conn
+            }
             None => self
                 .route
                 .open("unary", &self.cancel)
@@ -875,6 +897,7 @@ impl RelayEventStream {
 
 #[derive(Debug)]
 struct Route {
+    gate: RedialGate,
     #[cfg(not(target_arch = "wasm32"))]
     punched: std::sync::Mutex<Option<PunchedPath>>,
     carrier: Carrier,
@@ -905,11 +928,22 @@ impl Route {
         self.carrier.clone()
     }
 
+    fn check_redial(&self, prefix: &'static str) -> Result<(), OpenChannelError> {
+        match self.gate.blocked() {
+            Some(close) => Err(OpenChannelError {
+                prefix,
+                failure: OpenFailure::Deferred(close),
+            }),
+            None => Ok(()),
+        }
+    }
+
     async fn open(
         &self,
         prefix: &'static str,
         parent: &CancellationToken,
     ) -> Result<Conn, OpenChannelError> {
+        self.check_redial(prefix)?;
         let opening = |failure| OpenChannelError { prefix, failure };
         let keypair =
             MachineKeypair::generate().map_err(|source| opening(OpenFailure::Key(source)))?;
@@ -917,7 +951,12 @@ impl Route {
             .issuer
             .ticket(&self.machine, &keypair.public_b64u())
             .await
-            .map_err(|source| opening(OpenFailure::Ticket(source)))?;
+            .map_err(|source| {
+                if let Some(close) = RelayClose::of_ticket_refusal(&source) {
+                    self.gate.observe(close);
+                }
+                opening(OpenFailure::Ticket(source))
+            })?;
         self.open_with(prefix, &ticket.ticket, keypair.secret(), parent)
             .await
     }
@@ -929,6 +968,7 @@ impl Route {
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
     ) -> Result<Conn, OpenChannelError> {
+        self.check_redial(prefix)?;
         with_deadline(OPEN_DEADLINE, self.open_channel(ticket, cnf_secret, parent))
             .await
             .map_err(|_elapsed| OpenFailure::TimedOut)
@@ -946,7 +986,8 @@ impl Route {
         let (socket, hop) = match self.current() {
             Carrier::Relay { base_url } => {
                 let url = ws_url(&base_url, &self.account, &self.machine)?;
-                let mut socket = connect_socket(&url, parent.child_token()).await?;
+                let mut socket =
+                    connect_socket(&url, parent.child_token(), self.gate.clone()).await?;
                 let hop = admit(
                     &mut socket,
                     &self.account,
@@ -958,8 +999,12 @@ impl Route {
                 (socket, Some(hop))
             }
             Carrier::Direct { endpoint } => (
-                connect_socket(&format!("ws://{}", endpoint.socket()), parent.child_token())
-                    .await?,
+                connect_socket(
+                    &format!("ws://{}", endpoint.socket()),
+                    parent.child_token(),
+                    self.gate.clone(),
+                )
+                .await?,
                 None,
             ),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1226,7 +1271,11 @@ pub fn tls_connector() -> tokio_tungstenite::Connector {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, OpenFailure> {
+async fn connect_socket(
+    url: &str,
+    token: CancellationToken,
+    gate: RedialGate,
+) -> Result<Socket, OpenFailure> {
     let (ws, _response) =
         tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(tls_connector()))
             .await
@@ -1241,12 +1290,15 @@ async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, O
         let outcome = pump_token
             .run_until_cancelled(run_pump(ws, outgoing, &incoming))
             .await;
-        pump_token.cancel();
-        if let Some(Err(error)) = outcome
-            && let Err(mpsc::error::SendError(Err(error))) = incoming.send(Err(error))
-        {
-            tracing::debug!(%error, "the Relay socket failed after its reader left");
+        if let Some(Err(error)) = outcome {
+            if let Some(close) = error.relay_close() {
+                gate.observe(close);
+            }
+            if let Err(mpsc::error::SendError(Err(error))) = incoming.send(Err(error)) {
+                tracing::debug!(%error, "the Relay socket failed after its reader left");
+            }
         }
+        pump_token.cancel();
     });
     Ok(Socket {
         out,

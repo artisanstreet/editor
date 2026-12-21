@@ -17,6 +17,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 struct Session {
     profile: AccountProfile,
     clients: HashMap<String, ForgeClient>,
+    next_ticket_refusal: Option<TicketRefusal>,
     refused_dials: HashMap<String, u32>,
     sync: SyncReply,
     pairing: Pairing,
@@ -312,11 +313,35 @@ impl HeldSyncs {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum TicketRefusal {
+    Quota,
+    Forbidden,
+}
+
+pub fn refuse_next_ticket(account_id: &str, refusal: TicketRefusal) {
+    session(account_id, |session| {
+        session.next_ticket_refusal = Some(refusal);
+    });
+}
+
 async fn relay_ticket(headers: HeaderMap) -> Response {
-    match bearer(&headers).filter(|token| sessions().contains_key(token)) {
-        Some(_) => axum::Json(serde_json::json!({"ticket": "rtk_stub"})).into_response(),
-        None => StatusCode::UNAUTHORIZED.into_response(),
-    }
+    let mut accounts = sessions();
+    let Some(account) = bearer(&headers).and_then(|token| accounts.get_mut(&token)) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let (status, code) = match account.next_ticket_refusal.take() {
+        Some(TicketRefusal::Quota) => (StatusCode::TOO_MANY_REQUESTS, "quota_exceeded"),
+        Some(TicketRefusal::Forbidden) => (StatusCode::FORBIDDEN, "forbidden"),
+        None => return axum::Json(serde_json::json!({"ticket": "rtk_stub"})).into_response(),
+    };
+    (
+        status,
+        axum::Json(serde_json::json!({
+            "error": {"code": code, "message": "ticket refused", "request_id": "ticket"}
+        })),
+    )
+        .into_response()
 }
 
 async fn relay_quota(headers: HeaderMap) -> Response {
@@ -378,6 +403,7 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
         Session {
             profile: profile.clone(),
             clients: HashMap::new(),
+            next_ticket_refusal: None,
             refused_dials: HashMap::new(),
             sync: SyncReply::Answer,
             pairing: Pairing::default(),

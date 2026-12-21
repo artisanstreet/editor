@@ -1,5 +1,9 @@
 use crate::network::NetworkError;
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 pub const HELD_REDIAL: Duration = Duration::from_mins(10);
 
@@ -21,6 +25,59 @@ pub enum Redial {
     Backoff,
     Hold,
     Stop,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct RedialGate(std::sync::Arc<std::sync::Mutex<Admission>>);
+
+#[derive(Debug, Default)]
+enum Admission {
+    #[default]
+    Ready,
+    Held {
+        close: RelayClose,
+        until: Instant,
+    },
+    Stopped(RelayClose),
+}
+
+impl RedialGate {
+    fn state(&self) -> std::sync::MutexGuard<'_, Admission> {
+        self.0
+            .lock()
+            .expect("invariant: updating the Relay redial decision cannot panic")
+    }
+
+    pub(super) fn observe(&self, close: RelayClose) {
+        let mut state = self.state();
+        match close.redial() {
+            Redial::Stop => *state = Admission::Stopped(close),
+            Redial::Hold if !matches!(*state, Admission::Stopped(_)) => {
+                *state = Admission::Held {
+                    close,
+                    until: Instant::now() + HELD_REDIAL,
+                };
+            }
+            Redial::Backoff | Redial::Hold => {}
+        }
+    }
+
+    pub(super) fn blocked(&self) -> Option<RelayClose> {
+        let mut state = self.state();
+        match *state {
+            Admission::Ready => None,
+            Admission::Stopped(close) => Some(close),
+            Admission::Held { close, until } if Instant::now() < until => Some(close),
+            Admission::Held { .. } => {
+                *state = Admission::Ready;
+                None
+            }
+        }
+    }
+
+    pub(super) fn release(&self) {
+        *self.state() = Admission::Ready;
+    }
 }
 
 impl RelayClose {
