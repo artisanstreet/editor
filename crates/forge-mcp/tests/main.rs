@@ -8,5 +8,7 @@ mod remote;
 mod server;
 #[path = "servers.rs"]
 mod servers;
+#[path = "skills.rs"]
+mod skills;
 #[path = "tools.rs"]
 mod tools;
