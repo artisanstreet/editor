@@ -19,6 +19,7 @@ operation_error!(UpdateBoardError(WriteFailure), "save Daemon activity");
 operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {project}", project: ProjectId);
 operation_error!(ChangesError(StorageError), "read Daemon events from {after} through {through}", after: Seq, through: Seq);
 operation_error!(WorkersError(StorageError), "read active workers in {thread}", thread: ThreadId);
+operation_error!(UpdatesError(StorageError), "read updates in {thread} after input {after} and before {before}", thread: ThreadId, after: Seq, before: Seq);
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
 operation_error!(ActiveError(StorageError), "read active threads of {project}", project: ProjectId);
 operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
@@ -229,6 +230,30 @@ impl Store {
         .await
         .map_err(|cause| WorkersError {
             thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_updates(
+        &self,
+        id: &ThreadId,
+        after: Seq,
+        before: Seq,
+    ) -> Result<Vec<Item>, UpdatesError> {
+        let thread = id.clone();
+        self.read(move |conn| {
+            read::many(
+                conn,
+                "daemon/updates.sql",
+                include_str!("sql/daemon/updates.sql"),
+                rusqlite::params![thread.as_str(), after, before],
+            )
+        })
+        .await
+        .map_err(|cause| UpdatesError {
+            thread: id.clone(),
+            after,
+            before,
             cause: Box::new(cause),
         })
     }

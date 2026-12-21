@@ -630,3 +630,37 @@ async fn a_fresh_session_replays_the_tail_of_a_checkpoint_and_the_latest_updates
     assert!(text.contains("New branch available"));
     assert!(text.ends_with("Use that one"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_warm_session_can_resolve_a_reply_to_an_alert_it_did_not_write() {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let fixture = setup(Arc::new(move |turn, io| {
+        let sent = sent.clone();
+        Box::pin(async move {
+            sent.send((turn.session_id, turn.input.text)).unwrap();
+            io.emit(reply(&turn.input.id.to_string(), "I'm here."))
+                .await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    ask(&fixture, "Hello").await;
+    received.try_recv().unwrap();
+    let store = fixture.hub.store();
+    store
+        .daemon_post(
+            fixture.thread_id.clone(),
+            ItemId::incident(),
+            "The build failed. Want me to check?".into(),
+        )
+        .await
+        .unwrap();
+    ask(&fixture, "Go ahead").await;
+    let (session, text) = received.try_recv().unwrap();
+    assert_eq!(session.as_deref(), Some("session"));
+    assert!(text.contains("The build failed. Want me to check?"));
+    assert!(!text.contains("I'm here.") && !text.contains("Hello"));
+    assert!(text.ends_with("Go ahead"));
+    ask(&fixture, "Anything yet?").await;
+    assert_eq!(received.try_recv().unwrap().1, "Anything yet?");
+}
