@@ -83,12 +83,14 @@ impl WorkspaceError {
 }
 
 fn folder(path: &Path) -> Result<Directory, WorkspaceError> {
-    let mut builder = std::fs::DirBuilder::new();
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
+        let mut private = builder;
+        private.mode(0o700);
+        private
+    };
     match builder.create(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
