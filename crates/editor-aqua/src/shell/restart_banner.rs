@@ -3,8 +3,7 @@ use super::host::Shell;
 use crate::composer::controller::ComposerTarget;
 use crate::ui::carved::button::{CarvedButton, Content, Tone};
 use crate::ui::hint_card::{Phrase, phrase_text};
-use crate::ui::kit::surface::band::Band;
-use crate::ui::kit::{HitArea, Space, Spaced, Surface, TextRole};
+use crate::ui::kit::{HitArea, IconSize, Space, Spaced, Surface, TextRole};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{LiveRegion, Role};
 use aqua_ui::element::{Container, Element};
@@ -61,41 +60,15 @@ impl Stack {
         let Some(cache) = cache else {
             return Some(front);
         };
-        let mut stack = Container::column().child(front);
-        if self.expanded.as_ref() == Some(&target) {
-            stack = stack.spaced(Space::S8).child(cache);
+        let front = front.style(crate::ui::kit::surface::stack_shadow(theme));
+        let stack = if self.expanded.as_ref() == Some(&target) {
+            Container::column()
+                .child(front)
+                .spaced(Space::S8)
+                .child(cache)
         } else {
-            let actions = Rc::clone(&self.actions);
-            let show = target.clone();
-            let peek = HitArea::new(
-                "show-cache-warning",
-                theme,
-                Role::Button,
-                "Show cache warning",
-            )
-            .child(
-                Surface::Inset.build(theme, Vec::new()).style(
-                    Style::new()
-                        .height(Length::Px(Space::S24.px()))
-                        .width(Length::Pct(100.0)),
-                ),
-            )
-            .on_activate(move || actions.borrow_mut().push(Action::Hover(Some(show.clone()))))
-            .build()
-            .style(Style::new().height(Length::Px(Space::S24.px())));
-            stack = stack.child(
-                Container::column()
-                    .clip(true)
-                    .height(Length::Px(Space::S12.px()))
-                    .style(
-                        Band::Middle
-                            .inset(Space::S12.px())
-                            .apply_padding(Style::new().justify(aqua_ui::JustifyContent::END)),
-                    )
-                    .child(peek.style(Style::new().flex_shrink(0.0)))
-                    .build(),
-            );
-        }
+            self.collapsed(theme, &target, front)
+        };
         let actions = Rc::clone(&self.actions);
         Some(
             stack
@@ -109,14 +82,62 @@ impl Stack {
         )
     }
 
+    fn collapsed(&self, theme: &ArtisanTheme, target: &Warned, front: Element) -> Container {
+        let actions = Rc::clone(&self.actions);
+        let show = target.clone();
+        let label = Container::row()
+            .spaced(Space::S8)
+            .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+            .child(IconSize::Lg.glyph(
+                AssetId::TABLER_ALERT_CIRCLE,
+                theme.colors.amber.text.to_reference_paint(),
+            ))
+            .child(
+                TextRole::LabelStrong
+                    .text(theme, cache_banner::TITLE)
+                    .build(),
+            )
+            .build();
+        let preview = HitArea::new(
+            "show-cache-warning",
+            theme,
+            Role::Button,
+            "Show cache warning",
+        )
+        .child(label)
+        .on_activate(move || actions.borrow_mut().push(Action::Hover(Some(show.clone()))))
+        .build()
+        .style(
+            Style::new()
+                .height(Length::Px(Space::S32.px()))
+                .justify(aqua_ui::JustifyContent::START),
+        );
+        let inset = Space::S8.px();
+        let overlap = Space::S16.px();
+        let rear = Surface::Inset
+            .build(
+                theme,
+                vec![
+                    Container::column().height(Length::Px(overlap)).build(),
+                    preview,
+                ],
+            )
+            .style(Style::new().absolute_at(Some(inset), None, Some(inset), Some(0.0)));
+        let visible = 2.0f32.mul_add(Surface::Inset.padding_px(), Space::S32.px());
+        Container::column()
+            .child(rear)
+            .child(front)
+            .child(Container::column().height(Length::Px(visible)).build())
+    }
+
     fn card(&self, theme: &ArtisanTheme, target: &Warned, due: Timestamp) -> Element {
         let dismiss = Rc::clone(&self.actions);
         let close = target.clone();
         let heading = cache_banner::heading(
             theme,
             "Restart scheduled",
-            AssetId::TABLER_REFRESH,
-            theme.colors.banner_info.text,
+            AssetId::ARTISAN_CLOCK,
+            theme.colors.text,
             "restart-dismiss",
             move || dismiss.borrow_mut().push(Action::Dismiss(close.clone())),
         );
@@ -136,8 +157,8 @@ impl Stack {
         let button = CarvedButton::new(
             "restart-cancel",
             *theme,
-            Tone::Secondary,
-            Content::Label("Don't restart".into()),
+            Tone::Horizon,
+            Content::Label("Cancel scheduled restart".into()),
         )
         .on_activate(move |_| {
             actions
@@ -150,7 +171,7 @@ impl Stack {
             .spaced(Space::S8)
             .child(heading)
             .child(phrase_text(theme, TextRole::Label, &message))
-            .child(Container::row().child(button).build())
+            .child(button)
             .build();
         Surface::Inset
             .build(theme, vec![content])
