@@ -826,3 +826,140 @@ async fn a_paid_turn_exhausting_its_budget_hands_the_next_message_to_an_approved
     assert_eq!(ledger.metered, 1);
     assert_eq!(ledger.spent.to_string(), "0.25");
 }
+
+async fn two_checks() -> (Fixture, Arc<Notify>) {
+    let started = Arc::new(Notify::new());
+    let dispatched = Arc::new(Notify::new());
+    let checked = Arc::new(Notify::new());
+    let mut fixture = setup(Arc::new({
+        let started = Arc::clone(&started);
+        let dispatched = Arc::clone(&dispatched);
+        let checked = Arc::clone(&checked);
+        move |turn, io| {
+            let started = Arc::clone(&started);
+            let dispatched = Arc::clone(&dispatched);
+            let checked = Arc::clone(&checked);
+            Box::pin(async move {
+                io.emit(EngineEvent::InputAccepted { id: turn.input.id })
+                    .await;
+                let text = turn.input.text;
+                if !turn.thread_id.is_daemon() {
+                    if text.ends_with("Check Cloud") {
+                        checked.notified().await;
+                        io.emit(reply("cloud", "Cloud passed")).await;
+                    } else {
+                        io.emit(reply("editor", "Editor passed")).await;
+                    }
+                } else if text.ends_with("Can we ship both?") {
+                    started.notify_one();
+                    dispatched.notified().await;
+                    io.emit(reply("ack", "On it.")).await;
+                } else if text.contains("Editor passed") && text.contains("Cloud passed") {
+                    io.emit(reply("both", "Both passed.")).await;
+                } else if text.contains("[Result of task") {
+                    io.emit(reply("early", "One passed.")).await;
+                } else {
+                    io.emit(reply("aside", "Blue.")).await;
+                }
+                Outcome::done()
+            })
+        }
+    }))
+    .await;
+    let editor = daemon_service::ready(&fixture).await;
+    let path = fixture.dir.path().join("cloud");
+    std::fs::create_dir(&path).unwrap();
+    let cloud = fixture
+        .hub
+        .store()
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: path.display().to_string(),
+            name: Some("Cloud".into()),
+        })
+        .await
+        .unwrap();
+    fixture.thread_id = ProjectId::scratch().conversation();
+    start_checks(&fixture, editor, cloud.id, started).await;
+    dispatched.notify_one();
+    fixture.settled().await;
+    (fixture, checked)
+}
+
+async fn start_checks(
+    fixture: &Fixture,
+    editor: ProjectId,
+    cloud: ProjectId,
+    started: Arc<Notify>,
+) {
+    let thread = &fixture.thread_id;
+    fixture
+        .hub
+        .send_message(thread, message("Can we ship both?"))
+        .await
+        .unwrap();
+    tokio::time::timeout(test_support::wait::LIVENESS, started.notified())
+        .await
+        .unwrap();
+    for (project, id) in [("Editor", editor), ("Cloud", cloud)] {
+        let worker = fixture
+            .hub
+            .daemon_task(
+                thread,
+                id,
+                SpawnAgent {
+                    task: format!("Verify {project}"),
+                    prompt: format!("Check {project}"),
+                    ..SpawnAgent::default()
+                },
+            )
+            .await
+            .unwrap();
+        if project == "Editor" {
+            fixture
+                .wait_for(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.id == worker.agent && item.status == Status::Done)
+                })
+                .await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_request_groups_early_and_late_results_without_holding_other_questions() {
+    let (fixture, checked) = two_checks().await;
+    ask(&fixture, "Which color?").await;
+    let before = fixture.items().await;
+    assert!(before.iter().any(|item| item.preview() == Some("Blue.")));
+    assert!(
+        !before
+            .iter()
+            .any(|item| item.preview() == Some("One passed."))
+    );
+    checked.notify_one();
+    fixture
+        .wait_for(|items| {
+            items
+                .iter()
+                .any(|item| item.preview() == Some("Both passed."))
+        })
+        .await;
+    fixture.settled().await;
+    let items = fixture.items().await;
+    let visible: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.kind,
+                ItemKind::AssistantMessage {
+                    phase: Phase::Final,
+                    ..
+                }
+            )
+        })
+        .filter_map(Item::preview)
+        .collect();
+    assert_eq!(visible, ["On it.", "Blue.", "Both passed."]);
+}

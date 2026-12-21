@@ -1655,6 +1655,9 @@ impl Hub {
         if !reports {
             if let Some(update) = update {
                 self.save_agent(item, update).await?;
+                if parent.is_daemon() && info.state.is_settled() {
+                    self.resume_pending();
+                }
             }
             return Ok(());
         }
