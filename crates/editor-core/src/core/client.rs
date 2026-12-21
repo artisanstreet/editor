@@ -1349,13 +1349,16 @@ impl ForgeClient {
             &request.endpoints[..]
         };
         let attempts = artisan_account::connector::ladder(reachable, Some(&ctx.relay_base_url));
+        let mut admission = artisan_account::relay_client::InitialTicket::Issued {
+            ticket: &request.ticket,
+            cnf_secret: &request.cnf_secret,
+        };
         let (carrier, relay) = artisan_account::connector::race(attempts, |carrier| {
             artisan_account::relay_client::RelayClient::connect(
                 carrier,
                 &request.account_id,
                 &request.machine_id,
-                &request.ticket,
-                &request.cnf_secret,
+                admission.take(),
                 &request.forge_ed25519_b64u,
                 artisan_account::relay_client::TicketIssuer::Person {
                     core: ctx.core.clone(),

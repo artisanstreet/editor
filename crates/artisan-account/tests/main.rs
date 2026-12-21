@@ -4,3 +4,5 @@ mod browser;
 mod enrollment;
 #[path = "network.rs"]
 mod network;
+#[path = "remote.rs"]
+mod remote;

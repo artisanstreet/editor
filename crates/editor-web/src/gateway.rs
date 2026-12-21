@@ -15,27 +15,57 @@ enum Access {
     EndSession,
 }
 
+fn revocable(path: &str) -> bool {
+    let Some(subject) = path.strip_suffix("/revoke") else {
+        return false;
+    };
+    let Some(id) = [
+        "/v1/machines/",
+        "/v1/account/passkeys/pky_",
+        "/v1/sessions/sess_",
+    ]
+    .iter()
+    .find_map(|prefix| subject.strip_prefix(prefix)) else {
+        return false;
+    };
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 fn access(method: &Method, path: &str) -> Option<Access> {
     match (method, path) {
-        (&Method::GET, "/v1/me" | "/v1/account/profile" | "/v1/relay/quota")
-        | (&Method::POST, "/v1/machines/enrollments/claim" | "/v1/relay/ticket") => {
-            Some(Access::Session)
-        }
+        (
+            &Method::GET,
+            "/v1/me"
+            | "/v1/account/profile"
+            | "/v1/account/passkeys"
+            | "/v1/account/sign-in-methods"
+            | "/v1/config/fleet"
+            | "/v1/account/deletion"
+            | "/v1/sessions"
+            | "/v1/relay/quota",
+        )
+        | (
+            &Method::POST,
+            "/v1/machines/enrollments/claim"
+            | "/v1/relay/ticket"
+            | "/v1/config/fleet"
+            | "/v1/account/passkeys"
+            | "/v1/account/passkeys/options",
+        ) => Some(Access::Session),
         (&Method::POST, "/v1/sessions/current/revoke" | "/v1/sessions/revoke-all") => {
             Some(Access::EndSession)
         }
-        (&Method::POST, "/v1/auth/magic/request" | "/v1/auth/magic/status") => Some(Access::Public),
-        (&Method::POST, "/v1/auth/magic/finalize") => Some(Access::Finalize),
-        (&Method::POST, path) => {
-            let machine = path
-                .strip_prefix("/v1/machines/")?
-                .strip_suffix("/revoke")?;
-            (!machine.is_empty()
-                && machine
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
-            .then_some(Access::Session)
+        (
+            &Method::POST,
+            "/v1/auth/magic/request" | "/v1/auth/magic/status" | "/v1/auth/passkey/options",
+        ) => Some(Access::Public),
+        (&Method::POST, "/v1/auth/magic/finalize" | "/v1/auth/passkey/finish") => {
+            Some(Access::Finalize)
         }
+        (&Method::POST, path) if revocable(path) => Some(Access::Session),
         _ => None,
     }
 }
@@ -52,6 +82,8 @@ pub(crate) enum GatewayError {
     Send(#[source] reqwest::Error),
     #[error("read Core's account response")]
     Read(#[source] reqwest::Error),
+    #[error("Core returned an invalid session cookie")]
+    Cookie(#[source] header::ToStrError),
     #[error("Core did not open an account session")]
     NoSession,
     #[error("read the Core account identifier")]
@@ -66,9 +98,11 @@ impl IntoResponse for GatewayError {
             Self::CrossOrigin => (StatusCode::FORBIDDEN, "forbidden"),
             Self::Route => (StatusCode::NOT_FOUND, "not_found"),
             Self::SignedOut => (StatusCode::UNAUTHORIZED, "unauthorized"),
-            Self::Send(_) | Self::Read(_) | Self::NoSession | Self::Account(_) => {
-                (StatusCode::BAD_GATEWAY, "unavailable")
-            }
+            Self::Send(_)
+            | Self::Read(_)
+            | Self::Cookie(_)
+            | Self::NoSession
+            | Self::Account(_) => (StatusCode::BAD_GATEWAY, "unavailable"),
             Self::Session(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         };
         no_store(
@@ -85,16 +119,19 @@ impl IntoResponse for GatewayError {
     }
 }
 
-fn issued_session(response: &reqwest::Response) -> Option<SessionToken> {
-    response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|cookie| cookie.to_str().ok())
-        .filter_map(|cookie| cookie.split(';').next())
-        .find_map(|pair| pair.trim().strip_prefix("ast_session="))
-        .filter(|token| !token.is_empty())
-        .map(|token| SessionToken::new(token.to_owned()))
+fn issued_session(response: &reqwest::Response) -> Result<SessionToken, GatewayError> {
+    for value in response.headers().get_all(header::SET_COOKIE) {
+        let cookie = value.to_str().map_err(GatewayError::Cookie)?;
+        let pair = cookie.split_once(';').map_or(cookie, |(pair, _)| pair);
+        if let Some(token) = pair
+            .trim()
+            .strip_prefix("ast_session=")
+            .filter(|token| !token.is_empty())
+        {
+            return Ok(SessionToken::new(token.to_owned()));
+        }
+    }
+    Err(GatewayError::NoSession)
 }
 
 pub(crate) async fn send(
@@ -133,7 +170,7 @@ pub(crate) async fn send(
     let upstream = request.send().await.map_err(GatewayError::Send)?;
     let status = upstream.status();
     let opened = (access == Access::Finalize && status.is_success())
-        .then(|| issued_session(&upstream).ok_or(GatewayError::NoSession))
+        .then(|| issued_session(&upstream))
         .transpose()?;
     let bytes = upstream.bytes().await.map_err(GatewayError::Read)?;
     let opened = opened

@@ -51,7 +51,7 @@ pub struct SignInChallenge {
     pub rp_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assertion {
     pub id: Bytes,
     pub client_data_json: Bytes,
@@ -66,7 +66,7 @@ struct SignInAnswer<'a> {
     credential: &'a Assertion,
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PasskeyUser {
     pub id: Bytes,
     pub name: String,
@@ -82,7 +82,7 @@ pub struct CreationChallenge {
     pub exclude: Vec<Bytes>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registration {
     pub id: Bytes,
     pub client_data_json: Bytes,

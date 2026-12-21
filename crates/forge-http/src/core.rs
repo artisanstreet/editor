@@ -87,6 +87,12 @@ pub struct CoreClient {
     base_url: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PeerAdmission {
+    Hosted,
+    Direct(artisan_account::DirectTicketHash),
+}
+
 impl CoreClient {
     pub fn new(base_url: &str) -> Result<Self, BuildCoreClientError> {
         Ok(Self {
@@ -234,16 +240,18 @@ impl CoreClient {
         machine_id: &str,
         secret: &[u8; 32],
         client_key: &[u8; 32],
+        admission: PeerAdmission,
     ) -> Result<RelayPeer, CoreCallError> {
         let client_key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(client_key);
-        self.machine_post(
-            "relay peer",
-            "/v1/relay/peer",
-            machine_id,
-            secret,
-            &serde_json::json!({ "cnfPubX": client_key }),
-        )
-        .await
+        let request = match admission {
+            PeerAdmission::Hosted => serde_json::json!({ "cnfPubX": client_key }),
+            PeerAdmission::Direct(ticket) => serde_json::json!({
+                "cnfPubX": client_key,
+                "directTicketHash": ticket.to_hex(),
+            }),
+        };
+        self.machine_post("relay peer", "/v1/relay/peer", machine_id, secret, &request)
+            .await
     }
 
     pub(crate) async fn publish_endpoints(

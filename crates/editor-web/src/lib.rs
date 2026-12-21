@@ -1,5 +1,6 @@
 mod auth;
 mod gateway;
+mod passkeys;
 mod relay;
 mod sessions;
 
@@ -87,7 +88,15 @@ pub fn router(
     Ok(Router::new()
         .route("/oauth/start/{provider}", get(auth::start))
         .route("/callback", get(auth::complete))
+        .route("/passkey/return", get(passkeys::receive))
+        .route("/passkey/return.ts", get(passkeys::relay))
         .route("/v1/route/{account}/{machine}", get(relay::route))
+        .route(
+            "/v1/config/fleet",
+            get(gateway::send)
+                .post(gateway::send)
+                .layer(DefaultBodyLimit::max(1 << 20)),
+        )
         .route("/v1/{*path}", axum::routing::any(gateway::send))
         .route("/", get(asset))
         .route("/editor_aqua.js", get(asset))

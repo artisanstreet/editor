@@ -10,7 +10,7 @@ use aqua_core::TextPurpose;
 use aqua_ui::element::{Element, Media};
 use artisan_account::network::{
     passkeys::Passkey,
-    settings::{Deletion, Settings},
+    settings::{Deletion, MethodState, Settings},
 };
 use editor_core::{Core, account::AUTH_ORIGIN};
 use editor_ui::{
@@ -111,14 +111,14 @@ impl Page<'_> {
         let mut rows = Vec::new();
         for method in [Method::Email, Method::Google, Method::Github] {
             let id = method.slug();
-            let (detail, button) = match settings.methods.iter().find(|item| item.kind == method) {
-                Some(link) => {
+            let (detail, button) = match settings.method(method) {
+                MethodState::Linked { since } => {
                     let detail = if method == Method::Email {
                         email.to_owned()
                     } else {
-                        format!("Linked {}", link.created_at.format("%b %-d, %Y"))
+                        format!("Linked {}", since.format("%b %-d, %Y"))
                     };
-                    let action = (settings.methods.len() > 1).then(|| {
+                    let action = settings.multiple_methods().then(|| {
                         self.action(
                             id,
                             if method == Method::Email {
@@ -131,11 +131,12 @@ impl Page<'_> {
                     });
                     (detail, action)
                 }
-                None if method == Method::Email => (
+                MethodState::EnableEmail => (
                     "Off".into(),
                     Some(self.action(id, "Turn on", Action::EnableEmail)),
                 ),
-                None => {
+                MethodState::Retired => ("Not available for this account".into(), None),
+                MethodState::LinkProvider => {
                     let url = format!(
                         "{AUTH_ORIGIN}/link?provider={id}&account={account}&return_to=%2Fauth%2Flink"
                     );
@@ -155,7 +156,7 @@ impl Page<'_> {
         Section::rows("Sign-in methods", rows)
     }
 
-    fn passkeys(&self, passkeys: &[Passkey]) -> Option<Section<Element>> {
+    fn passkeys(&self, passkeys: &[Passkey], settings: &Settings) -> Option<Section<Element>> {
         let addable = self.core.account().passkeys_supported();
         if passkeys.is_empty() && !addable {
             return None;
@@ -172,11 +173,13 @@ impl Page<'_> {
                     &passkey.name,
                     "passkey",
                     detail,
-                    Some(self.action(
-                        &format!("passkey-{index}"),
-                        "Remove…",
-                        Action::Open(Edit::RemovePasskey(passkey.id.clone())),
-                    )),
+                    settings.multiple_methods().then(|| {
+                        self.action(
+                            &format!("passkey-{index}"),
+                            "Remove…",
+                            Action::Open(Edit::RemovePasskey(passkey.id.clone())),
+                        )
+                    }),
                 )
             })
             .collect();
@@ -184,7 +187,14 @@ impl Page<'_> {
             rows.push(Self::row(
                 "This device",
                 "passkey face touch id",
-                "Sign in with Face ID, Touch ID or your passcode.",
+                match settings.method(Method::Email) {
+                    MethodState::Linked { .. } | MethodState::EnableEmail => {
+                        "Adding a passkey permanently turns off email sign-in."
+                    }
+                    MethodState::Retired | MethodState::LinkProvider => {
+                        "Use your device or password manager to sign in."
+                    }
+                },
                 Some(self.action("passkey-add", "Add passkey", Action::Open(Edit::AddPasskey))),
             ));
         }
@@ -529,7 +539,7 @@ pub(crate) fn sections(
     if let Some(settings) = details {
         sections.push(page.methods(settings, &profile.account_id, &profile.email));
         if let Some(passkeys) = &settings.passkeys {
-            sections.extend(page.passkeys(passkeys));
+            sections.extend(page.passkeys(passkeys, settings));
         }
         sections.push(page.sessions(settings));
         sections.push(page.danger(&settings.deletion));

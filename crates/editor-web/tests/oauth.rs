@@ -423,6 +423,138 @@ async fn start_preview(
     )
 }
 
+fn passkey_routes() -> Router {
+    let require_session = |headers: HeaderMap| async move { signed_in(&headers) };
+    Router::new()
+        .route(
+            "/v1/auth/passkey/options",
+            post(|headers: HeaderMap| async move {
+                assert!(
+                    !headers.contains_key(header::AUTHORIZATION),
+                    "a public challenge must not forward the saved token"
+                );
+                Json(json!({"challenge":"example"}))
+            }),
+        )
+        .route(
+            "/v1/auth/passkey/finish",
+            post(|Json(answer): Json<Value>| async move {
+                if answer["request_id"] != "pkreq_ok" {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                (
+                    [(
+                        header::SET_COOKIE,
+                        format!("ast_session={UPSTREAM_SESSION}; HttpOnly"),
+                    )],
+                    Json(json!({"account_id":"acct_test","totp_verified":true})),
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/v1/account/passkeys",
+            get(require_session).post(require_session),
+        )
+        .route("/v1/account/passkeys/options", post(require_session))
+        .route("/v1/account/passkeys/{id}/revoke", post(require_session))
+}
+
+#[tokio::test]
+async fn passkeys_open_a_private_session_and_management_cannot_bypass_it() {
+    let core = listener().await;
+    let upstream = format!("http://{}", core.local_addr().unwrap());
+    let _core = tokio::spawn(serve(passkey_routes(), core));
+    let data = tempfile::tempdir().unwrap();
+    let (origin, _, server) =
+        start_preview(&upstream, &upstream, &data.path().join("sessions.json")).await;
+    let http = client();
+    let request = |path: &str| {
+        http.post(format!("{origin}/v1/{path}"))
+            .header("sec-fetch-site", "same-origin")
+            .header(header::ORIGIN, &origin)
+            .header(header::CONTENT_TYPE, "application/json")
+    };
+    let denied = request("account/passkeys/options")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let challenge = request("auth/passkey/options")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(challenge.status(), StatusCode::OK);
+    let failed = request("auth/passkey/finish")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        failed.headers().get(header::SET_COOKIE).is_none(),
+        "a refused assertion must not set a cookie"
+    );
+    let signed = request("auth/passkey/finish")
+        .body(json!({"request_id":"pkreq_ok"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed.status(), StatusCode::OK);
+    let session = cookie(&signed, "artisan_editor_session=");
+    assert!(
+        !session.contains(UPSTREAM_SESSION),
+        "the browser must only see its local session key"
+    );
+    assert!(
+        !signed.text().await.unwrap().contains(UPSTREAM_SESSION),
+        "the response must not contain the Core token"
+    );
+    let list = http
+        .get(format!("{origin}/v1/account/passkeys"))
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list.status(), StatusCode::OK);
+    for action in ["options", "", "pky_A1/revoke"] {
+        let path = format!("account/passkeys/{action}");
+        let result = request(path.trim_end_matches('/'))
+            .header(header::COOKIE, &session)
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+    }
+    for path in [
+        "account/passkeys/other/revoke",
+        "account/passkeys/pky_id%2Fextra/revoke",
+    ] {
+        let result = request(path)
+            .header(header::COOKIE, &session)
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::NOT_FOUND);
+    }
+    let foreign = http
+        .post(format!("{origin}/v1/account/passkeys/pky_A1/revoke"))
+        .header("sec-fetch-site", "cross-site")
+        .header(header::ORIGIN, "https://elsewhere.test")
+        .header(header::COOKIE, &session)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    server.abort();
+}
+
 #[tokio::test]
 async fn using_a_saved_session_keeps_the_browser_signed_in_for_another_month() {
     let core = listener().await;
@@ -469,4 +601,85 @@ async fn using_a_saved_session_keeps_the_browser_signed_in_for_another_month() {
         "a session in use must be pushed a month out, got {} hours",
         (expires - now) / hour
     );
+}
+
+#[tokio::test]
+async fn a_local_session_can_read_and_update_its_own_fleet_preferences() {
+    let core = listener().await;
+    let upstream = format!("http://{}", core.local_addr().unwrap());
+    let route = get(|headers: HeaderMap| async move {
+        assert_eq!(signed_in(&headers).status(), StatusCode::OK);
+        Json(json!({"revision":2,"preferences":{"continue_after_restart":"false"}}))
+    })
+    .post(|headers: HeaderMap, Json(change): Json<Value>| async move {
+        assert_eq!(signed_in(&headers).status(), StatusCode::OK);
+        assert!(!headers.contains_key(header::COOKIE));
+        assert_eq!(change["initialize"], false);
+        Json(json!({"revision":3,"preferences":change["preferences"]}))
+    });
+    let service = tokio::spawn(serve(
+        passkey_routes().route("/v1/config/fleet", route),
+        core,
+    ));
+    let directory = tempfile::tempdir().unwrap();
+    let (origin, _, preview) = start_preview(
+        &upstream,
+        &upstream,
+        &directory.path().join("sessions.json"),
+    )
+    .await;
+    let http = client();
+    let path = format!("{origin}/v1/config/fleet");
+    let read = || http.get(&path).header("sec-fetch-site", "same-origin");
+    assert_eq!(
+        read().send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let signed = http
+        .post(format!("{origin}/v1/auth/passkey/finish"))
+        .header("sec-fetch-site", "same-origin")
+        .header(header::ORIGIN, &origin)
+        .json(&json!({"request_id":"pkreq_ok"}))
+        .send()
+        .await
+        .unwrap();
+    let session = cookie(&signed, "artisan_editor_session=");
+    let initial = read()
+        .header(header::COOKIE, &session)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(initial["preferences"]["continue_after_restart"], "false");
+    let models = json!({"example":{"description":"a".repeat(78_000)}}).to_string();
+    let preferences = json!({"continue_after_restart":"true","model_customizations":models});
+    let save = |sender: &str| {
+        http.post(&path)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::ORIGIN, sender)
+            .header(header::COOKIE, &session)
+            .json(&json!({"initialize":false,"preferences":preferences}))
+    };
+    let foreign = save("https://unrelated.test").send().await.unwrap();
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    let accepted = save(&origin)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(accepted, json!({"revision":3,"preferences":preferences}));
+    let other = http
+        .get(format!("{origin}/v1/config/other"))
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    preview.abort();
+    service.abort();
 }

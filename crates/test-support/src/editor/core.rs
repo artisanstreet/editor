@@ -13,6 +13,32 @@ use std::time::Duration;
 
 const CONNECT_WITHIN: Duration = crate::wait::LIVENESS;
 
+pub fn signed_out_core(
+    core_url: &str,
+    prompt: editor_core::account::passkeys::PasskeyPrompt,
+    dir: &Path,
+) -> Core {
+    Core::with_services(
+        EditorFiles {
+            dir: dir.to_owned(),
+        },
+        Services::new(
+            core_url,
+            Ae::new(ScriptedAe::new(|args| {
+                Err(editor_core::AeError::Failed {
+                    command: args.join(" "),
+                    detail: "no ae".to_owned(),
+                })
+            })),
+            RelayRoute::Off,
+            Clock::system(),
+            Wsl::new(RecordedWsl),
+        )
+        .with_passkeys(prompt),
+    )
+    .expect("open the editor core")
+}
+
 pub fn test_core(directory: &Path) -> Core {
     test_core_with_clock(directory, Clock::system())
 }

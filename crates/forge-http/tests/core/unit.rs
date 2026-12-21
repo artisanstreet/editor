@@ -208,12 +208,22 @@ async fn machine_journey_against_stub_core() {
     assert_eq!(ticket.ticket, "rtk_forge-ticket");
     assert!(!format!("{ticket:?}").contains("rtk_forge-ticket"));
     let peer = client
-        .verify_relay_peer(&confirmed.machine_id, &secret, &[0x07; 32])
+        .verify_relay_peer(
+            &confirmed.machine_id,
+            &secret,
+            &[0x07; 32],
+            PeerAdmission::Hosted,
+        )
         .await
         .unwrap();
     assert_eq!(peer.account_id, "acct_00000000000000000000000000");
     let stranger = client
-        .verify_relay_peer(&confirmed.machine_id, &secret, &[0x08; 32])
+        .verify_relay_peer(
+            &confirmed.machine_id,
+            &secret,
+            &[0x08; 32],
+            PeerAdmission::Hosted,
+        )
         .await
         .unwrap_err();
     assert!(

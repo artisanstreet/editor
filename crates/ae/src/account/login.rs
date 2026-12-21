@@ -7,22 +7,17 @@ use crate::paths::{self, LocateError};
 use crate::ui::{self, AskError};
 use artisan_account::network::NetworkError;
 use artisan_account::{
-    AccountProfile, CoreSessionClient, MachineKeyError, MachineKeypair, SessionToken,
+    AUTH_ORIGIN, AccountProfile, CoreSessionClient, MachineKeyError, MachineKeypair, RemoteSignIn,
+    SessionToken, remote::ApprovalError,
 };
 use artisan_paths::App;
 use clap::Args;
 use forge_http::core::{BuildCoreClientError, CoreCallError};
 use std::path::PathBuf;
-use std::time::Duration;
 use tokio::runtime::Runtime;
-
-const APPROVAL_POLL: Duration = Duration::from_secs(3);
-const UNREACHABLE_POLLS: u32 = 20;
 
 #[derive(Args, Default)]
 pub(crate) struct LoginArgs {
-    #[arg(long, help = "Your account's email (asks in a terminal)")]
-    email: Option<String>,
     #[arg(
         long,
         help = "Name other computers see for this one (default: hostname)"
@@ -30,14 +25,16 @@ pub(crate) struct LoginArgs {
     label: Option<String>,
     #[arg(long, short, help = "Pair this computer without asking")]
     yes: bool,
+    #[arg(long, hide = true)]
+    auth: Option<String>,
 }
 
 impl LoginArgs {
     pub(crate) const fn labelled(label: Option<String>, yes: bool) -> Self {
         Self {
-            email: None,
             label,
             yes,
+            auth: None,
         }
     }
 }
@@ -60,24 +57,14 @@ pub(crate) enum LoginError {
     Session(#[source] NetworkError),
     #[error(transparent)]
     Client(#[from] BuildCoreClientError),
-    #[error("email a sign-in link")]
-    Request(#[source] NetworkError),
-    #[error("check sign-in {request_id}")]
-    Poll {
-        request_id: String,
-        #[source]
-        source: Box<NetworkError>,
-    },
-    #[error(
-        "sign-in {request_id} ended before it was approved ({status}); run `ae account login` again"
-    )]
-    Unapproved { request_id: String, status: String },
-    #[error("finish sign-in {request_id}")]
-    Finish {
-        request_id: String,
-        #[source]
-        source: Box<NetworkError>,
-    },
+    #[error(transparent)]
+    Link(#[from] artisan_account::remote::LinkSecretError),
+    #[error("check whether the sign-in was approved")]
+    Poll(#[source] Box<NetworkError>),
+    #[error("nobody approved the sign-in within {} minutes; run `ae account login` again", RemoteSignIn::APPROVAL_WINDOW.as_secs() / 60)]
+    Unapproved(#[source] tokio::time::error::Elapsed),
+    #[error("the approval ran out before this computer collected it; run `ae account login` again")]
+    Lapsed(#[source] Box<NetworkError>),
     #[error("load the account")]
     Profile(#[source] NetworkError),
     #[error("generate a machine key")]
@@ -99,136 +86,13 @@ pub(crate) enum LoginError {
     Confirm(#[from] ConfirmError),
 }
 
-struct SignIn<'a> {
-    runtime: &'a Runtime,
-    http: &'a CoreSessionClient,
-    request_id: String,
-    request_secret: String,
-}
-
-struct Approval {
-    second_factor: bool,
-}
-
-impl SignIn<'_> {
-    fn wait(&self) -> Result<Approval, LoginError> {
-        let mut unreachable = 0;
-        loop {
-            match self.runtime.block_on(
-                self.http
-                    .magic_status(&self.request_id, &self.request_secret),
-            ) {
-                Ok(status) => match status.status.as_str() {
-                    "pending" => unreachable = 0,
-                    "email_approved" => {
-                        return Ok(Approval {
-                            second_factor: status.totp_required,
-                        });
-                    }
-                    _ => {
-                        return Err(LoginError::Unapproved {
-                            request_id: self.request_id.clone(),
-                            status: status.status,
-                        });
-                    }
-                },
-                Err(error) if error.is_unreachable() && unreachable < UNREACHABLE_POLLS => {
-                    unreachable += 1;
-                    tracing::debug!(
-                        request_id = self.request_id,
-                        error = %diagnostics::chain(&error),
-                        "couldn't check the sign-in; trying again"
-                    );
-                }
-                Err(source) => {
-                    return Err(LoginError::Poll {
-                        request_id: self.request_id.clone(),
-                        source: Box::new(source),
-                    });
-                }
-            }
-            std::thread::sleep(APPROVAL_POLL);
+impl From<ApprovalError> for LoginError {
+    fn from(error: ApprovalError) -> Self {
+        match error {
+            ApprovalError::Check(error) => Self::Poll(error),
+            ApprovalError::Lapsed(error) => Self::Lapsed(error),
+            ApprovalError::TimedOut(error) => Self::Unapproved(error),
         }
-    }
-
-    fn finish(&self, approval: &Approval) -> Result<SessionToken, LoginError> {
-        loop {
-            let factor = if approval.second_factor {
-                Some(ask_second_factor()?)
-            } else {
-                None
-            };
-            let (totp, recovery) = match &factor {
-                Some(SecondFactor::Authenticator(code)) => (Some(code.as_str()), None),
-                Some(SecondFactor::Recovery(code)) => (None, Some(code.as_str())),
-                None => (None, None),
-            };
-            match self.runtime.block_on(self.http.magic_finalize(
-                &self.request_id,
-                &self.request_secret,
-                totp,
-                recovery,
-            )) {
-                Ok((_, session)) => return Ok(session),
-                Err(error) if factor.is_some() && error.core_code() == Some("forbidden") => {
-                    ui::warning("That code didn't work. Try again.");
-                }
-                Err(source) => {
-                    return Err(LoginError::Finish {
-                        request_id: self.request_id.clone(),
-                        source: Box::new(source),
-                    });
-                }
-            }
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum SecondFactor {
-    Authenticator(String),
-    Recovery(String),
-}
-
-fn second_factor(typed: &str) -> SecondFactor {
-    let digits: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
-    if digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        SecondFactor::Authenticator(digits)
-    } else {
-        SecondFactor::Recovery(typed.trim().to_owned())
-    }
-}
-
-fn ask_second_factor() -> Result<SecondFactor, AskError> {
-    if !ui::interactive() {
-        return Err(AskError::TerminalOnly {
-            question: "for your two-factor code".to_owned(),
-        });
-    }
-    let typed: String = cliclack::input("Two-factor or recovery code")
-        .interact()
-        .map_err(ui::prompt_error)?;
-    Ok(second_factor(&typed))
-}
-
-fn ask_email(given: Option<&str>) -> Result<String, AskError> {
-    match given {
-        Some(email) => Ok(email.trim().to_owned()),
-        None if ui::interactive() => {
-            let typed: String = cliclack::input("Email")
-                .placeholder("you@example.com")
-                .validate(|typed: &String| {
-                    if typed.trim().contains('@') {
-                        Ok(())
-                    } else {
-                        Err("Enter your account's email address")
-                    }
-                })
-                .interact()
-                .map_err(ui::prompt_error)?;
-            Ok(typed.trim().to_owned())
-        }
-        None => Err(ui::needs_flag("for your account's email", "--email")),
     }
 }
 
@@ -380,31 +244,28 @@ pub(crate) fn login(core: Option<&str>, args: &LoginArgs) -> Result<(), LoginErr
         return Err(ui::needs_flag("whether to pair this computer", "--yes").into());
     }
     ui::intro("Sign in to Artisan");
-    let email = ask_email(args.email.as_deref())?;
     let runtime = runtime().map_err(LoginError::Runtime)?;
     let http = CoreSessionClient::new(&forge_http::core::core_base_url(core))
         .map_err(LoginError::Session)?;
-    let requested = runtime
-        .block_on(http.magic_request(&email, &label))
-        .map_err(LoginError::Request)?;
-    let sign_in = SignIn {
-        runtime: &runtime,
-        http: &http,
-        request_id: requested.request_id,
-        request_secret: requested.request_secret,
-    };
-    let progress = ui::Progress::spinner(format!("Open the link sent to {email}, on any device"));
-    let approval = match sign_in.wait() {
-        Ok(approval) => {
-            progress.done(format!("Approved from {email}"));
-            approval
+    let sign_in = RemoteSignIn::generate()?;
+    let link = sign_in.link(args.auth.as_deref().unwrap_or(AUTH_ORIGIN), &label);
+    ui::step("Open this link on any device to sign in:");
+    ui::status(&link);
+    ui::info(format!("The page should show the code {}.", sign_in.code()));
+    if crate::platform::has_desktop() {
+        crate::platform::open_browser(&link);
+    }
+    let progress = ui::Progress::spinner("Waiting for you to approve");
+    let session = match runtime.block_on(sign_in.wait_for_approval(&http)) {
+        Ok(session) => {
+            progress.done("Approved");
+            session
         }
         Err(error) => {
             progress.fail("Couldn't sign in");
-            return Err(error);
+            return Err(error.into());
         }
     };
-    let session = sign_in.finish(&approval)?;
     let settled = settle(core, &runtime, &http, &session, label, args.yes);
     if let Err(error) = runtime.block_on(http.revoke_current(&session)) {
         ui::warning(format!(
@@ -451,7 +312,3 @@ fn offer() -> Result<(), LoginError> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/account/login/unit.rs"]
-mod tests;
