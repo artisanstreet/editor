@@ -1,12 +1,55 @@
 use super::AccessError;
-use artisan_api::{EngineId, Secret};
+use artisan_api::{EngineId, Secret, Timestamp};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
+
+const MINUTE: Timestamp = 60 * 1000;
+const DAY: Timestamp = 24 * 60 * MINUTE;
+const CLAUDE_RENEWAL_MARGIN: Timestamp = 30 * MINUTE;
+const CODEX_RENEWAL_MARGIN: Timestamp = DAY;
+const CODEX_REFRESH_AGE: Timestamp = 7 * DAY;
+const EXPIRED: u64 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Login {
     engine: EngineId,
     encoded: Secret,
+}
+
+#[derive(Deserialize)]
+struct JwtClaims {
+    exp: Timestamp,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum JwtError {
+    #[error("the ChatGPT access token is not a JWT")]
+    Shape,
+    #[error("decode the ChatGPT access token")]
+    Base64(#[source] base64::DecodeError),
+    #[error("read the ChatGPT access token claims")]
+    Claims(#[source] serde_json::Error),
+}
+
+fn jwt_expiry(token: &str) -> Result<Timestamp, JwtError> {
+    let payload = token.split('.').nth(1).ok_or(JwtError::Shape)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .map_err(JwtError::Base64)?;
+    let claims: JwtClaims = serde_json::from_slice(&bytes).map_err(JwtError::Claims)?;
+    Ok(claims.exp.saturating_mul(1000))
+}
+
+fn rfc3339(engine: EngineId, field: &'static str, text: &str) -> Option<Timestamp> {
+    match chrono::DateTime::parse_from_rfc3339(text) {
+        Ok(at) => Some(at.timestamp_millis()),
+        Err(error) => {
+            tracing::debug!(%engine, field, %error, "the login holds a time Forge can't read");
+            None
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -178,6 +221,13 @@ fn codex(raw: &str) -> Result<Secret, AccessError> {
         .map_err(|source| AccessError::Encode { engine, source })
 }
 
+impl ClaudeOAuth {
+    pub(super) fn revoked(&self) -> bool {
+        self.access_token.expose().trim().is_empty()
+            && self.refresh_token.expose().trim().is_empty()
+    }
+}
+
 fn validate_claude_oauth(oauth: &ClaudeOAuth) -> Result<(), AccessError> {
     if oauth.access_token.expose().trim().is_empty()
         || oauth.refresh_token.expose().trim().is_empty()
@@ -291,6 +341,107 @@ impl Login {
                 source,
             })?;
         Ok(ClaudeLogin::OAuth(Box::new(session)))
+    }
+
+    fn oauth_session(&self) -> Option<ClaudeSession> {
+        match self
+            .claude()
+            .expect("invariant: a parsed Claude login decodes again")
+        {
+            ClaudeLogin::OAuth(session) => Some(*session),
+            ClaudeLogin::ApiKey => None,
+        }
+    }
+
+    fn codex_tokens(&self) -> Option<(Tokens, Option<String>)> {
+        let cache: Cache = serde_json::from_str(self.encoded.expose())
+            .expect("invariant: a parsed ChatGPT login decodes again");
+        cache.tokens.map(|tokens| (tokens, cache.last_refresh))
+    }
+
+    fn antigravity_session(&self) -> Option<AntigravitySession> {
+        match self.antigravity() {
+            AntigravityLogin::OAuth => Some(
+                serde_json::from_str(self.encoded.expose())
+                    .expect("invariant: a parsed Antigravity login decodes again"),
+            ),
+            AntigravityLogin::ApiKey => None,
+        }
+    }
+
+    fn codex_expiry(tokens: &Tokens) -> Option<Timestamp> {
+        match jwt_expiry(tokens.access_token.expose()) {
+            Ok(at) => Some(at),
+            Err(error) => {
+                tracing::debug!(error = %diagnostics::chain(&error), "the ChatGPT login has no readable expiry");
+                None
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn expires_at(&self) -> Option<Timestamp> {
+        match self.engine {
+            EngineId::Claude => self
+                .oauth_session()?
+                .oauth
+                .expires_at
+                .map(|at| Timestamp::try_from(at).unwrap_or(Timestamp::MAX)),
+            EngineId::Codex => Self::codex_expiry(&self.codex_tokens()?.0),
+            EngineId::Antigravity => {
+                let expiry = self.antigravity_session()?.token.expiry?;
+                rfc3339(self.engine, "expiry", &expiry)
+            }
+            EngineId::OpenCode => None,
+        }
+    }
+
+    #[must_use]
+    pub fn renews_at(&self) -> Option<Timestamp> {
+        match self.engine {
+            EngineId::Claude => Some(self.expires_at()? - CLAUDE_RENEWAL_MARGIN),
+            EngineId::Codex => {
+                let (tokens, last_refresh) = self.codex_tokens()?;
+                let expiring = Self::codex_expiry(&tokens).map(|at| at - CODEX_RENEWAL_MARGIN);
+                let aging = last_refresh
+                    .and_then(|at| rfc3339(self.engine, "last_refresh", &at))
+                    .map(|at| at + CODEX_REFRESH_AGE);
+                expiring.into_iter().chain(aging).min()
+            }
+            EngineId::Antigravity | EngineId::OpenCode => None,
+        }
+    }
+
+    fn holder(&self) -> Option<String> {
+        match self.engine {
+            EngineId::Claude => {
+                let session = self.oauth_session()?;
+                session
+                    .oauth
+                    .account_uuid
+                    .or_else(|| session.account.and_then(|account| account.account_uuid))
+            }
+            EngineId::Codex => self.codex_tokens()?.0.account_id,
+            EngineId::Antigravity => self.antigravity_session()?.id_token_email,
+            EngineId::OpenCode => None,
+        }
+        .filter(|holder| !holder.trim().is_empty())
+    }
+
+    #[must_use]
+    pub fn age_against(&self, other: &Self) -> Option<Ordering> {
+        if self.engine != other.engine || self.holder()? != other.holder()? {
+            return None;
+        }
+        Some(self.expires_at()?.cmp(&other.expires_at()?))
+    }
+
+    pub(super) fn expired_copy(&self) -> Result<Self, AccessError> {
+        let mut session = self
+            .oauth_session()
+            .expect("invariant: only Claude subscription logins are renewed by expiring them");
+        session.oauth.expires_at = Some(EXPIRED);
+        Self::claude_session(session.oauth, session.account)
     }
 
     pub(super) fn antigravity(&self) -> AntigravityLogin {

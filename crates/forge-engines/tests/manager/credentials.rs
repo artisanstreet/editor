@@ -124,14 +124,13 @@ fn gemini_provider_is_enabled_with_the_key_and_unrelated_settings_survive_sign_o
             .any(|(key, value)| key == "GEMINI_API_KEY"
                 && value == Some(login.contents().expose().as_ref()))
     );
-    assert!(
-        files::load(EngineId::Claude, &home.join("another-profile"))
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        files::load(EngineId::Claude, &home.join("another-profile")).unwrap(),
+        Stored::Absent
     );
     files::remove(home, engine).unwrap();
     assert_eq!(settings(), serde_json::json!({"existing":true}));
-    assert!(files::load(engine, home).unwrap().is_none());
+    assert_eq!(files::load(engine, home).unwrap(), Stored::Absent);
 }
 
 #[cfg(unix)]
@@ -222,7 +221,7 @@ async fn a_restored_codex_login_is_probed_and_an_intervening_local_sign_in_wins(
     ));
     assert_eq!(
         engines.credential(&slot).await.unwrap(),
-        Some(first.clone())
+        Stored::Present(first.clone())
     );
     assert!(matches!(
         engines
@@ -230,7 +229,7 @@ async fn a_restored_codex_login_is_probed_and_an_intervening_local_sign_in_wins(
             .await,
         Err(AccessError::Rejected { .. })
     ));
-    assert!(engines.credential(&pooled).await.unwrap().is_none());
+    assert_eq!(engines.credential(&pooled).await.unwrap(), Stored::Absent);
     assert!(engines.status(engine).accounts.is_empty());
     assert_eq!(
         std::fs::metadata(engines.home(engine).join(".codex/auth.json"))
@@ -250,11 +249,11 @@ async fn a_restored_codex_login_is_probed_and_an_intervening_local_sign_in_wins(
         .unwrap();
     assert_eq!(
         engines.credential(&pooled).await.unwrap(),
-        Some(next.clone())
+        Stored::Present(next.clone())
     );
     assert_eq!(
         engines.credential(&slot).await.unwrap(),
-        Some(first.clone())
+        Stored::Present(first.clone())
     );
     engines
         .replace_credential(&slot, Some(&first), Some(&next))
@@ -292,7 +291,7 @@ async fn removing_and_restoring_an_account_reaches_other_engine_managers() {
     assert_eq!(reloaded.status(engine).accounts.len(), 1);
     assert_eq!(
         reloaded.credential(&pooled).await.unwrap(),
-        Some(first.clone())
+        Stored::Present(first.clone())
     );
     reloaded
         .replace_credential(&pooled, Some(&first), None)
@@ -320,7 +319,7 @@ fn claude_session_exports_only_oauth_and_account_and_preserves_local_state() {
         r#"{"mcpOAuth":{"srv":{"accessToken":"local-mcp"}}}"#,
     )
     .unwrap();
-    assert!(files::load(engine, home).unwrap().is_none());
+    assert_eq!(files::load(engine, home).unwrap(), Stored::Absent);
 
     std::fs::write(
         claude_dir.join(".credentials.json"),
@@ -333,7 +332,9 @@ fn claude_session_exports_only_oauth_and_account_and_preserves_local_state() {
     )
     .unwrap();
 
-    let loaded = files::load(engine, home).unwrap().unwrap();
+    let Stored::Present(loaded) = files::load(engine, home).unwrap() else {
+        panic!("the Claude login was not exported");
+    };
     assert!(!loaded.contents().expose().contains("local-mcp"));
     assert!(!loaded.contents().expose().contains("private"));
     assert!(!loaded.contents().expose().contains("profileFetchedAt"));
@@ -368,13 +369,16 @@ fn claude_session_exports_only_oauth_and_account_and_preserves_local_state() {
     assert_eq!(state["oauthAccount"]["emailAddress"], "user@example.test");
     assert_eq!(
         files::load(engine, target.path()).unwrap(),
-        Some(loaded.clone())
+        Stored::Present(loaded.clone())
     );
 
     let api = Login::parse(engine, Secret::from("sk-ant-api-synthetic")).unwrap();
     files::save(target.path(), &api).unwrap();
     assert_eq!(key(engine, target.path()), Some(api.clone()));
-    assert_eq!(files::load(engine, target.path()).unwrap(), Some(api));
+    assert_eq!(
+        files::load(engine, target.path()).unwrap(),
+        Stored::Present(api)
+    );
     let creds_after_key: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(target_claude.join(".credentials.json")).unwrap(),
     )
@@ -388,7 +392,7 @@ fn claude_session_exports_only_oauth_and_account_and_preserves_local_state() {
     files::save(target.path(), &loaded).unwrap();
     assert!(key(engine, target.path()).is_none());
     files::remove(target.path(), engine).unwrap();
-    assert!(files::load(engine, target.path()).unwrap().is_none());
+    assert_eq!(files::load(engine, target.path()).unwrap(), Stored::Absent);
     let state_after_remove: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(target_claude.join(".claude.json")).unwrap())
             .unwrap();
@@ -427,7 +431,10 @@ fn antigravity_session_exports_oauth_and_toggles_gemini_provider() {
 
     files::save(home, &session).unwrap();
     assert!(key(engine, home).is_none());
-    assert_eq!(files::load(engine, home).unwrap(), Some(session.clone()));
+    assert_eq!(
+        files::load(engine, home).unwrap(),
+        Stored::Present(session.clone())
+    );
     let settings: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(cli_dir.join("settings.json")).unwrap())
             .unwrap();
@@ -448,7 +455,7 @@ fn antigravity_session_exports_oauth_and_toggles_gemini_provider() {
     files::save(home, &session).unwrap();
     assert!(key(engine, home).is_none());
     files::remove(home, engine).unwrap();
-    assert!(files::load(engine, home).unwrap().is_none());
+    assert_eq!(files::load(engine, home).unwrap(), Stored::Absent);
     assert!(!cli_dir.join("antigravity-oauth-token").exists());
 
     for invalid in [
@@ -520,4 +527,104 @@ fi
         .await
         .unwrap();
     assert_eq!(engines.status(engine).sign_in, SignInState::SignedOut);
+}
+
+#[test]
+fn a_claude_login_blanked_by_a_rejected_refresh_reads_as_revoked() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path();
+    let config = home.join(".claude");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"scopes":["user:inference"],"subscriptionType":"max"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        files::load(EngineId::Claude, home).unwrap(),
+        Stored::Revoked
+    );
+    std::fs::write(
+        config.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"oat-1","refreshToken":""}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        files::load(EngineId::Claude, home),
+        Err(AccessError::Unsupported { .. })
+    ));
+}
+
+fn chatgpt(expires: i64, last_refresh: &str, account: &str) -> Login {
+    use base64::Engine as _;
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(serde_json::json!({ "exp": expires }).to_string());
+    let token = format!("eyJhbGciOiJSUzI1NiJ9.{claims}.c2ln");
+    let cache = serde_json::json!({
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "id_token": token,
+            "access_token": token,
+            "refresh_token": "rt-1",
+            "account_id": account,
+        },
+        "last_refresh": last_refresh,
+    });
+    Login::parse(EngineId::Codex, Secret::new(cache.to_string())).unwrap()
+}
+
+fn claude(expires_at: i64, account: &str) -> Login {
+    Login::parse(
+        EngineId::Claude,
+        Secret::new(
+            serde_json::json!({
+                "claudeAiOauth": {"accessToken": format!("oat-{expires_at}"), "refreshToken": "ort", "expiresAt": expires_at},
+                "oauthAccount": {"accountUuid": account},
+            })
+            .to_string(),
+        ),
+    )
+    .unwrap()
+}
+
+#[test]
+fn logins_report_when_they_need_renewal_and_which_copy_of_an_account_is_newer() {
+    use std::cmp::Ordering;
+    let hour: i64 = 3_600_000;
+    let session = claude(10 * hour, "acc-1");
+    assert_eq!(session.expires_at(), Some(10 * hour));
+    assert_eq!(session.renews_at(), Some(10 * hour - hour / 2));
+    assert_eq!(
+        session.age_against(&claude(12 * hour, "acc-1")),
+        Some(Ordering::Less)
+    );
+    assert_eq!(session.age_against(&claude(12 * hour, "acc-2")), None);
+    assert_eq!(
+        Login::parse(EngineId::Claude, Secret::from("sk-ant-api-synthetic"))
+            .unwrap()
+            .renews_at(),
+        None
+    );
+
+    let day = 24 * hour;
+    let expires = 1_800_000_000;
+    let fresh = chatgpt(expires, "2027-01-15T00:00:00Z", "acct");
+    assert_eq!(fresh.expires_at(), Some(expires * 1000));
+    assert_eq!(fresh.renews_at(), Some(expires * 1000 - day));
+    let stale = chatgpt(expires, "2026-12-01T00:00:00Z", "acct");
+    assert_eq!(stale.renews_at(), Some(1_796_083_200_000 + 7 * day));
+    assert_eq!(
+        stale.age_against(&chatgpt(expires + 60, "2026-12-01T00:00:00Z", "acct")),
+        Some(Ordering::Less)
+    );
+
+    let google = Login::parse(
+        EngineId::Antigravity,
+        Secret::from(
+            r#"{"token":{"access_token":"ya29-a","refresh_token":"1//r","expiry":"2026-12-20T21:00:00.5+01:00"},"id_token_email":"a@example.test"}"#,
+        ),
+    )
+    .unwrap();
+    assert_eq!(google.expires_at(), Some(1_797_796_800_500));
+    assert_eq!(google.renews_at(), None);
 }

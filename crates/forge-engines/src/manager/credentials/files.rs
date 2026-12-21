@@ -1,5 +1,5 @@
 use super::{
-    AccessError, Login,
+    AccessError, Login, Stored,
     login::{AntigravityLogin, ClaudeAccount, ClaudeLogin, ClaudeOAuth, ClaudeSession, MAX_BYTES},
 };
 use artisan_api::{EngineId, Secret};
@@ -209,28 +209,29 @@ fn load_claude_account(home: &Path) -> Result<Option<ClaudeAccount>, AccessError
         .map_err(|source| AccessError::Decode { engine, source })
 }
 
-fn load_claude(home: &Path) -> Result<Option<Login>, AccessError> {
-    if let Some(key) = load_key(EngineId::Claude, home)? {
-        return Ok(Some(key));
+fn claude_oauth(home: &Path) -> Result<Option<ClaudeOAuth>, AccessError> {
+    if let Some(raw) = read_claude_keychain(home)?
+        && let Some(oauth) = claude_oauth_from_json(&raw)?
+    {
+        return Ok(Some(oauth));
     }
-    let oauth = match read_claude_keychain(home)? {
-        Some(raw) => match claude_oauth_from_json(&raw)? {
-            Some(oauth) => Some(oauth),
-            None => match read(home, CLAUDE_CREDENTIALS, EngineId::Claude)? {
-                Some(file) => claude_oauth_from_json(&file)?,
-                None => None,
-            },
-        },
-        None => match read(home, CLAUDE_CREDENTIALS, EngineId::Claude)? {
-            Some(file) => claude_oauth_from_json(&file)?,
-            None => None,
-        },
-    };
-    let Some(oauth) = oauth else {
-        return Ok(None);
-    };
-    let account = load_claude_account(home)?;
-    Login::claude_session(oauth, account).map(Some)
+    match read(home, CLAUDE_CREDENTIALS, EngineId::Claude)? {
+        Some(file) => claude_oauth_from_json(&file),
+        None => Ok(None),
+    }
+}
+
+fn load_claude(home: &Path) -> Result<Stored, AccessError> {
+    if let Some(key) = load_key(EngineId::Claude, home)? {
+        return Ok(Stored::Present(key));
+    }
+    match claude_oauth(home)? {
+        None => Ok(Stored::Absent),
+        Some(oauth) if oauth.revoked() => Ok(Stored::Revoked),
+        Some(oauth) => {
+            Login::claude_session(oauth, load_claude_account(home)?).map(Stored::Present)
+        }
+    }
 }
 
 fn save_claude_account(home: &Path, account: Option<&ClaudeAccount>) -> Result<(), AccessError> {
@@ -321,13 +322,14 @@ pub(super) fn remove_key(home: &Path, engine: EngineId) -> Result<(), AccessErro
     remove_file(path)
 }
 
-pub(super) fn load(engine: EngineId, home: &Path) -> Result<Option<Login>, AccessError> {
+pub(super) fn load(engine: EngineId, home: &Path) -> Result<Stored, AccessError> {
     match engine {
         EngineId::Codex => read(home, CODEX, engine)?
             .map(|raw| Login::parse(engine, raw))
-            .transpose(),
+            .transpose()
+            .map(Stored::from),
         EngineId::Claude => load_claude(home),
-        EngineId::Antigravity => load_antigravity(home),
+        EngineId::Antigravity => load_antigravity(home).map(Stored::from),
         EngineId::OpenCode => unreachable!("OpenCode uses its own credential service"),
     }
 }
