@@ -662,16 +662,38 @@ async fn a_local_session_can_read_and_update_its_own_fleet_preferences() {
             .header(header::COOKIE, &session)
             .json(&json!({"initialize":false,"preferences":preferences}))
     };
-    let foreign = save("https://unrelated.test").send().await.unwrap();
-    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
-    let accepted = save(&origin)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(accepted, json!({"revision":3,"preferences":preferences}));
+    let denied = http
+        .post(format!("{origin}/v1/config/other"))
+        .header("sec-fetch-site", "same-origin")
+        .header(header::ORIGIN, &origin)
+        .header(header::COOKIE, &session)
+        .json(&preferences);
+    for (attempt, status, code) in [
+        (
+            save("https://unrelated.test"),
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        ),
+        (denied, StatusCode::NOT_FOUND, "not_found"),
+    ] {
+        let rejected = attempt.send().await.unwrap();
+        assert_eq!(rejected.status(), status);
+        assert_eq!(
+            rejected.headers().get(header::CONNECTION),
+            Some(&header::HeaderValue::from_static("close")),
+            "the next save must not reuse an interrupted upload"
+        );
+        let failure: Value = serde_json::from_str(&rejected.text().await.unwrap()).unwrap();
+        assert_eq!(failure["error"]["code"], code);
+        let accepted = save(&origin)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(accepted, json!({"revision":3,"preferences":preferences}));
+    }
     let other = http
         .get(format!("{origin}/v1/config/other"))
         .header("sec-fetch-site", "same-origin")

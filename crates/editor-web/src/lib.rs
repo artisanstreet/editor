@@ -8,7 +8,7 @@ pub use sessions::LoadSessionsError;
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, HttpBody as _},
     extract::{DefaultBodyLimit, OriginalUri, Request, State},
     http::{HeaderMap, StatusCode, Version, header},
     middleware::{self, Next},
@@ -108,13 +108,17 @@ pub fn router(
 }
 
 async fn local_host(State(preview): State<Preview>, request: Request, next: Next) -> Response {
-    if header_value(request.headers(), header::HOST) != Some(&preview.0.authority) {
-        return StatusCode::MISDIRECTED_REQUEST.into_response();
-    }
     let version = request.version();
-    let mut response = next.run(request).await;
-    if response.status() == StatusCode::PAYLOAD_TOO_LARGE
-        && matches!(version, Version::HTTP_10 | Version::HTTP_11)
+    let uploading = !request.body().is_end_stream();
+    let mut response =
+        if header_value(request.headers(), header::HOST) == Some(&preview.0.authority) {
+            next.run(request).await
+        } else {
+            StatusCode::MISDIRECTED_REQUEST.into_response()
+        };
+    let status = response.status();
+    if matches!(version, Version::HTTP_10 | Version::HTTP_11)
+        && (status == StatusCode::PAYLOAD_TOO_LARGE || (uploading && status.is_client_error()))
     {
         response.headers_mut().insert(
             header::CONNECTION,

@@ -91,23 +91,35 @@ fn access(method: &Method, path: &str) -> Option<Access> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum GatewayError {
+pub(crate) enum Rejection {
     #[error("send account requests from the Editor")]
     CrossOrigin,
     #[error("this account route is unavailable in the Editor")]
     Route,
+    #[error("the account request exceeds {limit} bytes")]
+    TooLarge { limit: usize },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GatewayError {
+    #[error(transparent)]
+    Rejected(Rejection),
+    #[error("{reason}")]
+    DiscardTimeout {
+        reason: Rejection,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
+    #[error("{reason}")]
+    DiscardRead {
+        reason: Rejection,
+        #[source]
+        source: axum::Error,
+    },
     #[error("sign in to use this account route")]
     SignedOut,
     #[error("read the Editor's account request")]
     Upload(#[source] axum::Error),
-    #[error("the account request exceeds {limit} bytes")]
-    TooLarge { limit: usize },
-    #[error("timed out discarding an account request larger than {limit} bytes")]
-    DiscardTimeout {
-        limit: usize,
-        #[source]
-        source: tokio::time::error::Elapsed,
-    },
     #[error("Core refused the account request connection")]
     Send(#[source] reqwest::Error),
     #[error("read Core's account response")]
@@ -125,13 +137,15 @@ pub(crate) enum GatewayError {
 impl IntoResponse for GatewayError {
     fn into_response(self) -> Response {
         let (status, code) = match self {
-            Self::CrossOrigin => (StatusCode::FORBIDDEN, "forbidden"),
-            Self::Route => (StatusCode::NOT_FOUND, "not_found"),
+            Self::Rejected(ref reason)
+            | Self::DiscardRead { ref reason, .. }
+            | Self::DiscardTimeout { ref reason, .. } => match reason {
+                Rejection::CrossOrigin => (StatusCode::FORBIDDEN, "forbidden"),
+                Rejection::Route => (StatusCode::NOT_FOUND, "not_found"),
+                Rejection::TooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
+            },
             Self::SignedOut => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::Upload(_) => (StatusCode::BAD_REQUEST, "bad_request"),
-            Self::TooLarge { .. } | Self::DiscardTimeout { .. } => {
-                (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
-            }
             Self::Send(_)
             | Self::Read(_)
             | Self::Cookie(_)
@@ -168,20 +182,18 @@ fn issued_session(response: &reqwest::Response) -> Result<SessionToken, GatewayE
     Err(GatewayError::NoSession)
 }
 
-async fn discard_excess(mut stream: BodyDataStream, limit: usize) -> Result<(), GatewayError> {
+async fn reject(reason: Rejection, mut stream: BodyDataStream) -> GatewayError {
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut remaining = 1_usize << 20;
     while remaining > 0 {
-        let chunk = timeout_at(deadline, stream.try_next())
-            .await
-            .map_err(|source| GatewayError::DiscardTimeout { limit, source })?
-            .map_err(GatewayError::Upload)?;
-        let Some(bytes) = chunk else {
-            break;
-        };
-        remaining = remaining.saturating_sub(bytes.len());
+        match timeout_at(deadline, stream.try_next()).await {
+            Ok(Ok(Some(bytes))) => remaining = remaining.saturating_sub(bytes.len()),
+            Ok(Ok(None)) => break,
+            Ok(Err(source)) => return GatewayError::DiscardRead { reason, source },
+            Err(source) => return GatewayError::DiscardTimeout { reason, source },
+        }
     }
-    Ok(())
+    GatewayError::Rejected(reason)
 }
 
 async fn upload(path: &str, body: Body) -> Result<Bytes, GatewayError> {
@@ -194,8 +206,7 @@ async fn upload(path: &str, body: Body) -> Result<Bytes, GatewayError> {
     let mut content = Vec::new();
     while let Some(bytes) = stream.try_next().await.map_err(GatewayError::Upload)? {
         if bytes.len() > limit - content.len() {
-            discard_excess(stream, limit).await?;
-            return Err(GatewayError::TooLarge { limit });
+            return Err(reject(Rejection::TooLarge { limit }, stream).await);
         }
         content.extend_from_slice(&bytes);
     }
@@ -213,10 +224,12 @@ pub(crate) async fn send(
         || (method == Method::POST
             && header_value(&headers, header::ORIGIN) != Some(&preview.0.origin))
     {
-        return Err(GatewayError::CrossOrigin);
+        return Err(reject(Rejection::CrossOrigin, body.into_data_stream()).await);
     }
     let path = uri.path();
-    let access = access(&method, path).ok_or(GatewayError::Route)?;
+    let Some(access) = access(&method, path) else {
+        return Err(reject(Rejection::Route, body.into_data_stream()).await);
+    };
     let body = upload(path, body).await?;
     let mut request = preview
         .0
