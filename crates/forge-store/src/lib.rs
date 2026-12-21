@@ -3,6 +3,7 @@ pub mod admin;
 mod blobs;
 mod collection;
 mod content;
+pub mod daemon;
 mod data_lock;
 pub mod discovery;
 mod encoded;

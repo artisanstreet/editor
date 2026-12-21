@@ -103,8 +103,8 @@ impl Catalog<'_> {
                         .find(|m| Some(&m.id) == status.default_model.as_ref())
                         .or_else(|| status.models.first())?;
                     self.select(&Choice::of(status.engine, model))
-                        .ok()
-                        .map(|_| Choice::of(status.engine, model))
+                        .is_ok()
+                        .then(|| Choice::of(status.engine, model))
                 })
             });
         let mut failure = None;

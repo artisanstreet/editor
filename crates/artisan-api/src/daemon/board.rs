@@ -1,0 +1,227 @@
+use super::{Availability, Choice, DAY, Profile, Role, Selection};
+use crate::{EngineId, ItemId, ProjectId, Seq, ThreadId, Timestamp};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Board {
+    pub cursor: Seq,
+    pub recent: BTreeMap<ProjectId, Entry>,
+    pub briefing: Option<Briefing>,
+    pub summary_due: Option<Timestamp>,
+    pub memory_due: BTreeMap<ProjectId, Timestamp>,
+    pub watches: BTreeMap<ItemId, Watch>,
+    pub pending: VecDeque<Incident>,
+    pub seen: BTreeMap<String, Timestamp>,
+    pub cooling: Vec<Cooldown>,
+    pub ledger: Ledger,
+    pub activity: VecDeque<Activity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub thread: ThreadId,
+    pub item: ItemId,
+    pub seq: Seq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub project: ProjectId,
+    pub at: Timestamp,
+    pub source: Source,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Briefing {
+    pub written: Timestamp,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watch {
+    pub project: ProjectId,
+    pub purpose: String,
+    pub condition: Condition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Condition {
+    Reminder { at: Timestamp },
+    Tests,
+    Checks,
+    Reviews,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Incident {
+    pub id: ItemId,
+    pub project: ProjectId,
+    pub due: Timestamp,
+    pub trigger: Trigger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Trigger {
+    Test {
+        source: Source,
+        command: String,
+        revision: String,
+    },
+    Check {
+        revision: String,
+        name: String,
+        url: String,
+    },
+    Review {
+        revision: String,
+        title: String,
+        url: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cooldown {
+    pub choice: Choice,
+    pub until: Timestamp,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ledger {
+    pub day: i64,
+    pub background: u32,
+    pub metered: u32,
+    pub roles: BTreeMap<Role, u32>,
+    pub projects: BTreeMap<ProjectId, u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub at: Timestamp,
+    pub project: ProjectId,
+    pub role: Role,
+    pub detail: String,
+    pub thread: Option<ThreadId>,
+}
+
+impl Board {
+    pub fn record(&mut self, event: Activity) {
+        self.activity.push_front(event);
+        self.activity.truncate(64);
+    }
+
+    pub fn update(&mut self, entry: Entry, now: Timestamp) {
+        let project = entry.project.clone();
+        if self
+            .recent
+            .get(&project)
+            .is_some_and(|old| old.source.seq >= entry.source.seq)
+        {
+            return;
+        }
+        self.recent.insert(project.clone(), entry);
+        let due = now.saturating_add(300_000);
+        self.summary_due.get_or_insert(due);
+        self.memory_due.entry(project).or_insert(due);
+    }
+
+    #[must_use]
+    pub fn home(&self) -> Vec<&Entry> {
+        let mut entries = self
+            .recent
+            .values()
+            .map(|item| {
+                self.briefing
+                    .as_ref()
+                    .and_then(|briefing| {
+                        briefing.entries.iter().find(|entry| {
+                            entry.source == item.source && entry.project == item.project
+                        })
+                    })
+                    .unwrap_or(item)
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|item| std::cmp::Reverse(item.at));
+        entries
+    }
+
+    pub fn retain_projects(&mut self, keep: impl Fn(&ProjectId) -> bool) {
+        self.recent.retain(|project, _| keep(project));
+        self.memory_due.retain(|project, _| keep(project));
+        self.pending.retain(|incident| keep(&incident.project));
+        self.watches.retain(|_, watch| keep(&watch.project));
+        self.activity.retain(|event| keep(&event.project));
+        if let Some(briefing) = self.briefing.as_mut() {
+            briefing.entries.retain(|entry| keep(&entry.project));
+        }
+    }
+
+    pub fn reserve(
+        &mut self,
+        profile: &Profile,
+        project: &ProjectId,
+        role: Role,
+        now: Timestamp,
+        background: bool,
+        selection: &Selection,
+    ) -> Result<(), Availability> {
+        if background && profile.paused {
+            return Err(Availability::Paused);
+        }
+        let day = now.div_euclid(DAY);
+        if self.ledger.day != day {
+            self.ledger = Ledger {
+                day,
+                ..Ledger::default()
+            };
+        }
+        let ledger = &mut self.ledger;
+        let role_limit = profile.assignment(project, role).daily_limit;
+        let project_limit = profile
+            .projects
+            .get(project)
+            .and_then(|rules| rules.daily_limit);
+        if selection.metered && ledger.metered >= u32::from(profile.metered_limit) {
+            return Err(Availability::Metered);
+        }
+        if role_limit
+            .is_some_and(|limit| ledger.roles.get(&role).copied().unwrap_or(0) >= u32::from(limit))
+            || background
+                && (ledger.background >= u32::from(profile.background_limit)
+                    || project_limit.is_some_and(|limit| {
+                        ledger.projects.get(project).copied().unwrap_or(0) >= u32::from(limit)
+                    }))
+        {
+            return Err(Availability::DailyLimit);
+        }
+        *ledger.roles.entry(role).or_default() += 1;
+        ledger.metered += u32::from(selection.metered);
+        if background {
+            ledger.background += 1;
+            *ledger.projects.entry(project.clone()).or_default() += 1;
+        }
+        Ok(())
+    }
+
+    pub fn cool(&mut self, engine: EngineId, model: String, now: Timestamp, until: Timestamp) {
+        let choice = Choice {
+            engine,
+            model,
+            reasoning: None,
+        };
+        self.cooling
+            .retain(|entry| !entry.choice.same_model(&choice) && entry.until > now);
+        self.cooling.push(Cooldown { choice, until });
+    }
+
+    #[must_use]
+    pub fn cooling(&self, choice: &Choice, now: Timestamp) -> bool {
+        self.cooling
+            .iter()
+            .any(|entry| entry.choice.same_model(choice) && entry.until > now)
+    }
+}

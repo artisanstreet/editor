@@ -291,6 +291,16 @@ impl Store {
             .saturating_add(crate::encoded::len(&prompt));
         self.write_carrying(bytes, move |tx| {
             check_capacity(tx, &agent.thread_id)?;
+            if agent.thread_id.is_daemon()
+                && let Some(run) = &agent.run_id
+            {
+                tx.post_daemon(
+                    agent.thread_id.clone(),
+                    ItemId(format!("ack-{run}")),
+                    Some(run.clone()),
+                    "On it.".to_owned(),
+                )?;
+            }
             let agent = tx.upsert_item(agent)?;
             let child = tx.create_thread(child)?;
             let (prompt, _, _) =
@@ -1042,7 +1052,7 @@ fn answer(
 }
 
 impl Tx<'_> {
-    fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
+    pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
         let native_id = new.native_id.clone();
         let old = read::item(self, &new.id)?;
         if let ItemKind::Agent { label, .. } = &mut new.kind {

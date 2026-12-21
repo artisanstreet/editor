@@ -1,3 +1,4 @@
+pub mod board;
 mod routing;
 pub use routing::{Availability, Catalog, Selection};
 
