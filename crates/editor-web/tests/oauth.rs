@@ -69,12 +69,31 @@ fn signed_in(headers: &HeaderMap) -> Response {
     Json(json!({"account_id": "acct_test"})).into_response()
 }
 
+fn relay_closes() -> [Option<tungstenite::protocol::CloseFrame>; 3] {
+    [
+        Some(tungstenite::protocol::CloseFrame {
+            code: 4002.into(),
+            reason: "machine-revoked".into(),
+        }),
+        Some(tungstenite::protocol::CloseFrame {
+            code: 4429.into(),
+            reason: "quota-exceeded".into(),
+        }),
+        None,
+    ]
+}
+
 async fn echo_relay(listener: tokio::net::TcpListener) {
     let (connection, _) = listener.accept().await.unwrap();
     let mut socket = tokio_tungstenite::accept_async(connection).await.unwrap();
     for _ in 0..2 {
         let frame = socket.next().await.unwrap().unwrap();
         socket.send(frame).await.unwrap();
+    }
+    for close in relay_closes() {
+        let (connection, _) = listener.accept().await.unwrap();
+        let mut closing = tokio_tungstenite::accept_async(connection).await.unwrap();
+        closing.close(close).await.unwrap();
     }
 }
 
@@ -134,6 +153,20 @@ async fn check_relay(origin: &str, cookie: &str) {
             echo.unwrap().unwrap(),
             frame,
             "Relay frames must cross the bridge unchanged"
+        );
+    }
+    for close in relay_closes() {
+        let (mut closing, _) =
+            tokio_tungstenite::connect_async(request("acct_test", origin, Some(cookie)))
+                .await
+                .unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(2), closing.next())
+            .await
+            .unwrap();
+        assert_eq!(
+            received.unwrap().unwrap(),
+            Message::Close(close),
+            "the browser needs the Relay's close code to decide whether to reconnect"
         );
     }
     let (mut local, _) =
