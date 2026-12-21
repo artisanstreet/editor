@@ -405,7 +405,7 @@ pub enum DialRelayError {
     Ticket {
         machine: String,
         #[source]
-        source: NetworkError,
+        source: Box<NetworkError>,
     },
     #[error("open the Relay route to machine {machine}")]
     Connect {
@@ -605,7 +605,7 @@ impl RelayClient {
             .await
             .map_err(|source| DialRelayError::Ticket {
                 machine: machine_id.to_owned(),
-                source,
+                source: Box::new(source),
             })?;
         Self::connect(
             Carrier::Relay {
