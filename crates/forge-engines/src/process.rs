@@ -14,12 +14,14 @@ const PROBE_STDERR_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
+    #[cfg(target_os = "linux")]
     #[error("make the process tree of {}", program.display())]
     Tree {
         program: PathBuf,
         #[source]
         source: forge_isolation::RunGroupError,
     },
+    #[cfg(unix)]
     #[error("contain the process tree of {}", program.display())]
     Contain {
         program: PathBuf,
@@ -349,17 +351,22 @@ pub(crate) fn owned_command(
     containment: forge_isolation::Containment,
 ) -> Result<OwnedChild, SpawnError> {
     let program = PathBuf::from(command.as_std().get_program());
-    let tree =
-        forge_isolation::EngineTree::new(containment).map_err(|source| SpawnError::Tree {
-            program: program.clone(),
-            source,
-        })?;
-    forge_isolation::contain(command.as_std_mut(), &tree).map_err(|source| {
-        SpawnError::Contain {
-            program: program.clone(),
-            source,
-        }
+    let tree = forge_isolation::EngineTree::new(containment);
+    #[cfg(target_os = "linux")]
+    let tree = tree.map_err(|source| SpawnError::Tree {
+        program: program.clone(),
+        source,
     })?;
+    #[cfg(not(target_os = "linux"))]
+    let Ok(tree) = tree;
+    let contained = forge_isolation::contain(command.as_std_mut(), &tree);
+    #[cfg(unix)]
+    contained.map_err(|source| SpawnError::Contain {
+        program: program.clone(),
+        source,
+    })?;
+    #[cfg(not(unix))]
+    let Ok(()) = contained;
     let mut command = CommandWrap::from(command);
     command.wrap(KillOnDrop);
     #[cfg(unix)]
