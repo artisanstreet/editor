@@ -51,7 +51,7 @@ main{max-width:1260px;margin:0 auto;display:grid;grid-template-columns:minmax(0,
 @media(max-width:630px){#poses{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;margin-bottom:8px}#poses button{height:29px;font-size:12px}}
 
 #art{position:absolute;width:100%;height:100%;object-fit:contain;cursor:crosshair;touch-action:none;user-select:none}
-.shadow{position:absolute;content:"";left:29%;right:29%;bottom:2%;height:6%;background:radial-gradient(ellipse closest-side,#0009,transparent);filter:blur(5px)}
+.shadow{opacity:.89;position:absolute;content:"";left:29%;right:29%;bottom:2%;height:6%;background:radial-gradient(ellipse closest-side,#0009,transparent);filter:blur(5px)}
 .stageBottom{padding:4px 26px 18px;text-align:center}
 #shuffle{height:44px;padding:0 22px;border-radius:13px;font-size:16px;color:#f8f8fa}
 .hint{font-size:13px;line-height:1.5;color:#99999e;margin:13px 0 0}
@@ -797,116 +797,160 @@ const behaviors={
  idle:{label:'Idle',duration:0},
  thinking:{label:'Thinking',duration:5,repeat:true},
  working:{label:'Working',duration:5.6,repeat:true},
- question:{label:'Question',duration:1.8},
- done:{label:'Done',duration:1.32},
+ question:{label:'Question',duration:2.1},
+ done:{label:'Done',duration:1.65},
  sleep:{label:'Sleep',duration:5.6,repeat:true}
 }
-const ease=x=>clamp(x)**2*(3-2*clamp(x))
-const pulse=(t,start,length)=>Math.sin(Math.PI*clamp((t-start)/length))**2
-const arc=(t,start,length)=>{
- const x=clamp((t-start)/length)
- return 4*x*(1-x)
+const ease=x=>clamp(x)**3*(10+clamp(x)*(-15+6*clamp(x)))
+const bell=(t,peak,rise,fall=rise)=>Math.exp(-sq((t-peak)/(t<peak?rise:fall)))
+const blink=(t,peak)=>.94*bell(t,peak,.05,.089)
+function spring(t,start,speed,drag){
+ const x=Math.max(0,t-start)*speed
+ return 1-Math.exp(-drag*x)*(Math.cos(x)+drag*Math.sin(x))
 }
-function pose(mode,t){
- let x=0,y=0,angle=0,squash=0,dx=0,dy=0,lids=1
+function jump(t,start,end){
+ const x=clamp((t-start)/(end-start))
+ const h=4*x*(1-x)
+ const edge=clamp(h/.24)
+ return h*edge*(2-edge)
+}
+function pose(mode,t,face){
+ let x=0,y=0,angle=0,squash=0,dx=0,dy=0,lids=1,skew=0
  if(mode==='working'){
-  const left=pulse(t,.16,.98),right=pulse(t,1.02,.98)
-  const beat=left+right
-  x=2.4*(right-left)
-  y=-2.95*beat-.76*pulse(t,2.25,2.85)
-  angle=6.4*(right-left)
-  squash=.029*(pulse(t,0,.34)+pulse(t,.89,.39)+pulse(t,1.82,.4))-.012*beat
-  dx=1.65*(pulse(t,.85,1.07)-pulse(t,.02,1.03))
-  lids=1-.92*pulse(t,2.04,.19)
+  const beat=(time)=>-bell(time,.54,.245,.33)+.86*bell(time,1.27,.28,.345)-.24*bell(time,1.96,.26,.31)
+  const liftAt=time=>bell(time,.44,.19,.24)+.78*bell(time,1.15,.176,.23)+.23*bell(time,1.86,.16,.21)
+  const pressAt=time=>bell(time,.204,.066,.095)+.85*bell(time,.884,.084,.1)+.58*bell(time,1.63,.085,.123)+.23*bell(time,2.2,.105,.14)
+  const move=ease(t/.19)*(1-ease((t-2.47)/.64))
+  const cycle=2*Math.PI*t/5.6
+  x=3.72*beat(t)*move+.45*Math.sin(cycle)
+  y=(1.12*pressAt(t)-3.9*liftAt(t))*move-.63*(1-Math.cos(2*cycle))
+  angle=(9.4*beat(t-.09)-2.22*beat(t+.15))*move+.87*Math.sin(2*cycle)
+  skew=2.85*(beat(t+.075)-beat(t-.12))*move
+  squash=(.058*pressAt(t-.024)-.027*liftAt(t+.085)+.009*liftAt(t-.097))*move+.006*Math.sin(2*cycle)
+  dx=2.26*beat(t+.175)*move
+  dy=(.93*pressAt(t-.06)-1.28*liftAt(t+.095))*move
+  lids=1-blink(t,.863)-blink(t,3.86)
  }else if(mode==='thinking'){
-  const lean=ease(t/.65)-ease((t-4.35)/.65)
-  angle=-7*lean
-  dx=-2.2*lean+3.9*(ease((t-1.9)/.25)-ease((t-3.95)/.28))
-  dy=-2.4*lean
-  y=-1.5*pulse(t,0,5)
-  lids=1-.94*pulse(t,1.82,.21)
+  const cycle=2*Math.PI*t/5
+  const lean=spring(t,.14,5.1,.6)-spring(t,2.04,5.4,.66)
+  const turn=spring(t,2.04,5.4,.66)-spring(t,3.91,5.3,.78)
+  const fade=1-ease((t-4.52)/.48)
+  angle=(-7.7*lean+4.2*turn)*fade
+  x=(-1.55*lean+.94*turn)*fade
+  y=-1.07*(1-Math.cos(cycle))-.42*Math.sin(2*cycle)
+  squash=.012*Math.sin(2*cycle)
+  dx=-2.54*ease(t/.29)+4.65*ease((t-1.795)/.275)-2.11*ease((t-3.735)/.365)
+  dy=-2.37*(ease(t/.36)-ease((t-3.72)/.44))-.44*Math.sin(2*cycle)
+  lids=1-blink(t,1.88)-blink(t,4.19)
  }else if(mode==='question'){
-  const lean=ease((t-.27)/.51)-.16*ease((t-.78)/.36)
-  angle=14*lean-4*pulse(t,0,.31)
-  y=-3.6*arc(t,.22,.54)-1.15*arc(t,.84,.34)
-  squash=.051*pulse(t,0,.31)+.03*pulse(t,.69,.22)+.014*pulse(t,1.13,.22)
-  dx=1.55*lean
-  dy=-1.28*lean
-  lids=1-.92*pulse(t,1.29,.2)
+  const lean=spring(t,.24,6.26,.58)
+  const hop=jump(t,.17,.84),bounce=jump(t,.89,1.21)
+  x=1.78*spring(t,.19,7.6,.67)
+  angle=12.4*lean-4.72*bell(t,.179,.064,.119)
+  y=-4.3*hop-1.22*bounce-.36*bell(t,1.53,.16,.22)
+  squash=.064*bell(t,.159,.059,.054)-.033*bell(t,.282,.062,.118)+.061*bell(t,.862,.065,.079)+.024*bell(t,1.22,.056,.081)
+  dx=1.87*spring(t,.046,10,.76)
+  dy=-1.33*spring(t,.1,10,.77)+1.21*bell(t,.865,.092)
+  lids=1-blink(t,1.37)
+  skew=-1.83*bell(t,.39,.135)+.94*bell(t,.83,.135)
  }else if(mode==='done'){
-  const jump=arc(t,.19,.72)
-  y=-7.1*jump-1.6*arc(t,1,.25)
-  angle=-13*pulse(t,0,.32)+360*ease((t-.19)/.715)+6*pulse(t,.79,.3)
-  squash=.089*pulse(t,0,.27)-.026*jump+.071*pulse(t,.83,.21)+.026*pulse(t,1.18,.14)
-  lids=1-.93*pulse(t,.8,.21)
+  const hop=jump(t,.235,1.026),bounce=jump(t,1.095,1.405)
+  const wind=bell(t,.198,.079,.125)
+  const turn=clamp((t-.195)/.91)
+  const land=bell(t,1.052,.061,.075)
+  const settle=bell(t,1.41,.051,.071)
+  x=-1.24*wind+1.33*hop-1.12*bounce
+  y=-7.65*hop-1.7*bounce
+  angle=-17*wind+360*ease(turn)+11.1*bell(t,1.053,.099,.116)-4.1*bell(t,1.254,.076,.102)+1.22*settle
+  squash=.103*wind-.052*bell(t,.334,.063,.127)+.018*bell(t,.675,.146)-.031*bell(t,.958,.092,.051)+.099*land-.024*bell(t,1.18,.066)+.034*settle
+  dx=-1.28*wind+1.63*bell(t,.312,.072,.174)
+  dy=-1.45*wind+1.37*land
+  lids=1-blink(t,1.038)
+  skew=-3.2*wind+2.1*land-.76*settle
  }else if(mode==='sleep'){
-  const breath=pulse(t,0,5.6)
-  y=3-1.3*breath
-  squash=.033-.019*breath
-  angle=-6-1.3*breath
-  dy=1.9
+  const cycle=2*Math.PI*t/5.6
+  const breathe=phase=>.5-.5*Math.cos(phase+.32*Math.sin(phase))
+  y=2.68-1.74*breathe(cycle)
+  squash=.041-.035*breathe(cycle+.42)
+  angle=-6-1.82*breathe(cycle-.49)+.46*Math.sin(2*cycle)
+  x=.51*Math.sin(cycle-.3)
+  dy=1.9+.33*Math.sin(cycle)
   lids=.105
  }
- if(state.face===2||state.face===3)lids=1
- y+=squash*30
+ if(face===2||face===3)lids=1
+ return {x,y,angle,squash,dx,dy,lids,skew}
+}
+function transforms(p){
+ const y=p.y+p.squash*29
  return {
-  body:'translate('+x+'%,'+y+'%) rotate('+angle+'deg) scale('+(1+squash*.56)+','+(1-squash)+')',
-  eyes:'translate('+dx+'%,'+dy+'%) scaleY('+lids+')',
-  shadow:'translateX('+x+'%) scale('+(1+y*.035)+')',
-  opacity:clamp(1+y*.062)
+  body:'translate('+p.x+'%,'+y+'%) rotate('+p.angle+'deg) skewX('+p.skew+'deg) scale('+(1+p.squash*.63)+','+(1-p.squash)+')',
+  eyes:'translate('+p.dx+'%,'+p.dy+'%) scaleY('+clamp(p.lids,.055,1)+')',
+  shadow:'translateX('+(p.x*1.68)+'%) scale('+(1+y*.033)+')',
+  opacity:clamp(.89+y*.053)
  }
 }
-let behavior='idle',behaviorFace=state.face,animations=[],transition=[],settleTimer
-function settle(){
- for(const a of transition)a.cancel()
- transition=[]
- clearTimeout(settleTimer)
-}
+let behavior='idle',behaviorFace=state.face,animations=[],transition=[],samplePose=null
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 function play(mode){
  if(typeof mode!=='string'||!Object.hasOwn(behaviors,mode))return
- const previousPose=animations.length&&!reduced.matches&&behavior!=='done'&&mode!==behavior
- const nodes=[...document.querySelectorAll('.avatar,.gaze,.shadow')]
- const start=(previousPose||mode==='sleep')?nodes.map(node=>{
-  const style=getComputedStyle(node)
-  return {transform:style.transform,opacity:style.opacity}
- }):null
- settle()
- for(const a of animations)a.cancel()
- animations=[]
- behavior=mode
- behaviorFace=state.face
+ const clock=transition[0]??animations[0]
+ const elapsed=(clock?.currentTime??0)/1000
+ const rest=pose('idle',0,state.face)
+ const from=clock?samplePose(elapsed):rest
+ const last=clock?samplePose(Math.max(0,elapsed-1/120)):rest
+ const face=state.face
  const config=behaviors[mode]
+ const base=t=>pose(mode,config.repeat?t%config.duration:Math.min(t,config.duration),face)
+ const start=base(0)
+ const offsets={},speeds={}
+ for(const key of Object.keys(start)){
+  offsets[key]=from[key]-start[key]
+  speeds[key]=(from[key]-last[key])*120
+ }
+ offsets.angle-=360*Math.round(offsets.angle/360)
+ const blend=mode==='sleep'?.72:mode==='done'?.27:.46
+ samplePose=t=>{
+  const p=base(t)
+  if(t>=blend)return p
+  const u=t/blend
+  const decay=(1-u)**3*(1+3*u)
+  for(const key in p)p[key]+=offsets[key]*decay+speeds[key]*t*(1-u)**4
+  return p
+ }
+ for(const a of [...animations,...transition])a.cancel()
+ animations=[]
+ transition=[]
+ behavior=mode
+ behaviorFace=face
  $('#status').textContent=config.label
  for(const b of $('#poses').children)active(b,b.dataset.mode===mode)
- function blend(){
-  if(!start||reduced.matches||document.hidden)return
-  const end=nodes.map(node=>{
-   const style=getComputedStyle(node)
-   return {transform:style.transform,opacity:style.opacity}
-  })
-  transition=nodes.map((node,i)=>node.animate([start[i],end[i]],{duration:180,easing:'ease-out'}))
-  settleTimer=setTimeout(settle,220)
+ if(reduced.matches)return
+ const run=(list,sampler,duration,repeat)=>{
+  const count=Math.ceil(duration*90)
+  const frames=Array.from({length:count+1},(_,i)=>transforms(sampler(duration*i/count)))
+  const settings={duration:duration*1000,iterations:repeat?Infinity:1,fill:list===transition?'backwards':'both'}
+  const animate=(selector,keyframes)=>{
+   for(const node of document.querySelectorAll(selector))list.push(node.animate(keyframes,settings))
+  }
+  animate('.avatar',frames.map(f=>({transform:f.body})))
+  animate('.gaze',frames.map(f=>({transform:f.eyes})))
+  animate('.shadow',frames.map(f=>({transform:f.shadow,opacity:f.opacity})))
  }
- if(mode==='idle'||reduced.matches){
-  blend()
-  return
+ if(mode!=='idle')run(animations,base,config.duration,config.repeat)
+ if(clock||mode==='sleep'){
+  run(transition,samplePose,blend,false)
+  const overlay=transition[0]
+  overlay.onfinish=()=>{
+   if(transition[0]!==overlay)return
+   for(const a of transition)a.cancel()
+   transition=[]
+  }
  }
- const count=Math.ceil(config.duration*60)
- const frames=Array.from({length:count+1},(_,i)=>pose(mode,config.duration*i/count))
- const settings={duration:config.duration*1000,delay:start?180:0,iterations:config.repeat?Infinity:1,fill:'both'}
- const animate=(selector,keyframes)=>{
-  for(const node of document.querySelectorAll(selector))animations.push(node.animate(keyframes,settings))
- }
- animate('.avatar',frames.map(f=>({transform:f.body})))
- animate('.gaze',frames.map(f=>({transform:f.eyes})))
- animate('.shadow',frames.map(f=>({transform:f.shadow,opacity:f.opacity})))
- blend()
  if(mode==='done'){
   const spin=animations[0]
   spin.onfinish=()=>{if(animations[0]===spin)play('idle')}
  }
- if(document.hidden)for(const a of animations)a.pause()
+ if(document.hidden)for(const a of [...animations,...transition])a.pause()
 }
 for(const [mode,config] of Object.entries(behaviors)){
  const b=button($('#poses'),config.label,()=>play(mode))
