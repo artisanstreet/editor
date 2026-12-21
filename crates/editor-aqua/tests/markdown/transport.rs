@@ -394,7 +394,7 @@ fn stored_conversation_transaction(
         }
     };
     loop {
-        let state = stored.borrow_mut().leaf(&key, &source, ordinal);
+        let state = stored.borrow_mut().leaf(&key, &source, ordinal, 0);
         match state {
             LeafPreparation::Ready(_) => break,
             LeafPreparation::Failed(error) => panic!("stored leaf failed: {error}"),
