@@ -177,6 +177,16 @@ async fn the_daemon_upgrade_preserves_scope_and_starts_correction_history_with_e
     assert_eq!(versions[0].memory.body, "Use four spaces");
     assert_eq!(versions[1].origin, MemoryOrigin::Existing);
     assert_eq!(versions[1].memory.body, "Use spaces");
+    let edit = forge_store::memories::MemoryRevision::new("Formatting", "Use two spaces").unwrap();
+    let saved = store
+        .revise_memory(&project, &name, edit)
+        .await
+        .unwrap()
+        .unwrap();
+    let corrected = store.memory_history(&project, &name).await.unwrap();
+    assert_eq!(corrected[0].memory, saved);
+    assert_eq!(corrected[1..], versions);
+
     assert!(store.forget(&project, &name).await.unwrap());
     assert!(
         store
