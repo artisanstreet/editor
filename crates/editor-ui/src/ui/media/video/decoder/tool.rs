@@ -1,11 +1,80 @@
+use artisan_payload::{Payload, WritePayloadError};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use tempfile::TempDir;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui::media::video) enum Tool {
     Ffmpeg,
     Ffprobe,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::ui::media::video) enum PrepareError {
+    #[error("create the video decoder directory at {}", path.display())]
+    Directory {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("unpack the video decoder")]
+    Unpack(#[from] WritePayloadError),
+}
+
+pub(super) enum Programs {
+    Installed,
+    Embedded(TempDir),
+}
+
+impl Programs {
+    pub(super) fn shared() -> Result<Arc<Self>, PrepareError> {
+        static PROGRAMS: Mutex<Weak<Programs>> = Mutex::new(Weak::new());
+        let mut programs = PROGRAMS
+            .lock()
+            .expect("invariant: video decoder staging never panics");
+        if let Some(ready) = programs.upgrade() {
+            return Ok(ready);
+        }
+        let ready = Arc::new(Self::prepare(
+            artisan_payload::payload!("ffmpeg.gz"),
+            artisan_payload::payload!("ffprobe.gz"),
+        )?);
+        *programs = Arc::downgrade(&ready);
+        Ok(ready)
+    }
+
+    fn prepare(decoder: Payload<'_>, probe: Payload<'_>) -> Result<Self, PrepareError> {
+        if !decoder.present() && !probe.present() {
+            return Ok(Self::Installed);
+        }
+        let root = std::env::temp_dir();
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("artisan-video-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let folder = builder
+            .tempdir_in(&root)
+            .map_err(|source| PrepareError::Directory { path: root, source })?;
+        let programs = Self::Embedded(folder);
+        for (tool, payload) in [(Tool::Ffmpeg, decoder), (Tool::Ffprobe, probe)] {
+            payload.write_program(Path::new(&programs.program(tool)))?;
+        }
+        Ok(programs)
+    }
+
+    pub(super) fn program(&self, tool: Tool) -> OsString {
+        match self {
+            Self::Installed => tool.program().clone(),
+            Self::Embedded(folder) => folder
+                .path()
+                .join(format!("{}{}", tool.stem(), std::env::consts::EXE_SUFFIX))
+                .into_os_string(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +105,7 @@ impl Tool {
         }
     }
 
-    pub(in crate::ui::media::video) fn program(self) -> &'static OsString {
+    fn program(self) -> &'static OsString {
         static FFMPEG: LazyLock<OsString> = LazyLock::new(|| Tool::Ffmpeg.installed());
         static FFPROBE: LazyLock<OsString> = LazyLock::new(|| Tool::Ffprobe.installed());
         match self {

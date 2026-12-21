@@ -59,3 +59,71 @@ fn without_its_own_path_the_editor_uses_the_decoder_on_path() {
         OsString::from("ffmpeg")
     );
 }
+
+fn pack(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn packaged_tools_survive_playback_and_are_removed_when_the_last_clip_closes() {
+    use artisan_payload::Payload;
+    use std::sync::Arc;
+    let decoder = pack(b"local decoder");
+    let probe = pack(b"local probe");
+    let first =
+        Arc::new(super::Programs::prepare(Payload::new(&decoder), Payload::new(&probe)).unwrap());
+    let other = Arc::clone(&first);
+    let path = first.program(Tool::Ffmpeg);
+    let directory = Path::new(&path).parent().unwrap();
+    drop(first);
+    assert_eq!(std::fs::read(&path).unwrap(), b"local decoder");
+    assert_eq!(
+        std::fs::read(other.program(Tool::Ffprobe)).unwrap(),
+        b"local probe"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(directory).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert_ne!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o100,
+            0
+        );
+    }
+    drop(other);
+    assert!(!directory.exists());
+}
+
+#[test]
+fn a_broken_or_incomplete_payload_never_runs_an_unrelated_program_on_path() {
+    use super::{PrepareError, Programs};
+    use artisan_payload::{Payload, WritePayloadError};
+    let decoder = pack(b"decoder");
+    for (bad, absent) in [(b"not gzip".as_slice(), false), (b"".as_slice(), true)] {
+        let Err(PrepareError::Unpack(error)) =
+            Programs::prepare(Payload::new(&decoder), Payload::new(bad))
+        else {
+            panic!("accepted a decoder without its probe");
+        };
+        let path = match error {
+            WritePayloadError::Unpack { path, .. } => {
+                assert!(!absent);
+                path
+            }
+            WritePayloadError::Absent { path } => {
+                assert!(absent);
+                path
+            }
+            other @ (WritePayloadError::Create { .. } | WritePayloadError::MakeRunnable { .. }) => {
+                panic!("{other:?}")
+            }
+        };
+        assert!(!path.parent().unwrap().exists());
+    }
+}

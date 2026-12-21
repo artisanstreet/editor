@@ -480,7 +480,8 @@ impl Session {
                         "Video requires FFmpeg and FFprobe"
                     }
                     decoder::Error::Load(_) => "Couldn’t load this video",
-                    decoder::Error::Input(_)
+                    decoder::Error::Tools(_)
+                    | decoder::Error::Input(_)
                     | decoder::Error::Task(_)
                     | decoder::Error::Seconds(_)
                     | decoder::Error::Duration(_)

@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("release", Path(__file__).resolve().parents[1] / "src/release.py")
 release = importlib.util.module_from_spec(SPEC)
@@ -81,6 +82,12 @@ class Release(unittest.TestCase):
         (root / "bin").mkdir()
         (root / "input").mkdir()
         (root / "input" / release.DISK_IMAGE).write_bytes(b"mac installer")
+        fixture_sources = {}
+        for name, (base, _) in release.VIDEO_SOURCES.items():
+            path = root / "input" / name
+            path.write_bytes(name.encode())
+            fixture_sources[name] = (base, release.digest(path))
+        self.enterContext(patch.object(release, "VIDEO_SOURCES", fixture_sources))
         installer = INSTALLER.read_text()
         installer = installer.replace(release.allowed_signer(release.ANCHOR), release.allowed_signer(anchor))
         installer = installer.replace(release.pem_public(release.ANCHOR), release.pem_public(anchor))
@@ -205,6 +212,25 @@ class Release(unittest.TestCase):
             (root / "dist/editor-aqua.cdx.json").write_text("{}")
             with self.assertRaisesRegex(ValueError, "SBOM changed"):
                 release.verify(root / "dist", public, "a" * 40)
+
+    def test_both_decoder_sources_are_verified_and_shipped_with_every_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            dist = root / "dist"
+            assets = {line.rsplit("#", 1)[0] for line in release.assets(dist)}
+            for archive in release.VIDEO_SOURCES:
+                target = dist / archive
+                self.assertIn(str(target), assets)
+                self.assertEqual(target.read_bytes(), (root / "input" / archive).read_bytes())
+                target.write_bytes(b"other version")
+                with self.assertRaisesRegex(ValueError, "source checksum mismatch"):
+                    release.verify(dist, public, "a" * 40)
+                shutil.copyfile(root / "input" / archive, target)
+                (root / "input" / archive).unlink()
+                with self.assertRaisesRegex(ValueError, "expected one video source"):
+                    release.assemble(root, root / "input", root / archive, "1.2.3", "a" * 40, public)
+                shutil.copyfile(target, root / "input" / archive)
 
     def test_the_mac_installer_is_required_and_signed_separately_from_the_update(self):
         with tempfile.TemporaryDirectory() as temporary:

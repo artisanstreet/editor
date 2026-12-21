@@ -64,6 +64,7 @@ editor-core.workspace = true
 tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+artisan-payload.workspace = true
 workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
 ufbx.workspace = true
 tree-sitter.workspace = true
@@ -102,6 +103,7 @@ windows-registry = "0.6"
 sys-locale = { workspace = true, features = ["js"] }
 
 [build-dependencies]
+artisan-payload.workspace = true
 aqua-shader-build.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -118,6 +120,7 @@ path = "tests/browser.rs"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aqua-gpu-ref.workspace = true
+flate2.workspace = true
 reqwest.workspace = true
 artisan-paths.workspace = true
 divan.workspace = true
