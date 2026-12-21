@@ -42,7 +42,7 @@ async fn a_failed_usage_read_is_retried_a_minute_later_without_waking_in_between
     refreshing.abort();
 }
 
-fn opencode_that_cannot_list_models() -> (tempfile::TempDir, Engines) {
+fn opencode_catalog() -> (tempfile::TempDir, Engines) {
     let directory = tempfile::tempdir().unwrap();
     let layout = Layout::new(directory.path());
     let engine = EngineId::OpenCode;
@@ -55,6 +55,40 @@ fn opencode_that_cannot_list_models() -> (tempfile::TempDir, Engines) {
     install::switch(&layout, engine, "1.0.0").unwrap();
     let engines = Engines::new(directory.path());
     (directory, engines)
+}
+
+#[tokio::test]
+async fn a_cold_opencode_catalog_still_offers_the_configured_local_models() {
+    let (directory, engines) = opencode_catalog();
+    let engine = EngineId::OpenCode;
+    let layout = Layout::new(directory.path());
+    let binary = layout
+        .version_dir(engine, "1.0.0")
+        .join(host_spec(engine).artifact.unwrap().entry);
+    std::fs::write(&binary,
+        r#"#!/bin/sh
+case "$*" in
+ "api --standalone model.list" | "api --standalone integration.list") printf '{"data":[]}\n' ;;
+ "models --standalone") printf 'lmstudio/team/local-v2\nollama/code:latest\nlmstudio/team/local-v2\n/partial\nno model\n' ;;
+ *) exit 1 ;;
+esac
+"#,
+    ).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cache = layout.home(engine).join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("models-dev.json"), r#"{"contexts":{}}"#).unwrap();
+    engines.refresh_models(engine).await.unwrap();
+    let status = engines.status(engine);
+    let ids: Vec<_> = status
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect();
+    assert_eq!(ids, ["lmstudio/team/local-v2", "ollama/code:latest"]);
+    assert_eq!(status.models[0].group.as_deref(), Some("lmstudio"));
+    assert_eq!(status.models[0].name, "team/local v2");
+    assert!(!status.models[0].supports_images);
 }
 
 async fn next_discovery_attempt(
@@ -80,7 +114,7 @@ async fn next_discovery_attempt(
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_model_discovery_keeps_retrying_and_backs_off() {
-    let (_directory, engines) = opencode_that_cannot_list_models();
+    let (_directory, engines) = opencode_catalog();
     let mut changes = engines.subscribe();
     let retrier = engines.clone();
     let retrying = tokio::spawn(async move { retrier.keep_models_discovered().await });

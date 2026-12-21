@@ -1024,6 +1024,69 @@ pub(crate) fn listed_antigravity(
     }
 }
 
+fn opencode_model_ids(output: &str, digest: Option<&Value>) -> Result<Listing, ListModelsError> {
+    let observed_at = artisan_api::now();
+    let mut seen = HashSet::new();
+    let mut models = Vec::new();
+    for id in output.lines().map(str::trim) {
+        let Some((provider, name)) = id.split_once('/') else {
+            continue;
+        };
+        if provider.is_empty()
+            || !provider
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            || name.split('/').any(str::is_empty)
+            || name.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !seen.insert(id)
+        {
+            continue;
+        }
+        let known = digest.and_then(|data| data.get("models")?.get(id));
+        let context = known.and_then(|model| model.get("context")?.as_u64());
+        let mut sources = vec![artisan_api::FieldSource {
+            field: "id".into(),
+            source: "opencode.models".into(),
+            observed_at,
+        }];
+        if known.is_some() {
+            sources.push(artisan_api::FieldSource {
+                field: "description_and_lab".into(),
+                source: "models.dev.digest".into(),
+                observed_at,
+            });
+        }
+        models.push(Model {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            evidence: artisan_api::ModelEvidence { sources },
+            group: Some(
+                digest
+                    .and_then(|data| data.get("labs")?.get(provider)?.as_str())
+                    .unwrap_or(provider)
+                    .to_owned(),
+            ),
+            lab: known.and_then(|model| opencode_lab(model, Some(model), digest)),
+            description: text(known.and_then(|model| model.get("description"))),
+            context_window: context,
+            context_windows: context.map_or_else(Vec::new, |base| {
+                context_choices(EngineId::OpenCode, base, base)
+            }),
+            ..Model::default()
+        });
+        if models.len() == MAX_MODELS {
+            break;
+        }
+    }
+    if models.is_empty() {
+        return Err(ListModelsError::OpenCodeEmpty);
+    }
+    Ok(Listing {
+        models,
+        ..Listing::default()
+    })
+}
+
 async fn opencode(
     program: &Program<'_>,
     http: &reqwest::Client,
@@ -1032,6 +1095,17 @@ async fn opencode(
         .await
         .map_err(ListModelsError::OpenCodeRun)?;
     let models: Value = serde_json::from_str(&models).map_err(ListModelsError::OpenCodeDecode)?;
+    if models
+        .get("data")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        let ids = run(program, &["models", "--standalone"])
+            .await
+            .map_err(ListModelsError::OpenCodeRun)?;
+        let digest = models_dev(http, program.home).await?;
+        return opencode_model_ids(&ids, digest.as_ref());
+    }
     let gateways = match run(program, &["api", "--standalone", "integration.list"]).await {
         Ok(text) => match serde_json::from_str(&text) {
             Ok(gateways) => Some(gateways),
