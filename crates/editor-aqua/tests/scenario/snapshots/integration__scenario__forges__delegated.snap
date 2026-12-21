@@ -34,9 +34,6 @@ Group "Artisan Editor"
         Label "Project"
       Label "/"
       Label "Greeting"
-  Button "Minimize window"
-  Button "Maximize window"
-  Button "Close window"
   List
     ListItem
       Group "You"
@@ -52,7 +49,8 @@ Group "Artisan Editor"
         Label "on Studio"
   ComboBox "No model" [collapsed]
     Label "No model"
+  Button "Attach files"
   ScrollView
-    TextInput "Message"
+    MultilineTextInput "Message"
   Group "Composer actions"
     Button "Send message" [disabled]

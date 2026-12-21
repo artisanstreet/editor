@@ -155,6 +155,8 @@ fn an_agent_on_this_machine_opens_its_own_thread_with_a_composer() {
     editor.settle("the agent's own thread, ready for a message", |view| {
         view.find_showing(Role::List, "Port the parser to the new grammar")
             .is_some()
-            && view.shows("Message")
+            && view
+                .find(Role::MultilineTextInput, "Message")
+                .is_some_and(|field| !field.disabled)
     });
 }

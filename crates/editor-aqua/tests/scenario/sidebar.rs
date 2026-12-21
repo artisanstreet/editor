@@ -68,17 +68,17 @@ fn a_thread_drag_can_leave_a_partial_turn_and_drop_the_original_thread() {
         .thread("second", "Review the parser")
         .open(Opening::Thread("first"));
     editor.shows("Review the parser");
-    editor.click(Role::TextInput, "Message");
+    editor.click(Role::MultilineTextInput, "Message");
     editor.type_text("See");
     editor.drag(
         (Role::Button, "Review the parser"),
         &[(3.0, 1.0), (12.0, 1.0), (72.0, 7.0), (208.0, 20.0)],
-        Some((Role::TextInput, "Message")),
+        Some((Role::MultilineTextInput, "Message")),
     );
     editor.settle("the dragged mention in the original draft", |view| {
         view.find(Role::Group, "Working threads").is_some()
             && view
-                .find(Role::TextInput, "Message")
+                .find(Role::MultilineTextInput, "Message")
                 .is_some_and(|field| field.value.as_deref() == Some("See @Review the parser "))
     });
 }
