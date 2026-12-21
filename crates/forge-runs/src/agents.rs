@@ -382,6 +382,13 @@ pub enum AgentLookupError {
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
     Lookup(#[from] forge_store::LookupAgentItemsError),
+    #[error("check whether task {task} is still active for {caller}")]
+    State {
+        caller: ThreadId,
+        task: ItemId,
+        #[source]
+        source: Box<AgentViewError>,
+    },
 }
 
 impl AgentLookupError {
@@ -389,7 +396,9 @@ impl AgentLookupError {
     const fn class(&self) -> ErrorClass {
         match self {
             Self::Refused { .. } | Self::OnAnotherMachine { .. } => ErrorClass::Conflict,
-            Self::ReadItem(_) | Self::ReadThread(_) | Self::Lookup(_) => ErrorClass::Internal,
+            Self::ReadItem(_) | Self::ReadThread(_) | Self::Lookup(_) | Self::State { .. } => {
+                ErrorClass::Internal
+            }
         }
     }
 }
@@ -1020,6 +1029,16 @@ impl Hub {
             && let Some(worker) = self.store().thread(child).await?
             && worker.delegated_to(caller)
             && worker.spawned_by.as_ref() == Some(&task.id)
+            && !self
+                .child_state(child)
+                .await
+                .map_err(|source| AgentLookupError::State {
+                    caller: caller.clone(),
+                    task: task.id.clone(),
+                    source: Box::new(source),
+                })?
+                .0
+                .is_settled()
         {
             return validate_agent_item(&task.thread_id.clone(), id, item);
         }
@@ -1076,7 +1095,9 @@ impl Hub {
                 (self.remote_view(&item, machine, thread).await?, None)
             }
         };
-        if let Some(update) = update {
+        if let Some(update) = update
+            && !item.thread_id.is_daemon()
+        {
             self.save_agent(&item, update).await?;
         }
         Ok(info)
@@ -1414,10 +1435,14 @@ impl Hub {
                     entry.task,
                 )
                 .await?;
-            if let Some(update) = update {
+            if let Some(update) = update
+                && !entry.item.thread_id.is_daemon()
+            {
                 self.save_agent(&entry.item, update).await?;
             }
-            agents.push(info);
+            if &entry.item.thread_id == caller || !info.state.is_settled() {
+                agents.push(info);
+            }
         }
         for entry in snapshot.remote {
             let id = entry.item.id.clone();
@@ -1644,7 +1669,7 @@ impl Hub {
             self.agent_moved(&item.id, local_child_thread(&item.kind));
             return Ok(());
         }
-        let (report, engine) = store
+        let queued = store
             .settle_agent(
                 update,
                 forge_store::AgentReport {
@@ -1666,6 +1691,9 @@ impl Hub {
                 },
             )
             .await?;
+        let Some((report, engine)) = queued else {
+            return Ok(());
+        };
         self.agent_moved(&item.id, local_child_thread(&item.kind));
         self.dispatch_accepted(&parent, &report, engine, artisan_api::Steer::Queue)
             .await

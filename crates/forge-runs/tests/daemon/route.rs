@@ -552,13 +552,8 @@ async fn a_project_can_steer_its_own_live_task_without_reading_the_personal_conv
             Err(AgentQueryError::Lookup(AgentLookupError::Refused { .. }))
         ));
     }
-    assert!(
-        hub.agents(chat)
-            .await
-            .unwrap()
-            .iter()
-            .any(|agent| agent.agent == task.agent)
-    );
+    let active = hub.agents(chat).await.unwrap();
+    assert!(active.iter().any(|agent| agent.agent == task.agent));
     ask(&fixture, "What is happening?").await;
     let context = received.try_recv().unwrap();
     assert!(context.contains(task.agent.as_str()));
@@ -587,6 +582,8 @@ async fn a_project_can_steer_its_own_live_task_without_reading_the_personal_conv
         hub.agent_status(chat, task.agent.as_str()).await,
         Err(AgentQueryError::Lookup(AgentLookupError::Refused { .. }))
     ));
+    let remaining = hub.agents(chat).await.unwrap();
+    assert!(remaining.iter().all(|agent| agent.agent != task.agent));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -683,4 +680,103 @@ async fn a_warm_session_can_resolve_a_reply_to_an_alert_it_did_not_write() {
     assert!(text.ends_with("Go ahead"));
     ask(&fixture, "Anything yet?").await;
     assert_eq!(received.try_recv().unwrap().1, "Anything yet?");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_a_completed_task_before_recovery_cannot_consume_its_follow_up() {
+    let fixture = setup(Arc::new(|turn, io| {
+        Box::pin(async move {
+            assert!(turn.thread_id.is_daemon());
+            assert!(turn.input.text.contains("Tests passed"));
+            io.emit(reply("reported", "Fixed and verified.")).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let (agent, child) = interrupted_agent(&fixture).await;
+    let store = fixture.hub.store();
+    let mut run = store.latest_run(&child).await.unwrap().unwrap();
+    run.id = RunId::new();
+    run.state = artisan_api::RunState::Finished {
+        outcome: artisan_api::RunOutcome::Done,
+        error: None,
+        ended_at: store.now(),
+    };
+    store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: child,
+            run_id: Some(run.id.clone()),
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::AssistantMessage {
+                text: "Tests passed".into(),
+                phase: Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+    store.upsert_run(run).await.unwrap();
+    let tasks = fixture.hub.agents(&fixture.thread_id).await.unwrap();
+    assert_eq!(tasks[0].result.as_deref(), Some("Tests passed"));
+    let view = fixture
+        .hub
+        .agent_status(&fixture.thread_id, agent.as_str())
+        .await
+        .unwrap();
+    assert_eq!(view.result.as_deref(), Some("Tests passed"));
+    fixture.hub.reconcile_agents().await;
+    fixture.hub.reconcile_agents().await;
+    let messages = fixture.items().await;
+    assert_eq!(messages.iter().filter(|item|matches!(&item.kind,ItemKind::UserMessage{from_agent:Some(id),..} if id==&agent)).count(),1);
+    fixture
+        .wait_for(|items| {
+            items
+                .iter()
+                .any(|item| item.preview() == Some("Fixed and verified."))
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_cancelled_task_rejects_a_delayed_success_report_inside_the_write_transaction() {
+    let fixture = setup(Arc::new(|_, _| {
+        Box::pin(async { panic!("the cancelled task cannot start a new turn") })
+    }))
+    .await;
+    let (agent, _child) = interrupted_agent(&fixture).await;
+    let store = fixture.hub.store();
+    let prior = store.item(&agent).await.unwrap().unwrap();
+    let update = |status| forge_store::NewItem {
+        id: agent.clone(),
+        thread_id: prior.thread_id.clone(),
+        run_id: prior.run_id.clone(),
+        parent_id: prior.parent_id.clone(),
+        native_id: None,
+        status,
+        kind: prior.kind.clone(),
+    };
+    store.upsert_item(update(Status::Cancelled)).await.unwrap();
+    let report = message("Old success");
+    let id = report.id.clone();
+    store
+        .settle_agent(
+            Some(update(Status::Done)),
+            forge_store::AgentReport {
+                thread: fixture.thread_id.clone(),
+                message: report,
+                acceptance: forge_store::Acceptance {
+                    from_agent: Some(agent.clone()),
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(store.item(&id).await.unwrap().is_none());
+    assert_eq!(
+        store.item(&agent).await.unwrap().unwrap().status,
+        Status::Cancelled
+    );
 }

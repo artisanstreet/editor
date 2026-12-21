@@ -293,7 +293,7 @@ impl Store {
         &self,
         agent: Option<NewItem>,
         report: crate::AgentReport,
-    ) -> Result<(Item, EngineId), SettleAgentError> {
+    ) -> Result<Option<(Item, EngineId)>, SettleAgentError> {
         let blob_dir = self.inner.blob_dir.clone();
         let parent = report.thread.clone();
         let bytes = agent
@@ -301,6 +301,12 @@ impl Store {
             .map_or(0, |agent| crate::encoded::len(&agent.kind))
             .saturating_add(crate::encoded::len(&report.message));
         self.write_carrying(bytes, move |tx| {
+            if report.thread.is_daemon()
+                && let Some(id) = &report.acceptance.from_agent
+                && read::item(tx, id)?.is_none_or(|item| item.status.is_terminal())
+            {
+                return Ok(None);
+            }
             if let Some(agent) = agent {
                 tx.upsert_item(agent)?;
             }
@@ -310,7 +316,7 @@ impl Store {
                 acceptance,
             } = report;
             let (item, _, engine) = tx.send_message(thread, message, acceptance, &blob_dir)?;
-            Ok((item, engine))
+            Ok(Some((item, engine)))
         })
         .await
         .map_err(|cause| SettleAgentError {
