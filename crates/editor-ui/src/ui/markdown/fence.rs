@@ -31,6 +31,7 @@ struct Line {
     text: Arc<str>,
     tokens: Vec<(Range<usize>, CodeTokenKind)>,
     colors: Vec<Swatch>,
+    breaks: Vec<Range<usize>>,
 }
 
 pub(super) struct Fence {
@@ -51,6 +52,7 @@ impl Fence {
                 .map(|line| {
                     line.text.len()
                         + line.tokens.capacity() * size_of::<(Range<usize>, CodeTokenKind)>()
+                        + line.breaks.capacity() * size_of::<Range<usize>>()
                         + line.colors.capacity() * size_of::<Swatch>()
                         + line
                             .colors
@@ -143,10 +145,34 @@ impl Fence {
         let lines: Vec<Line> = ranges
             .into_iter()
             .zip(line_tokens.into_iter().zip(line_colors))
-            .map(|(range, (tokens, colors))| Line {
-                text: Arc::from(slice(&shown, range)),
-                tokens,
-                colors,
+            .map(|(range, (mut tokens, mut colors))| {
+                let mut text = String::new();
+                let mut breaks = Vec::new();
+                super::inline::wrap_tokens(slice(&shown, range), &mut text, &mut breaks);
+                if !breaks.is_empty() {
+                    let offsets: Vec<_> = breaks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| r.start - i * r.len())
+                        .collect();
+                    let shift = |r: &mut Range<usize>| {
+                        r.start += offsets.partition_point(|at| *at <= r.start) * breaks[0].len();
+                        r.end += offsets.partition_point(|at| *at < r.end) * breaks[0].len();
+                    };
+                    for (token, _) in &mut tokens {
+                        shift(token);
+                    }
+                    for color in &mut colors {
+                        shift(&mut color.slot);
+                        shift(&mut color.range);
+                    }
+                }
+                Line {
+                    text: text.into(),
+                    tokens,
+                    colors,
+                    breaks,
+                }
             })
             .collect();
         Self {
@@ -172,14 +198,20 @@ impl Fence {
                     order,
                     text: Arc::clone(&entry.text),
                     separator: Arc::from("\n"),
-                    copies: entry
-                        .colors
-                        .iter()
-                        .map(|color| CopySubstitution {
-                            range: color.slot.clone(),
-                            replacement: Arc::from(""),
-                        })
-                        .collect(),
+                    copies: {
+                        let mut copies: Vec<_> = entry
+                            .colors
+                            .iter()
+                            .map(|color| color.slot.clone())
+                            .chain(entry.breaks.iter().cloned())
+                            .map(|range| CopySubstitution {
+                                range,
+                                replacement: Arc::from(""),
+                            })
+                            .collect();
+                        copies.sort_by_key(|copy| copy.range.start);
+                        copies
+                    },
                 }
             })
             .collect()

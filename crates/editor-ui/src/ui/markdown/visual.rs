@@ -301,6 +301,10 @@ pub fn prepare_inline(
                 replacement: Arc::from(artisan_mentions::image_mark(*index)),
             }),
     );
+    copies.extend(flat.breaks.into_iter().map(|range| CopySubstitution {
+        range,
+        replacement: Arc::from(""),
+    }));
     copies.sort_by_key(|copy| copy.range.start);
     let styles: Vec<_> = flat
         .chains
@@ -453,11 +457,14 @@ pub(crate) fn raw_leaf(
         letter_spacing_em: Some(theme.typography.tracking_em),
         ..TextStyle::default()
     };
-    let text: Arc<str> = Arc::from(raw);
-    let element = ui::Text::new(raw.to_owned())
+    let mut shown = String::new();
+    let mut breaks = Vec::new();
+    super::inline::wrap_tokens(raw, &mut shown, &mut breaks);
+    let text: Arc<str> = Arc::from(shown);
+    let element = ui::Text::new(text.to_string())
         .text_style(style.clone())
         .hsl_color(color.to_reference_text_color())
-        .spans(vec![styled_span(raw, style, color)])
+        .spans(vec![styled_span(&text, style, color)])
         .wrap(true)
         .selection_source_in(
             document,
@@ -474,7 +481,13 @@ pub(crate) fn raw_leaf(
             order,
             text,
             separator: separator.into(),
-            copies: Vec::new(),
+            copies: breaks
+                .into_iter()
+                .map(|range| CopySubstitution {
+                    range,
+                    replacement: Arc::from(""),
+                })
+                .collect(),
         },
     }
 }
@@ -822,7 +835,14 @@ pub fn prose_leaf(
             order,
             text,
             separator: separator.into(),
-            copies: Vec::new(),
+            copies: flat
+                .breaks
+                .into_iter()
+                .map(|range| CopySubstitution {
+                    range,
+                    replacement: Arc::from(""),
+                })
+                .collect(),
         },
     })
 }

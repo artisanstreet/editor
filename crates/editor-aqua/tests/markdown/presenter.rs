@@ -569,9 +569,21 @@ fn retired_blocks_keep_their_source_selectable_without_requesting_media() {
             )
             .unwrap();
         assert!(
-            row.selection_sources
-                .iter()
-                .any(|selected| selected.text.as_ref() == source),
+            row.selection_sources.iter().any(|selected| {
+                use aqua_text::document::{SelectionDocument, SourcePosition};
+                let mut doc = SelectionDocument::new();
+                doc.register(selected.clone()).unwrap();
+                doc.set_selection(
+                    SourcePosition {
+                        source: selected.id,
+                        offset: 0,
+                    },
+                    SourcePosition {
+                        source: selected.id,
+                        offset: selected.text.len(),
+                    },
+                ) && doc.selected_text().as_deref() == Some(source)
+            }),
             "{kind}"
         );
     }

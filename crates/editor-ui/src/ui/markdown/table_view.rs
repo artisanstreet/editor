@@ -30,7 +30,9 @@ pub(super) fn render(
     let rows = std::iter::once(&table.header).chain(&table.rows);
     let total_rows = table.rows.len() + 1;
     for (row, cells) in rows.enumerate() {
-        let mut grid = ui::Container::row().width(Length::Pct(100.0));
+        let mut grid = ui::Container::row()
+            .width(Length::Pct(100.0))
+            .style(Style::new().wrap(true));
         for (column, alignment) in table.alignments.iter().enumerate() {
             let align = match alignment {
                 TableAlignment::Unset | TableAlignment::Left => aqua_ui::AlignItems::START,
@@ -39,7 +41,8 @@ pub(super) fn render(
             };
             let mut style = Style::new()
                 .width(Length::Pct(width))
-                .min_width(Length::Px(0.0))
+                .min_width(Length::Px(152.0))
+                .flex_grow(1.0)
                 .align(align)
                 .padding_insets(Insets {
                     left: if column > 0 {
