@@ -123,7 +123,10 @@ impl<B: Backend> Sessions<B> {
                         Err(Failure::Capture)
                     }
                 };
-                if matches!(response, Ok(Reply::Frame(_))) {
+                if matches!(
+                    response,
+                    Ok(Reply::Frame(_) | Reply::AwaitingApproval | Reply::ClipboardFailed(_))
+                ) {
                     current.sequence = sequence
                         .checked_add(1)
                         .expect("invariant: desktop sequence fits in u64");

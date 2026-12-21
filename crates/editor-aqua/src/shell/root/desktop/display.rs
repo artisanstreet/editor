@@ -10,7 +10,7 @@ use aqua_ui::{
     element::{Container, Element, Media},
     style::Style,
 };
-use artisan_api::desktop::{Button, Input};
+use artisan_api::desktop::{Button, Input, Support};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct Display {
@@ -43,7 +43,7 @@ impl View {
             height,
         };
         let display = match self {
-            Self::Connecting => {
+            Self::Connecting | Self::AwaitingApproval => {
                 *self = Self::Connected {
                     display: create(),
                     panel: Panel::Desktop,
@@ -146,7 +146,7 @@ impl Viewer {
         )
     }
 
-    pub(super) fn forward(&mut self, event: &InputEvent) -> bool {
+    pub(super) fn forward(&mut self, event: &InputEvent, host: Support) -> bool {
         let State::Active {
             view:
                 View::Connected {
@@ -177,7 +177,7 @@ impl Viewer {
             | InputEvent::ImeSelect { .. }
             | InputEvent::Focused(_) => self.keys.action(
                 event,
-                self.settings.keyboard.mode(),
+                host.keyboard(self.settings.keyboard.mode()),
                 if self.settings.keyboard == LayoutKeys::Custom {
                     &self.settings.bindings
                 } else {

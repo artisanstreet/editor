@@ -49,6 +49,7 @@ enum State {
 
 enum View {
     Connecting,
+    AwaitingApproval,
     Connected { display: Display, panel: Panel },
 }
 
@@ -188,12 +189,12 @@ impl Desktop {
                 }
                 return Some(true);
             }
-            return Some(viewer.forward(event));
+            return Some(viewer.forward(event, host.desktop));
         }
         if !consumed && escape {
             match &viewer.state {
                 State::Active {
-                    view: View::Connecting,
+                    view: View::Connecting | View::AwaitingApproval,
                     ..
                 } => {
                     viewer.reset();
@@ -374,7 +375,9 @@ impl Viewer {
         };
         let delivery = updates.next();
         let support = match &delivery {
-            Ok(Ok(session::Delivery::Image { .. })) if matches!(view, View::Connecting) => {
+            Ok(Ok(session::Delivery::Image { .. }))
+                if matches!(view, View::Connecting | View::AwaitingApproval) =>
+            {
                 Some(Support::Mac)
             }
             Ok(Err(session::Error::Host(Failure::Permissions | Failure::Busy))) => {
@@ -389,9 +392,17 @@ impl Viewer {
                 .core
                 .host_mut_if_instance(&self.host, self.instance)
                 .expect("invariant: desktop updates belong to the current live Forge");
-            host.desktop = support;
+            if support != Support::Mac
+                || !matches!(host.desktop, Support::Windows | Support::Wayland)
+            {
+                host.desktop = support;
+            }
         }
         match delivery {
+            Ok(Ok(session::Delivery::AwaitingApproval)) => *view = View::AwaitingApproval,
+            Ok(Ok(session::Delivery::ClipboardFailed(error))) => {
+                self.clipboard_error(Problem::new(error.to_string()));
+            }
             Ok(Ok(session::Delivery::Clipboard(text))) => {
                 if let Err(error) = ctx.clipboard().set_text(text) {
                     self.clipboard_error(Problem::caused_by(
@@ -451,7 +462,7 @@ impl Viewer {
 fn problem(error: &session::Error) -> Problem {
     match error {
         session::Error::Host(Failure::Unsupported) => Problem::new(
-            "This computer can run threads, but desktop sharing requires a Mac with Artisan Screen.",
+            "Desktop sharing needs an active Windows or Wayland desktop, or Artisan Screen on an Apple silicon Mac.",
         ),
         session::Error::Host(Failure::Disabled) => {
             Problem::new("Artisan Screen couldn’t start. Finish setup on the Mac, then try again.")

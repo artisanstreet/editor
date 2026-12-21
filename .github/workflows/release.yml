@@ -120,6 +120,11 @@ jobs:
           secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
       - &prepare
         uses: ./.github/actions/release-prepare
+      - name: Install the Linux screen capture headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev
       - name: Build Forge and the ae that carries it
         run: |
           root="$PWD"

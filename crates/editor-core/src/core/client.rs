@@ -349,7 +349,7 @@ impl ForgeClient {
     async fn fetch_state(&self) -> Result<State, CallError> {
         self.call_decoded(
             self.request(reqwest::Method::GET, "/state")
-                .query(&[("compact", "true")]),
+                .query(&[("compact", "true"), ("desktop_approval", "true")]),
             BodyLimit::ANSWER,
             None,
             |bytes| decode_state(&bytes),

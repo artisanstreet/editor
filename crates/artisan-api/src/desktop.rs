@@ -7,6 +7,30 @@ pub enum Support {
     Unsupported,
     MacSetupRequired,
     Mac,
+    Wayland,
+    Windows,
+}
+
+impl Support {
+    #[must_use]
+    pub const fn advertised(self, approval: bool) -> Self {
+        match self {
+            Self::Windows | Self::Wayland if !approval => Self::Unsupported,
+            Self::Mac
+            | Self::MacSetupRequired
+            | Self::Unreported
+            | Self::Unsupported
+            | Self::Windows
+            | Self::Wayland => self,
+        }
+    }
+
+    pub const fn keyboard(self, mode: Keyboard) -> Keyboard {
+        match (self, mode) {
+            (Self::Windows | Self::Wayland, Keyboard::Familiar) => Keyboard::Native,
+            _ => mode,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Debug)]
@@ -26,7 +50,7 @@ pub enum Keyboard {
     Physical,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, Debug)]
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq, Eq)]
 pub enum Button {
     Left,
     Right,
@@ -133,12 +157,40 @@ pub enum Failure {
     Busy,
     #[error("The desktop session expired.")]
     Expired,
-    #[error("The Mac could not capture its display.")]
+    #[error("The person at the computer declined or stopped screen sharing.")]
+    Declined,
+    #[error("The request timed out. Ask someone at the computer to approve it, then reconnect.")]
+    ApprovalExpired,
+    #[error("Sign in to an interactive desktop on the host and try again.")]
+    DesktopUnavailable,
+    #[error(
+        "Use a Wayland session with PipeWire and a desktop portal that allows screen sharing and remote input."
+    )]
+    PortalUnavailable,
+    #[error("The host could not send input. Reconnect and allow keyboard and pointer access.")]
+    Input,
+    #[error("The host could not capture its display.")]
     Capture,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, thiserror::Error)]
+pub enum ClipboardError {
+    #[error("The shared desktop did not grant clipboard access.")]
+    Denied,
+    #[error("Clipboard sharing is unavailable for this session. Try reconnecting to the computer.")]
+    Unsupported,
+    #[error("The remote clipboard does not contain text.")]
+    Empty,
+    #[error("The remote clipboard text exceeds 64 KB.")]
+    TooLarge,
+    #[error("The remote clipboard could not be accessed. Try again.")]
+    Unavailable,
 }
 
 #[derive(Deserialize, Serialize)]
 pub enum Reply {
+    AwaitingApproval,
+    ClipboardFailed(ClipboardError),
     Opened(String),
     Frame(Frame),
     Closed,

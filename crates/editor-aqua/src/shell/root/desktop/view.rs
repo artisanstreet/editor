@@ -71,16 +71,33 @@ pub(super) fn page(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, width
         if !matches!(viewer.state, State::Failed(_)) {
             body = body.child(description(
                 theme,
-                "Remote desktop requires a Mac running Artisan Screen.",
+                "Use a signed-in Windows or Wayland desktop, or an Apple silicon Mac with Artisan Screen.",
             ));
         }
+    } else if host.desktop == Support::MacSetupRequired && !viewer.connected() {
+        body = body.child(setup(theme, &viewer.action, width));
     } else {
-        let needs_setup = host.desktop == Support::MacSetupRequired && !viewer.connected();
-        if needs_setup {
-            body = body.child(setup(theme, &viewer.action, width));
+        let approval = match host.desktop {
+            Support::Wayland => Some(
+                "On the other computer, choose a display and allow screen sharing, keyboard and pointer access.",
+            ),
+            Support::Windows => Some(
+                "Someone at the other computer must approve sharing its main display, keyboard and mouse.",
+            ),
+            Support::Mac
+            | Support::MacSetupRequired
+            | Support::Unsupported
+            | Support::Unreported => None,
+        };
+        if let Some(message) = approval.filter(|_| !viewer.connected()) {
+            body = body.child(description(theme, message));
         }
-        if !needs_setup {
-            body = body.child(clipboard(theme, viewer, width));
+        body = body.child(clipboard(theme, viewer, width));
+        if host.desktop == Support::Wayland {
+            body = body.child(description(
+                    theme,
+                    "If the other computer’s keyboard layout can’t type a character, use Send text and paste it there.",
+                ));
         }
     }
     computers::frame(format!("desktop-settings-{}", host.id), body.build())
@@ -99,6 +116,10 @@ fn header(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer) -> Element {
             view: View::Connecting,
             ..
         } => format!("Connecting to {}…", host.name),
+        State::Active {
+            view: View::AwaitingApproval,
+            ..
+        } => format!("Waiting for approval on {}…", host.name),
         State::Active { .. } => format!("Sharing the screen  ·  {connection}"),
         State::Ready | State::Failed(_) => format!("Remote desktop  ·  {connection}"),
     };
@@ -112,7 +133,7 @@ fn header(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer) -> Element {
         State::Ready => ("Connect", Action::Connect),
         State::Failed(_) => ("Reconnect", Action::Connect),
         State::Active {
-            view: View::Connecting,
+            view: View::Connecting | View::AwaitingApproval,
             ..
         } => ("Cancel", Action::Cancel),
         State::Active { .. } => ("Resume desktop", Action::Resume),

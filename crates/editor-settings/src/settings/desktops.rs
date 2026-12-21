@@ -286,9 +286,11 @@ pub(super) fn page(
         Quality::Native => "Lossless updates at up to 120 fps on a fast connection.",
     };
     let keyboard = match prefs.keyboard {
-        LayoutKeys::Familiar => "Type with your layout. Ctrl sends Command outside Mac terminals.",
-        LayoutKeys::Native => "Type with your layout. The Windows key sends Command.",
-        LayoutKeys::Physical => "Send key presses using the Mac’s keyboard layout.",
+        LayoutKeys::Familiar => {
+            "Type with your layout. On a Mac, Ctrl sends Command outside terminals."
+        }
+        LayoutKeys::Native => "Type with your layout. On a Mac, the Windows key sends Command.",
+        LayoutKeys::Physical => "Send key presses using the remote computer’s keyboard layout.",
         LayoutKeys::Custom => "Use the shortcuts you define below. Other keys use Native mode.",
     };
     let size = if prefs.actual {

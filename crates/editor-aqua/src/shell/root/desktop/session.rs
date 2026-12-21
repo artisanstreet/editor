@@ -1,6 +1,6 @@
 use crate::core::{Clock, ForgeClient};
 use aqua::mailbox::{Mailbox, SendError};
-use artisan_api::desktop::{Failure, Frame, Input, Poll, Quality, Reply, Request};
+use artisan_api::desktop::{ClipboardError, Failure, Frame, Input, Poll, Quality, Reply, Request};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
@@ -151,6 +151,8 @@ impl Pixels {
 }
 
 pub(super) enum Delivery {
+    AwaitingApproval,
+    ClipboardFailed(ClipboardError),
     Image {
         width: u32,
         height: u32,
@@ -323,88 +325,117 @@ async fn run(
     let session = match exchange(client, &Request::Open).await? {
         Reply::Opened(id) => id,
         Reply::Failed(error) => return Err(error.into()),
-        Reply::Closed | Reply::Frame(_) => return Err(Error::Invalid),
-    };
-    let mut pixels = Pixels {
-        width: 0,
-        height: 0,
-        data: Vec::new(),
-    };
-    let result = async {
-        let mut schedule = Schedule::Capture(clock.now());
-        for sequence in 0..u64::MAX {
-            let Some((start, poll)) = input.next(&mut schedule, clock, frames).await else {
-                break;
-            };
-            let export = poll
-                .events
-                .iter()
-                .any(|event| matches!(event, Input::ReadClipboard));
-            let Poll {
-                capture,
-                quality,
-                mbps,
-                ..
-            } = poll;
-            let request = Request::Update {
-                session: session.clone(),
-                sequence,
-                poll,
-            };
-            let mut bytes = 0_u64;
-            match exchange(client, &request).await? {
-                Reply::Failed(error) => return Err(Error::Host(error)),
-                Reply::Frame(mut frame) => {
-                    if let Some(text) = frame.clipboard.take()
-                        && export
-                        && !frames.deliver(Ok(Delivery::Clipboard(text))).await
-                    {
-                        break;
-                    }
-                    for tile in &frame.tiles {
-                        bytes += tile.pixels.len() as u64;
-                    }
-                    let patches = pixels.patches(frame)?;
-                    if !patches.is_empty()
-                        && !frames
-                            .deliver(Ok(Delivery::Image {
-                                width: pixels.width,
-                                height: pixels.height,
-                                patches,
-                            }))
-                            .await
-                    {
-                        break;
-                    }
-                }
-                Reply::Opened(_) | Reply::Closed => return Err(Error::Invalid),
-            }
-            let hz = match quality {
-                Quality::Clarity => 60,
-                Quality::Balanced => 90,
-                Quality::Competitive => 240,
-                Quality::Native => 120,
-            };
-            let pace = mbps.map_or(0, |rate| bytes * 8 / u64::from(rate.max(1)));
-            if capture {
-                let interval = Duration::from_micros(pace.max(1_000_000 / hz).min(5_000_000));
-                schedule = Schedule::Capture(start + interval);
-            }
+        Reply::Closed | Reply::Frame(_) | Reply::AwaitingApproval | Reply::ClipboardFailed(_) => {
+            return Err(Error::Invalid);
         }
-        Ok(())
-    }
-    .await;
+    };
+    let result = stream(client, &session, input, frames, clock).await;
     match exchange(client, &Request::Close { session }).await {
         Ok(Reply::Closed) => {}
+        Ok(Reply::Failed(Failure::Expired)) if result.is_err() => {
+            tracing::debug!("desktop host already closed the failed session");
+        }
         Ok(Reply::Failed(error)) => {
             tracing::warn!(%error, "desktop host declined to close the session");
         }
-        Ok(Reply::Opened(_) | Reply::Frame(_)) => {
+        Ok(
+            Reply::Opened(_)
+            | Reply::Frame(_)
+            | Reply::AwaitingApproval
+            | Reply::ClipboardFailed(_),
+        ) => {
             tracing::warn!("unexpected response to desktop close");
         }
         Err(error) => tracing::warn!(error = %diagnostics::chain(&error), "close desktop session"),
     }
     result
+}
+
+async fn stream(
+    client: &ForgeClient,
+    session: &str,
+    input: &Queue,
+    frames: &Frames,
+    clock: &Clock,
+) -> Result<(), Error> {
+    let mut pixels = Pixels {
+        width: 0,
+        height: 0,
+        data: Vec::new(),
+    };
+    let mut schedule = Schedule::Capture(clock.now());
+    for sequence in 0..u64::MAX {
+        let Some((start, poll)) = input.next(&mut schedule, clock, frames).await else {
+            break;
+        };
+        let export = poll
+            .events
+            .iter()
+            .any(|event| matches!(event, Input::ReadClipboard));
+        let Poll {
+            capture,
+            quality,
+            mbps,
+            ..
+        } = poll;
+        let request = Request::Update {
+            session: session.to_owned(),
+            sequence,
+            poll,
+        };
+        let mut bytes = 0_u64;
+        match exchange(client, &request).await? {
+            Reply::Failed(error) => return Err(Error::Host(error)),
+            Reply::AwaitingApproval => {
+                if sequence == 0 && !frames.deliver(Ok(Delivery::AwaitingApproval)).await {
+                    break;
+                }
+                schedule = Schedule::Capture(clock.now() + Duration::from_millis(250));
+                continue;
+            }
+            Reply::ClipboardFailed(error) => {
+                if !frames.deliver(Ok(Delivery::ClipboardFailed(error))).await {
+                    break;
+                }
+            }
+            Reply::Frame(mut frame) => {
+                if let Some(text) = frame.clipboard.take()
+                    && export
+                    && !frames.deliver(Ok(Delivery::Clipboard(text))).await
+                {
+                    break;
+                }
+                for tile in &frame.tiles {
+                    bytes += tile.pixels.len() as u64;
+                }
+                let patches = pixels.patches(frame)?;
+                if !patches.is_empty()
+                    && !frames
+                        .deliver(Ok(Delivery::Image {
+                            width: pixels.width,
+                            height: pixels.height,
+                            patches,
+                        }))
+                        .await
+                {
+                    break;
+                }
+            }
+            Reply::Opened(_) | Reply::Closed => return Err(Error::Invalid),
+        }
+        let hz = match quality {
+            Quality::Clarity => 60,
+            Quality::Balanced => 90,
+            Quality::Competitive => 240,
+            Quality::Native => 120,
+        };
+        let pace = mbps.map_or(0, |rate| bytes * 8 / u64::from(rate.max(1)));
+        if capture {
+            let interval = Duration::from_micros(pace.max(1_000_000 / hz).min(5_000_000));
+            schedule = Schedule::Capture(start + interval);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

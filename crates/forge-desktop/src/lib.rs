@@ -1,3 +1,10 @@
+#[cfg(any(windows, target_os = "linux"))]
+mod controls;
+#[cfg(any(windows, target_os = "linux"))]
+mod frame;
+#[cfg(any(windows, target_os = "linux"))]
+mod interactive;
+
 use artisan_api::{
     DeviceId,
     desktop::{Reply, Request, Support},
@@ -5,7 +12,27 @@ use artisan_api::{
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mac;
-#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use mac::Host;
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
+type Host = interactive::Desktop<wayland::Host>;
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "the interactive Windows session calls the Win32 desktop APIs"
+)]
+mod windows;
+#[cfg(windows)]
+type Host = interactive::Desktop<windows::Host>;
+
+#[cfg(any(
+    test,
+    windows,
+    target_os = "linux",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod session;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -13,21 +40,43 @@ pub async fn support() -> Support {
     mac::support().await
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_os = "linux")]
+pub fn support() -> std::future::Ready<Support> {
+    std::future::ready(wayland::support())
+}
+
+#[cfg(windows)]
+pub fn support() -> std::future::Ready<Support> {
+    std::future::ready(windows::support())
+}
+
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub async fn serve(owner: &DeviceId, request: Request) -> Reply {
-    static VIEWER: session::Sessions<mac::Host> = session::Sessions::new();
+    static VIEWER: session::Sessions<Host> = session::Sessions::new();
     VIEWER
         .serve(owner, request)
         .await
         .unwrap_or_else(Reply::Failed)
 }
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 pub fn support() -> std::future::Ready<Support> {
     std::future::ready(Support::Unsupported)
 }
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 pub fn serve(_owner: &DeviceId, _request: Request) -> std::future::Ready<Reply> {
     std::future::ready(Reply::Failed(artisan_api::desktop::Failure::Unsupported))
 }
