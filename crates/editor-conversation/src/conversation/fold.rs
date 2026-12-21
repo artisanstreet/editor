@@ -337,20 +337,7 @@ pub enum SystemNotice {
     UnsupportedInput,
     ProviderWarning,
     Flagged { reason: Option<String> },
-    Goal(GoalEvent),
     McpServers(Vec<artisan_api::McpServerIssue>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum GoalEvent {
-    Set,
-    Updated,
-    Paused,
-    Blocked,
-    Complete,
-    Cleared,
-    UsageLimited,
-    BudgetLimited,
 }
 
 impl SystemNotice {
@@ -379,16 +366,6 @@ impl SystemNotice {
                     .filter(|reason| !reason.is_empty())
                     .map(str::to_owned),
             }),
-            NoticeKind::Goal { state } => Some(Self::Goal(match state.as_str() {
-                "active" => GoalEvent::Set,
-                "complete" | "completed" => GoalEvent::Complete,
-                "paused" => GoalEvent::Paused,
-                "blocked" => GoalEvent::Blocked,
-                "usageLimited" | "usage_limited" => GoalEvent::UsageLimited,
-                "budgetLimited" | "budget_limited" => GoalEvent::BudgetLimited,
-                "cleared" => GoalEvent::Cleared,
-                _ => GoalEvent::Updated,
-            })),
             NoticeKind::McpServers { servers } => {
                 let in_settings: Vec<_> = servers
                     .iter()
@@ -397,7 +374,7 @@ impl SystemNotice {
                     .collect();
                 (!in_settings.is_empty()).then_some(Self::McpServers(in_settings))
             }
-            NoticeKind::Safety | NoticeKind::YouShouldKnow { .. } => None,
+            NoticeKind::Goal { .. } | NoticeKind::Safety | NoticeKind::YouShouldKnow { .. } => None,
         }
     }
 

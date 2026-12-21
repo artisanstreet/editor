@@ -1,6 +1,6 @@
 use super::RowFactory;
 use crate::conversation::adapter::Action;
-use crate::conversation::fold::{Diagnostic, GoalEvent, Recovery, SystemNotice, diagnostic};
+use crate::conversation::fold::{Diagnostic, Recovery, SystemNotice, diagnostic};
 use aqua_core::LiveRegion;
 use aqua_text::{StyledSpan, TextStyle};
 use aqua_ui::AlignItems;
@@ -19,21 +19,6 @@ use std::rc::Rc;
 enum Presentation {
     Card(Summary),
     Inline(AssetId, String),
-}
-
-impl GoalEvent {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Set => "Goal set",
-            Self::Updated => "Goal updated",
-            Self::Paused => "Goal paused",
-            Self::Blocked => "Goal blocked",
-            Self::Complete => "Goal completed",
-            Self::Cleared => "Goal cleared",
-            Self::UsageLimited => "Goal paused at the usage limit",
-            Self::BudgetLimited => "Goal paused at the budget limit",
-        }
-    }
 }
 
 enum Phrase {
@@ -394,19 +379,6 @@ impl RowFactory {
                     Presentation::Card(flagged(&self.theme, engine, reason.as_deref())),
                     Diagnostic::Empty,
                     false,
-                );
-            }
-            SystemNotice::Goal(event) => {
-                let icon = if *event == GoalEvent::Complete {
-                    AssetId::TABLER_CHECK
-                } else {
-                    AssetId::TABLER_TARGET_ARROW
-                };
-                return self.status_card(
-                    &item.id,
-                    Presentation::Inline(icon, event.label().into()),
-                    details,
-                    expanded,
                 );
             }
             SystemNotice::DiskLow(free) => (

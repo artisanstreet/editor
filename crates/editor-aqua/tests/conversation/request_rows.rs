@@ -218,3 +218,53 @@ fn approval_pointer_dispatch_and_stored_source_are_fenced_by_item_and_host_lifet
         Instant::now()
     ));
 }
+
+#[test]
+fn an_expanded_activity_group_shows_the_goal_it_set_as_one_of_its_steps() {
+    let opened = OpenThread::new("goal-host", "thread");
+    let scope = opened.scope();
+    let OpenThread {
+        directory: _directory,
+        core,
+        host: _host,
+        thread,
+        conversation: _conversation,
+    } = opened;
+    let goal = Arc::new(Item {
+        position: 1,
+        ..items::item(
+            "goal",
+            thread,
+            1,
+            ItemKind::Notice {
+                kind: artisan_api::NoticeKind::Goal {
+                    state: "active".into(),
+                },
+                text: "Fix every cut corner".into(),
+            },
+        )
+    });
+    let key = RowKey::Item(goal.id.clone());
+    let row = realized(row_model(
+        Row::WorkEntry {
+            id: goal.id.clone(),
+            run: None,
+        },
+        [Arc::clone(&goal)],
+    ));
+    let factory = row_factory(
+        RowServices::new(&scope, service_parts(&core, &scope)).unwrap(),
+        vec![row],
+        scope.clone(),
+        Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(520)))),
+        true,
+        fixed_source(521),
+    );
+    let app = mounted(800.0, 200.0, factory.realize(0, &key).unwrap().element);
+    let texts = test_support::editor::ui::painted_texts(&app);
+    assert!(
+        texts.iter().any(|text| text == "Set")
+            && texts.iter().any(|text| text == "Fix every cut corner"),
+        "the goal reads like the other steps: {texts:?}"
+    );
+}
