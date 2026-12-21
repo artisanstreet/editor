@@ -206,73 +206,133 @@ pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Re
 
 pub const LIFT: f32 = TAB.px();
 pub const EDGE: f32 = crate::ui::kit::Space::S2.px();
+pub const TEXT_EDGE: f32 = EDGE + 1.0;
 
 const STEPS: u16 = 32;
 
-struct Rise {
-    top: f32,
+struct Contour {
+    foot: f32,
     lift: f32,
-    origin: f32,
-    span: f32,
-    start: f32,
+    wall: f32,
+    radius: f32,
     end: f32,
 }
 
-impl Rise {
-    fn of(bounds: Rect, tab: Rect) -> Self {
-        let lift = if tab.w > 0.0 {
-            LIFT.min(tab.h * 0.5).max(0.0)
-        } else {
-            0.0
-        };
-        let shoulder = bounds.x + tab.right() - EDGE;
-        let span = 5.0 * lift;
-        let origin = shoulder + lift - span;
+impl Contour {
+    fn of(card: &Card) -> Self {
+        let (wall, radius) = card
+            .lip
+            .as_ref()
+            .map_or((card.inner.x, 0.0), |lip| (lip.right, lip.right_fillet));
         Self {
-            top: bounds.y + LIFT,
-            lift,
-            origin,
-            span,
-            start: origin.clamp(bounds.x, bounds.right()),
-            end: (shoulder + lift).clamp(bounds.x, bounds.right()),
+            foot: card.inner.y,
+            lift: card
+                .lip
+                .as_ref()
+                .map_or(0.0, |lip| LIFT.min((card.inner.y - lip.top) * 0.5).max(0.0)),
+            wall,
+            radius,
+            end: wall + radius,
         }
     }
 
     fn at(&self, x: f32) -> f32 {
-        if self.lift <= 0.0 {
-            return self.top;
+        if x >= self.end {
+            return self.foot;
         }
-        let t = ((x - self.origin) / self.span).clamp(0.0, 1.0);
-        (self.lift * t * t).mul_add(2.0f32.mul_add(-t, 3.0), self.top - self.lift)
+        let depth = corner_depth(x - self.wall, self.radius);
+        self.foot - depth.min(self.lift)
+    }
+
+    fn bend(&self, reach: f32) -> f32 {
+        let across = self.lift * 2.0f32.mul_add(reach + self.radius, -self.lift);
+        self.end - across.max(0.0).sqrt()
+    }
+
+    fn distance(&self, x: f32, y: f32) -> f32 {
+        let below_foot = y - self.foot;
+        if x >= self.end {
+            return below_foot;
+        }
+        let below_center = (below_foot + self.radius).max(0.0);
+        let from_curve = (self.end - x).hypot(below_center) - self.radius;
+        from_curve.min(below_foot + self.lift)
     }
 
     fn steps(&self) -> impl Iterator<Item = f32> + '_ {
-        (0..=STEPS).map(|step| {
-            if step == STEPS {
-                self.end
-            } else {
-                (self.end - self.start).mul_add(f32::from(step) / f32::from(STEPS), self.start)
-            }
-        })
+        quarter_turn().map(|turn| self.radius.mul_add(1.0 - turn.cos(), self.wall))
     }
 }
 
-pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
-    let rise = Rise::of(bounds, tab);
-    let band =
-        |left: f32, right: f32, top: f32| Rect::from_edges(left, top, right, top + bounds.h - LIFT);
-    if rise.lift <= 0.0 {
-        return vec![band(bounds.x, bounds.right(), rise.top)];
-    }
-    let edges = rise.steps().collect::<Vec<_>>();
-    std::iter::once(band(bounds.x, rise.start, rise.top - rise.lift))
-        .chain(
-            edges
-                .windows(2)
-                .map(|edge| band(edge[0], edge[1], rise.at(edge[0].midpoint(edge[1])))),
+fn quarter_turn() -> impl Iterator<Item = f32> {
+    (0..=STEPS).map(|step| f32::from(step) / f32::from(STEPS) * std::f32::consts::FRAC_PI_2)
+}
+
+fn lip(sheet: Rect, tab: Rect) -> Option<Rect> {
+    (tab.w > 0.0 && tab.h > 0.0).then(|| {
+        Rect::from_edges(
+            sheet.x + tab.x,
+            sheet.y - tab.h,
+            sheet.x + tab.right(),
+            sheet.y,
         )
-        .chain([band(rise.end, bounds.right(), rise.top)])
-        .filter(|band| band.w > 0.0)
+    })
+}
+
+#[derive(Debug)]
+pub struct Band {
+    pub bounds: Rect,
+    pub depth: [f32; 2],
+}
+
+fn pixel_steps(from: f32, to: f32, step: f32, scale: f32) -> Vec<f32> {
+    let stride = (step * scale).round().max(1.0);
+    let first = (from * scale).floor();
+    let count = (to.mul_add(scale, -first) / stride).ceil().max(0.0);
+    std::iter::successors(Some(0.0), |index| Some(index + 1.0))
+        .take_while(|index| *index <= count)
+        .map(|index| f32::mul_add(index, stride, first) / scale)
+        .collect()
+}
+
+pub fn fade_profile(bounds: Rect, sheet: Rect, tab: Rect, scale: f32) -> Vec<Band> {
+    const COLUMN: f32 = 1.0;
+    const ROW: f32 = 6.0;
+    let contour = Contour::of(&card(sheet, lip(sheet, tab), EDGE));
+    let reach = bounds.h - LIFT;
+    let flat = |left: f32, right: f32, top: f32| Band {
+        bounds: Rect::from_edges(left, top, right, top + reach),
+        depth: [0.0, reach],
+    };
+    if contour.lift <= 0.0 {
+        return vec![flat(bounds.x, bounds.right(), contour.foot)];
+    }
+    let within = |x: f32| x.clamp(bounds.x, bounds.right());
+    let columns = pixel_steps(contour.bend(reach), contour.end, COLUMN, scale);
+    let rows = pixel_steps(
+        contour.foot - contour.lift,
+        contour.foot + reach,
+        ROW,
+        scale,
+    );
+    let start = columns.first().copied().map_or(contour.end, within);
+    let end = columns.last().copied().map_or(contour.end, within);
+    let cells = columns.windows(2).flat_map(|column| {
+        let (left, right) = (within(column[0]), within(column[1]));
+        let middle = column[0].midpoint(column[1]);
+        let contour = &contour;
+        rows.windows(2).map(move |row| Band {
+            bounds: Rect::from_edges(left, row[0], right, row[1]),
+            depth: [
+                contour.distance(middle, row[0]),
+                contour.distance(middle, row[1]),
+            ],
+        })
+    });
+    std::iter::once(flat(bounds.x, start, contour.foot - contour.lift))
+        .chain(cells)
+        .chain([flat(end, bounds.right(), contour.foot)])
+        .filter(|band| band.bounds.w > 0.0 && band.depth[0] < reach)
         .collect()
 }
 
@@ -281,34 +341,25 @@ fn corner_depth(from_side: f32, radius: f32) -> f32 {
     radius - radius.mul_add(radius, -(across * across)).max(0.0).sqrt()
 }
 
-pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect) -> Vec<PathCommand> {
-    const MASK_INSET: f32 = 1.0;
-    let rise = Rise::of(bounds, tab);
-    let lip = (tab.w > 0.0 && tab.h > 0.0).then(|| {
-        Rect::from_edges(
-            sheet.x + tab.x,
-            sheet.y - tab.h,
-            sheet.x + tab.right(),
-            sheet.y,
-        )
-    });
+pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> Vec<PathCommand> {
+    let contour = Contour::of(&card(sheet, lip(sheet, tab), curve_inset));
     let Card {
         inner,
         radius,
         left_corner,
         right_corner,
         ..
-    } = card(sheet, lip, EDGE + MASK_INSET);
+    } = card(sheet, lip(sheet, tab), TEXT_EDGE);
     let depth = |x: f32, left: f32, right: f32| {
         corner_depth(x - inner.x, left).max(corner_depth(inner.right() - x, right))
     };
     let top = |x: f32| {
         let corner = depth(x, left_corner, right_corner);
-        let rise = rise.at(x) + MASK_INSET;
+        let edge = contour.at(x);
         if corner > 0.0 {
-            rise.max(inner.y + corner)
+            edge.max(inner.y + corner)
         } else {
-            rise
+            edge
         }
     };
     let bottom = |x: f32| {
@@ -317,14 +368,13 @@ pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect) -> Vec<PathCommand> {
             .min(inner.bottom() - depth(x, radius, radius))
     };
     let across = |left: f32, right: f32| {
-        let turns = (0..=STEPS).flat_map(|step| {
-            let turn = f32::from(step) / f32::from(STEPS) * std::f32::consts::FRAC_PI_2;
+        let turns = quarter_turn().flat_map(|turn| {
             [
                 left.mul_add(1.0 - turn.sin(), inner.x),
                 right.mul_add(turn.sin() - 1.0, inner.right()),
             ]
         });
-        let mut across = rise
+        let mut across = contour
             .steps()
             .chain(turns)
             .chain([bounds.x, bounds.right()])
