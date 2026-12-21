@@ -1,5 +1,6 @@
 use super::{Engines, lock};
 use crate::pool::{self, CreateAccountError, RetireAccountError};
+use crate::wsl::Host;
 use artisan_api::{AccountId, AccountStatus, EngineId, SignInState};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -271,24 +272,33 @@ impl Engines {
         }
     }
 
-    pub(super) fn pooled_usage_due_at(&self) -> Option<tokio::time::Instant> {
+    fn pooled_usage_readers(
+        &self,
+        engine: EngineId,
+        host: Host,
+    ) -> impl Iterator<Item = Arc<Pooled>> {
+        self.pooled_accounts(engine)
+            .into_iter()
+            .filter(move |account| account.sign_in.needs_usage_poll(host))
+    }
+
+    pub(super) fn pooled_usage_due_at(&self, host: Host) -> Option<tokio::time::Instant> {
         EngineId::ALL
             .into_iter()
             .filter(|engine| self.binary(*engine).is_some())
             .flat_map(|engine| {
-                self.pooled_accounts(engine)
-                    .into_iter()
+                self.pooled_usage_readers(engine, host)
                     .map(move |pooled| pooled.usage.due_at(engine))
             })
             .min()
     }
 
-    pub(super) async fn refresh_due_pooled_usage(&self, now: tokio::time::Instant) {
+    pub(super) async fn refresh_due_pooled_usage(&self, host: Host, now: tokio::time::Instant) {
         for engine in EngineId::ALL {
             if self.binary(engine).is_none() {
                 continue;
             }
-            for pooled in self.pooled_accounts(engine) {
+            for pooled in self.pooled_usage_readers(engine, host) {
                 if pooled.usage.due_at(engine) <= now {
                     self.refresh_pooled_usage(engine, &pooled, false).await;
                 }

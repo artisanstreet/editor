@@ -114,7 +114,13 @@ fn claude_that_switches_accounts_on_login() -> (tempfile::TempDir, Engines, std:
         &binary,
         r#"#!/bin/sh
 case "$*" in
- "auth status") printf '{"loggedIn":true,"email":"%s"}\n' "$(cat "$PWD/account")" ;;
+ "auth status")
+   if [ -s "$PWD/account" ]; then
+     printf '{"loggedIn":true,"email":"%s"}\n' "$(cat "$PWD/account")"
+   else
+     printf '{"loggedIn":false}\n'
+     exit 1
+   fi ;;
  "auth login") cp "$PWD/next-account" "$PWD/account"; cp "$PWD/next-percentage" "$PWD/percentage" ;;
  "-p /usage"*) printf '{"result":"Current week (all models): %s%% used \302\267 resets Oct 13, 9:59pm (UTC)"}\n' "$(cat "$PWD/percentage")" ;;
  *) exit 1 ;;
@@ -128,6 +134,66 @@ esac
     install::switch(&layout, engine, "1.0.0").unwrap();
     let engines = Engines::new(directory.path());
     (directory, engines, home)
+}
+
+#[tokio::test]
+async fn a_signed_out_claude_account_stops_waking_wsl_and_resumes_after_sign_in() {
+    let (_directory, engines, home) = claude_that_switches_accounts_on_login();
+    let engine = EngineId::Claude;
+    std::fs::remove_file(home.join("account")).unwrap();
+    assert_eq!(engines.check_sign_in(engine).await, SignInState::SignedOut);
+    engines.inner.usage.unreadable(engine);
+    assert!(engines.usage_deadline(Host::Native).is_some());
+    assert_eq!(engines.usage_deadline(Host::Wsl), None);
+
+    std::fs::write(home.join("account"), "back@example.test").unwrap();
+    assert!(matches!(
+        engines.check_sign_in(engine).await,
+        SignInState::SignedIn { .. }
+    ));
+    assert!(engines.usage_deadline(Host::Wsl).is_some());
+    let limits = engines.refresh_usage(engine, true).await.unwrap();
+    assert_eq!(limits.windows[0].used_percent, 34.0);
+}
+
+#[tokio::test]
+async fn an_active_primary_account_does_not_restart_usage_probes_for_a_signed_out_wsl_account() {
+    let (directory, original, primary) = claude_that_switches_accounts_on_login();
+    drop(original);
+    let engine = EngineId::Claude;
+    let folder = Layout::new(directory.path()).pooled_accounts(engine);
+    let (id, home) = crate::pool::create(engine, &folder, &primary).unwrap();
+    std::fs::write(home.join("percentage"), "61").unwrap();
+    let engines = Engines::new(directory.path());
+    let binary = engines.binary(engine).unwrap();
+    let pooled = engines.pooled_accounts(engine).pop().unwrap();
+    assert_eq!(pooled.id, id);
+    engines.check_sign_in(engine).await;
+    pooled.sign_in.check(&binary).await;
+    assert_eq!(pooled.sign_in.state(), SignInState::SignedOut);
+    assert!(engines.usage_deadline(Host::Wsl).is_some());
+    assert_eq!(engines.pooled_usage_due_at(Host::Wsl), None);
+    engines
+        .refresh_due_pooled_usage(
+            Host::Wsl,
+            tokio::time::Instant::now() + Duration::from_mins(1),
+        )
+        .await;
+    assert!(pooled.usage.cached(engine).is_none());
+
+    std::fs::write(home.join("account"), "active@example.test").unwrap();
+    pooled.sign_in.check(&binary).await;
+    assert!(engines.pooled_usage_due_at(Host::Wsl).is_some());
+    engines
+        .refresh_due_pooled_usage(
+            Host::Wsl,
+            tokio::time::Instant::now() + Duration::from_mins(1),
+        )
+        .await;
+    assert_eq!(
+        pooled.usage.cached(engine).unwrap().windows[0].used_percent,
+        61.0
+    );
 }
 
 #[tokio::test]
