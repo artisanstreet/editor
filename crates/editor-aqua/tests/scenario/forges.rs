@@ -91,10 +91,6 @@ fn an_agent_on_another_machine_opens_its_thread_there_and_names_who_sent_it() {
             },
         )
         .open(Opening::Thread("thread-a"));
-    editor.settle("the delegated work", |view| {
-        view.find(Role::Button, "Delegated a task").is_some()
-    });
-    editor.click(Role::Button, "Delegated a task");
     insta::assert_snapshot!(
         "delegated",
         editor.settle("the agent row to name its machine", |view| {
@@ -144,10 +140,6 @@ fn an_agent_on_this_machine_opens_its_own_thread_with_a_composer() {
             test_support::items::user_message("Port the parser to the new grammar"),
         )
         .open(Opening::Thread("thread-a"));
-    editor.settle("the delegated work", |view| {
-        view.find(Role::Button, "Delegated a task").is_some()
-    });
-    editor.click(Role::Button, "Delegated a task");
     editor.settle("the agent row", |view| {
         view.find(Role::Button, "Open agent").is_some()
     });

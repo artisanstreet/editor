@@ -1,8 +1,9 @@
 ---
 source: crates/editor-aqua/tests/scenario/forges.rs
+assertion_line: 94
 expression: "editor.settle(\"the agent row to name its machine\", |view|\n{ view.shows(\"on Studio\") })"
 ---
-Group "Artisan Editor"
+Group "Artisan Editor" [focused]
   Button "Hide sidebar"
   TextInput "Search"
   Button "New thread"
@@ -39,9 +40,6 @@ Group "Artisan Editor"
       Group "You"
         Label "Port the parser on the Studio"
     ListItem
-    ListItem
-      Button "Delegated a task" [focused]
-        Label "Delegated a task"
     ListItem
       Button "Open agent"
         Label "Agent"
