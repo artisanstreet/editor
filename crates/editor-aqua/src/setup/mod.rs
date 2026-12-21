@@ -19,6 +19,8 @@ pub(crate) enum Outcome {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BeginError {
+    #[error("launch argument {position} is not Unicode")]
+    Argument { position: usize },
     #[error("find this program")]
     CurrentExe(#[source] std::io::Error),
     #[error(transparent)]
@@ -72,7 +74,14 @@ fn open_installed(arguments: &[String]) -> Result<(), BeginError> {
 }
 
 pub(crate) fn begin() -> Result<Outcome, BeginError> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments = std::env::args_os()
+        .enumerate()
+        .skip(1)
+        .map(|(position, argument)| match argument.into_string() {
+            Ok(text) => Ok(text),
+            Err(_bytes) => Err(BeginError::Argument { position }),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let running = std::env::current_exe().map_err(BeginError::CurrentExe)?;
     let runs_installed = [App::Editor.binary(), App::Editor.launcher()]
         .into_iter()

@@ -206,6 +206,8 @@ pub struct ShellApplication<V> {
     pub gear_anchor: Option<String>,
     pub usage_deadline: Option<Instant>,
     pub fit_launch: bool,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) links: Option<crate::launch::instance::Receiver>,
     #[cfg(all(windows, feature = "capture"))]
     pub captured_transition: Option<aqua_core::scene::HslSnapshotTransition>,
     #[cfg(feature = "capture")]
@@ -631,6 +633,8 @@ impl<V: SectionViews> ShellApplication<V> {
             gear_anchor: None,
             usage_deadline: None,
             fit_launch: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            links: None,
             #[cfg(all(windows, feature = "capture"))]
             captured_transition: None,
             #[cfg(feature = "capture")]
@@ -1409,6 +1413,10 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn on_start(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         self.ui.on_start(ctx, id);
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(links) = &self.links {
+            links.bind(ctx, id);
+        }
         if let Some(window) = ctx.window_state(id) {
             let ui = self.ui.ui_mut();
             ui.set_viewport(
@@ -1449,6 +1457,12 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let _span = crate::core::diagnostics::rebuild_stats::span("on_wake");
         self.ui.on_wake(ctx, id);
         let changed = self.views.wake(&mut self.shell, self.ui.ui_mut(), ctx, id);
+        #[cfg(any(windows, target_os = "linux"))]
+        let changed = self
+            .links
+            .as_mut()
+            .is_some_and(|links| links.deliver(ctx, id, &mut self.shell))
+            || changed;
         #[cfg(target_arch = "wasm32")]
         self.drain_browser_input(ctx, id);
         #[cfg(target_arch = "wasm32")]
@@ -1646,14 +1660,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         }
     }
     fn on_open_url(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, url: &str) {
-        match crate::core::Screen::from_link(url) {
-            Ok(screen) => {
-                self.shell.navigate(screen);
-                self.drain(ctx, id, true);
-            }
-            Err(error) => {
-                tracing::warn!(error = %::diagnostics::chain(&error), "ignored a link the Editor was opened with");
-            }
+        if let Some(screen) = link_screen(url) {
+            self.shell.navigate(screen);
+            self.drain(ctx, id, true);
         }
     }
     fn on_editing_conventions(&mut self, conventions: aqua_core::EditingConventions) {
@@ -1938,6 +1947,22 @@ fn sync_popup(
         Ok(popup) => *slot = Some(popup),
         Err(error) => {
             tracing::warn!(error = %diagnostics::chain(&error), "could not open settings popup");
+        }
+    }
+}
+
+pub(crate) fn link_screen(url: &str) -> Option<crate::core::Screen> {
+    use crate::core::{DeepLinkError, Screen};
+    match Screen::from_link(url) {
+        Ok(screen) => Some(screen),
+        Err(DeepLinkError::NotALink) => None,
+        Err(DeepLinkError::Url { source, .. }) => {
+            tracing::warn!(error = %source, "ignored an invalid Editor link");
+            None
+        }
+        Err(DeepLinkError::Refused { reason, .. }) => {
+            tracing::warn!(reason, "ignored an unsupported Editor link");
+            None
         }
     }
 }
