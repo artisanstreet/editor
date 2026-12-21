@@ -97,7 +97,7 @@ impl ArtisanMcp {
             )
             .into());
         }
-        if let Some(value) = awareness::call(&self.hub, caller, name, arguments.clone()).await? {
+        if let Some(value) = awareness::call(&self.hub, caller, name, &mut arguments).await? {
             return Ok(ToolResult::structured(value)?);
         }
         let canonical = names::canonical(name);
@@ -113,33 +113,24 @@ impl ArtisanMcp {
                 .remove("agent");
             arguments["thread"] = serde_json::json!(thread);
             let text = tools::call(&self.hub, caller, "read_thread", arguments).await?;
-            return Ok(ToolResult {
-                content: vec![Content::Text(text)],
-                structured_content: None,
-            });
+            return Ok(ToolResult::text(text));
         }
         if let Some(text) =
             remote::call(&self.hub, &self.machines, caller, canonical, &mut arguments).await?
         {
-            return Ok(ToolResult {
-                content: vec![Content::Text(text)],
-                structured_content: None,
-            });
+            return Ok(ToolResult::text(text));
         }
-        let text = match memory::call(&self.hub, caller, canonical, arguments.clone()).await? {
-            Some(text) => text,
-            None => match skills::call(&self.hub, caller, canonical, arguments.clone()).await? {
-                Some(text) => text,
-                None => match usage::call(&self.hub, canonical, arguments.clone()).await? {
-                    Some(text) => text,
-                    None => tools::call(&self.hub, caller, canonical, arguments).await?,
-                },
-            },
-        };
-        Ok(ToolResult {
-            content: vec![Content::Text(text)],
-            structured_content: None,
-        })
+        if let Some(text) = memory::call(&self.hub, caller, canonical, &mut arguments).await? {
+            return Ok(ToolResult::text(text));
+        }
+        if let Some(text) = skills::call(&self.hub, caller, canonical, &mut arguments).await? {
+            return Ok(ToolResult::text(text));
+        }
+        if let Some(text) = usage::call(&self.hub, canonical, &mut arguments).await? {
+            return Ok(ToolResult::text(text));
+        }
+        let text = tools::call(&self.hub, caller, canonical, arguments).await?;
+        Ok(ToolResult::text(text))
     }
 }
 

@@ -457,20 +457,24 @@ pub(crate) async fn call(
     hub: &Hub,
     caller: &ThreadId,
     raw_name: &str,
-    arguments: Value,
+    arguments: &mut Value,
 ) -> Result<Option<Value>> {
     let name = names::canonical(raw_name);
     match name {
-        "read_thread_item" => read_item(hub, caller, name, raw_name, arguments).await,
+        "read_thread_item" => read_item(hub, caller, name, raw_name, arguments.take()).await,
         "list_active_agents" | "list_active_threads" | "list_agents" | "list_threads" => {
-            list_workers(hub, caller, name, raw_name, arguments).await
+            list_workers(hub, caller, name, raw_name, arguments.take()).await
         }
-        "get_agent" | "get_thread" => get_worker(hub, caller, name, raw_name, arguments).await,
+        "get_agent" | "get_thread" => {
+            get_worker(hub, caller, name, raw_name, arguments.take()).await
+        }
         "list_harnesses" if raw_name != "harnesses" => Ok(Some(
             json!({"harnesses":EngineId::ALL.into_iter().map(|engine| { let status=hub.engines().status(engine); json!({"harness":engine,"installation":status.install,"sign_in":status.sign_in,"default_model":status.default_model,"discovery":status.discovery,"model_count":status.models.len()}) }).collect::<Vec<_>>()}),
         )),
-        "list_models" => list_models(hub, caller, name, raw_name, arguments),
-        "find_threads_touching_files" => find_files(hub, caller, name, raw_name, arguments).await,
+        "list_models" => list_models(hub, caller, name, raw_name, arguments.take()),
+        "find_threads_touching_files" => {
+            find_files(hub, caller, name, raw_name, arguments.take()).await
+        }
         _ => Ok(None),
     }
 }

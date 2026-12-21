@@ -53,13 +53,13 @@ pub(crate) async fn call(
     hub: &Hub,
     caller: &ThreadId,
     name: &str,
-    arguments: Value,
+    arguments: &mut Value,
 ) -> Result<Option<String>> {
     let text = match name {
-        "search_marketplace" => search(hub, arguments).await?,
-        "install_marketplace_skill" => install(hub, caller, name, arguments).await?,
-        "adopt_skill" => adopt(hub, caller, name, arguments).await?,
-        "discard_skill" => discard(hub, caller, name, arguments).await?,
+        "search_marketplace" => search(hub, arguments.take()).await?,
+        "install_marketplace_skill" => install(hub, caller, name, arguments.take()).await?,
+        "adopt_skill" => adopt(hub, caller, name, arguments.take()).await?,
+        "discard_skill" => discard(hub, caller, name, arguments.take()).await?,
         _ => return Ok(None),
     };
     Ok(Some(text))

@@ -46,6 +46,13 @@ pub enum StructuredError {
 }
 
 impl ToolResult {
+    pub(crate) fn text(text: String) -> Self {
+        Self {
+            content: vec![Content::Text(text)],
+            structured_content: None,
+        }
+    }
+
     pub(crate) fn structured(value: Value) -> Result<Self, StructuredError> {
         let text = serde_json::to_string(&value).map_err(StructuredError::Encode)?;
         if text.len() > STRUCTURED_LIMIT {

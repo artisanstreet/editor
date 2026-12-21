@@ -80,12 +80,12 @@ pub(crate) async fn call(
     hub: &Hub,
     caller: &ThreadId,
     name: &str,
-    arguments: Value,
+    arguments: &mut Value,
 ) -> Result<Option<String>> {
     let text = match name {
-        "remember" => remember(hub, caller, arguments).await?,
-        "forget" => forget(hub, caller, arguments).await?,
-        "recall" => recall(hub, caller, arguments).await?,
+        "remember" => remember(hub, caller, arguments.take()).await?,
+        "forget" => forget(hub, caller, arguments.take()).await?,
+        "recall" => recall(hub, caller, arguments.take()).await?,
         _ => return Ok(None),
     };
     Ok(Some(text))

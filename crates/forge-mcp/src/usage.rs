@@ -44,11 +44,11 @@ struct Usage {
     refresh: bool,
 }
 
-pub(crate) async fn call(hub: &Hub, name: &str, arguments: Value) -> Result<Option<String>> {
+pub(crate) async fn call(hub: &Hub, name: &str, arguments: &mut Value) -> Result<Option<String>> {
     if name != "get_usage" {
         return Ok(None);
     }
-    let usage: Usage = args(arguments)?;
+    let usage: Usage = args(arguments.take())?;
     let only = usage.harness.as_deref().map(harness).transpose()?;
     let engines: Vec<EngineId> = EngineId::ALL
         .into_iter()
