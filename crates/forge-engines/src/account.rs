@@ -964,6 +964,13 @@ impl SignIn {
     }
 
     #[must_use]
+    pub(crate) fn needs_usage_poll(&self, host: crate::wsl::Host) -> bool {
+        !(host == crate::wsl::Host::Wsl
+            && self.engine == EngineId::Claude
+            && matches!(*self.state.borrow(), SignInState::SignedOut))
+    }
+
+    #[must_use]
     pub(crate) fn subscribe(&self) -> watch::Receiver<SignInState> {
         self.state.subscribe()
     }

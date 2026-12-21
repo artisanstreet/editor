@@ -1,4 +1,5 @@
 use super::Engines;
+use crate::wsl::Host;
 use crate::{Customisation, Launch};
 use artisan_api::{EngineId, McpServer, SignInState, UsageLimits};
 use std::time::Duration;
@@ -34,6 +35,21 @@ impl Engines {
         self.check_pooled(engine, true).await;
     }
 
+    fn usage_readers(&self, host: Host) -> impl Iterator<Item = EngineId> {
+        EngineId::ALL.into_iter().filter(move |engine| {
+            crate::has_usage_reader(*engine)
+                && self.binary(*engine).is_some()
+                && self.slot(*engine).sign_in.needs_usage_poll(host)
+        })
+    }
+
+    fn usage_deadline(&self, host: Host) -> Option<tokio::time::Instant> {
+        self.usage_readers(host)
+            .map(|engine| self.inner.usage.due_at(engine))
+            .chain(self.pooled_usage_due_at(host))
+            .min()
+    }
+
     async fn keep_usage_fresh(&self) {
         let _backfills: Vec<tokio_util::task::AbortOnDropHandle<()>> = EngineId::ALL
             .into_iter()
@@ -61,17 +77,10 @@ impl Engines {
                 )))
             })
             .collect();
+        let host = Host::current();
         let mut changes = self.subscribe();
         loop {
-            let reading: Vec<EngineId> = EngineId::ALL
-                .into_iter()
-                .filter(|engine| crate::has_usage_reader(*engine) && self.binary(*engine).is_some())
-                .collect();
-            let next = reading
-                .iter()
-                .map(|engine| self.inner.usage.due_at(*engine))
-                .chain(self.pooled_usage_due_at())
-                .min();
+            let next = self.usage_deadline(host);
             tokio::select! {
                 () = until(next) => {}
                 change = changes.recv() => match change {
@@ -82,12 +91,12 @@ impl Engines {
                 },
             }
             let now = tokio::time::Instant::now();
-            for engine in reading {
+            for engine in self.usage_readers(host) {
                 if self.inner.usage.due_at(engine) <= now {
                     self.refresh_usage(engine, false).await;
                 }
             }
-            self.refresh_due_pooled_usage(now).await;
+            self.refresh_due_pooled_usage(host, now).await;
         }
     }
 
