@@ -131,6 +131,7 @@ fn an_empty_query_keeps_room_for_recent_threads_after_the_commands() {
     let mut palette = Palette::default();
     palette.refresh(
         Some(&host),
+        false,
         &[super::super::HostSnapshot {
             id: &host,
             name: "Forge",

@@ -468,7 +468,7 @@ impl Shell {
             notifications,
             preferences_changed,
             theme_transition: theme_transition.or_else(|| {
-                (self.entry.setup.take_reveal() || switched)
+                (self.entry.setup.take_reveal() || (switched && self.core.daemon_enabled()))
                     .then(|| self.preferences.theme.is_dark())
             }),
             settings_platform_effects,

@@ -2055,7 +2055,7 @@ impl Workspace {
                     projects: &host.projects,
                 })
                 .collect();
-            palette.refresh(active, &hosts);
+            palette.refresh(active, core.daemon_enabled(), &hosts);
         }
     }
 

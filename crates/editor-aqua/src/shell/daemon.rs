@@ -165,13 +165,14 @@ fn briefing(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> (Vec<Element>, St
                         .get(&entry.project)
                         .is_some_and(|project| !project.removed)
                 })
-                .map(move |entry| (host, entry))
+                .enumerate()
+                .map(move |(rank, entry)| (host, entry, rank))
         })
         .collect::<Vec<_>>();
-    entries.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.at));
+    entries.sort_by_key(|(_, entry, rank)| (*rank, std::cmp::Reverse(entry.at)));
     let mut rows = Vec::new();
     let mut context = Vec::new();
-    for (host, entry) in entries.into_iter().take(6) {
+    for (host, entry, _) in entries.into_iter().take(6) {
         let name = label(host, &entry.project);
         let id = &entry.source.item;
         let thread = &entry.source.thread;
