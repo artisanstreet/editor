@@ -1,5 +1,4 @@
-use crate::shell::layout::{self, TITLEBAR_HEIGHT};
-use crate::ui::kit::pane::split;
+use crate::shell::layout::TITLEBAR_HEIGHT;
 #[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "ios")))]
 use crate::ui::kit::{Caption, CaptionButton};
 use crate::ui::theme::ArtisanTheme;
@@ -21,7 +20,6 @@ use std::{
 pub(crate) const LEAD: &str = "artisan-titlebar-drag-lead";
 pub(crate) const WORDMARK: &str = "artisan-sidebar-wordmark";
 const DRAG: &str = "artisan-titlebar-drag";
-const METER: &str = "artisan-titlebar-meter";
 const MIN: &str = "artisan-desktop-titlebar-minimize";
 const MAX: &str = "artisan-desktop-titlebar-maximize";
 const CLOSE: &str = "artisan-desktop-titlebar-close";
@@ -66,7 +64,7 @@ impl Titlebar {
             .child(drag(DRAG))
             .children(self.controls(theme, window))
             .build();
-        self.measured(content, false, false, TITLEBAR_HEIGHT, window.zoom)
+        self.measured(content, false, TITLEBAR_HEIGHT, window.zoom)
     }
 
     pub(crate) fn workspace(
@@ -74,11 +72,8 @@ impl Titlebar {
         theme: &ArtisanTheme,
         window: &ObservedWindowState,
         header: Vec<Element>,
-        meter: Option<Element>,
-        inspector_width: Option<f32>,
+        trailing: Option<Element>,
     ) -> Element {
-        let meter_right = layout::meter_right(inspector_width);
-        let inset = layout::header_right_inset(meter_right, meter.is_some());
         let mut inner = Container::row()
             .height(Length::Pct(100.0))
             .clip(true)
@@ -91,12 +86,7 @@ impl Titlebar {
         for child in header {
             inner = inner.child(child);
         }
-        inner = inner.child(drag(DRAG)).child(
-            Container::new()
-                .width(inset)
-                .style(Style::new().flex_shrink(0.0))
-                .build(),
-        );
+        inner = inner.child(drag(DRAG));
         let content = Container::row()
             .height(Length::Pct(100.0))
             .clip(true)
@@ -108,52 +98,22 @@ impl Titlebar {
             )
             .child(inner.build())
             .build();
-        let mut root = Container::row()
+        let root = Container::row()
             .width(Length::Pct(100.0))
             .height(crate::frame::strip::bar_height(theme))
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
             .child(content)
+            .children(trailing)
             .children(self.controls(theme, window));
-        let has_meter = meter.is_some();
-        if let Some(meter) = meter {
-            root = root.child(
-                Container::new()
-                    .height(crate::frame::strip::bar_height(theme))
-                    .style(
-                        Style::new()
-                            .absolute_at(None, Some(0.0), Some(meter_right), None)
-                            .align(AlignItems::CENTER),
-                    )
-                    .child(meter)
-                    .build()
-                    .debug_selector(METER),
-            );
-        }
-        if let Some(width) = inspector_width {
-            root = root.child(split(theme).style(Style::new().absolute_at(
-                None,
-                Some(0.0),
-                Some(width - 1.0),
-                Some(0.0),
-            )));
-        }
         self.measured(
             root.build().debug_selector("artisan-desktop-titlebar"),
             true,
-            has_meter,
             crate::frame::strip::bar_height(theme),
             window.zoom,
         )
     }
 
-    fn measured(
-        &self,
-        content: Element,
-        lead: bool,
-        meter: bool,
-        height: f32,
-        zoom: f64,
-    ) -> Element {
+    fn measured(&self, content: Element, lead: bool, height: f32, zoom: f64) -> Element {
         let regions = Rc::clone(&self.regions);
         let factor = crate::measure::narrow(zoom);
         let native = Container::new()
@@ -195,9 +155,6 @@ impl Titlebar {
                     if lead {
                         result.draggable.push(bounds(LEAD)?);
                         result.no_drag.extend(bounds(WORDMARK));
-                    }
-                    if meter {
-                        result.no_drag.push(bounds(METER)?);
                     }
                     for (control, selector) in [
                         (CaptionControl::Minimize, MIN),

@@ -490,6 +490,7 @@ catalog! {
     (TABLER_GIT_BRANCH, "tabler.git-branch", Some("0 0 24 24"), true, "svg/tabler/git-branch.svg"),
     (TABLER_INFO_CIRCLE, "tabler.info-circle", Some("0 0 24 24"), true, "svg/tabler/info-circle.svg"),
     (TABLER_KEY, "tabler.key", Some("0 0 24 24"), true, "svg/tabler/key.svg"),
+    (TABLER_LAYOUT_SIDEBAR_RIGHT, "tabler.layout-sidebar-right", Some("0 0 24 24"), true, "svg/tabler/layout-sidebar-right.svg"),
     (TABLER_LIST_DETAILS, "tabler.list-details", Some("0 0 24 24"), true, "svg/tabler/list-details.svg"),
     (TABLER_LOADER_2, "tabler.loader-2", Some("0 0 24 24"), true, "svg/tabler/loader-2.svg"),
     (TABLER_LOCK, "tabler.lock", Some("0 0 24 24"), true, "svg/tabler/lock.svg"),
