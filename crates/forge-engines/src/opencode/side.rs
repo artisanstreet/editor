@@ -109,6 +109,7 @@ async fn query(
             } else {
                 api.post("/api/session", Some(&json!({
                     "agent": "artisan-summary",
+                    "title": "Artisan summary",
                     "location": { "directory": turn.cwd },
                 }))).await.map_err(call("create a session"))?
             };

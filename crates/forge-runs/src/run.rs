@@ -1378,7 +1378,7 @@ pub(crate) async fn prepare(
             source,
         })?;
     let cwd = working_folder(hub, thread, &input.text).await?;
-    let (launch, mcp_issues, gateway) = if thread.is_automatic_repair() {
+    let (mut launch, mcp_issues, gateway) = if thread.is_automatic_repair() {
         (
             forge_engines::Launch {
                 env: forge_engines::Engines::launch_env(engine, &binary, &home),
@@ -1421,6 +1421,15 @@ pub(crate) async fn prepare(
         launch.readable.extend(image_folder(hub, &thread.id).await?);
         (launch, mcp_issues, gateway)
     };
+    if engine == EngineId::OpenCode && thread.daemon_role().is_some() {
+        launch.session_title = Some(
+            thread
+                .title
+                .as_deref()
+                .unwrap_or("Artisan Daemon")
+                .to_owned(),
+        );
+    }
     let mut config = thread.config.clone();
     config.options.remove("transport");
     if let Some(id) = config.model.as_deref() {

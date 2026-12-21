@@ -31,6 +31,7 @@ pub struct UserInput {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
+    pub session_title: Option<String>,
     pub subagent_limit: artisan_api::SubagentLimit,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,

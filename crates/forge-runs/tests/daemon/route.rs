@@ -439,6 +439,7 @@ async fn a_peer_uses_the_destination_worker_and_only_the_origin_reports_the_resu
 async fn delegate_on_another_engine(personal: EngineId, worker: EngineId) {
     use artisan_api::daemon::relay::{Brief, Reply};
     use artisan_api::{AgentState, PeerWatch};
+    let task_name = "Check the local build";
     let fixture = setup(Arc::new(move |turn, io| {
         Box::pin(async move {
             if turn.thread_id == ProjectId::scratch().conversation() {
@@ -448,6 +449,9 @@ async fn delegate_on_another_engine(personal: EngineId, worker: EngineId) {
                 return Outcome::done();
             }
             assert_eq!(turn.engine, worker);
+            if worker == EngineId::OpenCode {
+                assert_eq!(turn.launch.session_title.as_deref(), Some(task_name));
+            }
             assert!(!turn.input.text.contains("private preference"));
             assert_eq!(turn.config.permissions, Permissions::Auto);
             assert!(turn.input.text.ends_with("Verify the build"));
@@ -479,7 +483,7 @@ async fn delegate_on_another_engine(personal: EngineId, worker: EngineId) {
     let task = hub
         .receive_daemon_task(Brief {
             project,
-            task: "Check".into(),
+            task: task_name.into(),
             prompt: "Verify the build".into(),
         })
         .await

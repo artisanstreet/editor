@@ -723,6 +723,9 @@ async fn open_session(turn: &Turn, api: &Api) -> Result<String, RunError> {
         if let Some(model) = &model {
             body["model"] = model.clone();
         }
+        if let Some(title) = &turn.launch.session_title {
+            body["title"] = json!(title);
+        }
         let created = api
             .post("/api/session", Some(&body))
             .await
