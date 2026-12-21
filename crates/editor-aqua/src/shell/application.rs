@@ -570,7 +570,7 @@ impl<V: SectionViews> ShellApplication<V> {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn browser(
+    pub fn browser(
         mut core: crate::core::Core,
         failures: &[crate::core::OpenCoreError],
         resources: ShellResources,
@@ -1787,19 +1787,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn on_input(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, event: &InputEvent) {
         let _tm = Tm::new("input");
-        #[cfg(target_arch = "wasm32")]
-        if let Some(paste) = &self.browser_paste
-            && let InputEvent::KeyDown(key) = event
-            && [
-                aqua_core::EditingConventions::Pc,
-                aqua_core::EditingConventions::Mac,
-            ]
-            .into_iter()
-            .any(|conventions| conventions.clipboard_command(key).is_some())
-        {
-            paste.sync(self.ui.ui());
-            return;
-        }
         #[cfg(target_arch = "wasm32")]
         self.drain_browser_input(ctx, id);
         for popup in [

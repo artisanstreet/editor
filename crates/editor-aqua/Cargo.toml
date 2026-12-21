@@ -112,6 +112,7 @@ windows-registry = "0.6"
 aqua-ime-tsf = { workspace = true, features = ["double"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+aqua = { workspace = true, features = ["testing"] }
 wasm-bindgen-test = "0.3"
 web-sys = { version = "0.3", features = ["ClipboardEventInit", "DataTransferItem", "DataTransferItemList"] }
 

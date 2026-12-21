@@ -259,6 +259,7 @@ mod browser {
                             return;
                         }
                         event.prevent_default();
+                        event.stop_propagation();
                         if name == "cut"
                             && let Some(target) = &snapshot.cut
                         {
