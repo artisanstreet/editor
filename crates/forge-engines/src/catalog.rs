@@ -70,16 +70,29 @@ pub(crate) enum ListModelsError {
     AntigravityOnlyOrchestrators { hidden: usize },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CommandProbe {
+    Concurrent,
+    AfterModels,
+}
+
 pub(crate) async fn list(
     engine: EngineId,
     program: Program<'_>,
     http: &reqwest::Client,
+    probe: CommandProbe,
 ) -> Result<Listing, ListModelsError> {
     let listing = match host_spec(engine).models {
         ModelSource::ClaudeCatalog => {
-            let (listing, commands) =
-                tokio::join!(claude(http, program.home), claude_commands(&program));
-            let mut listing = listing?;
+            let models = claude(http, program.home);
+            let commands = claude_commands(&program);
+            let (mut listing, commands) = match probe {
+                CommandProbe::Concurrent => {
+                    let (listing, commands) = tokio::join!(models, commands);
+                    (listing?, commands)
+                }
+                CommandProbe::AfterModels => (models.await?, commands.await),
+            };
             match commands {
                 Ok(commands) => listing.commands = Some(commands),
                 Err(error) => {

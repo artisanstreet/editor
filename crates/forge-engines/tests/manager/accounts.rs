@@ -121,6 +121,10 @@ case "$*" in
      printf '{"loggedIn":false}\n'
      exit 1
    fi ;;
+ "-p --input-format stream-json"*)
+   read -r request
+   printf x >> "$PWD/command-starts"
+   printf '%s\n' '{"type":"control_response","response":{"request_id":"artisan-commands","response":{"commands":[{"name":"/restore"}]}}}' ;;
  "auth login") cp "$PWD/next-account" "$PWD/account"; cp "$PWD/next-percentage" "$PWD/percentage" ;;
  "-p /usage"*) printf '{"result":"Current week (all models): %s%% used \302\267 resets Oct 13, 9:59pm (UTC)"}\n' "$(cat "$PWD/percentage")" ;;
  *) exit 1 ;;
@@ -134,6 +138,55 @@ esac
     install::switch(&layout, engine, "1.0.0").unwrap();
     let engines = Engines::new(directory.path());
     (directory, engines, home)
+}
+
+#[tokio::test]
+async fn signed_out_wsl_retries_wait_for_models_before_starting_claude_for_commands() {
+    let (directory, mut engines, home) = claude_that_switches_accounts_on_login();
+    std::sync::Arc::get_mut(&mut engines.inner).unwrap().http = reqwest::Client::builder()
+        .unix_socket(directory.path().join("offline"))
+        .build()
+        .unwrap();
+    let engine = EngineId::Claude;
+    let starts = home.join("command-starts");
+    std::fs::remove_file(home.join("account")).unwrap();
+    assert_eq!(engines.check_sign_in(engine).await, SignInState::SignedOut);
+
+    engines.refresh_models(engine).await.unwrap_err();
+    assert_eq!(std::fs::read(&starts).unwrap(), b"x");
+    engines.retry_models(engine, Host::Wsl).await.unwrap_err();
+    assert_eq!(std::fs::read(&starts).unwrap(), b"x");
+
+    let cache = home.join(".claude/cache/model-catalog");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("served-cc.json"),
+        r#"{"catalog":{"surface":"cc","config":{"id":"cc","models":[{"id":"recovered"}]}}}"#,
+    )
+    .unwrap();
+    let models = engines.retry_models(engine, Host::Wsl).await.unwrap();
+    assert_eq!(models[0].id, "recovered");
+    assert!(
+        engines
+            .commands(engine)
+            .iter()
+            .any(|command| command.name == "restore")
+    );
+    assert_eq!(std::fs::read(&starts).unwrap(), b"xx");
+
+    std::fs::remove_file(cache.join("served-cc.json")).unwrap();
+    engines
+        .retry_models(engine, Host::Native)
+        .await
+        .unwrap_err();
+    assert_eq!(std::fs::read(&starts).unwrap(), b"xxx");
+    std::fs::write(home.join("account"), "back@example.test").unwrap();
+    assert!(matches!(
+        engines.check_sign_in(engine).await,
+        SignInState::SignedIn { .. }
+    ));
+    engines.retry_models(engine, Host::Wsl).await.unwrap_err();
+    assert_eq!(std::fs::read(&starts).unwrap(), b"xxxx");
 }
 
 #[tokio::test]

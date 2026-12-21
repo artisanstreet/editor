@@ -317,7 +317,7 @@ impl Engines {
     ) -> impl Iterator<Item = Arc<Pooled>> {
         self.pooled_accounts(engine)
             .into_iter()
-            .filter(move |account| account.sign_in.needs_usage_poll(host))
+            .filter(move |account| !account.sign_in.signed_out_claude_on_wsl(host))
     }
 
     pub(super) fn pooled_usage_due_at(&self, host: Host) -> Option<tokio::time::Instant> {

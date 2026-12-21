@@ -1,4 +1,4 @@
-use crate::catalog::{self, Listing, Program};
+use crate::catalog::{self, CommandProbe, Listing, Program};
 use crate::engines::{Artifact, Feed, host_spec, meets_minimum};
 use crate::install::{self, Event, Layout, Machine, Resolved};
 use artisan_api::{
@@ -776,7 +776,28 @@ impl Engines {
         result
     }
 
+    async fn retry_models(
+        &self,
+        engine: EngineId,
+        host: crate::wsl::Host,
+    ) -> Result<Arc<[Model]>, RefreshModelsError> {
+        let probe = if self.slot(engine).sign_in.signed_out_claude_on_wsl(host) {
+            CommandProbe::AfterModels
+        } else {
+            CommandProbe::Concurrent
+        };
+        self.read_models(engine, probe).await
+    }
+
     async fn refresh_models(&self, engine: EngineId) -> Result<Arc<[Model]>, RefreshModelsError> {
+        self.read_models(engine, CommandProbe::Concurrent).await
+    }
+
+    async fn read_models(
+        &self,
+        engine: EngineId,
+        probe: CommandProbe,
+    ) -> Result<Arc<[Model]>, RefreshModelsError> {
         let slot = self.slot(engine);
         let observed = {
             let cache = lock(&slot.models);
@@ -824,7 +845,7 @@ impl Engines {
             env: &env,
             home: &home,
         };
-        let result = catalog::list(engine, program, &self.inner.http).await;
+        let result = catalog::list(engine, program, &self.inner.http, probe).await;
         let same_binary = self.binary(engine) == binary;
         let committed = slot.sign_in.with_context(account, || {
             commit_model_refresh(slot, engine, same_binary, generation, result)
