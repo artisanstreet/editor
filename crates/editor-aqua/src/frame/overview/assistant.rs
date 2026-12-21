@@ -1,4 +1,4 @@
-use super::{SURFACE, fact, frame, shrinking};
+use super::{SURFACE, WIDTH, fact, frame, shrinking};
 use crate::core::{Core, Screen, SettingsPage};
 use crate::frame::sidebar::{Command, Event};
 use crate::inspector::Inspector;
@@ -91,6 +91,7 @@ pub(crate) fn assistant(
         move || activity(Event::Navigate(Command::Open(id.clone()))),
     ));
     let mut cards = Container::column()
+        .width(Length::Px(WIDTH))
         .spaced(Space::S8)
         .child(SURFACE.build(theme, vec![rows.build()]));
     if inspector
@@ -132,7 +133,12 @@ pub(crate) fn assistant(
     }
     let list = Scroll::new()
         .layout("column")
-        .style(shrinking().max_height(Length::Px(height)))
+        .style(
+            shrinking()
+                .min_width(Length::Px(0.0))
+                .width(Length::Px(WIDTH))
+                .max_height(Length::Px(height)),
+        )
         .child(cards.build())
         .build()
         .with_key("daemon-card-scroll");
