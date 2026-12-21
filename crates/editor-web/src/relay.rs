@@ -2,7 +2,7 @@ use crate::{Preview, header_value, no_store};
 use axum::{
     extract::{
         Path, State,
-        ws::{Message as BrowserFrame, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message as BrowserFrame, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
@@ -214,7 +214,16 @@ async fn forward(browser: WebSocket, relay: RelaySocket) -> Result<(), ForwardEr
                 RelayFrame::Text(text) => BrowserFrame::Text(text.as_str().into()),
                 RelayFrame::Binary(bytes) => BrowserFrame::Binary(bytes),
                 RelayFrame::Ping(_) | RelayFrame::Pong(_) | RelayFrame::Frame(_) => continue,
-                RelayFrame::Close(_) => break,
+                RelayFrame::Close(close) => {
+                    let frame = close.map(|close| CloseFrame {
+                        code: close.code.into(),
+                        reason: close.reason.as_str().into(),
+                    });
+                    return to_browser
+                        .send(BrowserFrame::Close(frame))
+                        .await
+                        .map_err(ForwardError::WriteBrowser);
+                }
             };
             to_browser
                 .send(frame)
