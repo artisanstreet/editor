@@ -208,7 +208,6 @@ pub struct ShellApplication<V> {
     desktop_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 4],
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub browser_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub motion_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -525,7 +524,6 @@ impl<V: SectionViews> ShellApplication<V> {
             &mut self.microphone_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
-            &mut self.browser_popup,
             &mut self.motion_popup,
             &mut self.zoom_popup,
             &mut self.subagent_popup,
@@ -663,7 +661,6 @@ impl<V: SectionViews> ShellApplication<V> {
             desktop_popups: Default::default(),
             streaming_popup: None,
             artwork_popup: None,
-            browser_popup: None,
             motion_popup: None,
             zoom_popup: None,
             subagent_popup: None,
@@ -1118,7 +1115,6 @@ impl<V: SectionViews> ShellApplication<V> {
         }
         close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
         close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
-        close_popup(self.ui.ui_mut(), &mut self.browser_popup);
         close_popup(self.ui.ui_mut(), &mut self.motion_popup);
         close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
         close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
@@ -1297,23 +1293,6 @@ impl<V: SectionViews> ShellApplication<V> {
             self.ui.ui_mut(),
             &mut self.artwork_popup,
             "settings-displayed-artwork",
-            content,
-            now,
-        );
-        let open = settings_open && workspace.settings.browser_select.borrow().is_open();
-        let content = open.then(|| {
-            crate::settings::view::browser_menu(
-                &workspace.settings,
-                &self.shell.core,
-                &theme,
-                workspace.settings_emit(),
-            )
-            .into_parts()
-        });
-        sync_popup(
-            self.ui.ui_mut(),
-            &mut self.browser_popup,
-            "settings-search-browser",
             content,
             now,
         );
@@ -1947,7 +1926,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             &mut self.microphone_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
-            &mut self.browser_popup,
             &mut self.motion_popup,
             &mut self.zoom_popup,
             &mut self.subagent_popup,

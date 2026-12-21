@@ -144,7 +144,6 @@ pub(crate) enum Menu {
     Microphone,
     Streaming,
     Desktop,
-    Browser,
     Motion,
     Artwork,
     Subagents,
@@ -181,8 +180,6 @@ pub struct SettingsController {
     pub desktops: super::desktops::Controls,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub motion_select: Rc<RefCell<editor_ui::select::SelectState<Option<bool>>>>,
-    pub browser_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::Browser>>>,
-    pub(crate) installed_browsers: Vec<String>,
     pub(crate) browser_icons: super::browser_view::Icons,
     pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
@@ -259,10 +256,6 @@ impl Default for SettingsController {
             motion_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
-            browser_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                web_time::Instant::now(),
-            ))),
-            installed_browsers: Vec::new(),
             browser_icons: super::browser_view::Icons::default(),
             artwork_thumbnails: HashMap::new(),
             artwork_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
@@ -420,10 +413,6 @@ impl SettingsController {
                 .advance_edges(ui, theme, reduced, now),
             Menu::Motion => self
                 .motion_select
-                .borrow()
-                .advance_edges(ui, theme, reduced, now),
-            Menu::Browser => self
-                .browser_select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
             Menu::Artwork => self
@@ -671,14 +660,6 @@ impl SettingsController {
         let mut form = self.prompt.clone();
         form.park();
         self.parked_prompts.insert(host, (form, text));
-    }
-
-    pub fn installed_browsers(&self) -> &[String] {
-        &self.installed_browsers
-    }
-
-    pub fn list_installed_browsers(&mut self, names: Vec<String>) {
-        self.installed_browsers = names;
     }
 
     pub(crate) fn set_editor_setting(&mut self, core: &mut Core, key: &'static str, value: Value) {

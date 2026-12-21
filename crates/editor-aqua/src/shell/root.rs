@@ -107,7 +107,6 @@ struct AppMedia {
 type BrowserLookup = std::sync::mpsc::Receiver<crate::shell::browser::Found>;
 
 struct ResolvedBrowser {
-    preferred: Option<String>,
     browser: Option<crate::shell::browser::Browser>,
     icon: Option<aqua::images::ImageHandle>,
 }

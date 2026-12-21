@@ -93,16 +93,7 @@ pub fn program_of(command: &str) -> Option<PathBuf> {
 }
 
 #[must_use]
-pub fn pick(
-    installed: Vec<Browser>,
-    preferred: Option<&str>,
-    default_handler: Option<&str>,
-) -> Option<Browser> {
-    let named = preferred.and_then(|name| {
-        installed
-            .iter()
-            .position(|browser| browser.name.eq_ignore_ascii_case(name.trim()))
-    });
+pub fn pick(installed: Vec<Browser>, default_handler: Option<&str>) -> Option<Browser> {
     let default = default_handler.and_then(|handler| {
         installed.iter().position(|browser| {
             browser
@@ -111,9 +102,7 @@ pub fn pick(
                 .is_some_and(|own| own.eq_ignore_ascii_case(handler))
         })
     });
-    let index = named
-        .or(default)
-        .or_else(|| (!installed.is_empty()).then_some(0))?;
+    let index = default.or_else(|| (!installed.is_empty()).then_some(0))?;
     installed.into_iter().nth(index)
 }
 
@@ -171,46 +160,19 @@ fn candidates() -> (Vec<Browser>, Option<String>) {
     (Vec::new(), None)
 }
 
-fn resolve(preferred: Option<&str>) -> Option<Browser> {
+fn resolve() -> Option<Browser> {
     let (installed, default) = candidates();
-    pick(installed, preferred, default.as_deref())
-}
-
-#[must_use]
-pub fn names(installed: &[Browser]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for browser in installed {
-        let name = browser.name.trim();
-        if !name.is_empty() && !names.iter().any(|known| known.eq_ignore_ascii_case(name)) {
-            names.push(name.to_owned());
-        }
-    }
-    names.sort_by_key(|name| name.to_lowercase());
-    names
-}
-
-pub(crate) fn list() -> std::io::Result<std::sync::mpsc::Receiver<Vec<String>>> {
-    let (listed, receiver) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("browser-list".into())
-        .spawn(move || {
-            if listed.send(names(&candidates().0)).is_err() {
-                tracing::debug!("the browser list finished after its settings moved on");
-            }
-        })?;
-    Ok(receiver)
+    pick(installed, default.as_deref())
 }
 
 pub(crate) type Found = (Option<Browser>, Option<aqua::prelude::FileIcon>);
 
-pub(crate) fn look_up(
-    preferred: Option<String>,
-) -> std::io::Result<std::sync::mpsc::Receiver<Found>> {
+pub(crate) fn look_up() -> std::io::Result<std::sync::mpsc::Receiver<Found>> {
     let (found, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("browser-lookup".into())
         .spawn(move || {
-            let browser = resolve(preferred.as_deref());
+            let browser = resolve();
             let icon = browser
                 .as_ref()
                 .and_then(|browser| aqua::prelude::file_icon(&browser.program, 32));

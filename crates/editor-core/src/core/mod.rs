@@ -61,7 +61,7 @@ pub use resident::ResidentBytes;
 pub use screen::{DeepLinkError, DraggedThread, Screen, SettingsPage, SettingsSection};
 pub use services::{DialRelay, RelayDialRequest, RelayRoute, Services};
 pub use settings::{
-    Artwork, Browser, DisplayedArtwork, EditorPreferences, Fonts, SetSettingError, Settings,
+    Artwork, DisplayedArtwork, EditorPreferences, Fonts, SetSettingError, Settings,
     StoredSettingError, Streaming, ThemePreference,
 };
 pub use settings_writer::{SettingsSave, SettingsShutdown, drain_settings};

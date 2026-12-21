@@ -1,4 +1,4 @@
-use editor_aqua::shell::browser::{Browser, Engine, desktop_entry, names, pick, program_of};
+use editor_aqua::shell::browser::{Browser, Engine, desktop_entry, pick, program_of};
 use std::path::PathBuf;
 
 fn browser(name: &str, program: &str, handler: Option<&str>) -> Browser {
@@ -31,7 +31,7 @@ fn the_program_is_read_from_quoted_and_bare_open_commands() {
 }
 
 #[test]
-fn the_named_browser_wins_then_the_system_default_then_the_first() {
+fn a_search_opens_the_system_default_browser_then_the_first() {
     let installed = || {
         vec![
             browser("Google Chrome", "chrome.exe", Some("ChromeHTML")),
@@ -39,21 +39,10 @@ fn the_named_browser_wins_then_the_system_default_then_the_first() {
             browser("Microsoft Edge", "msedge.exe", Some("MSEdgeHTM")),
         ]
     };
-    let name = |preferred, default| pick(installed(), preferred, default).map(|found| found.name);
-    assert_eq!(
-        name(Some("helium"), Some("MSEdgeHTM")).as_deref(),
-        Some("Helium")
-    );
-    assert_eq!(
-        name(None, Some("msedgehtm")).as_deref(),
-        Some("Microsoft Edge")
-    );
-    assert_eq!(
-        name(Some("Not installed"), Some("MSEdgeHTM")).as_deref(),
-        Some("Microsoft Edge")
-    );
-    assert_eq!(name(None, None).as_deref(), Some("Google Chrome"));
-    assert_eq!(pick(Vec::new(), Some("Helium"), None), None);
+    let name = |default| pick(installed(), default).map(|found| found.name);
+    assert_eq!(name(Some("msedgehtm")).as_deref(), Some("Microsoft Edge"));
+    assert_eq!(name(None).as_deref(), Some("Google Chrome"));
+    assert_eq!(pick(Vec::new(), Some("MSEdgeHTM")), None);
 }
 
 const CHROME: &str = "[Desktop Entry]
@@ -155,16 +144,4 @@ fn the_default_browser_is_read_from_the_default_applications_only() {
         ["gone.desktop", "firefox.desktop"]
     );
     assert!(desktop_entry::default_handlers("[Default Applications]\n").is_empty());
-}
-
-#[test]
-fn installed_browsers_are_offered_once_each_in_alphabetical_order() {
-    let installed = [
-        browser("Microsoft Edge", "msedge.exe", Some("MSEdgeHTM")),
-        browser("Helium", "helium/chrome.exe", Some("HeliumHTM.X")),
-        browser("helium", "per-user/helium/chrome.exe", None),
-        browser("  ", "nameless.exe", None),
-        browser("firefox", "firefox.exe", Some("FirefoxURL")),
-    ];
-    assert_eq!(names(&installed), ["firefox", "Helium", "Microsoft Edge"]);
 }

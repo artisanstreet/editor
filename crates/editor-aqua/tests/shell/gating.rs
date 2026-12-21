@@ -370,14 +370,14 @@ fn rebuilds_follow_state_changes_and_effect_only_focus_is_applied() {
     assert_eq!(builds.get(), 2);
     app.shell
         .core
-        .set_setting("browser", serde_json::json!("Helium"))
-        .expect("the browser setting saves");
+        .set_setting("font_set", serde_json::json!("system"))
+        .expect("the font setting saves");
     aqua.dispatch_wake(&mut app, id);
     assert_eq!(builds.get(), 3);
     app.shell
         .core
-        .set_setting("browser", serde_json::json!("Helium"))
-        .expect("the browser setting saves");
+        .set_setting("font_set", serde_json::json!("system"))
+        .expect("the font setting saves");
     aqua.dispatch_wake(&mut app, id);
     assert_eq!(builds.get(), 3);
     size.width = 900.0;

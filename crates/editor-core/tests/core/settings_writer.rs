@@ -110,71 +110,80 @@ fn drain_until(core: &mut Core, what: &str, mut done: impl FnMut(&Core) -> bool)
 
 #[test]
 fn an_older_failed_save_does_not_undo_a_newer_choice() {
-    let folder = Folder::new(&json!({"browser": "first"}));
+    let folder = Folder::new(&json!({"speech_language": "first"}));
     let mut core = folder.core();
     folder.slow_disk();
-    core.set_setting("browser", json!("second"))
+    core.set_setting("speech_language", json!("second"))
         .expect("the first change is taken");
     let first_save = folder.save_opened();
-    core.set_setting("browser", json!("third"))
+    core.set_setting("speech_language", json!("third"))
         .expect("the newer change is taken");
     folder.read_only();
-    answer(first_save, &json!({"browser": "first"}));
+    answer(first_save, &json!({"speech_language": "first"}));
     let second_save = last_save_opened(&folder.settings());
     core.drain();
     core.drain();
 
     assert_eq!(
-        core.settings().get("browser"),
+        core.settings().get("speech_language"),
         Some(&json!("third")),
         "the failed older save leaves the newer choice on screen"
     );
     assert!(matches!(core.settings_save(), SettingsSave::Saving));
 
     folder.writable();
-    answer(second_save, &json!({"browser": "first"}));
+    answer(second_save, &json!({"speech_language": "first"}));
     drain_until(&mut core, "the newer save to land", |core| {
         matches!(core.settings_save(), SettingsSave::Saved)
     });
-    assert_eq!(core.settings().get("browser"), Some(&json!("third")));
-    assert_eq!(folder.stored(), json!({"browser": "third"}));
+    assert_eq!(
+        core.settings().get("speech_language"),
+        Some(&json!("third"))
+    );
+    assert_eq!(folder.stored(), json!({"speech_language": "third"}));
 }
 
 #[test]
 fn a_rolled_back_change_stays_reported_after_a_later_save_lands() {
-    let folder = Folder::new(&json!({"browser": "first", "dark_mode": false}));
+    let folder = Folder::new(&json!({"speech_language": "first", "dark_mode": false}));
     let mut core = folder.core();
     folder.slow_disk();
-    core.set_setting("browser", json!("second"))
+    core.set_setting("speech_language", json!("second"))
         .expect("the first change is taken");
     let first_save = folder.save_opened();
     core.set_setting("dark_mode", json!(true))
         .expect("the other change is taken");
     folder.read_only();
-    answer(first_save, &json!({"browser": "first", "dark_mode": false}));
+    answer(
+        first_save,
+        &json!({"speech_language": "first", "dark_mode": false}),
+    );
     let second_save = last_save_opened(&folder.settings());
     folder.writable();
     answer(
         second_save,
-        &json!({"browser": "first", "dark_mode": false, "font_set": "system"}),
+        &json!({"speech_language": "first", "dark_mode": false, "font_set": "system"}),
     );
     drain_until(&mut core, "the later save to land", |core| {
         core.settings().get("font_set") == Some(&json!("system"))
     });
 
-    assert_eq!(core.settings().get("browser"), Some(&json!("first")));
+    assert_eq!(
+        core.settings().get("speech_language"),
+        Some(&json!("first"))
+    );
     assert_eq!(core.settings().get("dark_mode"), Some(&json!(true)));
     assert!(
         matches!(
             core.settings_save(),
             SettingsSave::Failed(failure)
-                if matches!(&**failure, SetSettingError::Save { key, .. } if key == "browser")
+                if matches!(&**failure, SetSettingError::Save { key, .. } if key == "speech_language")
         ),
-        "the indicator keeps saying the browser change was lost, not Saved"
+        "the indicator keeps saying the language change was lost, not Saved"
     );
     assert_eq!(
         folder.stored(),
-        json!({"browser": "first", "dark_mode": true, "font_set": "system"})
+        json!({"speech_language": "first", "dark_mode": true, "font_set": "system"})
     );
 }
 
@@ -229,7 +238,7 @@ fn closing_the_editor_waits_for_every_queued_settings_change() {
     core.set_setting("dark_mode", json!(true))
         .expect("the first change is taken");
     let first_save = last_save_opened(&folder.settings());
-    core.set_setting("browser", json!("helium"))
+    core.set_setting("speech_language", json!("nb"))
         .expect("the queued change is taken");
     drop(core);
 
@@ -244,6 +253,6 @@ fn closing_the_editor_waits_for_every_queued_settings_change() {
     });
     assert_eq!(
         folder.stored(),
-        json!({"dark_mode": true, "browser": "helium"})
+        json!({"dark_mode": true, "speech_language": "nb"})
     );
 }

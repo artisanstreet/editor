@@ -32,7 +32,7 @@ pub struct Shell {
     pub(crate) live: crate::shell::live_throttle::LiveThrottle,
     pub(crate) build: BuildInfo,
     images: ImageAssets,
-    window_active: bool,
+    pub(crate) window_active: bool,
     pub(crate) insets: aqua_protocol::ViewInsets,
     pub(crate) posture: aqua_protocol::Posture,
 }

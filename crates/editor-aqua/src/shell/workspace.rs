@@ -131,8 +131,6 @@ impl SettingsPlatformEffect {
             | ViewAction::SetHighContrast(_)
             | ViewAction::MotionMenu(_)
             | ViewAction::SetReducedMotion(_)
-            | ViewAction::BrowserMenu(_)
-            | ViewAction::SetBrowser(_)
             | ViewAction::ZoomMenu(_)
             | ViewAction::SetZoom(_)
             | ViewAction::StreamingMenu(_)
