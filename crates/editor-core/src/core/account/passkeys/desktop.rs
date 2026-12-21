@@ -1,26 +1,20 @@
 use super::{
-    Assertion, BoxFuture, CreationChallenge, PromptError, PromptPasskeys, Registration,
-    SignInChallenge,
+    PromptError,
+    bridge::{Bridge, BuildError, DecodeError, LIMIT, MAX_REPLY, Reply, Request},
 };
 use aqua::prelude::{OpenError, OpenTarget};
-use artisan_account::network::passkeys::{Bytes, PasskeyUser};
 use axum::{
     Router,
-    extract::Request as HttpRequest,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Request as HttpRequest, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
-    response::Response,
-    response::{Html, IntoResponse, Redirect},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use std::{io, net::Ipv4Addr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot};
 
-const LIMIT: Duration = Duration::from_secs(180);
 const SECURITY: [(header::HeaderName, &str); 4] = [
     (header::CACHE_CONTROL, "no-store"),
     (header::REFERRER_POLICY, "no-referrer"),
@@ -32,19 +26,13 @@ const SECURITY: [(header::HeaderName, &str); 4] = [
 ];
 
 #[derive(Debug, thiserror::Error)]
-enum DesktopError {
+pub(super) enum DesktopError {
     #[error("could not bind a loopback port for the passkey request")]
     Listen(#[source] io::Error),
     #[error("could not read the passkey listener address")]
     Address(#[source] io::Error),
-    #[error("could not generate the passkey request state")]
-    Random(#[source] getrandom::Error),
-    #[error("could not encode the passkey challenge on port {port}")]
-    Encode {
-        port: u16,
-        #[source]
-        source: serde_json::Error,
-    },
+    #[error("could not prepare the desktop passkey request")]
+    Prepare(#[from] BuildError),
     #[error("could not open the passkey prompt on port {port}")]
     Open {
         port: u16,
@@ -73,56 +61,9 @@ impl From<DesktopError> for PromptError {
     }
 }
 
-#[derive(Serialize)]
-#[serde(tag = "_tag")]
-enum Request<'a> {
-    Sign {
-        challenge: &'a Bytes,
-        rp_id: &'a str,
-    },
-    Create {
-        challenge: &'a Bytes,
-        rp_id: &'a str,
-        user: &'a PasskeyUser,
-        exclude: &'a [Bytes],
-    },
-}
-
-#[derive(Serialize)]
-struct Offer<'a> {
-    state: &'a str,
-    port: u16,
-    #[serde(flatten)]
-    request: Request<'a>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "_tag", deny_unknown_fields)]
-enum Reply {
-    Signed {
-        state: String,
-        credential: Assertion,
-    },
-    Created {
-        state: String,
-        credential: Registration,
-    },
-    Dismissed {
-        state: String,
-    },
-}
-
-#[derive(Clone, Copy)]
-enum Ceremony {
-    Sign,
-    Create,
-}
-
 struct Exchange {
     authority: String,
-    destination: String,
-    token: String,
-    ceremony: Ceremony,
+    bridge: Bridge,
     sender: Mutex<Option<oneshot::Sender<Reply>>>,
 }
 
@@ -131,17 +72,6 @@ impl Exchange {
         headers
             .get(header::HOST)
             .is_some_and(|host| host == self.authority.as_str())
-    }
-
-    fn accepts(&self, answer: &Reply) -> bool {
-        match (self.ceremony, answer) {
-            (_, Reply::Dismissed { state })
-            | (Ceremony::Sign, Reply::Signed { state, .. })
-            | (Ceremony::Create, Reply::Created { state, .. }) => *state == self.token,
-            (Ceremony::Create, Reply::Signed { .. }) | (Ceremony::Sign, Reply::Created { .. }) => {
-                false
-            }
-        }
     }
 }
 
@@ -165,10 +95,10 @@ async fn start(
     State(exchange): State<Arc<Exchange>>,
     Path(token): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    if token != exchange.token {
+    if token != exchange.bridge.token() {
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok((SECURITY, Redirect::to(&exchange.destination)))
+    Ok((SECURITY, Redirect::to(exchange.bridge.destination())))
 }
 
 async fn finish(
@@ -183,27 +113,12 @@ async fn finish(
     {
         return StatusCode::FORBIDDEN;
     }
-    let bytes = match URL_SAFE_NO_PAD.decode(body) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::debug!(%error, "invalid passkey reply encoding");
-            return StatusCode::BAD_REQUEST;
-        }
+    let reply = match exchange.bridge.decode(&body) {
+        Ok(reply) => reply,
+        Err(DecodeError::Mismatched) => return StatusCode::FORBIDDEN,
+        Err(DecodeError::TooLong) => return StatusCode::PAYLOAD_TOO_LARGE,
+        Err(DecodeError::Encoding(_) | DecodeError::Json(_)) => return StatusCode::BAD_REQUEST,
     };
-    let reply: Reply = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::debug!(
-                line = error.line(),
-                column = error.column(),
-                "invalid passkey reply structure"
-            );
-            return StatusCode::BAD_REQUEST;
-        }
-    };
-    if !exchange.accepts(&reply) {
-        return StatusCode::FORBIDDEN;
-    }
     let mut guard = exchange
         .sender
         .lock()
@@ -241,42 +156,25 @@ impl Desktop {
         Self::new(|url| OpenTarget::url(url)?.execute())
     }
 
-    async fn prompt(self, request: Request<'_>) -> Result<Reply, DesktopError> {
+    pub(super) async fn prompt(self, request: Request<'_>) -> Result<Reply, DesktopError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(DesktopError::Listen)?;
         let port = listener.local_addr().map_err(DesktopError::Address)?.port();
-        let mut random = [0u8; 32];
-        getrandom::fill(&mut random).map_err(DesktopError::Random)?;
-        let token = URL_SAFE_NO_PAD.encode(random);
-        let ceremony = match request {
-            Request::Sign { .. } => Ceremony::Sign,
-            Request::Create { .. } => Ceremony::Create,
-        };
-        let offer = Offer {
-            state: &token,
-            port,
-            request,
-        };
-        let encoded = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&offer).map_err(|source| DesktopError::Encode { port, source })?,
-        );
+        let bridge = Bridge::new(port, request)?;
         let authority = format!("127.0.0.1:{port}");
-        let local = format!("http://{authority}/passkey/start/{token}");
-        let destination = format!("{}/desktop/passkey#{encoded}", crate::core::AUTH_ORIGIN);
+        let local = format!("http://{authority}/passkey/start/{}", bridge.token());
         let (sender, receiver) = oneshot::channel();
         let exchange = Arc::new(Exchange {
             authority,
-            destination,
-            token,
-            ceremony,
+            bridge,
             sender: Mutex::new(Some(sender)),
         });
         let app = Router::new()
             .route("/passkey/start/{state}", get(start))
             .route(
                 "/passkey/return",
-                get(async || (SECURITY, Html(include_str!("desktop/return.html")))),
+                get(async || (SECURITY, Html(artisan_account::browser::PASSKEY_RETURN))),
             )
             .route(
                 "/passkey/return.ts",
@@ -289,7 +187,7 @@ impl Desktop {
                 }),
             )
             .route("/passkey/finish", post(finish))
-            .layer(DefaultBodyLimit::max(128 * 1024))
+            .layer(DefaultBodyLimit::max(MAX_REPLY))
             .layer(middleware::from_fn_with_state(
                 Arc::clone(&exchange),
                 verify_host,
@@ -312,51 +210,5 @@ impl Desktop {
             },
             () = tokio::time::sleep(LIMIT) => Err(DesktopError::TimedOut { port, limit: LIMIT }),
         }
-    }
-}
-
-impl PromptPasskeys for Desktop {
-    fn create(
-        &self,
-        challenge: &CreationChallenge,
-    ) -> BoxFuture<'static, Result<Registration, PromptError>> {
-        let this = self.clone();
-        let challenge = challenge.clone();
-        Box::pin(async move {
-            let request = Request::Create {
-                challenge: &challenge.challenge,
-                rp_id: &challenge.rp_id,
-                user: &challenge.user,
-                exclude: &challenge.exclude,
-            };
-            match this.prompt(request).await? {
-                Reply::Created { credential, .. } => Ok(credential),
-                Reply::Dismissed { .. } => Err(PromptError::Dismissed),
-                Reply::Signed { .. } => {
-                    unreachable!("invariant: enrollment only accepts a registration")
-                }
-            }
-        })
-    }
-
-    fn sign(
-        &self,
-        challenge: &SignInChallenge,
-    ) -> BoxFuture<'static, Result<Assertion, PromptError>> {
-        let this = self.clone();
-        let challenge = challenge.clone();
-        Box::pin(async move {
-            let request = Request::Sign {
-                challenge: &challenge.challenge,
-                rp_id: &challenge.rp_id,
-            };
-            match this.prompt(request).await? {
-                Reply::Signed { credential, .. } => Ok(credential),
-                Reply::Dismissed { .. } => Err(PromptError::Dismissed),
-                Reply::Created { .. } => {
-                    unreachable!("invariant: sign-in only accepts an assertion")
-                }
-            }
-        })
     }
 }

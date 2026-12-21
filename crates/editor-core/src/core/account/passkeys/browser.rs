@@ -38,7 +38,7 @@ impl From<BrowserError> for PromptError {
     }
 }
 
-fn rejected(reason: JsValue) -> PromptError {
+pub(super) fn rejected(reason: JsValue) -> PromptError {
     let Ok(error) = reason.dyn_into::<DomException>() else {
         return BrowserError::Unexpected.into();
     };
@@ -65,8 +65,12 @@ fn credentials() -> Result<CredentialsContainer, PromptError> {
 }
 
 pub(super) fn installed() -> PasskeyPrompt {
-    match credentials() {
-        Ok(_) => PasskeyPrompt::available(Browser),
+    match credentials().and_then(|_| {
+        let window = web_sys::window().ok_or(BrowserError::Unavailable)?;
+        super::preview::Preview::detect(&window)
+    }) {
+        Ok(Some(preview)) => preview,
+        Ok(None) => PasskeyPrompt::available(Browser),
         Err(error) => {
             tracing::debug!(error = %diagnostics::chain(&error), "passkeys unavailable");
             PasskeyPrompt::Unsupported

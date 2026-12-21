@@ -5,6 +5,9 @@ use std::{io, time::Duration};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[cfg(not(target_arch = "wasm32"))]
+pub const PASSKEY_RETURN: &str = include_str!("browser/return.html");
+
+#[cfg(not(target_arch = "wasm32"))]
 const REQUEST_LIMIT: usize = 16 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const READ_TIMEOUT: Duration = Duration::from_secs(5);

@@ -46,7 +46,7 @@ js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "AbortController", "AbortSignal", "AuthenticatorAssertionResponse", "AuthenticatorAttestationResponse",
-    "AuthenticatorResponse", "AuthenticatorSelectionCriteria", "Credential", "CredentialCreationOptions",
+    "AuthenticatorResponse", "AuthenticatorSelectionCriteria", "BroadcastChannel", "MessageEvent", "Credential", "CredentialCreationOptions",
     "CredentialRequestOptions", "CredentialsContainer", "DomException", "Location", "MediaQueryList", "Navigator",
     "PublicKeyCredential", "PublicKeyCredentialCreationOptions", "PublicKeyCredentialDescriptor",
     "PublicKeyCredentialParameters", "PublicKeyCredentialRequestOptions", "PublicKeyCredentialRpEntity",

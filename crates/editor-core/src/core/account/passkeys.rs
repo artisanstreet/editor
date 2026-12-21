@@ -6,10 +6,19 @@ use artisan_account::network::{
 };
 use std::{error::Error, sync::Arc};
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    windows,
+    target_arch = "wasm32"
+))]
+mod bridge;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod desktop;
+#[cfg(target_arch = "wasm32")]
+mod preview;
 #[cfg(target_os = "ios")]
 mod system;
 
