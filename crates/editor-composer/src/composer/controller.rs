@@ -634,6 +634,45 @@ impl Composer {
         let config = self
             .picker
             .model_config(host, self.effective_config(host), engine, id)?;
+        self.switch_to(host, config)
+    }
+
+    pub(crate) fn choose_axis(
+        &mut self,
+        host: &HostData,
+        target: &super::model_hover::ModelTarget,
+        axis: picker::Axis,
+        index: usize,
+    ) -> Option<EngineConfig> {
+        if !self.matches_host(host) || !self.metadata_ready(host) || !self.draft_editable() {
+            return None;
+        }
+        let current = self.effective_config(host);
+        let chosen = current.as_ref().is_some_and(|config| {
+            config
+                .model
+                .as_deref()
+                .is_some_and(|id| target.is(config.engine, id))
+        });
+        let shown = self
+            .picker
+            .model_config(host, current, target.engine, &target.id)?;
+        let model = picker::configured_model(host, &shown);
+        let config = self
+            .picker
+            .axis_options(axis, &shown, model)
+            .into_iter()
+            .nth(index)?
+            .apply;
+        if chosen {
+            self.config = Some(config.clone());
+            self.edited();
+            return Some(config);
+        }
+        self.switch_to(host, config)
+    }
+
+    fn switch_to(&mut self, host: &HostData, config: EngineConfig) -> Option<EngineConfig> {
         let prompt = match &self.target {
             ComposerTarget::Thread { thread, .. } => host.runs.get(thread).and_then(|run| {
                 super::model_switch::prompt(run, host.engines.get(&run.engine), config.clone())

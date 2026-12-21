@@ -436,8 +436,9 @@ fn every_setting_engine() -> artisan_api::EngineStatus {
 #[test]
 fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
     use editor_aqua::composer::controller::ComposerTarget;
+    use editor_aqua::composer::model_hover::ModelTarget;
     use editor_aqua::composer::picker::Menu;
-    use editor_aqua::composer::view::ComposerOwner;
+    use editor_aqua::composer::view::{ComposerAction, ComposerOwner};
 
     let theme = largest_text();
     let (_directory, mut core, host) = picker_host("picker-largest-text");
@@ -455,6 +456,7 @@ fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
         },
         std::rc::Rc::new(|_| {}),
     );
+    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
     {
         let mut composer = owner.controller.borrow_mut();
         composer.config = Some(EngineConfig {
@@ -463,17 +465,22 @@ fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
         });
         composer.open_picker(Menu::Model, core.host(&host).unwrap());
     }
-    let menu = owner
-        .model_menu(
+    owner.dispatch_with_change(
+        &mut core,
+        ComposerAction::ShowModelOptions(ModelTarget {
+            engine: EngineId::Claude,
+            id: "every-setting".into(),
+        }),
+        None,
+    );
+    let (_, options) = owner
+        .model_options(
             &theme,
             core.host(&host).unwrap(),
             aqua_core::Size::new(1400.0, 1400.0),
-            0.0,
-            &aqua::images::ImageAssets::default(),
-            std::time::Instant::now(),
         )
         .unwrap();
-    let app = test_support::editor::ui::mounted(1400.0, 1400.0, menu);
+    let app = test_support::editor::ui::mounted(1400.0, 1400.0, options);
     let tree = app.tree();
     let rows: Vec<_> = [
         "Thinking",

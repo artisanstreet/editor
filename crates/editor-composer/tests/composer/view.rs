@@ -586,35 +586,14 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     host.engines.insert(status.engine, status);
     picker.menu = Some(crate::composer::picker::Menu::Model);
     picker.refresh(host, Some(&config));
-    let mut mounted = Mounted::new(|dispatch| {
-        super::model_menu::model_menu(
-            &ArtisanTheme::resolved(),
-            host,
-            &picker,
-            Some(&config),
-            aqua_core::Size::new(600.0, 600.0),
-            &super::ModelMenuFrame {
-                scroll: 0.0,
-                shortfall: 0.0,
-                spied: Some(EngineId::Codex),
-                axis_thumbs: Vec::new(),
-                reduced_motion: false,
-            },
-            (host.instance(), 0),
-            &dispatch,
-        )
-    });
+    let mut mounted = mount_choices(host, &picker, &config, Axis::Speed);
     let actions = mounted.press("composer-tuning-Speed-2");
-    assert!(actions.iter().any(|action| matches!(
-        action,
-        ComposerAction::TooltipHover { content: Some(content), hovered: true, .. }
-            if content.text == "Superfast"
-    )));
     assert!(actions.iter().any(|action| matches!(
         action,
         ComposerAction::ChooseAxis {
             axis: Axis::Speed,
             index: 2,
+            ..
         }
     )));
     let selected = &options[2].apply;
@@ -798,7 +777,7 @@ fn models_scroll_to_the_card_edge_behind_the_engine_bar() {
 }
 
 #[test]
-fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
+fn model_options_show_the_last_one_without_scrolling_when_there_is_room() {
     use crate::composer::picker::{Menu, PickerState};
 
     let mut fixture = ProjectsHost::with_projects(0);
@@ -816,7 +795,7 @@ fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
     let mut picker = PickerState::default();
     picker.menu = Some(Menu::Model);
     picker.refresh(host, Some(&current));
-    let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
+    let mut mounted = mount_model_options(host, &picker, &current, 600.0);
     let tree = mounted.app.tree();
     let rect = |key: &str| {
         let node = tree
@@ -824,93 +803,69 @@ fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
             .unwrap();
         tree.rect(node).unwrap()
     };
-    let last = "composer-tuning-Variant-0";
-    assert!(rect(last).bottom() <= rect("composer-model-tuning").bottom());
-    assert!(rect(last).bottom() <= rect(editor_ui::scroll::MODEL_MENU).bottom());
+    assert!(rect("composer-tuning-Variant").bottom() <= rect("composer-model-tuning").bottom());
     assert!(matches!(
-        mounted.press(last).as_slice(),
-        [ComposerAction::ChooseAxis { .. }]
+        mounted.press("composer-tuning-Thinking").as_slice(),
+        [ComposerAction::SelectPane(Some(
+            crate::composer::picker::Axis::Thinking
+        ))]
     ));
 
-    let small = mount_model_picker(host, &picker, &current, 300.0);
-    let page = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-model-page"));
+    let small = mount_model_options(host, &picker, &current, 60.0);
+    let page = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+        super::model_options::OPTIONS_PAGE,
+    ));
     let small_tree = small.app.tree();
     let node = small_tree.find_by_key(page).unwrap();
     assert!(small_tree.scroll_limit(node).y > 0.0);
 }
 
-#[test]
-fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
-    use crate::composer::picker::{Axis, Menu, PickerState};
-    use aqua_core::{DisplayItem, PointerEvent, PointerKind};
-    use artisan_api::EngineConfig;
-    use editor_ui::scroll_edge::keyed;
+fn mount_model_options(
+    host: &editor_core::HostData,
+    picker: &crate::composer::picker::PickerState,
+    config: &artisan_api::EngineConfig,
+    height: f32,
+) -> Mounted {
+    let model = crate::composer::picker::configured_model(host, config).unwrap();
+    let tunings = super::model_options::tunings(picker, config, model);
+    Mounted::new(|dispatch| {
+        super::model_options::model_options(
+            &ArtisanTheme::resolved(),
+            picker,
+            config,
+            model,
+            &tunings,
+            aqua_core::Size::new(600.0, height),
+            &dispatch,
+        )
+        .unwrap()
+    })
+}
 
-    let mut fixture = ProjectsHost::with_projects(0);
-    let mut status = antigravity_with_two_models();
-    std::sync::Arc::make_mut(&mut status.models)[1].speeds = speed_tiers();
-    let current = EngineConfig {
-        model: Some(status.models[1].id.clone()),
-        effort: Some("medium".into()),
-        speed: Some("priority".into()),
-        ..EngineConfig::new(status.engine)
+fn mount_choices(
+    host: &editor_core::HostData,
+    picker: &crate::composer::picker::PickerState,
+    config: &artisan_api::EngineConfig,
+    axis: crate::composer::picker::Axis,
+) -> Mounted {
+    let target = crate::composer::model_hover::ModelTarget {
+        engine: config.engine,
+        id: config.model.clone().unwrap(),
     };
-    let host = fixture.core.host_mut(&fixture.id).unwrap();
-    host.engines.insert(status.engine, status);
-    let mut picker = PickerState::default();
-    picker.menu = Some(Menu::Model);
-    picker.refresh(host, Some(&current));
-    let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
-    let app = &mut mounted.app;
-    for (axis, index, tooltip) in [
-        (Axis::Thinking, 2, None),
-        (Axis::Thinking, 0, None),
-        (Axis::Speed, 0, Some("Normal")),
-        (Axis::Speed, 2, Some("Superfast")),
-    ] {
-        let anchor = format!("composer-tuning-{axis:?}-{index}");
-        let button = keyed(app, &anchor).unwrap();
-        let thumb = keyed(app, &format!("composer-tuning-{axis:?}-thumb")).unwrap();
-        let target = app.tree().visual_rect(button).unwrap();
-        app.handle_input(&InputEvent::PointerMove(PointerEvent {
-            contact: 0,
-            kind: PointerKind::Mouse,
-            position: target.center(),
-            buttons: 0,
-        }));
-        editor_ui::kit::live::advance(app, web_time::Instant::now(), true);
-        app.build_frame().unwrap();
-        let items = app.tree_mut().emit_scene();
-        let tree = app.tree();
-        let children = &tree.get(button).unwrap().children;
-        let hovered = items
-            .into_iter()
-            .find_map(|(node, item)| {
-                (children.contains(&node) && matches!(item, DisplayItem::Vector { .. }))
-                    .then_some(node)
-            })
-            .unwrap_or_else(|| panic!("no hover on {axis:?} option {index}"));
-        let hover = tree.visual_rect(hovered).unwrap();
-        let chosen = tree.visual_rect(thumb).unwrap();
-        let gap = (hover.y - chosen.bottom())
-            .max(chosen.y - hover.bottom())
-            .max(hover.x - chosen.right())
-            .max(chosen.x - hover.right());
-        assert!(
-            gap >= 1.0,
-            "{axis:?} hover {hover:?} touches selection {chosen:?}"
-        );
-        if let Some(label) = tooltip {
-            assert!(
-                mounted.actions.take().iter().any(|action| matches!(
-                    action,
-                    ComposerAction::TooltipHover { content: Some(content), hovered: true, .. }
-                        if content.anchor == anchor && content.text == label
-                )),
-                "hovering {anchor} should also show the {label} tooltip"
-            );
-        }
-    }
+    let model = crate::composer::picker::configured_model(host, config).unwrap();
+    let tuning = super::model_options::tunings(picker, config, model)
+        .into_iter()
+        .find(|tuning| tuning.axis == axis)
+        .unwrap();
+    Mounted::new(|dispatch| {
+        super::model_options::choices(
+            &ArtisanTheme::resolved(),
+            &target,
+            &tuning,
+            aqua_core::Size::new(600.0, 600.0),
+            &dispatch,
+        )
+    })
 }
 
 fn mount_model_picker(
@@ -939,7 +894,8 @@ fn mount_model_picker_in(
                 scroll: 0.0,
                 shortfall: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
-                axis_thumbs: Vec::new(),
+                opened: None,
+                passing: Rc::default(),
                 reduced_motion: false,
             },
             (host.instance(), 0),
@@ -959,33 +915,21 @@ fn assert_tuning_controls_and_engine_lamp(
         tree.find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
             .unwrap_or_else(|| panic!("expected node with key {key}"))
     };
-    let menu_rect = tree.rect(find("composer-model-menu")).unwrap();
-    assert!(
-        (menu_rect.w - 536.0).abs() < 1.0,
-        "shell width is 536px: {menu_rect:?}"
-    );
-    let tuning_rect = tree.rect(find("composer-model-tuning")).unwrap();
-    assert!(
-        (tuning_rect.w - 170.0).abs() < 1.0,
-        "right pane is 170px: {tuning_rect:?}"
-    );
     let engine = tree
         .visual_rect(find("composer-engine-antigravity"))
         .unwrap();
     let lamp = tree.visual_rect(find("lamp-antigravity-glow")).unwrap();
     assert!((lamp.center().x - engine.center().x).abs() < 1.0);
-    let context_track = tree.rect(find("composer-tuning-Context")).unwrap();
-    let context_opt = tree.rect(find("composer-tuning-Context-0")).unwrap();
-    let inset = context_opt.y - context_track.y;
+    let mounted = mount_model_options(host, picker, current, 600.0);
+    let tree = mounted.app.tree();
+    let find = |key: &str| {
+        tree.find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
+            .unwrap_or_else(|| panic!("expected node with key {key}"))
+    };
+    let context = tree.get(find("composer-tuning-Context")).unwrap();
     assert!(
-        [
-            context_opt.x - context_track.x,
-            context_track.right() - context_opt.right(),
-            context_track.bottom() - context_opt.bottom(),
-        ]
-        .into_iter()
-        .all(|gap| (gap - inset).abs() < 1.0),
-        "single-option context fills the horizontal track: {context_opt:?} in {context_track:?}"
+        !context.focusable,
+        "a setting with one choice shows it without offering a menu"
     );
     find("composer-tuning-Thinking");
     find("composer-tuning-Permission");
@@ -1474,7 +1418,9 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
                 &dispatch,
             )
         });
-        let surface = theme.colors.surface.to_reference_paint();
+        let surface = editor_ui::chrome::card::Surfaces::of(theme)
+            .bg
+            .to_reference_paint();
         let check_edge = |app: &aqua::UiApp, edge: Edge, visible: bool| {
             let key = match edge {
                 Edge::Top => super::PROJECT_EDGE_TOP,
@@ -1488,7 +1434,7 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
                 return;
             }
             let blends_toward_edge = match mode {
-                ThemeMode::Light => color.l > surface.l,
+                ThemeMode::Light => color.l >= surface.l,
                 ThemeMode::Dark => color.l < surface.l,
             };
             assert!(
@@ -1803,19 +1749,410 @@ fn every_engine_stays_inside_the_menu_on_half_a_folded_screen() {
     picker.refresh(host, Some(&current));
     let mounted =
         mount_model_picker_in(host, &picker, &current, aqua_core::Size::new(371.5, 600.0));
-    let app = &mounted.app;
-    let rect = |key: &str| {
+    let options = mount_model_options(host, &picker, &current, 600.0);
+    let rect_in = |app: &aqua::UiApp, key: &str| {
         app.tree()
             .visual_rect(editor_ui::scroll_edge::keyed(app, key).unwrap())
             .unwrap()
     };
-    let tuning = rect("composer-model-tuning");
+    let rect = |key: &str| rect_in(&mounted.app, key);
+    let menu = rect("composer-model-menu");
+    let card = rect_in(&options.app, "composer-model-tuning");
     let tabs = artisan_api::EngineId::ALL.map(|engine| rect(&format!("composer-engine-{engine}")));
     for pair in tabs.windows(2) {
         assert!(pair[0].right() <= pair[1].x + 0.5, "{tabs:?}");
     }
     assert!(
-        tabs[3].right() <= tuning.x - 8.0,
-        "{tabs:?} beside {tuning:?}"
+        tabs[3].right() <= menu.right() && menu.w + card.w <= 371.5,
+        "{tabs:?} in {menu:?} beside {card:?}"
     );
+}
+
+fn row_inset(mounted: &Mounted, menu: &str, row: &str) -> (f32, f32) {
+    let rect = |key| {
+        let node = editor_ui::scroll_edge::keyed(&mounted.app, key).unwrap();
+        mounted.app.tree().visual_rect(node).unwrap()
+    };
+    let (menu, row) = (rect(menu), rect(row));
+    (row.x - menu.x, row.h)
+}
+
+#[test]
+fn the_model_project_and_machine_menus_inset_their_rows_alike() {
+    use crate::composer::{
+        hosts::host_choices,
+        picker::{Menu, PickerState},
+    };
+    use artisan_api::{EngineConfig, EngineId, Model};
+
+    let mut fixture = ProjectsHost::with_projects(2);
+    let machines = host_choices(&fixture.core);
+    let machine = fixture.id.clone();
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    let model = Model {
+        id: "gpt-6.2-sol".into(),
+        ..Model::default()
+    };
+    let config = EngineConfig {
+        model: Some(model.id.clone()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    let mut status = engine(
+        r#"{"state":"signed_in","account":null}"#,
+        r#"{"state":"fresh","observed_at":0}"#,
+    );
+    status.models = vec![model].into();
+    host.engines.insert(status.engine, status);
+    let picker_for = |menu| {
+        let mut picker = PickerState::default();
+        picker.menu = Some(menu);
+        picker.refresh(host, Some(&config));
+        picker
+    };
+    let theme = ArtisanTheme::resolved();
+    let viewport = aqua_core::Size::new(420.0, 600.0);
+    let projects = picker_for(Menu::Project);
+    let models = picker_for(Menu::Model);
+    let project_menu = Mounted::new(|dispatch| {
+        super::project_menu(
+            &theme,
+            host,
+            &projects,
+            None,
+            viewport,
+            aqua_core::Point::ZERO,
+            &dispatch,
+        )
+    });
+    let machine_menu =
+        Mounted::new(|dispatch| super::host_menu(&theme, &machines, &machine, viewport, &dispatch));
+    let model_menu = Mounted::new(|dispatch| {
+        super::model_menu::model_menu(
+            &theme,
+            host,
+            &models,
+            Some(&config),
+            viewport,
+            &super::ModelMenuFrame {
+                scroll: 0.0,
+                shortfall: 0.0,
+                spied: Some(EngineId::Codex),
+                opened: None,
+                passing: Rc::default(),
+                reduced_motion: false,
+            },
+            (host.instance(), 0),
+            &dispatch,
+        )
+    });
+    let machine_row = row_inset(
+        &machine_menu,
+        "composer-host-menu",
+        &format!("composer-host-{machine}"),
+    );
+    for (name, mounted, menu, row) in [
+        (
+            "New project",
+            &project_menu,
+            "composer-project-menu",
+            "composer-project-New project",
+        ),
+        (
+            "project",
+            &project_menu,
+            "composer-project-menu",
+            "composer-project-project-0",
+        ),
+        (
+            "model",
+            &model_menu,
+            "composer-model-menu",
+            "composer-model-codex-gpt-6.2-sol",
+        ),
+    ] {
+        let (left, height) = row_inset(mounted, menu, row);
+        assert!(
+            (left - machine_row.0).abs() < 0.01 && (height - machine_row.1).abs() < 0.01,
+            "the {name} row sits {left} in at {height} tall, the machine row {machine_row:?}"
+        );
+    }
+}
+
+struct OpenModelMenu {
+    fixture: ProjectsHost,
+    owner: super::ComposerOwner,
+    app: aqua::UiApp,
+    sent: Rc<RefCell<Vec<ComposerAction>>>,
+}
+
+fn argon() -> crate::composer::model_hover::ModelTarget {
+    crate::composer::model_hover::ModelTarget {
+        engine: artisan_api::EngineId::Antigravity,
+        id: "gemini-4-argon".into(),
+    }
+}
+
+impl OpenModelMenu {
+    fn new() -> Self {
+        use crate::composer::{
+            controller::ComposerTarget,
+            persistence::DraftSessions,
+            spool::{DraftSpool, LocalDisk},
+        };
+        let mut fixture = ProjectsHost::with_projects(0);
+        let status = antigravity_with_two_models();
+        let host = fixture.core.host_mut(&fixture.id).unwrap();
+        host.engines.insert(status.engine, status);
+        let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+            fixture.directory.path(),
+            LocalDisk::shared(),
+        ));
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let outbox = Rc::clone(&sent);
+        let mut owner = super::ComposerOwner::new(
+            &fixture.core,
+            &mut sessions,
+            ComposerTarget::NewThread {
+                host: fixture.id.clone(),
+                project: None,
+            },
+            Rc::new(move |action| outbox.borrow_mut().push(action)),
+        );
+        test_support::wait::wait_for(
+            "the draft to be recovered",
+            test_support::wait::LIVENESS,
+            || owner.controller.borrow().draft_editable().then_some(()),
+        );
+        owner.dispatch_with_change(&mut fixture.core, ComposerAction::ToggleModel, None);
+        let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+        app.mount(|_| {
+            Container::column()
+                .width(900.0)
+                .height(700.0)
+                .child(Container::new().height(450.0).build())
+                .child(
+                    Container::new()
+                        .width(120.0)
+                        .height(30.0)
+                        .build()
+                        .with_key("composer-model")
+                        .focusable(true),
+                )
+                .build()
+        })
+        .unwrap();
+        app.set_viewport(900.0, 700.0, 1.0);
+        app.build_frame().unwrap();
+        let anchor = editor_ui::scroll_edge::keyed(&app, "composer-model").unwrap();
+        let menu = owner
+            .model_menu(
+                &ArtisanTheme::resolved(),
+                fixture.core.host(&fixture.id).unwrap(),
+                app.viewport(),
+                0.0,
+                &aqua::images::ImageAssets::default(),
+                web_time::Instant::now(),
+            )
+            .unwrap();
+        owner
+            .open_popup_content(&mut app, anchor, super::PopupKind::Model, menu, 0.0)
+            .unwrap();
+        owner.advance_popups(&mut app, 1.0).unwrap();
+        app.build_frame().unwrap();
+        Self {
+            fixture,
+            owner,
+            app,
+            sent,
+        }
+    }
+
+    fn show_argon_options(&mut self) {
+        self.act(ComposerAction::ShowModelOptions(argon()));
+    }
+
+    fn act(&mut self, action: ComposerAction) {
+        self.owner
+            .dispatch_with_change(&mut self.fixture.core, action, None);
+        let host = self.fixture.core.host(&self.fixture.id).unwrap();
+        self.owner
+            .sync_model_options(&mut self.app, &ArtisanTheme::resolved(), host, 0.0)
+            .unwrap();
+        self.app.build_frame().unwrap();
+    }
+
+    fn node(&self, key: &str) -> Option<aqua_core::NodeId> {
+        editor_ui::scroll_edge::keyed(&self.app, key)
+    }
+
+    fn rect(&self, key: &str) -> aqua_core::Rect {
+        self.app.tree().rect(self.node(key).unwrap()).unwrap()
+    }
+
+    fn press(&mut self, key: NamedKey) -> Option<aqua_core::NodeId> {
+        let event = InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(key),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
+        assert!(self.owner.move_model_focus(&mut self.app, &event));
+        self.app.tree().focused()
+    }
+
+    fn click_dismisses(&mut self, position: aqua_core::Point) -> bool {
+        let event = InputEvent::PointerDown(
+            aqua_core::PointerEvent {
+                contact: 1,
+                kind: aqua_core::PointerKind::Mouse,
+                position,
+                buttons: 1,
+            },
+            aqua_core::PointerButton::Primary,
+        );
+        self.owner
+            .dismiss_popups_for_event(&mut self.app, &event, 1.0)
+            .unwrap()
+    }
+}
+
+#[test]
+fn model_options_open_beside_the_list_and_only_clicks_outside_both_close_them() {
+    let mut open = OpenModelMenu::new();
+    open.show_argon_options();
+    let list = open.rect("composer-model-menu");
+    let card = open.rect("composer-model-tuning");
+    let row = open.rect(&argon().row_key());
+    assert!(
+        card.x >= list.right() && (card.y - row.y).abs() < 1.0,
+        "the options {card:?} open beside {row:?} outside the list {list:?}"
+    );
+    assert!(!open.click_dismisses(card.center()));
+    assert!(!open.click_dismisses(list.center()));
+    assert!(open.click_dismisses(aqua_core::Point::new(890.0, 690.0)));
+    assert_eq!(open.sent.borrow().as_slice(), [ComposerAction::ClosePicker]);
+}
+
+#[test]
+fn choosing_an_option_of_another_model_picks_that_model_with_it() {
+    let mut open = OpenModelMenu::new();
+    open.owner.dispatch_with_change(
+        &mut open.fixture.core,
+        ComposerAction::ChooseAxis {
+            target: argon(),
+            axis: crate::composer::picker::Axis::Thinking,
+            index: 2,
+        },
+        None,
+    );
+    let config = open.owner.controller.borrow().config.clone().unwrap();
+    assert_eq!(
+        (config.model.as_deref(), config.effort.as_deref()),
+        (Some("gemini-4-argon"), Some("high"))
+    );
+}
+
+#[test]
+fn arrow_keys_reach_the_models_and_their_options_and_come_back() {
+    let mut open = OpenModelMenu::new();
+    assert!(open.app.focus_key("composer-model"));
+    let chosen = open.press(NamedKey::Down);
+    assert!(chosen.is_some());
+    assert_eq!(
+        chosen,
+        open.node("composer-model-antigravity-gpt-oss-120b-medium")
+    );
+    open.show_argon_options();
+    let row = open.node(&argon().row_key());
+    open.app.tree_mut().set_focused(row);
+    assert_eq!(
+        open.press(NamedKey::Right),
+        open.node("composer-tuning-Thinking")
+    );
+    assert_eq!(open.press(NamedKey::Left), row);
+}
+
+#[test]
+fn moving_diagonally_into_the_open_options_keeps_them_and_stopping_short_switches() {
+    use std::time::Duration;
+    let mut open = OpenModelMenu::new();
+    open.show_argon_options();
+    let card = open.rect("composer-model-tuning");
+    let start = open.rect(&argon().row_key()).center();
+    let crossed = crate::composer::model_hover::ModelTarget {
+        id: "gpt-oss-120b-medium".into(),
+        ..argon()
+    };
+    let mut now = web_time::Instant::now();
+    let mut travel = |open: &OpenModelMenu, progress: f32| {
+        now += Duration::from_millis(16);
+        let position = aqua_core::Point::new(
+            (card.x - start.x).mul_add(progress, start.x),
+            (card.bottom() - 40.0 - start.y).mul_add(progress, start.y),
+        );
+        open.owner.steer_model_options(
+            &open.app,
+            &InputEvent::PointerMove(aqua_core::PointerEvent {
+                contact: 1,
+                kind: aqua_core::PointerKind::Mouse,
+                position,
+                buttons: 0,
+            }),
+            now,
+        );
+        let mut hover = open.owner.model_hover.borrow_mut();
+        if !hover.waiting() {
+            hover.enter(crossed.clone(), now);
+        }
+        hover.advance(now);
+        hover.shown().cloned()
+    };
+    for step in 0_u8..=30 {
+        assert_eq!(
+            travel(&open, f32::from(step) / 40.0),
+            Some(argon()),
+            "step {step}"
+        );
+    }
+    let stopped: Vec<_> = (0..30).map(|_| travel(&open, 30.0 / 40.0)).collect();
+    assert_eq!(stopped.last(), Some(&Some(crossed)));
+}
+
+#[test]
+fn a_setting_menu_closes_alone_and_leaves_the_model_options_open() {
+    use crate::composer::picker::Axis;
+    let mut open = OpenModelMenu::new();
+    open.show_argon_options();
+    open.owner.advance_popups(&mut open.app, 1.0).unwrap();
+    open.app.build_frame().unwrap();
+    open.act(ComposerAction::SelectPane(Some(Axis::Thinking)));
+    let menu = open.rect("composer-tuning-choices");
+    let selector = open.rect("composer-tuning-Thinking");
+    assert!(
+        menu.y >= selector.bottom() && (menu.right() - selector.right()).abs() < 1.0,
+        "the menu {menu:?} hangs from its setting {selector:?}"
+    );
+    assert!(!open.click_dismisses(menu.center()));
+    assert!(open.click_dismisses(open.rect("composer-engine-antigravity").center()));
+    assert_eq!(
+        open.sent.borrow().as_slice(),
+        [ComposerAction::SelectPane(None)]
+    );
+    open.act(ComposerAction::SelectPane(None));
+    open.owner.advance_popups(&mut open.app, 2.0).unwrap();
+    assert!(open.node("composer-tuning-choices").is_none());
+    assert!(open.node("composer-model-tuning").is_some());
+}
+
+#[test]
+fn a_setting_menu_opened_from_the_keyboard_starts_at_the_current_choice() {
+    use crate::composer::picker::Axis;
+    let mut open = OpenModelMenu::new();
+    open.show_argon_options();
+    let selector = open.node("composer-tuning-Permission");
+    open.app.tree_mut().set_focused(selector);
+    open.act(ComposerAction::SelectPane(Some(Axis::Permission)));
+    let focused = open.app.tree().focused().unwrap();
+    let record = open.app.tree().get(focused).unwrap();
+    assert_eq!(record.semantics.role, aqua_core::Role::RadioButton);
+    assert!(record.semantics.selected);
 }

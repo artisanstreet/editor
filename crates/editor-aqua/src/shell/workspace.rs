@@ -932,6 +932,7 @@ impl Workspace {
                 }
             }
         }
+        sync_model_options(owner, ui, theme, host, now);
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let frame = editor_ui::kit::hover::live::advance(ui, self.clock.now(), reduced);
         frame.changed || frame.animating
@@ -2138,6 +2139,18 @@ fn model_popup(
             tracing::warn!(%error, "could not build composer model menu");
             None
         }
+    }
+}
+
+pub(crate) fn sync_model_options(
+    owner: &mut crate::composer::view::ComposerOwner,
+    ui: &mut aqua::UiApp,
+    theme: &crate::ui::theme::ArtisanTheme,
+    host: &editor_core::HostData,
+    at: f64,
+) {
+    if let Err(error) = owner.sync_model_options(ui, theme, host, at) {
+        tracing::warn!(error = %diagnostics::chain(&error), "could not synchronize composer model options");
     }
 }
 

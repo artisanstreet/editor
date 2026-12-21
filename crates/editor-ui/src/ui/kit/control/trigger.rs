@@ -178,7 +178,7 @@ impl Trigger {
         button = button
             .child(Self::words(&theme, &self.label, self.detail.as_deref()))
             .child(source_asset_glyph(
-                AssetId::TABLER_SELECTOR,
+                AssetId::TABLER_CHEVRON_DOWN,
                 IconSize::Sm.px(),
                 theme.colors.text_muted.to_reference_paint(),
             ));

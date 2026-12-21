@@ -1,9 +1,10 @@
 use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE};
 use super::{
     CardParts, ComposerAction, ComposerFailure, ComposerOwner, ModelMenuFrame, PROMPT_NAME,
-    TUNING_AXES, composer_card, draft_error, goal_label, host_tab, model_menu, model_trigger,
+    composer_card, draft_error, goal_label, host_tab, model_menu, model_options, model_trigger,
     primary, project_tab,
 };
+use crate::composer::model_hover::ModelTarget;
 use aqua_core::Role;
 use aqua_ui::{
     AlignItems, AlignSelf,
@@ -163,36 +164,10 @@ impl ComposerOwner {
         let engines = super::super::picker::offered_engines(host);
         let layout = ListLayout::new(theme, &picker.models);
         let opening = self.model_menu_serial.replace(picker.open_serial) != picker.open_serial;
-        let pane_config = picker.pane_config(host, current.clone());
-        let model_key = pane_config
-            .as_ref()
-            .map(|config| (config.engine, config.model.clone()));
-        let mut tuning = model_menu::TuningHeight::default();
-        let axis_targets: Vec<_> = pane_config.as_ref().map_or_default(|config| {
-            let model = host.engines.get(&config.engine).and_then(|status| {
-                status
-                    .models
-                    .iter()
-                    .find(|model| Some(&model.id) == config.model.as_ref())
-            });
-            TUNING_AXES
-                .into_iter()
-                .filter_map(|axis| {
-                    let options = picker.axis_options(axis, config, model);
-                    if options.is_empty() {
-                        return None;
-                    }
-                    tuning.push(theme, axis, &options);
-                    let selected = options.iter().position(|option| option.selected)?;
-                    Some((
-                        axis,
-                        selected,
-                        model_menu::Track::new(theme, axis, &options),
-                    ))
-                })
-                .collect()
-        });
-        let list_height = tuning.list_height(viewport.h);
+        if opening {
+            self.model_hover.borrow_mut().close();
+        }
+        let list_height = model_menu::list_height(viewport.h);
         let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();
         let kept = if opening {
@@ -225,13 +200,6 @@ impl ComposerOwner {
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
         *self.model_layout.borrow_mut() = Some((layout, list_height));
-        let axis_thumbs = self.picker_motion.borrow_mut().step_axes(
-            model_key,
-            &axis_targets,
-            opening,
-            self.reduced_motion,
-            now,
-        );
         Ok(model_menu(
             theme,
             host,
@@ -242,12 +210,73 @@ impl ComposerOwner {
                 scroll,
                 shortfall: model_menu::shortfall(viewport.h),
                 spied,
-                axis_thumbs,
+                opened: self.model_hover.borrow().shown().cloned(),
+                passing: Rc::clone(&self.passing),
                 reduced_motion: self.reduced_motion,
             },
             (host.instance(), controller.generation()),
             &self.dispatch,
         ))
+    }
+
+    fn opened_model<T>(
+        &self,
+        host: &editor_core::HostData,
+        view: impl FnOnce(
+            &super::super::picker::PickerState,
+            &ModelTarget,
+            &artisan_api::EngineConfig,
+            &artisan_api::Model,
+        ) -> Option<T>,
+    ) -> Option<(ModelTarget, T)> {
+        use super::super::picker::{ModelRow, configured_model};
+        let target = self.model_hover.borrow().shown().cloned()?;
+        let controller = self.controller.borrow();
+        let picker = &controller.picker;
+        picker.models.iter().find(
+            |row| matches!(row, ModelRow::Model { engine, id, .. } if target.is(*engine, id)),
+        )?;
+        let current = controller.effective_config(host);
+        let config = picker.model_config(host, current, target.engine, &target.id)?;
+        let model = configured_model(host, &config)?;
+        let content = view(picker, &target, &config, model)?;
+        Some((target, content))
+    }
+
+    pub fn model_options(
+        &self,
+        theme: &ArtisanTheme,
+        host: &editor_core::HostData,
+        viewport: aqua_core::Size,
+    ) -> Option<(ModelTarget, Element)> {
+        self.opened_model(host, |picker, _, config, model| {
+            model_options::model_options(
+                theme,
+                picker,
+                config,
+                model,
+                &model_options::tunings(picker, config, model),
+                viewport,
+                &self.dispatch,
+            )
+        })
+    }
+
+    pub(super) fn model_choices(
+        &self,
+        theme: &ArtisanTheme,
+        host: &editor_core::HostData,
+        viewport: aqua_core::Size,
+    ) -> Option<(crate::composer::picker::Axis, Element)> {
+        let (_, choices) = self.opened_model(host, |picker, target, config, model| {
+            let axis = picker.axis?;
+            let tuning = model_options::tunings(picker, config, model)
+                .into_iter()
+                .find(|tuning| tuning.axis == axis)?;
+            let menu = model_options::choices(theme, target, &tuning, viewport, &self.dispatch);
+            Some((axis, menu))
+        })?;
+        Some(choices)
     }
 
     #[expect(

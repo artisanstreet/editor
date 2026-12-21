@@ -18,6 +18,7 @@ mod dispatch;
 mod host;
 mod mentions;
 mod model_menu;
+mod model_options;
 mod motion;
 pub use motion::ModelUpdate;
 mod popups;
@@ -31,8 +32,7 @@ pub use self::host::host_menu;
 use self::host::host_tab;
 pub(crate) use self::model_menu::model_menu;
 use self::model_menu::{
-    MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, PickerMotion, TUNING_AXES, axis_options, choose_axis_config,
-    engine_icon,
+    MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, axis_options, choose_axis_config, engine_icon,
 };
 pub use self::project::project_menu;
 pub(crate) use self::project::project_tab;
@@ -89,9 +89,15 @@ pub enum ComposerAction {
         key: super::picker::AxisKey,
     },
     ChooseAxis {
+        target: super::model_hover::ModelTarget,
         axis: super::picker::Axis,
         index: usize,
     },
+    HoverModel {
+        target: super::model_hover::ModelTarget,
+        hovered: bool,
+    },
+    ShowModelOptions(super::model_hover::ModelTarget),
     ClosePicker,
     DismissMentions,
     ResolveSwitch(super::model_switch::SwitchChoice),
@@ -720,10 +726,14 @@ pub struct ComposerOwner {
     answers: editor_core::delivery::Delivery<AnswerCompletion>,
     reduced_motion: bool,
     model_popup: Option<editor_ui::popover::AnimatedPickerHost>,
+    options_popup: Option<popups::OptionsPopup>,
+    choices_popup: Option<popups::ChoicesPopup>,
+    passing: Rc<std::cell::Cell<bool>>,
+    options_deferred: std::cell::Cell<bool>,
+    model_hover: std::cell::RefCell<super::model_hover::ModelHover>,
     mention_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     project_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     host_popup: Option<editor_ui::popover::AnimatedPickerHost>,
-    picker_motion: std::cell::RefCell<PickerMotion>,
     tab_geometry: Rc<std::cell::RefCell<editor_ui::tab_card::GeometryCache>>,
     strip_moving: std::cell::Cell<bool>,
     note_ticker: std::cell::RefCell<editor_ui::marquee::Marquee>,
@@ -1018,10 +1028,14 @@ impl ComposerOwner {
             ),
             reduced_motion: false,
             model_popup: None,
+            options_popup: None,
+            choices_popup: None,
+            passing: Rc::default(),
+            options_deferred: std::cell::Cell::new(false),
+            model_hover: std::cell::RefCell::default(),
             mention_popup: None,
             project_popup: None,
             host_popup: None,
-            picker_motion: std::cell::RefCell::new(PickerMotion::default()),
             tab_geometry: Rc::new(std::cell::RefCell::new(
                 editor_ui::tab_card::GeometryCache::default(),
             )),
@@ -1071,7 +1085,7 @@ impl ComposerOwner {
                 self.feedback_thread.borrow_mut().take();
             }
             self.tooltip.borrow_mut().clear();
-            self.picker_motion.borrow_mut().reset();
+            self.model_hover.borrow_mut().close();
             *self.tab_geometry.borrow_mut() = editor_ui::tab_card::GeometryCache::default();
             self.strip_moving.set(false);
             *self.note_ticker.borrow_mut() =
@@ -1308,7 +1322,8 @@ pub(crate) struct ModelMenuFrame {
     scroll: f32,
     shortfall: f32,
     spied: Option<artisan_api::EngineId>,
-    axis_thumbs: Vec<(super::picker::Axis, f32)>,
+    opened: Option<super::model_hover::ModelTarget>,
+    passing: Rc<std::cell::Cell<bool>>,
     reduced_motion: bool,
 }
 

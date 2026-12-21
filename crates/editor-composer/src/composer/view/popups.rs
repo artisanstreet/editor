@@ -1,5 +1,11 @@
 use super::{
     ComposerAction, ComposerOwner, PickerTooltipPresentation, PickerTooltipSurface, PopupKind,
+    model_menu::SHELL_PADDING,
+    model_options::{OPTIONS_GAP, Tuning},
+};
+use crate::composer::{
+    model_hover::ModelTarget,
+    picker::{Axis, Menu},
 };
 use aqua_ui::{
     element::Element,
@@ -10,6 +16,8 @@ use editor_ui::{
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
+
+const CHOICES_GAP: f32 = 2.0;
 
 fn picker_tooltip_surface(
     theme: &ArtisanTheme,
@@ -60,7 +68,370 @@ fn picker_tooltip_surface(
         .with_key("composer-picker-tooltip")
 }
 
+pub(super) struct OptionsPopup {
+    target: ModelTarget,
+    pub(super) popup: editor_ui::popover::AnimatedPickerHost,
+}
+
+pub(super) struct ChoicesPopup {
+    axis: Axis,
+    pub(super) popup: editor_ui::popover::AnimatedPickerHost,
+}
+
+fn under_selector() -> aqua_ui::popup::PopupOptions {
+    let mut options = aqua_ui::popup::PopupOptions::menu();
+    options.focus = aqua_ui::popup::PopupFocus::Preserve;
+    options.placement.align = aqua_ui::overlay::Align::End;
+    options.placement.gap = CHOICES_GAP;
+    options
+}
+
+fn chosen_choice(app: &aqua::UiApp, root: aqua_core::NodeId) -> Option<aqua_core::NodeId> {
+    let choices: Vec<_> = aqua_ui::events::focusable_nodes(app.tree())
+        .into_iter()
+        .filter(|node| *node != root && editor_ui::menu_keys::within(app, *node, root))
+        .collect();
+    choices
+        .iter()
+        .copied()
+        .find(|node| {
+            app.tree()
+                .get(*node)
+                .is_some_and(|record| record.semantics.selected)
+        })
+        .or_else(|| choices.first().copied())
+}
+
+fn beside_row() -> aqua_ui::popup::PopupOptions {
+    use aqua_ui::overlay::{Align, Side};
+    let mut options = aqua_ui::popup::PopupOptions::menu();
+    options.focus = aqua_ui::popup::PopupFocus::Preserve;
+    options.placement.preferred = Side::After;
+    options.placement.align = Align::Start;
+    options.placement.gap = SHELL_PADDING + OPTIONS_GAP;
+    options
+}
+
 impl ComposerOwner {
+    pub fn sync_model_options(
+        &mut self,
+        app: &mut aqua::UiApp,
+        theme: &ArtisanTheme,
+        host: &editor_core::HostData,
+        at: f64,
+    ) -> Result<(), editor_ui::popover::PopoverError> {
+        self.sync_options_card(app, theme, host, at)?;
+        self.sync_choices(app, theme, host, at)
+    }
+
+    fn sync_choices(
+        &mut self,
+        app: &mut aqua::UiApp,
+        theme: &ArtisanTheme,
+        host: &editor_core::HostData,
+        at: f64,
+    ) -> Result<(), editor_ui::popover::PopoverError> {
+        use editor_ui::popover::AnimatedPickerHost;
+        self.choices_popup
+            .take_if(|choices| !choices.popup.is_open(app));
+        let wanted = self
+            .options_popup
+            .as_ref()
+            .filter(|options| !options.popup.is_closing())
+            .and_then(|_| self.model_choices(theme, host, app.overlay_area().size()))
+            .and_then(|(axis, menu)| {
+                let row = editor_ui::scroll_edge::keyed(app, &Tuning::row_key(axis))?;
+                Some((axis, menu, row))
+            });
+        let Some((axis, menu, row)) = wanted else {
+            return match &mut self.choices_popup {
+                Some(choices) if !choices.popup.is_closing() => choices.popup.begin_close(app, at),
+                Some(_) | None => Ok(()),
+            };
+        };
+        if let Some(choices) = &self.choices_popup
+            && choices.axis == axis
+            && !choices.popup.is_closing()
+        {
+            return choices.popup.refresh_content(app, menu);
+        }
+        self.dispose_choices(app);
+        let keyed = app.tree().focused() == Some(row);
+        let popup = AnimatedPickerHost::open_options(app, row, menu, under_selector(), at)?;
+        if keyed
+            && let Some(root) = popup.root(app)
+            && let Some(chosen) = chosen_choice(app, root)
+        {
+            app.tree_mut().set_focused(Some(chosen));
+        }
+        self.choices_popup = Some(ChoicesPopup { axis, popup });
+        Ok(())
+    }
+
+    fn dispose_choices(&mut self, app: &mut aqua::UiApp) {
+        if let Some(choices) = self.choices_popup.take() {
+            choices.popup.dispose(app);
+        }
+    }
+
+    fn close_choices(
+        &mut self,
+        app: &mut aqua::UiApp,
+        now: f64,
+    ) -> Result<(), editor_ui::popover::PopoverError> {
+        if let Some(choices) = &mut self.choices_popup {
+            let held = app.tree().focused().is_some_and(|focused| {
+                choices
+                    .popup
+                    .root(app)
+                    .is_some_and(|root| editor_ui::menu_keys::within(app, focused, root))
+            });
+            choices.popup.begin_close(app, now)?;
+            if held {
+                let row = editor_ui::scroll_edge::keyed(app, &Tuning::row_key(choices.axis));
+                app.tree_mut().set_focused(row);
+            }
+            (self.dispatch)(ComposerAction::SelectPane(None));
+        }
+        Ok(())
+    }
+
+    fn sync_options_card(
+        &mut self,
+        app: &mut aqua::UiApp,
+        theme: &ArtisanTheme,
+        host: &editor_core::HostData,
+        at: f64,
+    ) -> Result<(), editor_ui::popover::PopoverError> {
+        use editor_ui::popover::AnimatedPickerHost;
+        self.options_popup
+            .take_if(|options| !options.popup.is_open(app));
+        if self.controller.borrow().picker.menu != Some(Menu::Model) {
+            self.model_hover.borrow_mut().close();
+            return match &mut self.options_popup {
+                Some(options) if !options.popup.is_closing() => options.popup.begin_close(app, at),
+                Some(_) | None => Ok(()),
+            };
+        }
+        let opening = self
+            .model_popup
+            .as_ref()
+            .is_some_and(|popup| popup.is_animating(app));
+        self.options_deferred
+            .set(opening && self.model_hover.borrow().shown().is_some());
+        if self.options_deferred.get() {
+            return Ok(());
+        }
+        let content = self.model_options(theme, host, app.overlay_area().size());
+        let anchored = content.and_then(|(target, content)| {
+            let row = editor_ui::scroll_edge::keyed(app, &target.row_key())?;
+            Some((target, content, row))
+        });
+        let Some((target, content, row)) = anchored else {
+            self.dispose_model_options(app);
+            return Ok(());
+        };
+        if let Some(options) = &self.options_popup
+            && options.target == target
+            && !options.popup.is_closing()
+        {
+            return options.popup.refresh_content(app, content);
+        }
+        let replacing = self
+            .options_popup
+            .as_ref()
+            .is_some_and(|options| !options.popup.is_closing());
+        self.dispose_model_options(app);
+        let mut popup = AnimatedPickerHost::open_options(app, row, content, beside_row(), at)?;
+        if replacing {
+            popup.settle(app, at)?;
+        }
+        self.options_popup = Some(OptionsPopup { target, popup });
+        Ok(())
+    }
+
+    fn dispose_model_options(&mut self, app: &mut aqua::UiApp) {
+        self.dispose_choices(app);
+        if let Some(options) = self.options_popup.take() {
+            options.popup.dispose(app);
+        }
+    }
+
+    pub fn steer_model_options(
+        &self,
+        app: &aqua::UiApp,
+        event: &aqua_core::InputEvent,
+        now: web_time::Instant,
+    ) -> bool {
+        let aqua_core::InputEvent::PointerMove(pointer) = event else {
+            return false;
+        };
+        let Some(card) = self
+            .options_popup
+            .as_ref()
+            .and_then(|options| options.popup.bounds(app))
+        else {
+            self.passing.set(false);
+            return false;
+        };
+        let mut hover = self.model_hover.borrow_mut();
+        hover.steer(pointer.position, card, now);
+        let passing = hover.passing();
+        let turned_back = self.passing.replace(passing) && !passing;
+        let crossed = hover
+            .crossing()
+            .filter(|_| turned_back)
+            .and_then(|target| editor_ui::scroll_edge::keyed(app, &target.row_key()));
+        crossed.is_some_and(|row| {
+            editor_ui::kit::live::light(row, true);
+            true
+        })
+    }
+
+    pub fn move_model_focus(&self, app: &mut aqua::UiApp, event: &aqua_core::InputEvent) -> bool {
+        use aqua_core::{InputEvent, Key, NamedKey};
+        use editor_ui::menu_keys::within;
+        let InputEvent::KeyDown(key) = event else {
+            return false;
+        };
+        if !key.modifiers.is_empty() {
+            return false;
+        }
+        let Some(focused) = app.tree().focused() else {
+            return false;
+        };
+        let next = match key.key {
+            Key::Named(NamedKey::Down)
+                if editor_ui::scroll_edge::keyed(app, "composer-model") == Some(focused) =>
+            {
+                self.first_focus(app)
+            }
+            Key::Named(NamedKey::Right) => self.options_focus(app, focused),
+            Key::Named(NamedKey::Left) => self.options_popup.as_ref().and_then(|options| {
+                let root = options.popup.root(app)?;
+                within(app, focused, root)
+                    .then(|| editor_ui::scroll_edge::keyed(app, &options.target.row_key()))?
+            }),
+            Key::Char(_) | Key::Named(_) => None,
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        app.tree_mut().set_focused(Some(next));
+        true
+    }
+
+    fn first_focus(&self, app: &aqua::UiApp) -> Option<aqua_core::NodeId> {
+        let root = self
+            .model_popup
+            .as_ref()
+            .filter(|popup| !popup.is_closing())?
+            .root(app)?;
+        let rows: Vec<_> = aqua_ui::events::focusable_nodes(app.tree())
+            .into_iter()
+            .filter(|node| {
+                editor_ui::menu_keys::within(app, *node, root)
+                    && app
+                        .tree()
+                        .get(*node)
+                        .is_some_and(|record| record.semantics.role == aqua_core::Role::MenuItem)
+            })
+            .collect();
+        rows.iter()
+            .copied()
+            .find(|node| {
+                app.tree()
+                    .get(*node)
+                    .is_some_and(|record| record.semantics.selected)
+            })
+            .or_else(|| rows.first().copied())
+    }
+
+    fn options_focus(
+        &self,
+        app: &aqua::UiApp,
+        focused: aqua_core::NodeId,
+    ) -> Option<aqua_core::NodeId> {
+        let options = self.options_popup.as_ref()?;
+        let root = options.popup.root(app)?;
+        if editor_ui::scroll_edge::keyed(app, &options.target.row_key()) != Some(focused) {
+            return None;
+        }
+        aqua_ui::events::focusable_nodes(app.tree())
+            .into_iter()
+            .find(|node| *node != root && editor_ui::menu_keys::within(app, *node, root))
+    }
+
+    fn dismiss_model_options(
+        &mut self,
+        app: &mut aqua::UiApp,
+        event: &aqua_core::InputEvent,
+        now: f64,
+    ) -> Result<bool, editor_ui::popover::PopoverError> {
+        use aqua_core::{InputEvent, Key, NamedKey, PointerButton};
+        if let Some(choices) = &self.choices_popup
+            && choices.popup.is_open(app)
+            && !choices.popup.is_closing()
+        {
+            let outside = match event {
+                InputEvent::PointerDown(pointer, PointerButton::Primary) => choices
+                    .popup
+                    .bounds(app)
+                    .is_none_or(|menu| !menu.contains(pointer.position)),
+                InputEvent::KeyDown(key) => key.key == Key::Named(NamedKey::Escape),
+                InputEvent::PointerMove(_)
+                | InputEvent::PointerDown(..)
+                | InputEvent::PointerUp(..)
+                | InputEvent::PointerCancel { .. }
+                | InputEvent::Scroll { .. }
+                | InputEvent::KeyUp(_)
+                | InputEvent::ModifiersChanged(_)
+                | InputEvent::TextInput { .. }
+                | InputEvent::Ime(_)
+                | InputEvent::ImeReplace { .. }
+                | InputEvent::ImeSelect { .. }
+                | InputEvent::Focused(_) => false,
+            };
+            if outside {
+                self.close_choices(app, now)?;
+            }
+            return Ok(outside);
+        }
+        let (Some(options), Some(models)) = (&mut self.options_popup, &mut self.model_popup) else {
+            return Ok(false);
+        };
+        if !options.popup.is_open(app) || options.popup.is_closing() {
+            return Ok(false);
+        }
+        let outside = match event {
+            InputEvent::PointerDown(pointer, PointerButton::Primary) => {
+                ![options.popup.bounds(app), models.bounds(app)]
+                    .into_iter()
+                    .flatten()
+                    .any(|card| card.contains(pointer.position))
+            }
+            InputEvent::KeyDown(key) => key.key == Key::Named(NamedKey::Escape),
+            InputEvent::PointerMove(_)
+            | InputEvent::PointerDown(..)
+            | InputEvent::PointerUp(..)
+            | InputEvent::PointerCancel { .. }
+            | InputEvent::Scroll { .. }
+            | InputEvent::KeyUp(_)
+            | InputEvent::ModifiersChanged(_)
+            | InputEvent::TextInput { .. }
+            | InputEvent::Ime(_)
+            | InputEvent::ImeReplace { .. }
+            | InputEvent::ImeSelect { .. }
+            | InputEvent::Focused(_) => false,
+        };
+        if outside {
+            options.popup.begin_close(app, now)?;
+            models.begin_close(app, now)?;
+            (self.dispatch)(ComposerAction::ClosePicker);
+        }
+        Ok(outside)
+    }
+
     pub fn tooltip_deadline(&self) -> Option<web_time::Instant> {
         self.tooltip.borrow().deadline()
     }
@@ -129,6 +500,7 @@ impl ComposerOwner {
         if let Some(popup) = self.mention_popup.take() {
             popup.dispose(app);
         }
+        self.dispose_model_options(app);
         if let Some(popup) = self.model_popup.take() {
             popup.dispose(app);
         }
@@ -306,14 +678,21 @@ impl ComposerOwner {
         now: f64,
     ) -> Result<(), editor_ui::popover::PopoverError> {
         for popup in [
-            &mut self.model_popup,
-            &mut self.mention_popup,
-            &mut self.project_popup,
-            &mut self.host_popup,
-        ] {
-            if let Some(popup) = popup
-                && popup.is_open(app)
-            {
+            self.choices_popup
+                .as_mut()
+                .map(|choices| &mut choices.popup),
+            self.options_popup
+                .as_mut()
+                .map(|options| &mut options.popup),
+            self.model_popup.as_mut(),
+            self.mention_popup.as_mut(),
+            self.project_popup.as_mut(),
+            self.host_popup.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if popup.is_open(app) {
                 popup.advance(app, now)?;
             }
         }
@@ -326,6 +705,9 @@ impl ComposerOwner {
         event: &aqua_core::InputEvent,
         now: f64,
     ) -> Result<bool, editor_ui::popover::PopoverError> {
+        if self.dismiss_model_options(app, event, now)? {
+            return Ok(true);
+        }
         for (popup, close) in [
             (&mut self.model_popup, ComposerAction::ClosePicker),
             (&mut self.mention_popup, ComposerAction::DismissMentions),

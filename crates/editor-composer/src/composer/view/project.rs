@@ -23,13 +23,14 @@ pub fn project_menu(
     offset: aqua_core::Point,
     dispatch: &Dispatch,
 ) -> Element {
-    let surface = Surface::Picker(Picker::List);
+    let sheet = Surface::Picker(Picker::Sheet);
+    let group = Surface::Picker(Picker::Group);
     let row = Row::MenuItem;
     let muted = theme.colors.text_muted.to_reference_paint();
     let item =
         |key: String, title: String, leading: Element, chosen: bool, action: ComposerAction| {
             let dispatch = Rc::clone(dispatch);
-            let mut item = RowItem::new(key, *theme, row, surface, title)
+            let mut item = RowItem::new(key, *theme, row, sheet, title)
                 .leading(leading)
                 .on_activate(move || dispatch(action.clone()));
             if chosen {
@@ -54,14 +55,14 @@ pub fn project_menu(
         ));
     }
     let mut commands = Vec::with_capacity(3);
-    let mut action_height = surface.padding_px().mul_add(2.0, row.height(theme));
+    let mut action_height = row.height(theme);
     let scratch = artisan_api::ProjectId::scratch();
     if host
         .projects
         .get(&scratch)
         .is_some_and(|project| !project.removed)
     {
-        action_height += row.height(theme) + Divider::Rule.height(theme);
+        action_height += row.height(theme) + Divider::Seam.height(theme);
         commands.push(item(
             "composer-project-No project".to_owned(),
             "No project".to_owned(),
@@ -69,7 +70,7 @@ pub fn project_menu(
             selected == Some(&scratch),
             ComposerAction::ChooseProject(scratch),
         ));
-        commands.push(Divider::Rule.build(theme, surface.padding_px()));
+        commands.push(Divider::Seam.build(theme, 0.0));
     }
     commands.push(item(
         "composer-project-New project".to_owned(),
@@ -79,8 +80,7 @@ pub fn project_menu(
         ComposerAction::NewProject,
     ));
     let width = PROJECT_MENU_WIDTH.min((viewport.w - MENU_VIEWPORT_MARGIN).max(0.0));
-    let sheet = Surface::Picker(Picker::Sheet);
-    let actions = surface.build(theme, commands).with_key(PROJECT_ACTIONS);
+    let actions = group.build(theme, commands).with_key(PROJECT_ACTIONS);
     let content = if picker.projects.is_empty() {
         actions
     } else {
@@ -98,14 +98,13 @@ pub fn project_menu(
             offset,
             surface: sheet,
             row_top: top,
-            row_inset: pad + surface.padding_px(),
+            row_inset: pad,
         }
         .build(rows, actions)
         .with_key("composer-project-list")
     };
     sheet
         .build(theme, vec![content])
-        .style(editor_ui::kit::surface::Depth::Raised.style(theme, theme.colors.surface))
         .style(
             Style::new()
                 .width(Length::Px(width))
