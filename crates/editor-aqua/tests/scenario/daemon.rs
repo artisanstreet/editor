@@ -245,3 +245,55 @@ fn adding_a_computer_with_empty_conversations_keeps_the_personal_and_project_his
     editor.shows("We shipped the editor.");
     assert_eq!(editor.engine().launches(), 0);
 }
+
+#[test]
+fn personal_activity_opens_the_project_result_on_the_computer_that_ran_it() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "daemon-reply")
+        .signed_in_claude("claude-haiku-5-5")
+        .thread("old", "Old")
+        .thread("daemon-project", "Project")
+        .exchange("daemon-project", "What’s next?", "Verify on Forge.")
+        .forge("Studio")
+        .thread_in(artisan_api::ProjectId::scratch(), "daemon-scratch", "Bev")
+        .exchange("daemon-scratch", "What’s here?", "Welcome to Studio.")
+        .open(Opening::Thread("old"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    editor.settle("both computers ready", |view| {
+        view.shows("Message Bev") && !view.shows("Preparing conversations…")
+    });
+    editor.click(Role::Button, "Project");
+    editor.shows("Verify on Forge.");
+    editor.click(Role::Button, "Activity for Project");
+    editor.activate(Role::Button, "Watch");
+    editor.shows("Project · Tests");
+    editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
+    editor.click(Role::TextInput, "Message");
+    editor.type_text("Say hello");
+    editor.click(Role::Button, "Send message");
+    editor.settle("the project's result", |view| {
+        view.shows("Hello from the replay.") && view.find(Role::Button, "Stop").is_none()
+    });
+    editor.click(Role::Button, "Bev");
+    editor.shows("Welcome to Studio.");
+    editor.click(Role::Button, "Activity for Bev");
+    editor.shows("Finished · Claude Code");
+    editor.shows("Project · Tests · Forge");
+    editor.activate(Role::Button, "Remove");
+    editor.settle("the watch to be removed from Forge", |view| {
+        view.find(Role::Button, "Remove").is_none()
+            && !view.shows("Project · Tests · Forge")
+            && view.shows("Finished · Claude Code")
+    });
+    editor.activate(Role::Button, "Open");
+    editor.settle(
+        "the project transcript on the computer with the result",
+        |view| {
+            view.shows("Hello from the replay.")
+                && view.shows("Say hello")
+                && view.find(Role::Dialog, "Settings").is_none()
+        },
+    );
+    assert_eq!(editor.engine().launches(), 1);
+}

@@ -5,7 +5,7 @@ use artisan_api::daemon::{
     board::{Condition, Detail, Tokens},
     control::WatchRequest,
 };
-use artisan_api::{ThreadId, Timestamp};
+use artisan_api::{ProjectId, ThreadId, Timestamp};
 use editor_core::Core;
 use editor_ui::{local_time, theme::ArtisanTheme};
 
@@ -13,84 +13,124 @@ fn date(at: Timestamp) -> String {
     local_time::date_and_time(at).unwrap_or_else(|| "Time unavailable".to_owned())
 }
 
-fn inspect(panel: &Panel<'_>, key: String, id: &ThreadId) -> aqua_ui::element::Element {
-    panel.button(
-        key,
-        "Open",
-        Action::Inspect(panel.host.id.clone(), id.clone()),
-    )
+fn included(panel: &Panel<'_>, host: &HostData, project: &ProjectId) -> bool {
+    panel
+        .form
+        .scope
+        .as_ref()
+        .is_none_or(|id| host.id == panel.host.id && id == project)
+        && (project.is_scratch()
+            || host
+                .projects
+                .get(project)
+                .is_some_and(|project| !project.removed))
 }
 
-fn work(panel: &Panel<'_>) -> Vec<Group> {
-    let host = panel.host;
-    let scope = panel.form.scope.as_ref();
-    let mut threads = host
-        .threads
-        .values()
-        .filter(|thread| {
-            scope.is_none_or(|id| id == &thread.project_id)
-                && (host.is_waiting(&thread.id)
-                    || host.is_working(&thread.id)
-                    || host.has_background_work(&thread.id))
+fn inspect(
+    panel: &Panel<'_>,
+    host: &HostData,
+    key: String,
+    id: &ThreadId,
+) -> aqua_ui::element::Element {
+    panel.button(key, "Open", Action::Inspect(host.id.clone(), id.clone()))
+}
+
+fn work(panel: &Panel<'_>, core: &Core) -> Group {
+    let mut threads = core
+        .hosts()
+        .flat_map(|(_, host)| {
+            host.threads
+                .values()
+                .filter(move |thread| {
+                    (host.is_waiting(&thread.id) || host.is_working(&thread.id))
+                        && included(panel, host, &thread.project_id)
+                })
+                .map(move |thread| (host, thread))
         })
         .collect::<Vec<_>>();
-    threads.sort_by_key(|thread| {
+    threads.sort_by_key(|(host, thread)| {
         (
             !host.is_waiting(&thread.id),
             std::cmp::Reverse(thread.updated_at),
+            &host.id,
+            &thread.id,
         )
     });
     let mut rows = vec![panel.scope("daemon-activity-scope")];
     if threads.is_empty() {
         rows.push(row("No active tasks", "", None));
     }
-    for thread in threads {
-        let state = if host.is_waiting(&thread.id) {
+    for (host, thread) in threads {
+        let state = if !host.is_live() {
+            "Offline"
+        } else if host.is_waiting(&thread.id) {
             "Needs you"
         } else {
             "Working"
         };
         let name = project_name(host, &thread.project_id);
-        let detail = thread.title.as_deref().unwrap_or("Conversation");
+        let task = thread.title.as_deref().unwrap_or("Conversation");
+        let mut detail = vec![task, host.name.as_str()];
+        if let Some(branch) = host
+            .repository(&thread.project_id)
+            .and_then(|repo| repo.branch.as_deref())
+        {
+            detail.push(branch);
+        }
         rows.push(row(
             format!("{name} · {state}"),
-            detail,
+            detail.join(" · "),
             Some(inspect(
                 panel,
-                format!("daemon-active-{}", thread.id),
+                host,
+                format!("daemon-active-{}-{}", host.id, thread.id),
                 &thread.id,
             )),
         ));
     }
-    vec![Group::rows("Running now", rows)]
+    Group::rows("Running now", rows)
 }
 
-fn watches(panel: &Panel<'_>) -> Group {
+fn watches(panel: &Panel<'_>, core: &Core) -> Group {
     let mut rows = Vec::new();
-    let host = panel.host;
     let project = panel.form.project();
-    let watches = &host.settings.daemon_board().watches;
-    for (id, watch) in watches {
-        if !project.is_scratch() && project != watch.project {
-            continue;
+    for (_, host) in core.hosts() {
+        for (id, watch) in &host.settings.daemon_board().watches {
+            if !included(panel, host, &watch.project) {
+                continue;
+            }
+            let label = match watch.condition {
+                Condition::Reminder { at } => format!("Reminder · {}", date(at)),
+                Condition::Tests => "Tests".into(),
+                Condition::Checks => "Checks".into(),
+                Condition::Reviews => "Reviews".into(),
+            };
+            let name = project_name(host, &watch.project);
+            let location = if host.is_live() {
+                host.name.clone()
+            } else {
+                format!("{} · Offline", host.name)
+            };
+            let remove = host.is_live().then(|| {
+                panel.button(
+                    format!("daemon-watch-{}-{id}", host.id),
+                    "Remove",
+                    Action::RemoveWatch {
+                        host: host.id.clone(),
+                        instance: host.instance(),
+                        project: watch.project.clone(),
+                        id: id.clone(),
+                    },
+                )
+            });
+            rows.push(row(
+                format!("{name} · {label} · {location}"),
+                &watch.purpose,
+                remove,
+            ));
         }
-        let remove = Action::Manage(Manage::Watch {
-            project: watch.project.clone(),
-            request: WatchRequest::Remove { id: id.clone() },
-        });
-        let label = match watch.condition {
-            Condition::Reminder { at } => format!("Reminder · {}", date(at)),
-            Condition::Tests => "Tests".into(),
-            Condition::Checks => "Checks".into(),
-            Condition::Reviews => "Reviews".into(),
-        };
-        let name = project_name(host, &watch.project);
-        rows.push(row(
-            format!("{name} · {label}"),
-            &watch.purpose,
-            Some(panel.button(format!("daemon-watch-{id}"), "Remove", remove)),
-        ));
     }
+    let watches = &panel.host.settings.daemon_board().watches;
     if project.is_scratch() {
         rows.push(row(
             "Add a watch",
@@ -247,17 +287,23 @@ fn details(detail: &Detail) -> String {
 }
 
 fn history(panel: &Panel<'_>, core: &Core) -> Group {
-    let host = panel.host;
-    let scope = panel.form.scope.as_ref();
-    let mut rows = host
-        .settings
-        .daemon_board()
-        .activity
-        .iter()
-        .filter(|entry| scope.is_none_or(|id| id == &entry.project))
+    let mut activity = core
+        .hosts()
+        .flat_map(|(_, host)| {
+            host.settings
+                .daemon_board()
+                .activity
+                .iter()
+                .filter(move |entry| included(panel, host, &entry.project))
+                .map(move |entry| (host, entry))
+        })
+        .collect::<Vec<_>>();
+    activity.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.at));
+    let mut rows = activity
+        .into_iter()
         .take(30)
         .enumerate()
-        .map(|(index, entry)| {
+        .map(|(index, (host, entry))| {
             let name = project_name(host, &entry.project);
             let time = date(entry.at);
             let thread = entry
@@ -269,11 +315,17 @@ fn history(panel: &Panel<'_>, core: &Core) -> Group {
                 .filter(|thread| thread.is_drone())
                 .and_then(|thread| thread.title.as_deref())
                 .unwrap_or_else(|| entry.role.label());
-            let inspect =
-                thread.map(|thread| inspect(panel, format!("daemon-activity-{index}"), thread));
+            let inspect = thread.map(|thread| {
+                inspect(
+                    panel,
+                    host,
+                    format!("daemon-activity-{}-{thread}-{index}", host.id),
+                    thread,
+                )
+            });
             row(
                 format!("{name} · {title} · {time}"),
-                details(&entry.detail),
+                format!("{} · {}", details(&entry.detail), host.name),
                 inspect,
             )
         })
@@ -282,15 +334,21 @@ fn history(panel: &Panel<'_>, core: &Core) -> Group {
         rows.push(row("No recent activity", "", None));
     }
     let refresh = panel.button("daemon-refresh", "Refresh", Action::Manage(Manage::Refresh));
-    let saved = host.settings.daemon_board().briefing.as_ref().map_or_else(
-        || "Based on completed work.".to_owned(),
-        |entry| {
-            format!(
-                "Last written {}",
-                date(entry.written.min(core.clock().timestamp()))
-            )
-        },
-    );
+    let saved = panel
+        .host
+        .settings
+        .daemon_board()
+        .briefing
+        .as_ref()
+        .map_or_else(
+            || "Based on completed work.".to_owned(),
+            |entry| {
+                format!(
+                    "Last written {}",
+                    date(entry.written.min(core.clock().timestamp()))
+                )
+            },
+        );
     rows.push(row("Home", saved, Some(refresh)));
     Group::rows("Recent activity", rows)
 }
@@ -309,9 +367,9 @@ pub(in crate::settings) fn activity(
         emit,
     };
     let mut sections = panel.errors();
-    sections.extend(work(&panel));
+    sections.push(work(&panel, core));
     sections.extend([
-        watches(&panel),
+        watches(&panel, core),
         workspace_rows(&panel),
         history(&panel, core),
     ]);

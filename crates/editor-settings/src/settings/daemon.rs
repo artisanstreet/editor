@@ -76,6 +76,12 @@ pub enum Action {
     Confirm(Manage),
     Dismiss,
     Inspect(HostId, ThreadId),
+    RemoveWatch {
+        host: HostId,
+        instance: HostInstance,
+        project: ProjectId,
+        id: artisan_api::ItemId,
+    },
 }
 
 struct Picker {
@@ -459,6 +465,28 @@ pub(super) fn dispatch(controller: &mut SettingsController, core: &mut Core, act
             form.confirmation = None;
             if let Some(host) = core.active_host() {
                 controller.manage_daemon(host, command);
+            }
+        }
+        Action::RemoveWatch {
+            host,
+            instance,
+            project,
+            id,
+        } => {
+            if let Some(target) = core
+                .host_if_instance(&host, instance)
+                .filter(|host| host.is_live())
+            {
+                controller.manage_daemon(
+                    target,
+                    Manage::Watch {
+                        project,
+                        request: artisan_api::daemon::control::WatchRequest::Remove { id },
+                    },
+                );
+            } else {
+                form.error =
+                    Some("Reconnect to the computer with this watch and try again.".to_owned());
             }
         }
         Action::Inspect(host, thread) => {
