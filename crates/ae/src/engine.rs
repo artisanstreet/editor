@@ -1,11 +1,10 @@
 use crate::EngineCommand;
 use crate::paths::{self, LocateError};
 use crate::ui::{self, AskError};
-use artisan_api::{EngineId, EngineStatus, InstallState, SignInState};
+use artisan_api::{AccountId, EngineId, EngineStatus, InstallState, Seat, SignInState};
 use artisan_paths::App;
 use forge_engines::{EngineChange, Engines, NotInstalled, SubmitCodeError};
 use std::io::IsTerminal;
-use tokio::io::AsyncBufReadExt;
 use tokio::sync::broadcast::error::RecvError;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +35,8 @@ pub(crate) enum EngineError {
     NotInstalled(#[from] NotInstalled),
     #[error(transparent)]
     Login(#[from] LoginError),
+    #[error(transparent)]
+    AddAccount(#[from] forge_engines::AddAccountError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,6 +63,26 @@ pub(crate) enum LoginError {
     ReadKey(#[source] std::io::Error),
     #[error("could not sign out of {engine}")]
     Logout { engine: EngineId },
+    #[error(transparent)]
+    Missing(#[from] forge_engines::UnknownAccount),
+    #[error(transparent)]
+    PooledCode(#[from] forge_engines::PooledLoginCodeError),
+    #[error("clean up the unfinished {engine} account {account} after {reason}")]
+    Cleanup {
+        engine: EngineId,
+        account: AccountId,
+        reason: Box<Self>,
+        #[source]
+        source: Box<forge_engines::RemoveAccountError>,
+    },
+    #[error("register the interrupt handler for {engine}")]
+    Interrupt {
+        engine: EngineId,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("the sign-in to {engine} timed out")]
+    Timeout { engine: EngineId },
     #[error("sign-in cancelled")]
     Cancelled,
 }
@@ -128,8 +149,19 @@ pub(crate) fn run(command: EngineCommand, json: bool) -> Result<crate::report::R
             } => {
                 let engine =
                     pick_engine(&engines, engine, "Sign in to", "which engine to sign in to")?;
-                login(&engines, engine, with_api_key).await?;
+                primary_login(&engines, engine, with_api_key).await?;
                 forge_http::credentials::apply(&data, &engines, None).await;
+            }
+            EngineCommand::AddAccount { engine } => {
+                let account = add_account(&engines, engine).await?;
+                forge_http::credentials::apply(&data, &engines, None).await;
+                if json {
+                    crate::report::write(&serde_json::json!({
+                        "engine": engine,
+                        "account": account
+                    }));
+                }
+                return Ok(crate::report::Reply::Reported);
             }
             EngineCommand::Logout { engine } => {
                 let engine = pick_engine(
@@ -232,7 +264,7 @@ async fn list(engines: &Engines, json: bool) -> Result<(), EngineError> {
         Some(ui::Progress::spinner("Checking sign-in"))
     };
     for engine in EngineId::ALL {
-        engines.check_sign_in(engine).await;
+        engines.check_accounts(engine).await;
     }
     if let Some(progress) = progress {
         progress.clear();
@@ -247,12 +279,19 @@ async fn list(engines: &Engines, json: bool) -> Result<(), EngineError> {
     }
     let rows: Vec<Vec<String>> = statuses
         .iter()
-        .map(|status| {
-            vec![
+        .flat_map(|status| {
+            let primary = vec![
                 status.engine.display_name().to_owned(),
                 install_line(&status.install),
                 sign_in_line(&status.sign_in),
-            ]
+            ];
+            std::iter::once(primary).chain(status.accounts.iter().map(|additional| {
+                vec![
+                    String::new(),
+                    String::new(),
+                    sign_in_line(&additional.sign_in),
+                ]
+            }))
         })
         .collect();
     ui::print(format_args!(
@@ -412,75 +451,169 @@ fn read_key() -> Result<artisan_api::Secret, LoginError> {
     Ok(artisan_api::Secret::new(value))
 }
 
-async fn login(engines: &Engines, engine: EngineId, with_api_key: bool) -> Result<(), LoginError> {
-    let mut statuses = engines.subscribe();
+async fn primary_login(
+    engines: &Engines,
+    engine: EngineId,
+    with_api_key: bool,
+) -> Result<(), LoginError> {
+    let statuses = engines.subscribe();
     if with_api_key {
         engines.login_api_key(engine, read_key()?)?;
     } else {
         engines.login(engine)?;
     }
+    if let Err(error) = login(engines, engine, &Seat::Primary, statuses).await {
+        engines.cancel_login(engine);
+        return Err(error);
+    }
+    Ok(())
+}
+
+async fn add_account(engines: &Engines, engine: EngineId) -> Result<AccountId, EngineError> {
+    let statuses = engines.subscribe();
+    let account = engines.add_account(engine)?;
+    let seat = Seat::Pooled {
+        account: account.clone(),
+    };
+    if let Err(reason) = login(engines, engine, &seat, statuses).await {
+        engines
+            .cancel_pooled_login(engine, &account)
+            .map_err(LoginError::Missing)?;
+        if !matches!(
+            account_state(engines, engine, &seat)?,
+            SignInState::SignedIn { .. }
+        ) {
+            if let Err(source) = engines.remove_account(engine, &account) {
+                return Err(LoginError::Cleanup {
+                    engine,
+                    account,
+                    reason: Box::new(reason),
+                    source: Box::new(source),
+                }
+                .into());
+            }
+            return Err(reason.into());
+        }
+    }
+    Ok(account)
+}
+
+fn account_state(
+    engines: &Engines,
+    engine: EngineId,
+    seat: &Seat,
+) -> Result<SignInState, LoginError> {
+    match seat {
+        Seat::Primary => Ok(engines.sign_in_state(engine)),
+        Seat::Pooled { account } => engines
+            .status(engine)
+            .accounts
+            .into_iter()
+            .find(|status| &status.id == account)
+            .map(|status| status.sign_in)
+            .ok_or_else(|| {
+                LoginError::Missing(forge_engines::UnknownAccount {
+                    engine,
+                    account: account.clone(),
+                })
+            }),
+    }
+}
+
+fn code_input() -> Result<tokio::sync::mpsc::Receiver<std::io::Result<String>>, LoginError> {
+    let (send, receive) = tokio::sync::mpsc::channel(1);
+    std::thread::Builder::new()
+        .name("sign-in code".to_owned())
+        .spawn(move || {
+            for line in std::io::stdin().lines() {
+                if send.blocking_send(line).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(LoginError::ReadCode)?;
+    Ok(receive)
+}
+
+async fn login(
+    engines: &Engines,
+    engine: EngineId,
+    seat: &Seat,
+    mut statuses: tokio::sync::broadcast::Receiver<EngineChange>,
+) -> Result<(), LoginError> {
     ui::intro(format!("Sign in to {}", engine.display_name()));
-    let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-    let interactive = std::io::stdin().is_terminal();
-    let mut reads_code = false;
+    let mut input = None;
     let (mut shown_url, mut shown_code) = (None, None);
+    let deadline = tokio::time::sleep(std::time::Duration::from_mins(15));
+    tokio::pin!(deadline);
     loop {
+        match account_state(engines, engine, seat)? {
+            SignInState::LoggingIn {
+                url,
+                code,
+                accepts_code,
+            } => {
+                if let Some(link) = url
+                    .as_ref()
+                    .filter(|link| Some(*link) != shown_url.as_ref())
+                {
+                    let then = if accepts_code {
+                        if input.is_none() {
+                            input = Some(code_input()?);
+                        }
+                        "\n\nThen paste the code it shows here and press Enter."
+                    } else {
+                        ""
+                    };
+                    ui::note("Open this link to sign in", format!("{link}{then}"));
+                    open_browser(link);
+                    shown_url = url;
+                }
+                if let Some(secret) = code
+                    .as_ref()
+                    .filter(|secret| Some(*secret) != shown_code.as_ref())
+                {
+                    ui::note("Enter this code when asked", secret);
+                    shown_code = code;
+                }
+            }
+            SignInState::SignedIn { account, .. } => {
+                ui::outro(format!(
+                    "Signed in{}",
+                    account.map_or_default(|account| format!(" as {account}"))
+                ));
+                return Ok(());
+            }
+            SignInState::SignedOut => return Err(LoginError::SignedOut { engine }),
+            SignInState::Failed { message } => return Err(LoginError::Failed { engine, message }),
+            SignInState::Unknown => {}
+        }
         tokio::select! {
-            status = statuses.recv() => {
-                let sign_in = match status {
-                    Ok(EngineChange::Full(status)) if status.engine == engine => status.sign_in,
-                    Ok(EngineChange::SignIn {
-                        engine: changed,
-                        sign_in,
-                    }) if changed == engine => sign_in,
-                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => return Err(LoginError::StoppedReporting { engine }),
-                };
-                match sign_in {
-                    SignInState::LoggingIn { url, code, accepts_code, .. } => {
-                        reads_code=accepts_code && interactive;
-                        if url.is_some() && url != shown_url {
-                            let link = url.as_deref().unwrap_or_default();
-                            let then = if reads_code {
-                                "\n\nThen paste the code it shows here and press Enter."
-                            } else {
-                                ""
-                            };
-                            ui::note("Open this link to sign in", format!("{link}{then}"));
-                            open_browser(link);
-                            shown_url = url;
-                        }
-                        if code.is_some() && code != shown_code {
-                            ui::note("Enter this code when asked", code.as_deref().unwrap_or_default());
-                            shown_code = code;
-                        }
+            status = statuses.recv() => match status {
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return Err(LoginError::StoppedReporting { engine }),
+            },
+            line = async {
+                match &mut input {
+                    Some(receiver) => receiver.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let code = line.ok_or(LoginError::Cancelled)?.map_err(LoginError::ReadCode)?;
+                if !code.trim().is_empty() {
+                    match seat {
+                        Seat::Primary => engines.submit_login_code(engine, &code).await
+                            .map_err(|source| LoginError::SubmitCode { engine, source })?,
+                        Seat::Pooled { account } => engines.pooled_login_code(engine, account, &code).await?,
                     }
-                    SignInState::SignedIn { account, .. } => {
-                        ui::outro(format!("Signed in{}", account.map_or_default(|account| format!(" as {account}"))));
-                        return Ok(());
-                    }
-                    SignInState::SignedOut => return Err(LoginError::SignedOut { engine }),
-                    SignInState::Failed { message } => return Err(LoginError::Failed { engine, message }),
-                    SignInState::Unknown => {}
+                    input = None;
                 }
             }
-            line = stdin.next_line(), if reads_code => {
-                match line.map_err(LoginError::ReadCode)? {
-                    Some(code) if !code.trim().is_empty() => engines
-                        .submit_login_code(engine, &code)
-                        .await
-                        .map_err(|source| LoginError::SubmitCode { engine, source })?,
-                    Some(_) => {}
-                    None => {
-                        engines.cancel_login(engine);
-                        return Err(LoginError::Cancelled);
-                    }
-                }
-            }
-            _ = tokio::signal::ctrl_c() => {
-                engines.cancel_login(engine);
+            interrupt = tokio::signal::ctrl_c() => {
+                interrupt.map_err(|source| LoginError::Interrupt { engine, source })?;
                 return Err(LoginError::Cancelled);
             }
+            () = &mut deadline => return Err(LoginError::Timeout { engine }),
         }
     }
 }
@@ -507,6 +640,6 @@ fn open_browser(link: &str) {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null()),
     ) {
-        tracing::warn!("open {link} in the browser: {}", diagnostics::chain(&error));
+        tracing::warn!(error = %diagnostics::chain(&error), "open engine sign-in in the browser");
     }
 }

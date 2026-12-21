@@ -15,8 +15,11 @@ pub(super) const USAGE_TTL: Duration = Duration::from_mins(5);
 impl Engines {
     pub async fn refresh(&self, engine: EngineId) {
         let engines = self.clone();
-        if let Err(error) =
-            tokio::task::spawn_blocking(move || engines.reconcile_install(engine)).await
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            engines.reconcile_install(engine);
+            engines.reconcile_pool(engine);
+        })
+        .await
         {
             tracing::warn!(%engine, %error, "reconciling an engine's install");
         }
@@ -28,7 +31,7 @@ impl Engines {
             tracing::info!(%engine, error = diagnostics::chain(&error), "couldn't list models");
         }
         self.refresh_usage(engine, true).await;
-        self.refresh_pooled(engine).await;
+        self.check_pooled(engine, true).await;
     }
 
     async fn keep_usage_fresh(&self) {

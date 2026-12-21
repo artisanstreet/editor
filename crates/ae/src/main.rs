@@ -219,6 +219,8 @@ pub enum EngineCommand {
         #[arg(long, help = "Read an API key from standard input")]
         with_api_key: bool,
     },
+    #[command(about = "Sign in to another Claude or ChatGPT account alongside the first")]
+    AddAccount { engine: EngineId },
     #[command(about = "Sign an engine out of its account (asks which)")]
     Logout { engine: Option<EngineId> },
 }

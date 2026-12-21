@@ -41,6 +41,8 @@ pub(crate) enum Failure {
     EngineVersion,
     NoPreviousVersion,
     EngineLogin,
+    UnsupportedPool,
+    CreateAccount,
     Engine,
 }
 
@@ -71,7 +73,16 @@ impl From<&AeError> for Failure {
             AeError::Account(crate::account::AccountError::Status(_)) => Self::AccountStatus,
             AeError::Account(crate::account::AccountError::Confirm(_)) => Self::Confirm,
             AeError::Account(crate::account::AccountError::Sync(_)) => Self::Sync,
-            AeError::Engine(EngineError::NotInstalled(_)) => Self::EngineNotInstalled,
+            AeError::Engine(EngineError::AddAccount(
+                forge_engines::AddAccountError::Unpooled { .. },
+            )) => Self::UnsupportedPool,
+            AeError::Engine(EngineError::AddAccount(forge_engines::AddAccountError::Create(_))) => {
+                Self::CreateAccount
+            }
+            AeError::Engine(
+                EngineError::AddAccount(forge_engines::AddAccountError::NotInstalled(_))
+                | EngineError::NotInstalled(_),
+            ) => Self::EngineNotInstalled,
             AeError::Engine(EngineError::Versions { .. }) => Self::EngineVersions,
             AeError::Engine(EngineError::Select(forge_engines::InstallError::NoPrevious {
                 ..
@@ -147,31 +158,50 @@ struct EngineReport {
     engine: EngineId,
     install: InstallState,
     account: SignInState,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    accounts: Vec<AdditionalAccount>,
+}
+
+#[derive(Serialize)]
+struct AdditionalAccount {
+    id: artisan_api::AccountId,
+    sign_in: SignInState,
+    pooling: artisan_api::Pooling,
 }
 
 pub(crate) fn engines(statuses: Vec<EngineStatus>) {
     let reports: Vec<_> = statuses
         .into_iter()
-        .map(|status| {
-            let account = match status.sign_in {
-                SignInState::LoggingIn { accepts_code, .. } => SignInState::LoggingIn {
-                    url: None,
-                    code: None,
-                    accepts_code,
-                },
-                SignInState::Failed { .. } => SignInState::Failed {
-                    message: "Could not check sign-in.".to_owned(),
-                },
-                state @ (SignInState::Unknown
-                | SignInState::SignedOut
-                | SignInState::SignedIn { .. }) => state,
-            };
-            EngineReport {
-                engine: status.engine,
-                install: status.install,
-                account,
-            }
+        .map(|status| EngineReport {
+            engine: status.engine,
+            install: status.install,
+            account: public_state(status.sign_in),
+            accounts: status
+                .accounts
+                .into_iter()
+                .map(|account| AdditionalAccount {
+                    id: account.id,
+                    sign_in: public_state(account.sign_in),
+                    pooling: account.pooling,
+                })
+                .collect(),
         })
         .collect();
     write(&reports);
+}
+
+fn public_state(state: SignInState) -> SignInState {
+    match state {
+        SignInState::LoggingIn { accepts_code, .. } => SignInState::LoggingIn {
+            url: None,
+            code: None,
+            accepts_code,
+        },
+        SignInState::Failed { .. } => SignInState::Failed {
+            message: "Could not check sign-in.".to_owned(),
+        },
+        state @ (SignInState::Unknown | SignInState::SignedOut | SignInState::SignedIn { .. }) => {
+            state
+        }
+    }
 }
