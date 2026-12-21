@@ -546,6 +546,14 @@ fn linger_record() -> Result<PathBuf, LocateError> {
     Ok(paths::layout(App::Forge)?.state().join("linger"))
 }
 
+fn cron_record() -> Result<PathBuf, LocateError> {
+    Ok(paths::layout(App::Forge)?.state().join("cron"))
+}
+
+fn remove_cron_entry() -> Result<(), AutostartError> {
+    cron::remove(&cron_record()?).map_err(|source| AutostartError::Cron(Box::new(source)))
+}
+
 fn session_entry() -> Result<PathBuf, AutostartError> {
     Ok(session::entry_path(
         &artisan_paths::xdg_config().map_err(AutostartError::SessionFolder)?,
@@ -575,9 +583,8 @@ fn remove_session_entry() -> Result<(), AutostartError> {
 
 fn start_without_systemd(forge: &Path) -> Result<Autostart, AutostartError> {
     let log = log_file()?;
-    let forges = our_forges()?;
     if session::exists() {
-        cron::remove(&forges).map_err(|error| AutostartError::Cron(Box::new(error)))?;
+        remove_cron_entry()?;
         sys::write(&session_entry()?, &session::entry_text(forge, &log))
             .map_err(AutostartError::WriteSessionEntry)?;
         return Ok(Autostart::DesktopSession);
@@ -594,8 +601,9 @@ fn start_without_systemd(forge: &Path) -> Result<Autostart, AutostartError> {
     {
         environment.push(("PATH", PathBuf::from(path)));
     }
+    let record = cron_record()?;
     let scheduled =
-        cron::entry(forge, &log, &environment).and_then(|entry| cron::install(&entry, &forges));
+        cron::entry(forge, &log, &environment).and_then(|entry| cron::install(&entry, &record));
     match scheduled {
         Ok(cron::Installed::Yes) => Ok(Autostart::Cron),
         Ok(cron::Installed::NoCrontab) => Ok(Autostart::Manual),
@@ -611,7 +619,7 @@ fn start_without_systemd(forge: &Path) -> Result<Autostart, AutostartError> {
 
 fn start_with_systemd() -> Result<Autostart, AutostartError> {
     remove_session_entry()?;
-    cron::remove(&our_forges()?).map_err(|error| AutostartError::Cron(Box::new(error)))?;
+    remove_cron_entry()?;
     write_unit(StopMode::Gateway)?;
     sys::run("systemctl", &["--user", "daemon-reload"])?;
     sys::run("systemctl", &["--user", "enable", UNIT])?;
@@ -766,7 +774,7 @@ pub(crate) fn disable_autostart() -> Result<(), AutostartError> {
     if cfg!(target_os = "linux") {
         linger::undo(&linger_record()?).map_err(|error| AutostartError::Linger(Box::new(error)))?;
         remove_session_entry()?;
-        cron::remove(&our_forges()?).map_err(|error| AutostartError::Cron(Box::new(error)))?;
+        remove_cron_entry()?;
     }
     if cfg!(windows) && run_entry()?.is_some_and(|command| command == run_command_of_forge()) {
         sys::run("reg.exe", &["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])?;

@@ -111,7 +111,16 @@ pub(crate) fn run(program: &str, args: &[&str]) -> Result<(), RunError> {
 }
 
 pub(crate) fn output(program: &str, args: &[&str]) -> Result<String, RunError> {
+    output_bytes(program, args, &[]).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(crate) fn output_bytes(
+    program: &str,
+    args: &[&str],
+    environment: &[(&str, &str)],
+) -> Result<Vec<u8>, RunError> {
     let output = quiet(Command::new(program).args(args))
+        .envs(environment.iter().copied())
         .env_remove("LD_LIBRARY_PATH")
         .stdin(Stdio::null())
         .output()
@@ -127,7 +136,7 @@ pub(crate) fn output(program: &str, args: &[&str]) -> Result<String, RunError> {
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         });
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
 }
 
 pub(crate) fn feed(program: &str, args: &[&str], input: &str) -> Result<(), RunError> {
