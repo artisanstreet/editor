@@ -1603,7 +1603,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 self.drain(ctx, id, rebuild);
             }
             WindowEvent::ScaleChanged(..) | WindowEvent::Fullscreen(..) => {
-                self.drain(ctx, id, true)
+                self.drain(ctx, id, true);
             }
             WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
                 let system =
