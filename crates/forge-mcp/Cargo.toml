@@ -13,6 +13,7 @@ doctest = false
 [dependencies]
 artisan-account.workspace = true
 artisan-api.workspace = true
+chrono.workspace = true
 diagnostics.workspace = true
 forge-runs.workspace = true
 forge-store.workspace = true

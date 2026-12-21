@@ -10,6 +10,7 @@ mod servers;
 mod skills;
 mod tools;
 mod transcript;
+mod usage;
 mod validation;
 
 pub use awareness::AwarenessError;
@@ -128,7 +129,10 @@ impl ArtisanMcp {
             Some(text) => text,
             None => match skills::call(&self.hub, caller, canonical, arguments.clone()).await? {
                 Some(text) => text,
-                None => tools::call(&self.hub, caller, canonical, arguments).await?,
+                None => match usage::call(&self.hub, canonical, arguments.clone()).await? {
+                    Some(text) => text,
+                    None => tools::call(&self.hub, caller, canonical, arguments).await?,
+                },
             },
         };
         Ok(ToolResult {
@@ -161,6 +165,7 @@ impl ToolSet for ArtisanMcp {
             .chain(memory::tools())
             .chain(tools)
             .chain(skills::tools())
+            .chain(usage::tools())
             .collect()
     }
 

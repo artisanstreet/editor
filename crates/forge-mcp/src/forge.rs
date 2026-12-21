@@ -60,6 +60,8 @@ pub enum ForgeError {
     #[error(transparent)]
     State(#[from] forge_store::StateError),
     #[error(transparent)]
+    TokenHistory(#[from] forge_store::TokenHistoryError),
+    #[error(transparent)]
     TranscriptPage(#[from] forge_store::TranscriptPageError),
     #[error(transparent)]
     CreateProject(#[from] forge_store::CreateProjectError),
@@ -129,6 +131,7 @@ impl ForgeError {
             Self::UpdateThread(error) => error::update_thread(&error.cause),
             Self::ReadThread(_)
             | Self::ReadItem(_)
+            | Self::TokenHistory(_)
             | Self::TranscriptPage(_)
             | Self::AwaitingItems(_)
             | Self::ReadSetting(_)
