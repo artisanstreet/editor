@@ -385,6 +385,7 @@ fn test_evidence(text: &str) -> String {
                     "--- FAIL:",
                     "error[E",
                     "AssertionError:",
+                    "AssertionError [ERR_ASSERTION]:",
                     "FAILED ",
                     "test result: FAILED",
                 ]

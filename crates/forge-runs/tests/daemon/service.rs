@@ -55,6 +55,15 @@ fn test_shell(command: &str, success: bool) -> ItemKind {
 }
 
 async fn test_result(fixture: &Fixture, command: &str, success: bool) -> Item {
+    let status = if success {
+        Status::Done
+    } else {
+        Status::Failed
+    };
+    observe_tool(fixture, test_shell(command, success), status).await
+}
+
+async fn observe_tool(fixture: &Fixture, kind: ItemKind, status: Status) -> Item {
     fixture
         .hub
         .store()
@@ -64,12 +73,8 @@ async fn test_result(fixture: &Fixture, command: &str, success: bool) -> Item {
             run_id: None,
             parent_id: None,
             native_id: None,
-            status: if success {
-                Status::Done
-            } else {
-                Status::Failed
-            },
-            kind: test_shell(command, success),
+            status,
+            kind,
         })
         .await
         .unwrap()
@@ -428,7 +433,12 @@ async fn triage_burst(engine: EngineId) {
         side: Arc::new(move |turn| {
             assert!(turn.launch.gateway_mcp.is_empty() && turn.session_id.is_none());
             assert_eq!(turn.engine, engine);
-            "ALERT".to_owned()
+            assert!(!turn.input.text.contains("private user data"));
+            if turn.input.text.contains("ERR_ASSERTION") {
+                "ALERT Node expected equal values.".to_owned()
+            } else {
+                "ALERT".to_owned()
+            }
         }),
         asked: Arc::clone(&asked),
     }))
@@ -444,10 +454,17 @@ async fn triage_burst(engine: EngineId) {
         )
         .await
         .unwrap();
+    let mut failure = test_shell("npm test", false);
+    let ItemKind::Tool { output, .. } = &mut failure else {
+        panic!("expected a shell tool");
+    };
+    *output = Some(artisan_api::Output::from_text(
+        "private user data\nAssertionError [ERR_ASSERTION]: Expected values to be strictly equal\nprivate user data",
+    ));
     for _ in 0..4 {
-        test_result(&fixture, "cargo test", false).await;
+        observe_tool(&fixture, failure.clone(), Status::Done).await;
     }
-    let last = test_result(&fixture, "cargo test", false).await;
+    let last = observe_tool(&fixture, failure, Status::Done).await;
     let board = board_when(&fixture, |board| board.cursor >= last.seq).await;
     assert_eq!(board.pending.len(), 1);
     fixture.clock.advance(60_000);
@@ -458,7 +475,9 @@ async fn triage_burst(engine: EngineId) {
     let ItemKind::AssistantMessage { text, .. } = response.kind else {
         panic!("expected an offer to help");
     };
-    assert!(store.resolve_text(&text).await.unwrap().ends_with('?'));
+    let offer = store.resolve_text(&text).await.unwrap();
+    assert!(offer.contains("Node expected equal values."), "{offer}");
+    assert!(offer.ends_with('?'));
 }
 
 #[tokio::test(flavor = "multi_thread")]
