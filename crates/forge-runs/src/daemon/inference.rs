@@ -1,4 +1,4 @@
-use super::RouteError;
+use super::{Route, RouteError};
 use crate::Hub;
 use artisan_api::daemon::{ENABLED, PROFILE, Role, board::Tokens};
 use artisan_api::{EngineId, Event, ItemId, ItemKind, ProjectId, ThreadId};
@@ -78,12 +78,69 @@ pub(super) async fn infer(
     request: &str,
 ) -> Result<String, InferenceError> {
     let (role, ref project) = query.target();
-    let feed = hub.store().subscribe();
+    let mut feed = hub.store().subscribe();
     if !hub.enabled(ENABLED).await {
         return Err(InferenceError::Superseded {
             project: project.clone(),
         });
     }
+    let mut route = hub.role_route(project, role, None, false, true).await?;
+    let mut tried = Vec::new();
+    loop {
+        let config = &route.selection.config;
+        let seat = &route.selection.seat;
+        let model = config
+            .model
+            .as_ref()
+            .expect("invariant: Daemon chose a model from the catalog");
+        let key = (config.engine, model.clone(), seat.clone());
+        if tried.contains(&key) {
+            return Err(RouteError::Blocked {
+                project: project.clone(),
+                role,
+                source: artisan_api::daemon::Availability::CoolingDown,
+            }
+            .into());
+        }
+        tried.push(key);
+        let error = match attempt(hub, query, request, &route, &mut feed).await {
+            Ok(text) => return Ok(text),
+            Err(error) => error,
+        };
+        let InferenceError::Provider { ref source, .. } = error else {
+            return Err(error);
+        };
+        let Some(retry) = source.retry() else {
+            return Err(error);
+        };
+        hub.cool_down(config.engine, model.clone(), seat.clone(), retry)
+            .await?;
+        if tried.len() >= 5 {
+            return Err(error);
+        }
+        let next = tokio::select! {
+            biased;
+            ()=hub.inner.shutdown.cancelled()=>return Err(InferenceError::Superseded{project:project.clone()}),
+            ()=superseded(&mut feed,query)=>return Err(InferenceError::Superseded{project:project.clone()}),
+            routed=hub.role_route(project,role,None,false,true)=>routed?,
+        };
+        if next.revision != route.revision {
+            return Err(InferenceError::Superseded {
+                project: project.clone(),
+            });
+        }
+        route = next;
+    }
+}
+
+async fn attempt(
+    hub: &Hub,
+    query: Query<'_>,
+    request: &str,
+    route: &Route,
+    feed: &mut forge_store::Subscription,
+) -> Result<String, InferenceError> {
+    let (role, ref project) = query.target();
     let folder = tempfile::Builder::new()
         .prefix("artisan-daemon-")
         .tempdir()
@@ -92,8 +149,7 @@ pub(super) async fn infer(
             role,
             source,
         })?;
-    let route = hub.role_route(project, role, None, false, true).await?;
-    let config = route.selection.config;
+    let config = route.selection.config.clone();
     let engine = config.engine;
     let lease = hub
         .engines()
@@ -149,7 +205,7 @@ pub(super) async fn infer(
     Ok(reply.text)
 }
 
-async fn superseded(mut feed: forge_store::Subscription, query: Query<'_>) {
+async fn superseded(feed: &mut forge_store::Subscription, query: Query<'_>) {
     let (_, project) = query.target();
     loop {
         let event = match feed.recv().await {
@@ -185,7 +241,7 @@ async fn superseded(mut feed: forge_store::Subscription, query: Query<'_>) {
 async fn execute(
     hub: &Hub,
     operation: Query<'_>,
-    feed: forge_store::Subscription,
+    feed: &mut forge_store::Subscription,
     turn: Turn,
 ) -> Result<SideReply, InferenceError> {
     let (role, ref project) = operation.target();

@@ -110,6 +110,35 @@ impl Request {
 }
 
 impl Hub {
+    pub(super) async fn cool_down(
+        &self,
+        engine: artisan_api::EngineId,
+        model: String,
+        seat: artisan_api::Seat,
+        failure: forge_engines::Retry,
+    ) -> Result<artisan_api::Continuation, RouteError> {
+        use artisan_api::Continuation;
+        use forge_engines::Retry;
+        let now = self.store().now();
+        let continuation = match failure {
+            Retry::Overloaded => {
+                self.store()
+                    .update_daemon(move |board| board.cool(engine, model, now, now + 300_000))
+                    .await?;
+                Continuation::Overloaded
+            }
+            Retry::UsageLimit { resets_at } => {
+                let until = resets_at.filter(|at| *at > now).unwrap_or(now + 900_000);
+                self.engines().rest(engine, seat.clone(), until);
+                self.store()
+                    .update_daemon(move |board| board.rest(engine, seat, now, until))
+                    .await?;
+                Continuation::UsageLimit
+            }
+        };
+        Ok(continuation)
+    }
+
     pub async fn daemon_profile(&self) -> Result<Profile, RouteError> {
         Ok(Profile::read(
             self.store().setting(PROFILE).await?.as_ref(),
@@ -277,8 +306,6 @@ impl Recovery {
         run: &artisan_api::Run,
         failure: forge_engines::Retry,
     ) -> Result<Option<forge_store::Park>, RouteError> {
-        use artisan_api::Continuation;
-        use forge_engines::Retry;
         let Self::Eligible {
             project,
             role,
@@ -296,22 +323,7 @@ impl Recovery {
             .and_then(|config| config.model.clone())
             .or_else(|| run.model.clone());
         let Some(model) = model else { return Ok(None) };
-        let continuation = match failure {
-            Retry::Overloaded => {
-                hub.store()
-                    .update_daemon(move |board| board.cool(engine, model, now, now + 300_000))
-                    .await?;
-                Continuation::Overloaded
-            }
-            Retry::UsageLimit { resets_at } => {
-                let until = resets_at.filter(|at| *at > now).unwrap_or(now + 900_000);
-                hub.engines().rest(engine, seat.clone(), until);
-                hub.store()
-                    .update_daemon(move |board| board.rest(engine, seat, now, until))
-                    .await?;
-                Continuation::UsageLimit
-            }
-        };
+        let continuation = hub.cool_down(engine, model, seat, failure).await?;
         let request = hub.daemon_request(project, *role, *images, false).await?;
         let mut board = hub.store().daemon_board().await?;
         match request.admit(&mut board, None) {

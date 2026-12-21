@@ -542,3 +542,115 @@ async fn unrelated_private_messages_do_not_restart_a_project_briefing() {
     assert_eq!(board.ledger.background, 1);
     assert_eq!(board.home()[0].text, "Changes ready.");
 }
+
+struct BriefingProvider {
+    calls: mpsc::UnboundedSender<EngineId>,
+    retry: Option<forge_engines::Retry>,
+}
+
+impl Harness for BriefingProvider {
+    fn run(&self, _: Turn, _: RunIo) -> BoxFuture<'static, Outcome> {
+        panic!("a briefing cannot use an interactive engine")
+    }
+
+    fn maintenance(
+        &self,
+        turn: Turn,
+        _: CancellationToken,
+    ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>> {
+        let retry = self.retry;
+        self.calls.send(turn.engine).unwrap();
+        Box::pin(async move {
+            assert!(turn.input.text.contains("Home briefing"));
+            match turn.engine {
+                EngineId::Codex => Err(forge_engines::SideQueryError::Codex {
+                    thread: turn.thread_id,
+                    source: Box::new(forge_engines::codex::SideQueryError::Failed {
+                        fork: "summary".into(),
+                        message: "Unavailable".into(),
+                        retry,
+                    }),
+                }),
+                EngineId::Claude => Ok(forge_engines::SideReply {
+                    text: r#"[{"source":0,"text":"Ready for review."}]"#.into(),
+                    usage: forge_engines::SideUsage {
+                        input: 160,
+                        cached_input: 131,
+                        output: 12,
+                    },
+                }),
+                EngineId::OpenCode | EngineId::Antigravity => {
+                    panic!("only an approved backup is eligible")
+                }
+            }
+        })
+    }
+}
+
+async fn rejected_summary(
+    retry: Option<forge_engines::Retry>,
+    limit: u16,
+) -> (Board, Vec<EngineId>) {
+    let (calls, mut seen) = mpsc::unbounded_channel();
+    let fixture = setup_with(Arc::new(BriefingProvider { calls, retry })).await;
+    ready(&fixture).await;
+    let store = fixture.hub.store();
+    store.set_setting(PROFILE.into(),json!({
+        "background_limit":limit,
+        "roles":{"summary":{
+            "preferred":{"engine":"codex","model":"ollama/local"},
+            "fallbacks":[{"engine":"codex","model":"second"},{"engine":"claude","model":"ollama/local"}]
+        }}
+    })).await.unwrap();
+    store
+        .daemon_post(
+            fixture.thread_id.clone(),
+            ItemId::new(),
+            "Changes ready for review.".into(),
+        )
+        .await
+        .unwrap();
+    board_when(&fixture, |board| board.summary_due.is_some()).await;
+    fixture.clock.advance(310_000);
+    fixture.hub.inner.daemon.notify_one();
+    let now = store.now();
+    let board = board_when(&fixture, |board| {
+        board.briefing.is_some() || board.summary_due.is_some_and(|at| at > now)
+    })
+    .await;
+    let mut calls = Vec::new();
+    while let Ok(engine) = seen.try_recv() {
+        calls.push(engine);
+    }
+    (board, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_briefing_uses_an_approved_backup_once_and_skips_models_on_the_rejected_account() {
+    let (board, calls) = rejected_summary(
+        Some(forge_engines::Retry::UsageLimit { resets_at: None }),
+        2,
+    )
+    .await;
+    assert_eq!(calls, [EngineId::Codex, EngineId::Claude]);
+    assert_eq!(board.home().len(), 1);
+    assert_eq!(board.home()[0].text, "Ready for review.");
+    assert_eq!(board.resting.len(), 1);
+    assert_eq!(board.ledger.background, 2);
+    assert_eq!(
+        board.ledger.usage[&artisan_api::daemon::Role::Summary].cached,
+        131
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unapproved_retry_or_exhausted_budget_leaves_the_source_visible() {
+    for (retry, limit) in [(None, 4), (Some(forge_engines::Retry::Overloaded), 1)] {
+        let (board, calls) = rejected_summary(retry, limit).await;
+        assert_eq!(calls, [EngineId::Codex]);
+        assert_eq!(board.ledger.background, 1);
+        assert!(board.briefing.is_none());
+        assert_eq!(board.home()[0].text, "Changes ready for review.");
+        assert_eq!(board.cooling.len(), usize::from(retry.is_some()));
+    }
+}
