@@ -48,6 +48,20 @@ pub struct Tab {
     pub outline: Option<f32>,
 }
 
+impl Tab {
+    fn personal(&self) -> bool {
+        self.daemon.is_some() && self.trail.is_empty() && self.project.is_scratch()
+    }
+
+    pub(crate) fn header_height(&self, theme: &ArtisanTheme) -> f32 {
+        if self.personal() {
+            IconSize::Xl.px() + Space::S8.px() + height(theme) * 0.5 + Space::S4.px()
+        } else {
+            bar_height(theme)
+        }
+    }
+}
+
 impl std::fmt::Debug for Tab {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Tab").finish_non_exhaustive()
@@ -108,76 +122,103 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     let avatar = tab.daemon.filter(|_| tab.trail.is_empty());
     let daemon = avatar.is_some();
     let label = tab_label(tab, daemon);
-    let content = Container::row()
-        .spaced(Space::S6)
-        .style(
-            TextRole::Label
-                .inherit(theme)
-                .hsl_text_color(color.to_reference_text_color())
-                .flex_grow(1.0)
-                .min_width(Length::Pct(0.0))
-                .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
-                .align(AlignItems::CENTER)
-                .justify(if daemon {
-                    JustifyContent::CENTER
-                } else {
-                    JustifyContent::START
-                }),
-        )
-        .children(avatar.map(|icon| super::inbox::avatar(theme, &tab.project, &tab.mark, icon)))
-        .children(daemon.then(|| {
-            words(
+    let content = if let Some(icon) = avatar.filter(|_| tab.personal()) {
+        Container::column()
+            .height(tab.header_height(theme) - Space::S4.px())
+            .style(
+                Style::new()
+                    .align(AlignItems::CENTER)
+                    .justify(JustifyContent::CENTER)
+                    .min_width(Length::Px(0.))
+                    .flex_grow(1.),
+            )
+            .child(super::inbox::avatar(
+                theme,
+                &tab.project,
+                &tab.mark,
+                icon,
+                IconSize::Xl,
+            ))
+            .child(words(
                 TextRole::LabelStrong.text(theme, label.clone()),
                 color,
                 false,
+            ))
+            .build()
+    } else {
+        let content = Container::row()
+            .spaced(Space::S6)
+            .style(
+                TextRole::Label
+                    .inherit(theme)
+                    .hsl_text_color(color.to_reference_text_color())
+                    .flex_grow(1.0)
+                    .min_width(Length::Pct(0.0))
+                    .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
+                    .align(AlignItems::CENTER)
+                    .justify(if daemon {
+                        JustifyContent::CENTER
+                    } else {
+                        JustifyContent::START
+                    }),
             )
-        }))
-        .children(
-            tab.location
-                .as_ref()
-                .filter(|_| !daemon)
-                .map(|location_label| location(theme, tab, location_label, Rc::clone(&emit))),
+            .children(avatar.map(|icon| {
+                super::inbox::avatar(theme, &tab.project, &tab.mark, icon, IconSize::Md)
+            }))
+            .children(daemon.then(|| {
+                words(
+                    TextRole::LabelStrong.text(theme, label.clone()),
+                    color,
+                    false,
+                )
+            }))
+            .children(
+                tab.location
+                    .as_ref()
+                    .filter(|_| !daemon)
+                    .map(|location_label| location(theme, tab, location_label, Rc::clone(&emit))),
+            )
+            .children(
+                tab.location
+                    .as_ref()
+                    .filter(|_| !daemon && theme.form != Form::Narrow)
+                    .map(|_| separator(theme)),
+            )
+            .children((!daemon).then(|| thread(theme, tab, reduced, Rc::clone(&emit))))
+            .children(agents(theme, tab, &emit))
+            .children(
+                tab.outline
+                    .map(|flip| outline(theme, flip, Rc::clone(&emit))),
+            )
+            .build();
+        let content = match tab.outline {
+            Some(progress) => content
+                .style(Style::new().transform(header_shift(progress)))
+                .with_key(OUTLINE_HEADER),
+            None => content,
+        };
+        RowItem::new(
+            format!("artisan-tab-row-{}", tab.id),
+            *theme,
+            ROW,
+            Surface::Card,
+            label.clone(),
         )
-        .children(
-            tab.location
-                .as_ref()
-                .filter(|_| !daemon && theme.form != Form::Narrow)
-                .map(|_| separator(theme)),
-        )
-        .children((!daemon).then(|| thread(theme, tab, reduced, Rc::clone(&emit))))
-        .children(agents(theme, tab, &emit))
-        .children(
-            tab.outline
-                .map(|flip| outline(theme, flip, Rc::clone(&emit))),
-        )
-        .build();
-    let content = match tab.outline {
-        Some(progress) => content
-            .style(Style::new().transform(header_shift(progress)))
-            .with_key(OUTLINE_HEADER),
-        None => content,
+        .body(content)
+        .build()
     };
-    let row = RowItem::new(
-        format!("artisan-tab-row-{}", tab.id),
-        *theme,
-        ROW,
-        Surface::Card,
-        label.clone(),
-    )
-    .body(content)
-    .build();
     let (role, label) = tab_action(label, daemon);
     let area = HitArea::new(format!("artisan-tab-{}", tab.id), theme, role, label)
         .child(
             Container::column()
-                .height(height(theme))
+                .height(tab.header_height(theme) - Space::S4.px())
                 .style(
                     Style::new()
                         .flex_grow(1.0)
                         .min_width(Length::Px(0.0))
                         .justify(JustifyContent::CENTER),
                 )
-                .child(row)
+                .child(content)
                 .build(),
         )
         .on_activate(move || emit(Event::Navigate(Command::Open(id.clone()))))
@@ -189,7 +230,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     };
     Container::column()
         .height(if tab.active {
-            bar_height(theme)
+            tab.header_height(theme)
         } else {
             height(theme)
         })

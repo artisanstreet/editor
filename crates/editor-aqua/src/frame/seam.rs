@@ -65,7 +65,9 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
             let tab = tab.map(|(key, (rect, placed))| {
                 let band = Rect::from_edges(
                     0.0,
-                    (rect.h - crate::frame::strip::height(&theme)) * 0.5,
+                    (rect.h.min(crate::frame::strip::bar_height(&theme))
+                        - crate::frame::strip::height(&theme))
+                        * 0.5,
                     rect.w,
                     rect.h,
                 )

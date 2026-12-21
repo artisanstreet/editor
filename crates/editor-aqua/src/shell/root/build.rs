@@ -435,11 +435,15 @@ impl RootViews {
                     reduced,
                     &self.sidebar_views.sidebar.emit(),
                 );
-                (tree, strip)
+                let bar_height = tabs.iter().find(|tab| tab.active).map_or_else(
+                    || crate::frame::strip::bar_height(&theme),
+                    |tab| tab.header_height(&theme),
+                );
+                (tree, strip, bar_height)
             });
-        let (tree, tabs) = match navigation {
-            Some((tree, strip)) => (Some(tree), strip),
-            None => (None, Vec::new()),
+        let (tree, tabs, bar_height) = match navigation {
+            Some((tree, strip, height)) => (Some(tree), strip, height),
+            None => (None, Vec::new(), crate::frame::strip::bar_height(&theme)),
         };
         let form = self.sidebar_views.sidebar.form();
         let untitled = tabs.is_empty() && self.sidebar_views.sidebar.has_control_bar();
@@ -493,9 +497,14 @@ impl RootViews {
         let body = {
             {
                 let titlebar = (!untitled).then(|| {
-                    shell
-                        .titlebar
-                        .workspace(&theme, window, strip, None, None, dest.daemon)
+                    shell.titlebar.workspace(
+                        &theme,
+                        window,
+                        (strip, bar_height),
+                        None,
+                        None,
+                        dest.daemon,
+                    )
                 });
                 crate::frame::view::body(
                     &theme,
