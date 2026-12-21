@@ -293,7 +293,7 @@ impl EditorController {
             )),
             RoutedInput::Native(InputEvent::Ime(ime)) => match ime {
                 ImeEvent::Start => Some(CommandOutcome::Ignored),
-                ImeEvent::Update { marked, cursor } => {
+                ImeEvent::Update { marked, cursor, .. } => {
                     let selected = cursor
                         .and_then(|(start, end)| utf8_range_to_utf16(marked, start..end))
                         .or_else(|| utf8_range_to_utf16(marked, marked.len()..marked.len()));
@@ -890,10 +890,10 @@ fn wrap_prompt_scroll(
     let mut hint = Container::new().style(
         Style::new()
             .absolute(aqua_ui::style::Absolute {
-                left: Some(metrics.padding_x),
-                top: Some(metrics.padding_y),
-                right: Some(metrics.padding_x),
-                bottom: None,
+                left: aqua_ui::style::Offset::Px(metrics.padding_x),
+                top: aqua_ui::style::Offset::Px(metrics.padding_y),
+                right: aqua_ui::style::Offset::Px(metrics.padding_x),
+                bottom: aqua_ui::style::Offset::Auto,
             })
             .height(px(metrics.line_height))
             .align(aqua_ui::AlignItems::CENTER)

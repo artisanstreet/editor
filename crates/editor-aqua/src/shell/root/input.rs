@@ -276,10 +276,11 @@ impl RootViews {
             crate::core::diagnostics::rebuild_stats::record_event("inv_nav_input");
             self.navigation_views.navigation_invalidated.set(true);
         }
-        if let InputEvent::Scroll { at, delta } = input
+        if let InputEvent::Scroll { at, delta, .. } = input
             && self.media_views.image_preview.is_none()
-            && delta.y != 0.0
+            && delta.logical().y != 0.0
         {
+            let delta = delta.logical();
             if Self::reduced(ui) || delta.x != 0.0 {
                 self.scroll.wheel.refresh_select_hover(ui);
             }

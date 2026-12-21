@@ -27,6 +27,7 @@ pub(crate) fn press(
     let node = app.tree().sole_node_with_key(hash_key(Key::from(key)))?;
     let rest = app.tree().visual_rect(node)?;
     let pointer = PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(rest.x + rest.w / 2.0, rest.y + rest.h / 2.0),

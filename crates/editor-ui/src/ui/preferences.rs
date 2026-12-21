@@ -24,6 +24,34 @@ pub struct ApplyWindowError {
 pub const ZOOMS_ITS_OWN_CONTENT: &str = "zooms-its-own-content";
 pub const WHEEL_ZOOM: &str = "wheel-zoom";
 
+pub(crate) fn magnify(
+    apply: impl Fn(aqua_core::Point, f32),
+) -> impl Fn(&aqua_ui::input::RoutedEvent) -> aqua_ui::input::InputResponse {
+    use aqua_ui::input::{InputResponse, RoutedInput};
+    move |event| {
+        let RoutedInput::Native(aqua_core::InputEvent::Gesture {
+            gesture: aqua_core::Gesture::Magnify { ratio },
+            phase,
+            ..
+        }) = &event.input
+        else {
+            return InputResponse::default();
+        };
+        if matches!(phase, aqua_core::Phase::Began | aqua_core::Phase::Changed)
+            && ratio.is_finite()
+            && *ratio > 0.0
+            && ratio.to_bits() != 1.0_f32.to_bits()
+            && let Some(at) = event.local_position
+        {
+            apply(at, *ratio);
+        }
+        InputResponse {
+            stop_propagation: true,
+            ..InputResponse::handled()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Zoom {
     percent: u32,

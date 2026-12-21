@@ -815,8 +815,10 @@ fn a_short_work_only_tail_waits_for_an_upward_wheel_and_stays_put_as_history_arr
             },
             window_id(),
             &InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at,
-                delta: ScrollDelta { x: 0.0, y },
+                delta: ScrollDelta::Pixels { x: 0.0, y },
             },
         );
         let conversation = scene
@@ -1389,11 +1391,13 @@ fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentati
     let offset = |ui: &aqua::UiApp| kept_offset(ui, "conversation-transcript").y;
     let start = offset(ui);
     let notch = InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: Point::new(
             transcript.x + transcript.w / 2.0,
             transcript.y + transcript.h / 2.0,
         ),
-        delta: ScrollDelta {
+        delta: ScrollDelta::Pixels {
             x: 0.0,
             y: if start > 0.0 { -16.0 } else { 16.0 },
         },

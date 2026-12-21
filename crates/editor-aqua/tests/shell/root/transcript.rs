@@ -187,7 +187,7 @@ impl Reader {
     }
 
     fn wheel(&mut self, delta: f32) {
-        let event = self.event(delta);
+        let event = self.event(ScrollDelta::Pixels { x: 0.0, y: delta });
         self.runtime
             .dispatch_input(&mut self.app, window_id(), &event);
     }
@@ -241,10 +241,12 @@ impl Reader {
         shown
     }
 
-    fn event(&self, delta: f32) -> InputEvent {
+    fn event(&self, delta: ScrollDelta) -> InputEvent {
         InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: keyed(self.app.ui.ui(), LIST).unwrap().center(),
-            delta: ScrollDelta { x: 0.0, y: delta },
+            delta,
         }
     }
 
@@ -580,7 +582,10 @@ fn a_page_arriving_during_a_glide_preserves_every_frame_including_a_reversal() {
             reader.deliver(messages(1));
         }
         if ms == 0 || ms == 48 {
-            let delta = if ms == 0 { -32.0 } else { 16.0 };
+            let delta = ScrollDelta::Lines {
+                x: 0.0,
+                y: if ms == 0 { -2.0 } else { 1.0 },
+            };
             let event = reader.event(delta);
             let app = &mut reader.app;
             assert_eq!(
@@ -655,17 +660,25 @@ fn a_burst_of_wheel_events_between_frames_matches_individual_steps() {
     let mut separate = Reader::open(messages(1), Motion::Full);
     let start = burst.scroll(-119.5);
     let mut expected = separate.scroll(-119.5);
-    for delta in [-16.0, 16.0] {
+    for y in [-1.0, 1.0] {
+        let delta = ScrollDelta::Lines { x: 0.0, y };
         let WheelInput::Notch(distance) = WheelInput::classify(delta).unwrap() else {
-            panic!("the test input {delta} needs to be a wheel notch")
+            panic!("the test input {delta:?} needs to be a wheel notch")
         };
         for _ in 0..65 {
-            let next = separate.scroll(delta);
+            let event = separate.event(delta);
+            separate
+                .runtime
+                .dispatch_input(&mut separate.app, window_id(), &event);
+            let next = separate.draw(Duration::from_millis(120));
             expected.moved_by(&next, distance);
             expected = next;
         }
         for _ in 0..65 {
-            burst.wheel(delta);
+            let event = burst.event(delta);
+            burst
+                .runtime
+                .dispatch_input(&mut burst.app, window_id(), &event);
         }
         expected.moved_by(&burst.draw(Duration::from_millis(120)), 0.0);
         expected.moved_by(&burst.draw(Duration::from_millis(16)), 0.0);
@@ -718,8 +731,10 @@ fn diagonal_trackpad_input_preserves_the_vertical_distance() {
     let mut before = reader.scroll(-135.5);
     for distance in [-312.5, -251.25, -525.75, -97.25, 293.5, 479.25] {
         let event = InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: before.clip.center(),
-            delta: ScrollDelta {
+            delta: ScrollDelta::Pixels {
                 x: 0.25,
                 y: distance,
             },

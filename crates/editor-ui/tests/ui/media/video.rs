@@ -266,6 +266,7 @@ fn video_scrubbing_tracks_the_pointer_through_redraws_and_delayed_previews() {
     };
     let bar = slider(&app).bounds.unwrap();
     let pointer = |x, y, buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 7,
         kind: PointerKind::Touch,
         position: Point::new(x, y),

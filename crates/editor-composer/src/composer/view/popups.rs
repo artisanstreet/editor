@@ -383,6 +383,8 @@ impl ComposerOwner {
                 | InputEvent::PointerDown(..)
                 | InputEvent::PointerUp(..)
                 | InputEvent::PointerCancel { .. }
+                | InputEvent::PointerLeft
+                | InputEvent::Gesture { .. }
                 | InputEvent::Scroll { .. }
                 | InputEvent::KeyUp(_)
                 | InputEvent::ModifiersChanged(_)
@@ -415,6 +417,8 @@ impl ComposerOwner {
             | InputEvent::PointerDown(..)
             | InputEvent::PointerUp(..)
             | InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft
+            | InputEvent::Gesture { .. }
             | InputEvent::Scroll { .. }
             | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)

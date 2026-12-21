@@ -99,6 +99,7 @@ fn clicking_the_spinner_cancels_pending_sign_in_but_leaves_session_restore_alone
             .unwrap();
         let bounds = app.tree().rect(node).unwrap();
         let pointer = |buttons| PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: PointerKind::Mouse,
             position: Point::new(

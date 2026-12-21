@@ -344,6 +344,7 @@ fn rebuilds_follow_state_changes_and_effect_only_focus_is_applied() {
     }
     builds.set(1);
     let pointer = InputEvent::PointerMove(PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(700.0, 500.0),
@@ -589,6 +590,7 @@ fn hover_input_updates_without_any_render_completion() {
     aqua.dispatch_wake(&mut app, id);
     let pointer = |y| {
         InputEvent::PointerMove(PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: PointerKind::Mouse,
             position: Point::new(20.0, y),

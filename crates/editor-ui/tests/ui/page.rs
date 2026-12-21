@@ -32,6 +32,7 @@ fn page_and_section_titles_are_headings() {
             | Role::Checkbox
             | Role::Switch
             | Role::RadioButton
+            | Role::TextArea
             | Role::TextField
             | Role::List
             | Role::ListBox

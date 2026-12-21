@@ -530,8 +530,10 @@ fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
         .unwrap();
     let bounds = mounted.app.tree().rect(scroller).unwrap();
     mounted.app.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-        delta: aqua_core::ScrollDelta { x: 0.0, y: 2_000.0 },
+        delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y: 2_000.0 },
     });
     mounted.app.build_frame().unwrap();
     let last = mounted
@@ -945,8 +947,10 @@ fn models_scroll_to_the_card_edge_behind_the_engine_bar() {
     let row = rect(app, first);
     assert!(row.y >= tab.bottom());
     app.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: row.center(),
-        delta: ScrollDelta {
+        delta: ScrollDelta::Pixels {
             x: 0.0,
             y: row.center().y - tab.center().y,
         },
@@ -958,6 +962,7 @@ fn models_scroll_to_the_card_edge_behind_the_engine_bar() {
     assert!(rect(app, first).contains(tab.center()));
 
     let pointer = |buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: tab.center(),
@@ -1548,8 +1553,10 @@ fn scrolling_a_draft_with_images_shades_the_card_past_the_send_button() {
         (10000.0, true, false),
     ] {
         app.handle_input(&InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: scroll.center(),
-            delta: aqua_core::ScrollDelta { x: 0.0, y },
+            delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y },
         });
         app.build_frame().unwrap();
         owner.advance_edges(app, &theme, true, std::time::Instant::now());
@@ -1651,8 +1658,10 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
             (-1000.0, false, true),
         ] {
             mounted.app.handle_input(&InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-                delta: aqua_core::ScrollDelta { x: 0.0, y },
+                delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y },
             });
             mounted.app.build_frame().unwrap();
             owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
@@ -1712,7 +1721,8 @@ fn projects_scroll_behind_the_actions_inside_the_menu_and_return_to_the_top() {
         assert!(aqua_ui::events::dispatch_scroll(
             app.tree_mut(),
             first.center(),
-            aqua_core::ScrollDelta { x: 0.0, y },
+            aqua_core::ScrollDelta::Pixels { x: 0.0, y },
+            aqua_core::ScrollSource::Wheel,
         ));
         app.build_frame().unwrap();
     };
@@ -1724,6 +1734,7 @@ fn projects_scroll_behind_the_actions_inside_the_menu_and_return_to_the_top() {
     );
     let click = |app: &mut aqua::UiApp, position| {
         let pointer = |buttons| PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 1,
             kind: PointerKind::Mouse,
             position,
@@ -1790,8 +1801,10 @@ fn a_short_project_list_stays_clear_of_the_actions_without_scrolling() {
     let menu = rect("composer-project-menu");
     assert!(menu.y < actions.y && actions.bottom() <= first.y && last.bottom() <= menu.bottom());
     app.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: first.center(),
-        delta: aqua_core::ScrollDelta { x: 0.0, y: 200.0 },
+        delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y: 200.0 },
     });
     app.build_frame().unwrap();
     let row = keyed(app, "composer-project-project-0").unwrap();
@@ -2199,6 +2212,7 @@ impl OpenModelMenu {
     fn click_dismisses(&mut self, position: aqua_core::Point) -> bool {
         let event = InputEvent::PointerDown(
             aqua_core::PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
                 contact: 1,
                 kind: aqua_core::PointerKind::Mouse,
                 position,
@@ -2289,6 +2303,7 @@ fn moving_diagonally_into_the_open_options_keeps_them_and_stopping_short_switche
         open.owner.steer_model_options(
             &open.app,
             &InputEvent::PointerMove(aqua_core::PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
                 contact: 1,
                 kind: aqua_core::PointerKind::Mouse,
                 position,

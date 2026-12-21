@@ -568,6 +568,8 @@ impl AnimatedPickerHost {
             | aqua_core::InputEvent::PointerUp(..)
             | aqua_core::InputEvent::PointerCancel { .. }
             | aqua_core::InputEvent::Scroll { .. }
+            | aqua_core::InputEvent::PointerLeft
+            | aqua_core::InputEvent::Gesture { .. }
             | aqua_core::InputEvent::KeyUp(_)
             | aqua_core::InputEvent::ModifiersChanged(_)
             | aqua_core::InputEvent::TextInput { .. }

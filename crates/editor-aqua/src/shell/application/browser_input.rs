@@ -165,6 +165,7 @@ impl BrowserInput {
                         InputEvent::Ime(ImeEvent::Start)
                     }
                     "compositionupdate" => InputEvent::Ime(ImeEvent::Update {
+                        clauses: Vec::new(),
                         marked: event.unchecked_ref::<Composition>().data(),
                         cursor: None,
                     }),

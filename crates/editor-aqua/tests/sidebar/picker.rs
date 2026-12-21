@@ -222,6 +222,7 @@ fn swipe_folders(app: &mut aqua::UiApp) {
     let fixed = app.tree().visual_rect(footer);
     let contact = 3;
     let finger = |distance, buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact,
         kind: PointerKind::Touch,
         position: Point::new(bounds.x + 40.0, bounds.bottom() - 30.0 - distance),

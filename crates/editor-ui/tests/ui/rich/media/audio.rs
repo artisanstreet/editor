@@ -307,6 +307,7 @@ fn dragging_a_cued_track_previews_without_playing_and_can_be_cancelled_or_releas
     let slider = |app: &aqua::UiApp| node(app, Role::Slider, "Seek Clip");
     let bar = slider(&app).bounds.unwrap();
     let pointer = |x, y, buttons| aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: aqua_core::PointerKind::Mouse,
         position: aqua_core::Point::new(x, y),
@@ -402,6 +403,7 @@ fn dragging_back_from_the_end_moves_immediately_as_the_time_readout_changes() {
     let slider = |app: &aqua::UiApp| node(app, Role::Slider, "Seek Clip");
     let bar = slider(&app).bounds.unwrap();
     let pointer = |offset| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(bar.right() - 2.0 - offset, bar.center().y),
@@ -791,6 +793,7 @@ fn adjusting_audio_volume_leaves_the_cue_and_video_volume_alone() {
     let original = Output::Audio.current();
     let video = Output::Video.current();
     let pointer = |position, buttons| aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: aqua_core::PointerKind::Mouse,
         position,

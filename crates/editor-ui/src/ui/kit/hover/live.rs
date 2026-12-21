@@ -96,14 +96,13 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
             };
             observed.set(pose.map(|pose| {
                 let paint = layer.paint();
-                let corners = paint
-                    .corners
-                    .unwrap_or_else(|| CornerRadii::uniform(paint.radius));
-                (pose, corners)
+                (pose, paint.corners, paint.radius)
             }));
         })
         .on_paint(move |bounds| match visible.get() {
-            Some((pose, corners)) if bounds.w > 1.0 && bounds.h > 1.0 => {
+            Some((pose, corners, radius)) if bounds.w > 1.0 && bounds.h > 1.0 => {
+                let corners =
+                    corners.unwrap_or_else(|| CornerRadii::uniform(radius.resolve(bounds.size())));
                 surface.draw(bounds, corners, pose)
             }
             _ => Vec::new(),

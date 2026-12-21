@@ -349,8 +349,10 @@ impl Editor {
                 &mut self.app,
                 self.id,
                 &InputEvent::Scroll {
+                    source: aqua_core::ScrollSource::Wheel,
+                    phase: aqua_core::ScrollPhase::NotReported,
                     at,
-                    delta: ScrollDelta {
+                    delta: ScrollDelta::Pixels {
                         x: 0.0,
                         y: lines * 16.0,
                     },

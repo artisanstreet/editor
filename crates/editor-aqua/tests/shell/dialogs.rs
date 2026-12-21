@@ -180,6 +180,7 @@ fn viewer_close_leaves_the_native_window_controls_available() {
         assert!(top + height <= f64::from(rect.y));
     }
     let pointer = |buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position,

@@ -275,6 +275,7 @@ impl MountedBody {
 
 fn pointer(x: f32, y: f32, buttons: u8) -> PointerEvent {
     PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(x, y),

@@ -198,10 +198,10 @@ fn sized_icon(glyph: Glyph, progress: Option<f32>, color: Hsla, edge: f32) -> El
                 .width(edge)
                 .height(edge)
                 .style(Style::new().absolute(Absolute {
-                    left: Some(0.0),
-                    top: Some(0.0),
-                    right: None,
-                    bottom: None,
+                    left: aqua_ui::style::Offset::ZERO,
+                    top: aqua_ui::style::Offset::ZERO,
+                    right: aqua_ui::style::Offset::Auto,
+                    bottom: aqua_ui::style::Offset::Auto,
                 }))
                 .on_paint(move |bounds| {
                     vec![aqua_core::DisplayItem::TransformedSvg {

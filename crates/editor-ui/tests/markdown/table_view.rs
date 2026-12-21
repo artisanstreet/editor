@@ -45,6 +45,7 @@ fn text_of(nodes: &[SemanticNode], id: NodeId) -> String {
         | Role::Checkbox
         | Role::Switch
         | Role::RadioButton
+        | Role::TextArea
         | Role::TextField
         | Role::Heading(_)
         | Role::List

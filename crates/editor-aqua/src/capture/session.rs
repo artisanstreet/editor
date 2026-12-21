@@ -153,6 +153,7 @@ pub struct Session {
 
 fn pointer(at: Point, buttons: u8) -> PointerEvent {
     PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: at,
@@ -536,8 +537,10 @@ impl Session {
                 self.dispatch(&[
                     InputEvent::PointerMove(pointer(*at, 0)),
                     InputEvent::Scroll {
+                        source: aqua_core::ScrollSource::Wheel,
+                        phase: aqua_core::ScrollPhase::NotReported,
                         at: *at,
-                        delta: ScrollDelta {
+                        delta: ScrollDelta::Pixels {
                             x: 0.0,
                             y: -*pixels,
                         },

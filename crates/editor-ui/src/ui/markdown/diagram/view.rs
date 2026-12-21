@@ -178,6 +178,8 @@ pub(crate) fn view(
     let move_invalidate = Rc::clone(invalidate);
     let release = changing(state, invalidate, |state| state.drag.take().is_some());
     let cancel = changing(state, invalidate, |state| state.drag.take().is_some());
+    let pinch_state = Rc::clone(state);
+    let pinch_invalidate = Rc::clone(invalidate);
     let wheel_state = Rc::clone(state);
     let wheel_invalidate = Rc::clone(invalidate);
     let key_state = Rc::clone(state);
@@ -254,13 +256,21 @@ pub(crate) fn view(
                 ..InputResponse::handled()
             }
         })
+        .on_input(
+            InputKind::Gesture,
+            EventPhase::Bubble,
+            crate::ui::preferences::magnify(move |_, factor| {
+                pinch_state.borrow_mut().zoom_by(factor);
+                pinch_invalidate();
+            }),
+        )
         .on_input(InputKind::Scroll, EventPhase::Bubble, move |event| {
             let RoutedInput::Native(InputEvent::Scroll { delta, .. }) = &event.input else {
                 return InputResponse::default();
             };
             wheel_state
                 .borrow_mut()
-                .zoom_by((-delta.y * WHEEL_ZOOM_PER_PIXEL).exp());
+                .zoom_by((-delta.logical().y * WHEEL_ZOOM_PER_PIXEL).exp());
             wheel_invalidate();
             InputResponse {
                 stop_propagation: true,

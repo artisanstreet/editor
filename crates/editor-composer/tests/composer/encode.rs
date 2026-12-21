@@ -100,7 +100,10 @@ fn long_attachments_preserve_every_frame_including_offsets_alpha_and_delays() {
         image::metadata::LoopCount::Infinite => None,
         image::metadata::LoopCount::Finite(times) => Some(times.get()),
     };
-    assert_eq!(loops(before.loop_count()), loops(after.loop_count()));
+    assert_eq!(
+        loops(before.loop_count()).map(|repeats| repeats + 1),
+        loops(after.loop_count())
+    );
     let mut frames = after.into_frames();
     for before in before.into_frames() {
         let before = before.unwrap();

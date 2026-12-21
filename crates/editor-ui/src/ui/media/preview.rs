@@ -139,7 +139,7 @@ pub enum Action {
     Cancel,
     Zoom {
         at: aqua_core::Point,
-        delta: f32,
+        factor: f32,
         viewport: Size,
     },
     CycleFocus(bool),
@@ -160,6 +160,10 @@ enum Press {
 const MAX_ZOOM: f32 = 8.0;
 const ZOOM_PER_NOTCH: f32 = 1.2;
 const NOTCH: f32 = 16.0;
+
+fn wheel_zoom(delta: f32) -> f32 {
+    ZOOM_PER_NOTCH.powf(-delta / NOTCH)
+}
 const CLICK_SLOP: f32 = 8.0;
 const FADE_SECONDS: f32 = 0.25;
 
@@ -610,16 +614,16 @@ impl Preview {
             Action::Zoom { .. } if matches!(self.picture, Picture::Video(_)) => false,
             Action::Zoom {
                 at,
-                delta,
+                factor,
                 viewport,
-            } => self.zoom_at(at, delta, viewport),
+            } => self.zoom_at(at, factor, viewport),
             Action::CycleFocus(_) => false,
             Action::Retry => self.retry(core),
         }
     }
 
-    fn zoom_at(&mut self, at: aqua_core::Point, delta: f32, viewport: Size) -> bool {
-        let zoom = (self.zoom * ZOOM_PER_NOTCH.powf(-delta / NOTCH)).clamp(1.0, MAX_ZOOM);
+    fn zoom_at(&mut self, at: aqua_core::Point, factor: f32, viewport: Size) -> bool {
+        let zoom = (self.zoom * factor).clamp(1.0, MAX_ZOOM);
         if zoom.to_bits() == self.zoom.to_bits() {
             return false;
         }
@@ -986,6 +990,7 @@ impl Preview {
             move || close(Action::Close),
         );
         let backdrop = Rc::clone(&emit);
+        let pinching = Rc::clone(&emit);
         let zooming = Rc::clone(&emit);
         let keys = Rc::clone(&emit);
         let mut root = Container::new()
@@ -1091,13 +1096,24 @@ impl Preview {
                     }
                     InputResponse::default()
                 })
+                .on_input(
+                    InputKind::Gesture,
+                    EventPhase::Bubble,
+                    crate::ui::preferences::magnify(move |at, factor| {
+                        pinching(Action::Zoom {
+                            at,
+                            factor,
+                            viewport,
+                        });
+                    }),
+                )
                 .on_input(InputKind::Scroll, EventPhase::Bubble, move |event| {
                     if let RoutedInput::Native(InputEvent::Scroll { delta, .. }) = &event.input
                         && let Some(at) = event.local_position
                     {
                         zooming(Action::Zoom {
                             at,
-                            delta: delta.y,
+                            factor: wheel_zoom(delta.logical().y),
                             viewport,
                         });
                     }

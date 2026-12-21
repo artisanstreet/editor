@@ -1,9 +1,7 @@
 use aqua::Instant;
+use aqua_core::ScrollDelta;
 use std::time::Duration;
 
-const LINE_UNIT: f32 = 16.0;
-const NOTCH_LINES: f32 = 3.0;
-const LINE_HEIGHT: f32 = 16.0 * std::f32::consts::GOLDEN_RATIO;
 const NOTCH_DURATION: Duration = Duration::from_millis(100);
 const PRECISE_DURATION: Duration = Duration::from_millis(32);
 const SETTLED: f32 = 0.25;
@@ -16,16 +14,13 @@ pub enum WheelInput {
 
 impl WheelInput {
     #[must_use]
-    pub fn classify(delta_y: f32) -> Option<Self> {
-        if delta_y == 0.0 || !delta_y.is_finite() {
-            return None;
-        }
-        let lines = delta_y / LINE_UNIT;
-        Some(if lines.abs() >= 1.0 && lines.fract() == 0.0 {
-            Self::Notch(lines * NOTCH_LINES * LINE_HEIGHT)
-        } else {
-            Self::Precise(delta_y)
-        })
+    pub fn classify(delta: ScrollDelta) -> Option<Self> {
+        let input = match delta {
+            ScrollDelta::Lines { y, .. } => Self::Notch(y * ScrollDelta::NOTCH_PIXELS),
+            ScrollDelta::Pixels { y, .. } => Self::Precise(y),
+        };
+        let (Self::Notch(y) | Self::Precise(y)) = input;
+        (y != 0.0 && y.is_finite()).then_some(input)
     }
 }
 

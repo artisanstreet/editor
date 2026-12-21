@@ -222,6 +222,7 @@ fn engines_checked(host: &HostData) -> bool {
 
 fn pointer(at: Point, buttons: u8) -> PointerEvent {
     PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: at,
@@ -745,8 +746,10 @@ impl Editor {
         self.dispatch(&[
             InputEvent::PointerMove(pointer(at, 0)),
             InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at,
-                delta: ScrollDelta { x: 0.0, y: lines },
+                delta: ScrollDelta::Pixels { x: 0.0, y: lines },
             },
         ]);
     }
