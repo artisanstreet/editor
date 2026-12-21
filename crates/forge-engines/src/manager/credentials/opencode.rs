@@ -159,8 +159,12 @@ async fn import(binary: &Path, home: &Path, encoded: &Secret) -> Result<(), Acce
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = crate::process::owned_command(command, forge_isolation::Containment::Shared)
-        .map_err(AccessError::Start)?;
+    let mut child = crate::process::owned_command(
+        command,
+        forge_isolation::Containment::Shared,
+        crate::process::WindowsPrograms::for_checks(),
+    )
+    .map_err(AccessError::Start)?;
     let mut stdin = child
         .stdin()
         .take()

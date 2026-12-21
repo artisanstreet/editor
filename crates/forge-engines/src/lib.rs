@@ -35,6 +35,7 @@ pub mod trace;
 #[path = "../tests/transcript/unit.rs"]
 mod transcript_tests;
 mod usage;
+pub mod wsl;
 
 pub use account::{SignIn, SubmitCodeError};
 pub use commands::{MissingPrompt, normalize_command};

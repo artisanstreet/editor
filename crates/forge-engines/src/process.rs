@@ -1,5 +1,6 @@
 use crate::Turn;
 use crate::trace::{Kind, Secrets, Trace};
+use crate::wsl::Host;
 use artisan_api::EngineId;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::path::PathBuf;
@@ -11,6 +12,36 @@ use tokio::process::{ChildStdin, ChildStdout, Command};
 
 pub(crate) const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 const PROBE_STDERR_BYTES: usize = 8 * 1024;
+const INTEROP_SERVER_VARIABLE: &str = "WSL_INTEROP";
+const NO_INTEROP_SERVER: &str = "/dev/null";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowsPrograms {
+    Reachable,
+    CutOff,
+}
+
+impl WindowsPrograms {
+    pub(crate) fn for_checks() -> Self {
+        Self::for_checks_on(Host::current())
+    }
+
+    const fn for_checks_on(host: Host) -> Self {
+        match host {
+            Host::Native => Self::Reachable,
+            Host::Wsl => Self::CutOff,
+        }
+    }
+
+    fn limit(self, command: &mut Command) {
+        match self {
+            Self::Reachable => {}
+            Self::CutOff => {
+                command.env(INTEROP_SERVER_VARIABLE, NO_INTEROP_SERVER);
+            }
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
@@ -244,7 +275,13 @@ fn spawn_now(
                 |started| started.trace,
             )
         });
-    spawn_command(command, trace, containment(turn), StderrUse::Traced)
+    spawn_command(
+        command,
+        trace,
+        containment(turn),
+        WindowsPrograms::Reachable,
+        StderrUse::Traced,
+    )
 }
 
 pub(crate) const fn containment(turn: &Turn) -> forge_isolation::Containment {
@@ -259,6 +296,7 @@ pub(crate) fn spawn_probe(command: Command) -> Result<EngineProcess, SpawnError>
         command,
         Trace::default(),
         forge_isolation::Containment::Shared,
+        WindowsPrograms::for_checks(),
         StderrUse::Traced,
     )
 }
@@ -347,7 +385,9 @@ fn end_tree(tree: &forge_isolation::EngineTree) {
 pub(crate) fn owned_command(
     mut command: Command,
     containment: forge_isolation::Containment,
+    windows: WindowsPrograms,
 ) -> Result<OwnedChild, SpawnError> {
+    windows.limit(&mut command);
     let program = PathBuf::from(command.as_std().get_program());
     let tree =
         forge_isolation::EngineTree::new(containment).map_err(|source| SpawnError::Tree {
@@ -392,11 +432,12 @@ fn spawn_command(
     mut command: Command,
     trace: Trace,
     containment: forge_isolation::Containment,
+    windows: WindowsPrograms,
     stderr_use: StderrUse,
 ) -> Result<EngineProcess, SpawnError> {
     let program = PathBuf::from(command.as_std().get_program());
     command.stdout(Stdio::piped());
-    let mut child = owned_command(command, containment)?;
+    let mut child = owned_command(command, containment, windows)?;
     trace.record(Kind::Note, &format!("started (pid {:?})", child.id()));
     let stdin = child.stdin().take().map(|stdin| StdinWriter {
         program: program.clone(),
@@ -598,6 +639,7 @@ pub async fn probe(
         command,
         Trace::default(),
         forge_isolation::Containment::Shared,
+        WindowsPrograms::for_checks(),
         StderrUse::Captured(Arc::clone(&captured)),
     )
     .map_err(ProbeError::Spawn)?;
@@ -675,6 +717,11 @@ mod cgroup_tests;
 #[cfg(unix)]
 #[path = "../tests/process/containment.rs"]
 mod containment_tests;
+
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "../tests/process/windows_programs.rs"]
+mod windows_programs_tests;
 
 #[cfg(test)]
 #[cfg(unix)]
