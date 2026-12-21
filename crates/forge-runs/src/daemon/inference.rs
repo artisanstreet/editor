@@ -48,12 +48,36 @@ pub(super) enum InferenceError {
     Superseded { project: ProjectId },
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Query<'a> {
+    Home(&'a [artisan_api::daemon::board::Entry]),
+    Checkpoint(&'a ProjectId),
+    Triage(&'a ProjectId),
+}
+
+impl Query<'_> {
+    fn target(self) -> (Role, ProjectId) {
+        match self {
+            Self::Home(_) => (Role::Summary, ProjectId::scratch()),
+            Self::Checkpoint(project) => (Role::Memory, project.clone()),
+            Self::Triage(project) => (Role::Stimuli, project.clone()),
+        }
+    }
+
+    fn includes(self, thread: &ThreadId) -> bool {
+        match self {
+            Self::Home(entries) => entries.iter().any(|entry| &entry.source.thread == thread),
+            Self::Checkpoint(project) | Self::Triage(project) => *thread == project.conversation(),
+        }
+    }
+}
+
 pub(super) async fn infer(
     hub: &Hub,
-    project: &ProjectId,
-    role: Role,
+    query: Query<'_>,
     request: &str,
 ) -> Result<String, InferenceError> {
+    let (role, ref project) = query.target();
     let feed = hub.store().subscribe();
     if !hub.enabled(ENABLED).await {
         return Err(InferenceError::Superseded {
@@ -113,7 +137,7 @@ pub(super) async fn infer(
         launch,
         trace_dir: None,
     };
-    let reply = execute(hub, project, role, feed, turn).await?;
+    let reply = execute(hub, query, feed, turn).await?;
     record(hub, role, &reply).await?;
     if !hub.enabled(ENABLED).await
         || route.profile != hub.daemon_profile().await?
@@ -126,8 +150,8 @@ pub(super) async fn infer(
     Ok(reply.text)
 }
 
-async fn superseded(mut feed: forge_store::Subscription, project: &ProjectId, role: Role) {
-    let conversation = project.conversation();
+async fn superseded(mut feed: forge_store::Subscription, query: Query<'_>) {
+    let (_, project) = query.target();
     loop {
         let event = match feed.recv().await {
             Ok(envelope) => envelope.event,
@@ -139,14 +163,13 @@ async fn superseded(mut feed: forge_store::Subscription, project: &ProjectId, ro
         };
         if matches!(event, Event::Reset)
             || matches!(&event,Event::Setting{key,..} if key==ENABLED || key==PROFILE)
-            || matches!(&event,Event::Project{project:removed} if removed.removed && (role==Role::Summary || removed.id==*project))
+            || matches!(&event,Event::Project{project:removed} if removed.removed && query.includes(&removed.id.conversation()))
         {
             return;
         }
         if let Event::Item { item } = event
             && item.thread_id.is_daemon()
-            && (item.thread_id == conversation
-                || role == Role::Summary && item.thread_id != ProjectId::scratch().conversation())
+            && query.includes(&item.thread_id)
             && matches!(
                 item.kind,
                 ItemKind::UserMessage {
@@ -162,11 +185,11 @@ async fn superseded(mut feed: forge_store::Subscription, project: &ProjectId, ro
 
 async fn execute(
     hub: &Hub,
-    project: &ProjectId,
-    role: Role,
+    operation: Query<'_>,
     feed: forge_store::Subscription,
     turn: Turn,
 ) -> Result<SideReply, InferenceError> {
+    let (role, ref project) = operation.target();
     let engine = turn.engine;
     let cancel = hub.inner.shutdown.child_token();
     let mut query = (hub.inner.harness_for)(engine).maintenance(turn, cancel.clone());
@@ -176,7 +199,7 @@ async fn execute(
     let error = tokio::select! {
         biased;
         ()=hub.inner.shutdown.cancelled()=>changed(),
-        ()=superseded(feed,project,role)=>changed(),
+        ()=superseded(feed,operation)=>changed(),
         result = &mut query => return result.map_err(|source| InferenceError::Provider {
             project: project.clone(),
             engine,

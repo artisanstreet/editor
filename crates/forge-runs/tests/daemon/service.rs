@@ -432,38 +432,47 @@ async fn answering_while_home_is_being_written_withdraws_the_question_and_cancel
     assert!(board.activity.is_empty());
 }
 
+struct BackgroundQuery {
+    entered: Arc<Notify>,
+    ready: Arc<Notify>,
+}
+impl Harness for BackgroundQuery {
+    fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
+        Box::pin(async move {
+            assert_eq!(turn.thread_id, ProjectId::scratch().conversation());
+            io.emit(EngineEvent::InputAccepted { id: turn.input.id })
+                .await;
+            io.emit(reply("personal", "Sure.")).await;
+            Outcome::done()
+        })
+    }
+
+    fn maintenance(
+        &self,
+        turn: Turn,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>> {
+        let entered = Arc::clone(&self.entered);
+        let ready = Arc::clone(&self.ready);
+        Box::pin(async move {
+            entered.notify_one();
+            ready.notified().await;
+            Ok(forge_engines::SideReply {
+                text: if turn.input.text.contains("Home briefing") {
+                    r#"[{"source":0,"text":"Changes ready."}]"#.into()
+                } else {
+                    "ALERT".into()
+                },
+                ..Default::default()
+            })
+        })
+    }
+}
 #[tokio::test(flavor = "multi_thread")]
 async fn passing_again_during_triage_suppresses_the_stale_alert() {
-    struct Triage {
-        entered: Arc<Notify>,
-        ready: Arc<Notify>,
-    }
-    impl Harness for Triage {
-        fn run(&self, _turn: Turn, _io: RunIo) -> BoxFuture<'static, Outcome> {
-            panic!("the test recovered during triage")
-        }
-
-        fn maintenance(
-            &self,
-            _turn: Turn,
-            _cancel: CancellationToken,
-        ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>>
-        {
-            let entered = Arc::clone(&self.entered);
-            let ready = Arc::clone(&self.ready);
-            Box::pin(async move {
-                entered.notify_one();
-                ready.notified().await;
-                Ok(forge_engines::SideReply {
-                    text: "ALERT".into(),
-                    ..Default::default()
-                })
-            })
-        }
-    }
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let fixture = setup_with(Arc::new(Triage {
+    let fixture = setup_with(Arc::new(BackgroundQuery {
         entered: Arc::clone(&entered),
         ready: Arc::clone(&release),
     }))
@@ -490,4 +499,46 @@ async fn passing_again_during_triage_suppresses_the_stale_alert() {
     })
     .await;
     assert!(store.item(&board.pending[0].id).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unrelated_private_messages_do_not_restart_a_project_briefing() {
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let fixture = setup_with(Arc::new(BackgroundQuery {
+        entered: Arc::clone(&entered),
+        ready: Arc::clone(&release),
+    }))
+    .await;
+    ready(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .daemon_post(
+            fixture.thread_id.clone(),
+            ItemId::new(),
+            "The changes are ready for review.".into(),
+        )
+        .await
+        .unwrap();
+    board_when(&fixture, |board| board.summary_due.is_some()).await;
+    fixture.clock.advance(310_000);
+    fixture.hub.inner.daemon.notify_one();
+    tokio::time::timeout(LIVENESS, entered.notified())
+        .await
+        .unwrap();
+    fixture
+        .hub
+        .send_message(
+            &ProjectId::scratch().conversation(),
+            message("A private question"),
+        )
+        .await
+        .unwrap();
+    release.notify_one();
+    let board = board_when(&fixture, |board| {
+        board.briefing.is_some() || board.ledger.background > 1
+    })
+    .await;
+    assert_eq!(board.ledger.background, 1);
+    assert_eq!(board.home()[0].text, "Changes ready.");
 }

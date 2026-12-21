@@ -1,7 +1,7 @@
 mod github;
 mod repository;
 
-use super::inference::{InferenceError, infer};
+use super::inference::{InferenceError, Query, infer};
 use crate::{Hub, SpawnAgent, SpawnAgentError};
 use artisan_api::daemon::board::{Activity, Board, Condition, Incident, Source, Trigger};
 use artisan_api::daemon::{DAY, ENABLED, Initiative, Profile, Role};
@@ -384,7 +384,7 @@ async fn propose(
     let prompt = format!(
         "Triage a project test failure. Respond IGNORE for noise or a transient event. For an actionable failure respond ALERT followed by at most one short sentence naming the failing test or a likely cause supported by evidence. Never claim to have fixed it. Omit unsupported detail. Evidence: {text} {evidence}"
     );
-    let decision = infer(hub, &incident.project, Role::Stimuli, &prompt).await?;
+    let decision = infer(hub, Query::Triage(&incident.project), &prompt).await?;
     if let Some(hint) = decision.trim().strip_prefix("ALERT") {
         let hint = hint.trim_start_matches([' ', ':', '-']);
         if !hint.is_empty() && !evidence.is_empty() && !hint.contains("://") {

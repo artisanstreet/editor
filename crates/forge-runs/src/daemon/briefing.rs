@@ -1,8 +1,8 @@
 use super::context::{ContextError, history};
-use super::inference::{InferenceError, infer};
+use super::inference::{InferenceError, Query, infer};
 use crate::Hub;
 use artisan_api::daemon::board::{Board, Briefing, Entry};
-use artisan_api::daemon::{DAY, HOUR, Role};
+use artisan_api::daemon::{DAY, HOUR};
 use artisan_api::{ProjectId, Seq, Timestamp};
 use forge_store::daemon::Checkpoint;
 use serde::Deserialize;
@@ -147,7 +147,7 @@ pub(super) async fn rewrite(hub: &Hub, board: &Board) -> Result<(), BriefingErro
             "Write a concise Home briefing as a JSON array of objects with only source (integer from the input) and text (one short sentence). Start with blockers and decisions, then outcomes and useful next steps. Keep up to five. Skip small talk, empty updates and invented links. Never infer completion from silence. Return [] if nothing needs attention.\nEvidence:\n{}",
             serde_json::Value::Array(facts)
         );
-        let text = infer(hub, &ProjectId::scratch(), Role::Summary, &request).await?;
+        let text = infer(hub, Query::Home(&evidence), &request).await?;
         lines(&text, &evidence)?
     };
     hub.store()
@@ -217,7 +217,7 @@ pub(super) async fn remember(
     let request = format!(
         "Maintain a compact project checkpoint under 400 words. Keep decisions, open work, unresolved references and corrections. Merge duplicates. Tie claims to item IDs and separate stated facts from uncertain inferences. Do not promote anything to global memory. Return only the checkpoint.\nEarlier checkpoint:\n{old}\nNew messages:\n{messages}"
     );
-    let text = infer(hub, project, Role::Memory, &request).await?;
+    let text = infer(hub, Query::Checkpoint(project), &request).await?;
     if text.trim().is_empty() || text.len() > 8192 {
         return Err(BriefingError::Empty {
             project: project.clone(),
