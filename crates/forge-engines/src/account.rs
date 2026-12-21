@@ -363,15 +363,17 @@ fn parse_status(
             .and_then(|(start, end)| stdout.get(start..=end))
             .and_then(|span| serde_json::from_str::<serde_json::Value>(span).ok());
         if let Some(json) = json {
-            return if json["loggedIn"].as_bool() == Some(true) {
-                let account = json["email"].as_str().map(str::to_owned);
-                let plan = json["subscriptionType"]
-                    .as_str()
-                    .map(|kind| crate::plan::claude(kind, claude_tier));
-                SignInState::SignedIn { account, plan }
-            } else {
-                SignInState::SignedOut
-            };
+            if json["loggedIn"].as_bool() != Some(true) {
+                return SignInState::SignedOut;
+            }
+            if json["authMethod"] == "api_key" {
+                return crate::credentials::key_status();
+            }
+            let account = json["email"].as_str().map(str::to_owned);
+            let plan = json["subscriptionType"]
+                .as_str()
+                .map(|kind| crate::plan::claude(kind, claude_tier));
+            return SignInState::SignedIn { account, plan };
         }
     } else if lower.contains("not logged in") || lower.contains("not authenticated") {
         return SignInState::SignedOut;
@@ -382,10 +384,7 @@ fn parse_status(
                     .lines()
                     .any(|line| line.trim_start().starts_with("api key configured")))
         {
-            return SignInState::SignedIn {
-                account: Some("API Key".to_owned()),
-                plan: None,
-            };
+            return crate::credentials::key_status();
         }
         let account = text.lines().find_map(|line| {
             let line = line.trim();

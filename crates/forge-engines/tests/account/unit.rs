@@ -13,9 +13,45 @@ fn codex_configured_key_is_labeled_without_echoing_the_preview_or_looking_for_ch
             status,
             SignInState::SignedIn {
                 account: Some("API Key".into()),
-                plan: None
+                plan: Some(PlanReading::Known { plan: Plan::ApiKey })
             }
         );
+    }
+}
+
+#[test]
+fn keys_configured_through_the_cli_need_the_same_paid_opt_in_as_keys_added_in_editor() {
+    use artisan_api::daemon::{Availability, Catalog, Choice};
+    for (engine, output) in [
+        (
+            EngineId::Claude,
+            r#"{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}"#,
+        ),
+        (EngineId::Codex, "API key configured - test-preview"),
+    ] {
+        let sign_in = parse_status(engine, true, output, "", None);
+        let status = serde_json::from_value(serde_json::json!({
+            "engine":engine, "install":{"state":"installed","version":"1"},
+            "models":[{"id":"selected","name":"Selected"}], "sign_in":sign_in
+        }))
+        .unwrap();
+        let choice = Choice {
+            engine,
+            model: "selected".into(),
+            reasoning: None,
+        };
+        let mut catalog = Catalog {
+            engines: vec![&status],
+            resting: &[],
+            cooling: &[],
+            now: 0,
+            reserve: 25,
+            images: false,
+            metered: false,
+        };
+        assert_eq!(catalog.select(&choice), Err(Availability::Metered));
+        catalog.metered = true;
+        assert!(catalog.select(&choice).unwrap().metered);
     }
 }
 
