@@ -39,7 +39,17 @@ keyring = { version = "=3.6.3", features = ["windows-native", "apple-native", "s
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net", "fs"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Location", "MediaQueryList", "Screen", "Storage", "Window", "console"] }
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController", "AbortSignal", "AuthenticatorAssertionResponse", "AuthenticatorAttestationResponse",
+    "AuthenticatorResponse", "AuthenticatorSelectionCriteria", "Credential", "CredentialCreationOptions",
+    "CredentialRequestOptions", "CredentialsContainer", "DomException", "Location", "MediaQueryList", "Navigator",
+    "PublicKeyCredential", "PublicKeyCredentialCreationOptions", "PublicKeyCredentialDescriptor",
+    "PublicKeyCredentialParameters", "PublicKeyCredentialRequestOptions", "PublicKeyCredentialRpEntity",
+    "PublicKeyCredentialType", "PublicKeyCredentialUserEntity", "Screen", "Storage", "UserVerificationRequirement",
+    "Window", "console",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"

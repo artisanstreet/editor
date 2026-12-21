@@ -6,6 +6,8 @@ use artisan_account::network::{
 };
 use std::{error::Error, sync::Arc};
 
+#[cfg(target_arch = "wasm32")]
+mod browser;
 #[cfg(target_os = "ios")]
 mod system;
 
@@ -49,7 +51,12 @@ impl PasskeyPrompt {
         Self::available(system::SystemPrompt)
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn installed() -> Self {
+        browser::installed()
+    }
+
+    #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
     pub(crate) const fn installed() -> Self {
         Self::Unsupported
     }
