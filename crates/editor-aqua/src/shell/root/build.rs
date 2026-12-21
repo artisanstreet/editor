@@ -705,6 +705,7 @@ impl RootViews {
             .source_dialogs
             .retain(|export| Self::source_export_is_current(shell, export));
         self.bind_row_sources(ui, ctx, window);
+        self.dialogs.activity.mount(shell, ui);
         (|| {
             if !matches!(shell.core.screen(), Screen::Settings(_))
                 || shell.entry.workspace().is_none()

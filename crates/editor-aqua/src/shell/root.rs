@@ -12,6 +12,7 @@ use aqua_ui::element::Element;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 mod account;
+mod activity;
 mod animation;
 mod build;
 mod computers;
@@ -285,7 +286,9 @@ impl SectionViews for RootViews {
         let Some(workspace) = shell.entry.workspace() else {
             return false;
         };
-        if matches!(shell.core.screen(), Screen::Settings(_)) {
+        if !matches!(self.dialogs.activity, activity::Activity::Closed)
+            || matches!(shell.core.screen(), Screen::Settings(_))
+        {
             return false;
         }
         let theme = shell.preferences.theme();
@@ -335,7 +338,9 @@ impl SectionViews for RootViews {
         let Some(workspace) = shell.entry.workspace() else {
             return false;
         };
-        if matches!(shell.core.screen(), Screen::Settings(_)) {
+        if !matches!(self.dialogs.activity, activity::Activity::Closed)
+            || matches!(shell.core.screen(), Screen::Settings(_))
+        {
             return false;
         }
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
@@ -372,6 +377,7 @@ impl SectionViews for RootViews {
             && self.scroll.transcript_viewport.is_some()
             && self.media_views.image_preview.is_none()
             && self.dialogs.settings.is_none()
+            && matches!(self.dialogs.activity, activity::Activity::Closed)
             && self.dialogs.palette.is_none()
             && self.dialogs.palette_dialog.is_none()
             && self.menus.color_menu.is_none()

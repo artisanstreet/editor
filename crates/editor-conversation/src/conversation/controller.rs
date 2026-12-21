@@ -1193,6 +1193,18 @@ impl Conversation {
         )))
     }
 
+    pub fn load_activity(&mut self, core: &Core) {
+        if self.load_error.is_none()
+            && self.work_idle()
+            && let Some(view) = &self.view
+            && view.thread == artisan_api::ProjectId::scratch().conversation()
+            && let Some((&first, span)) = view.work.last_key_value()
+            && view.items.range(span.last..).take(100).count() < 100
+        {
+            self.load_work(core, first);
+        }
+    }
+
     pub(crate) fn load_work(&mut self, core: &Core, first: Seq) {
         if self.work_reading.is_some() || self.agent.is_some() {
             return;

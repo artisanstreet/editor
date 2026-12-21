@@ -329,6 +329,9 @@ impl RootViews {
         if let Some(dialog) = &self.dialogs.settings {
             dialog.sync(ui);
         }
+        if self.dialogs.activity.sync(ui) {
+            return true;
+        }
         if self.dialogs.settings_dismissed.replace(false) {
             shell.core.close_settings();
             return true;
@@ -458,6 +461,9 @@ impl RootViews {
             }
             None => false,
         };
+        if self.dialogs.activity.sync(ui) {
+            return true;
+        }
         if self.dialogs.settings_dismissed.replace(false) {
             shell.core.close_settings();
             true
