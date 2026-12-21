@@ -109,6 +109,42 @@ impl ComposerOwner {
                     composer.add_paths(paths);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            ComposerAction::ChooseFiles => {
+                if let Some(instance) = composer.host_instance()
+                    && composer.draft_editable()
+                {
+                    effects.push(ComposerEffect::ChooseFiles {
+                        instance,
+                        generation: composer.generation(),
+                    });
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ComposerAction::PickedPaths {
+                paths,
+                instance,
+                generation,
+            } => {
+                if composer.host_instance() == Some(instance) && composer.generation() == generation
+                {
+                    composer.attach_paths(host, paths);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ComposerAction::FilePickerFailed {
+                reason,
+                instance,
+                generation,
+            } => {
+                if composer.host_instance() == Some(instance) && composer.generation() == generation
+                {
+                    composer.notice = Some(editor_core::Problem::detailed(
+                        "Couldn't open the file picker.",
+                        reason,
+                    ));
+                }
+            }
             ComposerAction::DroppedThread(thread) => {
                 if &thread.host == composer.target.host()
                     && artisan_mentions::valid_thread_title(&thread.title)

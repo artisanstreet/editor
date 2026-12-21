@@ -788,29 +788,7 @@ impl Composer {
         }
         for path in paths {
             let folder = path.is_dir();
-            let image = !folder
-                && path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        matches!(
-                            extension.to_ascii_lowercase().as_str(),
-                            "png"
-                                | "jpg"
-                                | "jpeg"
-                                | "gif"
-                                | "apng"
-                                | "avis"
-                                | "bmp"
-                                | "webp"
-                                | "tif"
-                                | "tiff"
-                                | "ico"
-                                | "avif"
-                                | "heic"
-                                | "heif"
-                        )
-                    });
+            let image = !folder && shows_as_image(&path);
             if image {
                 let name = path.file_name().map_or_else(
                     || path.display().to_string(),
@@ -831,6 +809,25 @@ impl Composer {
                 if self.link_path(path, folder) {
                     self.edited();
                 }
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn attach_paths(&mut self, host: &HostData, paths: Vec<PathBuf>) {
+        if !self.draft_editable() {
+            return;
+        }
+        for path in paths {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            if shows_as_image(&path) {
+                self.add_image(Source::Path(path), name);
+            } else {
+                self.uploads
+                    .start_from_path(self.target.clone(), host.client.clone(), name, path);
             }
         }
     }
@@ -1886,6 +1883,30 @@ fn turn_problem(
         (TurnAction::Permissions, _) => "Couldn't change access.",
     };
     Some(editor_core::Problem::calling_forge(headline, error))
+}
+
+fn shows_as_image(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "apng"
+                    | "avis"
+                    | "bmp"
+                    | "webp"
+                    | "tif"
+                    | "tiff"
+                    | "ico"
+                    | "avif"
+                    | "heic"
+                    | "heif"
+            )
+        })
 }
 
 #[cfg(test)]

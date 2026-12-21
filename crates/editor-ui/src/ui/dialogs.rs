@@ -46,6 +46,15 @@ pub fn save_file_spec(file_name: &str) -> DialogSpec {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn attach_files_spec() -> DialogSpec {
+    DialogSpec {
+        kind: DialogKind::OpenFile { multiple: true },
+        title: "Attach files".to_owned(),
+        filters: Vec::new(),
+    }
+}
+
 #[cfg(target_os = "ios")]
 pub fn choose_picture_spec() -> DialogSpec {
     DialogSpec {

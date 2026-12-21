@@ -53,6 +53,8 @@ impl RootViews {
                 | ComposerEffect::RetryQuestionPage
                 | ComposerEffect::CloseNote
                 | ComposerEffect::RetryThreadSettings => None,
+                #[cfg(not(target_arch = "wasm32"))]
+                ComposerEffect::ChooseFiles { .. } => None,
             })
             .last();
         let Some((host, instance, image, opener_key)) = opened else {

@@ -1348,6 +1348,10 @@ impl<V: SectionViews> ShellApplication<V> {
         }
         aqua_core::checkpoint::reach();
         domain_changed |= causes.note(Cause::WorkspaceActions, self.update(ctx, id, updates));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(workspace) = self.shell.entry.workspace_mut() {
+            workspace.choose_composer_files(&self.shell.dialogs, ctx, id);
+        }
         aqua_core::checkpoint::reach();
         if let Some(workspace) = self.shell.entry.workspace_mut() {
             workspace.sync_marketplace_ui(self.ui.ui_mut());
