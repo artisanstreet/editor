@@ -64,7 +64,8 @@ impl HostCompletion {
                         });
                 }
             }
-            Completion::Archive(..)
+            Completion::Daemon(..)
+            | Completion::Archive(..)
             | Completion::Installed(_, _, Err(_))
             | Completion::Engine(..)
             | Completion::McpSignOut(..)
@@ -77,6 +78,7 @@ impl HostCompletion {
 }
 
 enum Completion {
+    Daemon(u64, Result<artisan_api::daemon::control::Report, Problem>),
     Setting(
         SettingRequest,
         Result<editor_core::client::SettingAck, SaveSettingError>,
@@ -150,6 +152,7 @@ impl OpenMenus {
 }
 
 pub struct SettingsController {
+    pub(super) daemon: super::daemon::Form,
     pub(crate) reported_prompt_dirty: bool,
     pub(crate) reported_menus: OpenMenus,
     pub mcp_editors: Vec<Rc<RefCell<Editor>>>,
@@ -201,6 +204,7 @@ impl Default for SettingsController {
             NonZeroUsize::new(64).expect("invariant: the settings delivery capacity is non-zero"),
         );
         Self {
+            daemon: super::daemon::Form::default(),
             reported_prompt_dirty: false,
             reported_menus: OpenMenus::default(),
             mcp_editors: (0..6)
@@ -421,6 +425,7 @@ impl SettingsController {
                 .iter()
                 .map(|editor| ("settings-codex-api-key".to_owned(), Rc::clone(editor))),
         );
+        editors.extend(self.daemon.editor());
         for (key, editor) in editors {
             let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
             if let Some(node) = ui.tree().sole_node_with_key(hash) {
@@ -445,6 +450,7 @@ impl SettingsController {
     }
 
     pub fn sync(&mut self, core: &mut Core) {
+        self.daemon.sync(core);
         let account_shown = self.shows(core, SettingsPage::Account);
         self.management.sync(core, account_shown);
         #[cfg(not(target_arch = "wasm32"))]
@@ -709,6 +715,35 @@ impl SettingsController {
 
     pub(crate) fn dismiss_setting_failure(&mut self, target: &SettingKey) {
         self.setting_writes.dismiss(target);
+    }
+
+    pub fn manage_daemon(
+        &mut self,
+        host: &editor_core::HostData,
+        command: artisan_api::daemon::control::Manage,
+    ) {
+        let client = host.client.clone();
+        let id = host.id.clone();
+        let instance = host.instance();
+        let generation = self.daemon.begin();
+        let sender = self.completion.sender();
+        self.tasks.retain(|task| !task.is_finished());
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = client
+                        .manage_daemon(&command)
+                        .await
+                        .map_err(|error| Problem::calling_forge("Couldn’t update Daemon", &error));
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::Daemon(generation, result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     fn send_setting(&mut self, client: editor_core::ForgeClient, request: SettingRequest) {
@@ -1116,6 +1151,7 @@ impl SettingsController {
             }
             completion.replicate(core);
             match completion.result {
+                Completion::Daemon(generation, result) => self.daemon.complete(generation, result),
                 Completion::Setting(request, result) => {
                     let host =
                         core.host_mut_if_instance(&request.target.host, request.target.instance);

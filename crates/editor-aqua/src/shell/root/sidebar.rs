@@ -195,12 +195,12 @@ impl RootViews {
         workspace: &crate::shell::workspace::Workspace,
         theme: &crate::ui::theme::ArtisanTheme,
         tree: Option<Element>,
-        local: bool,
+        dest: crate::frame::search::Destinations,
         now: web_time::Instant,
     ) -> (Option<Element>, Option<Element>, Element) {
         let search = tree
             .is_some()
-            .then(|| self.search_bar(workspace, theme, local, now));
+            .then(|| self.search_bar(workspace, theme, dest, now));
         let ((search, tree), (bar, results)) = if self.sidebar_views.sidebar.searching() {
             ((None, None), (search, tree))
         } else {
@@ -223,7 +223,7 @@ impl RootViews {
         &self,
         workspace: &crate::shell::workspace::Workspace,
         theme: &crate::ui::theme::ArtisanTheme,
-        local: bool,
+        dest: crate::frame::search::Destinations,
         now: web_time::Instant,
     ) -> Element {
         let popout = self.sidebar_views.sidebar.searching();
@@ -246,7 +246,7 @@ impl RootViews {
                 editor,
                 indicator,
                 self.sidebar_views.sidebar.emit(),
-                local,
+                dest,
                 self.sidebar_views.sidebar.form(),
                 self.sidebar_views.sidebar.has_control_bar(),
             )
@@ -331,6 +331,7 @@ impl RootViews {
         let element = self.duo_controls(
             shell,
             crate::frame::control_bar::Place {
+                daemon: shell.core.daemon_enabled(),
                 window_height,
                 bottom,
             },
@@ -356,6 +357,7 @@ impl RootViews {
         search: Option<Element>,
         tree: Option<Element>,
         account: Option<&crate::ui::chrome::account::Account>,
+        dest: crate::frame::search::Destinations,
         now: web_time::Instant,
     ) -> crate::frame::view::Sidebar {
         crate::frame::view::Sidebar {
@@ -370,12 +372,7 @@ impl RootViews {
                 .duo()
                 .map_or(0.0, crate::shell::duo::Duo::sheet_lead),
             on_duo: self.sidebar_views.sidebar.duo().is_some(),
-            local: account.is_some_and(|a| {
-                matches!(
-                    a.identity,
-                    crate::ui::chrome::account::Identity::Local { .. }
-                )
-            }),
+            dest,
             wordmark: self.sidebar_views.sidebar.wordmark(now),
             emit: self.sidebar_views.sidebar.emit(),
             footer: account.map(|account| {

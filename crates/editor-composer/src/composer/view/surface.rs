@@ -320,7 +320,7 @@ impl ComposerOwner {
             mention_overlay,
             thread_error,
         );
-        if editor_ui::chat_bubble::daemon_enabled() {
+        if host.switch(editor_core::HostSwitch::Daemon) {
             return text_face(theme, card);
         }
         let (model, places, strip) = {

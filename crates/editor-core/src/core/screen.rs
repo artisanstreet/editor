@@ -31,6 +31,10 @@ pub enum Screen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
     General,
+    Experiments,
+    Daemon,
+    DaemonModels,
+    DaemonActivity,
     Section(SettingsSection),
     Hosts,
     About,
@@ -115,11 +119,49 @@ impl SettingsSection {
 
 impl SettingsPage {
     #[must_use]
+    pub const fn available(self, daemon: bool) -> bool {
+        match self {
+            Self::Daemon | Self::DaemonModels | Self::DaemonActivity => daemon,
+            Self::Threads
+            | Self::GlobalPrompt
+            | Self::Section(
+                SettingsSection::Streaming
+                | SettingsSection::Automation
+                | SettingsSection::Archive
+                | SettingsSection::Assistance,
+            ) => !daemon,
+            Self::General
+            | Self::Hosts
+            | Self::About
+            | Self::Experiments
+            | Self::Extensions
+            | Self::Speech
+            | Self::Account
+            | Self::Engine(_)
+            | Self::Section(
+                SettingsSection::Appearance
+                | SettingsSection::Notifications
+                | SettingsSection::Performance
+                | SettingsSection::Installation(_)
+                | SettingsSection::Behaviour(_)
+                | SettingsSection::Account(_)
+                | SettingsSection::McpServers
+                | SettingsSection::Skills
+                | SettingsSection::Browser,
+            ) => true,
+        }
+    }
+
+    #[must_use]
     pub const fn parent(self) -> Self {
         match self {
             Self::Section(section) => section.parent(),
             Self::GlobalPrompt => Self::Threads,
             page @ (Self::General
+            | Self::Experiments
+            | Self::Daemon
+            | Self::DaemonModels
+            | Self::DaemonActivity
             | Self::Hosts
             | Self::About
             | Self::Threads
@@ -151,6 +193,10 @@ impl SettingsPage {
             }
             Self::Extensions => vec![S::McpServers, S::Skills, S::Browser],
             Self::Section(_)
+            | Self::Experiments
+            | Self::Daemon
+            | Self::DaemonModels
+            | Self::DaemonActivity
             | Self::Hosts
             | Self::About
             | Self::GlobalPrompt
@@ -164,6 +210,10 @@ impl SettingsPage {
         match self {
             Self::Section(selected) => selected == section,
             Self::General
+            | Self::Experiments
+            | Self::Daemon
+            | Self::DaemonModels
+            | Self::DaemonActivity
             | Self::Hosts
             | Self::About
             | Self::Threads
@@ -175,8 +225,12 @@ impl SettingsPage {
         }
     }
 
-    pub(crate) const ALL: [(Self, &'static str); 9] = [
+    pub(crate) const ALL: [(Self, &'static str); 13] = [
         (Self::General, "general"),
+        (Self::Experiments, "experiments"),
+        (Self::Daemon, "daemon"),
+        (Self::DaemonModels, "daemon-models"),
+        (Self::DaemonActivity, "daemon-activity"),
         (Self::Account, "account"),
         (Self::Hosts, "hosts"),
         (Self::About, "about"),
@@ -191,6 +245,10 @@ impl SettingsPage {
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Experiments => "Experiments",
+            Self::Daemon => "Assistant",
+            Self::DaemonModels => "Models",
+            Self::DaemonActivity => "Activity",
             Self::Section(section) => section.label(),
             Self::Hosts => "Computers",
             Self::About => "About",

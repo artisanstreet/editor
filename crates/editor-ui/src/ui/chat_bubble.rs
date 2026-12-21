@@ -11,14 +11,6 @@ use std::sync::Arc;
 
 mod arrival;
 
-#[must_use]
-pub fn daemon_enabled() -> bool {
-    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var_os("ARTISAN_DAEMON").is_some_and(|value| value == "1")
-    });
-    *ENABLED
-}
-
 pub use arrival::MessageArrival;
 
 use super::{

@@ -42,14 +42,13 @@ pub(crate) fn view(
                 crate::sidebar::machines::offline_line(host),
             )
         });
-    if crate::ui::chat_bubble::daemon_enabled()
-        && sidebar.search.borrow().text().trim().is_empty()
-        && let Some(host) = sidebar.host_data(core)
+    if sidebar.search.borrow().text().trim().is_empty()
+        && let Some(host) = core.daemon_host()
     {
         return Container::column()
             .styles([Style::new().flex_grow(1.0).min_height(pct(0.0))])
             .children(offline_notes)
-            .child(conversations(host, sidebar, &theme, emit))
+            .child(conversations(core, host, &theme, emit))
             .build()
             .with_key(view::ROOT_KEY);
     }
@@ -336,83 +335,112 @@ pub fn history_height(
         * fraction.clamp(0.0, 1.0)
 }
 
-pub(super) const ASSISTANT: &str = "Bev";
-
 pub(super) fn avatar(
     theme: &ArtisanTheme,
     project: &artisan_api::ProjectId,
     mark: &crate::ui::project_mark::Mark,
+    icon: artisan_api::daemon::Avatar,
 ) -> Element {
+    use artisan_api::daemon::Avatar;
+    use editor_assets::AssetId;
     if project.is_scratch() {
-        crate::ui::kit::IconSize::Md.glyph(
-            editor_assets::AssetId::TABLER_BOT_ID,
-            theme.colors.link.to_reference_paint(),
-        )
+        let glyph = match icon {
+            Avatar::Robot => AssetId::TABLER_BOT_ID,
+            Avatar::Sun => AssetId::TABLER_SUN,
+            Avatar::Moon => AssetId::TABLER_MOON,
+            Avatar::User => AssetId::TABLER_USER,
+            Avatar::Bolt => AssetId::TABLER_BOLT_FILLED,
+        };
+        crate::ui::kit::IconSize::Md.glyph(glyph, theme.colors.link.to_reference_paint())
     } else {
         mark.view(theme.colors.text)
     }
 }
 
-fn conversations(
+fn conversation_row(
+    core: &Core,
     host: &crate::core::HostData,
-    sidebar: &Sidebar,
+    project: &artisan_api::ProjectId,
+    label: String,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     use crate::ui::kit::{RowItem, Surface};
+    let id = project.conversation();
+    let selected = matches!(core.workspace_screen(),crate::core::Screen::Thread{host:owner, thread} if *owner==host.id && *thread==id);
+    let mark = crate::ui::project_mark::Mark::of(host, project, theme.colors.mode);
+    let available = host.threads.get(&id);
+    let action = ViewAction::OpenThread {
+        host: host.id.clone(),
+        instance: host.instance(),
+        thread: id.clone(),
+    };
+    let emit = Rc::clone(emit);
+    let mut item = RowItem::new(
+        format!("daemon-{}-{project}", host.id),
+        *theme,
+        crate::sidebar::geometry::TOGGLE,
+        Surface::Inset,
+        label,
+    )
+    .leading(avatar(
+        theme,
+        project,
+        &mark,
+        host.settings.daemon_profile().avatar,
+    ))
+    .selected(selected)
+    .disabled(available.is_none())
+    .on_activate(move || emit(action.clone()));
+    if let Some(thread) = available
+        && let Some(indicator) =
+            crate::sidebar::row::indicator(theme, crate::sidebar::list::row_state(host, thread))
+    {
+        item = item.trailing(indicator);
+    }
+    item.build()
+}
+
+fn conversations(
+    core: &Core,
+    host: &crate::core::HostData,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    use crate::ui::kit::TextRole;
     use aqua_ui::element::{Container, Scroll};
     use aqua_ui::style::{Length, Style};
     use artisan_api::ProjectId;
 
-    let current = sidebar.open.as_ref().and_then(|id| host.threads.get(id));
-    let row = |id: &ProjectId, label: String| {
-        let selected = current.is_some_and(|t| &t.project_id == id);
-        let thread = current.filter(|_| selected).or_else(|| {
-            host.threads
-                .values()
-                .filter(|t| &t.project_id == id && !t.archived && t.parent_thread_id.is_none())
-                .max_by_key(|t| t.activity_seq)
-        });
-        let action = match thread {
-            Some(t) => ViewAction::OpenThread {
-                host: host.id.clone(),
-                instance: host.instance(),
-                thread: t.id.clone(),
-            },
-            None => ViewAction::NewThread(Some(id.clone())),
-        };
-        let mark = crate::ui::project_mark::Mark::of(host, id, theme.colors.mode);
-        let emit = Rc::clone(emit);
-        RowItem::new(
-            format!("daemon-{id}"),
-            *theme,
-            crate::sidebar::geometry::TOGGLE,
-            Surface::Inset,
-            label,
-        )
-        .leading(avatar(theme, id, &mark))
-        .selected(selected)
-        .on_activate(move || emit(action.clone()))
-        .build()
-    };
-    let mut projects: Vec<_> = host
-        .projects
-        .values()
-        .filter(|p| !p.removed && !p.id.is_scratch())
-        .collect();
-    projects.sort_by_key(|p| std::cmp::Reverse(p.seq));
-    let rows = projects.into_iter().map(|p| {
-        let name = host
-            .repository(&p.id)
-            .and_then(|r| r.web_url.as_deref())
-            .map_or_else(|| p.name.clone(), crate::sidebar::list::qualified_label);
-        row(&p.id, name)
-    });
+    let rows = crate::sidebar::grouping::conversations(core)
+        .into_iter()
+        .map(|item| conversation_row(core, item.host, item.id, item.label, theme, emit));
     let grow = Style::new().flex_grow(1.0).min_height(Length::Px(0.0));
+    let personal = ProjectId::scratch();
+    let pending = !host.threads.contains_key(&personal.conversation());
     Container::column()
         .style(grow.clone())
         .spaced(Space::S8)
-        .child(row(&ProjectId::scratch(), ASSISTANT.to_owned()))
+        .child(conversation_row(
+            core,
+            host,
+            &personal,
+            host.settings.daemon_profile().name.clone(),
+            theme,
+            emit,
+        ))
+        .children(pending.then(|| {
+            TextRole::Caption
+                .text(
+                    theme,
+                    if host.is_live() {
+                        "Preparing conversations…"
+                    } else {
+                        "Waiting for a connection…"
+                    },
+                )
+                .build()
+        }))
         .child(
             Scroll::new()
                 .layout("column")

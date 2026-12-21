@@ -213,6 +213,7 @@ pub struct Core {
     screen: Screen,
     workspace_host: Option<HostId>,
     back: Vec<Screen>,
+    before_daemon: Option<Vec<Screen>>,
     pending_screen: Option<Screen>,
     gate: EntryGate,
     account: Account,
@@ -507,6 +508,7 @@ impl Core {
             screen: Screen::Home,
             workspace_host: None,
             back: Vec::new(),
+            before_daemon: None,
             pending_screen: None,
             gate,
             account,
@@ -661,6 +663,81 @@ impl Core {
         self.relay_configs.contains_key(id)
             || self.hosts_file.hosts.iter().any(|host| &host.id == id)
     }
+    pub fn daemon_host(&self) -> Option<&HostData> {
+        self.hosts()
+            .map(|(_, host)| host)
+            .filter(|host| host.switch(super::HostSwitch::Daemon))
+            .min_by_key(|host| !host.is_live())
+    }
+
+    pub fn daemon_enabled(&self) -> bool {
+        self.daemon_host().is_some()
+    }
+
+    pub fn reconcile_daemon(&mut self) -> bool {
+        let enabled = self.daemon_enabled();
+        if !self.gate.open() || enabled == self.before_daemon.is_some() {
+            return false;
+        }
+        let target = if enabled {
+            let shown = self.workspace_screen().clone();
+            let mut history = std::mem::take(&mut self.back);
+            while matches!(history.last(), Some(Screen::Settings(_))) {
+                history.pop();
+            }
+            if history.last() != Some(&shown) && !matches!(shown, Screen::Settings(_)) {
+                history.push(shown.clone());
+            }
+            self.before_daemon = Some(history);
+            if matches!(shown,Screen::Thread{ref thread,..} if thread.is_daemon()) {
+                shown
+            } else {
+                Screen::Home
+            }
+        } else {
+            let mut history = self
+                .before_daemon
+                .take()
+                .expect("invariant: leaving Daemon restores the saved navigation stack");
+            history.retain(|entry| {
+                entry.host().is_none_or(|host| self.host(host).is_some())
+                    && !entry.thread().is_some_and(artisan_api::ThreadId::is_daemon)
+            });
+            let restore = history.pop().unwrap_or(Screen::Home);
+            self.back = history;
+            self.landing(restore)
+        };
+        if let Screen::Thread { host, thread } = &target
+            && let Some(data) = self.host_mut(host)
+        {
+            data.ensure_thread(thread);
+        }
+        self.show(target);
+        self.events.push(CoreEvent::ScreenChanged);
+        true
+    }
+
+    pub fn load_daemon_projects(&mut self) {
+        for host in self
+            .hosts
+            .values_mut()
+            .filter(|host| host.switch(super::HostSwitch::Daemon) && host.is_live())
+        {
+            let projects = host
+                .projects
+                .values()
+                .filter(|project| !project.removed && !project.id.is_scratch())
+                .map(|project| project.id.clone())
+                .collect::<Vec<_>>();
+            for id in projects {
+                if !host.repository_checked(&id) {
+                    host.load_repository(&id, false);
+                }
+                host.load_project_icon(&id);
+            }
+        }
+    }
+
     pub fn active_host(&self) -> Option<&HostData> {
         self.workspace_host
             .as_ref()
@@ -712,6 +789,35 @@ impl Core {
                 | Screen::Computers
                 | Screen::RemoteDesktop { .. }
                 | Screen::Usage => Screen::Home,
+            };
+        }
+        if let Screen::Settings(page) = &screen
+            && !page.available(self.daemon_enabled())
+        {
+            return Screen::Settings(SettingsPage::Experiments);
+        }
+        if self.daemon_enabled() {
+            return match screen {
+                Screen::NewThread {
+                    host,
+                    project: Some(project),
+                } if self
+                    .host(&host)
+                    .is_some_and(|data| data.threads.contains_key(&project.conversation())) =>
+                {
+                    Screen::Thread {
+                        host,
+                        thread: project.conversation(),
+                    }
+                }
+                Screen::NewThread { .. } => Screen::Home,
+                other @ (Screen::Home
+                | Screen::Thread { .. }
+                | Screen::Settings(_)
+                | Screen::Marketplace
+                | Screen::Computers
+                | Screen::RemoteDesktop { .. }
+                | Screen::Usage) => other,
             };
         }
         match (screen, self.active_host()) {

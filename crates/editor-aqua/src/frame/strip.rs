@@ -37,6 +37,7 @@ pub use crate::ui::project_mark::Mark;
 pub struct Tab {
     pub id: ThreadId,
     pub project: ProjectId,
+    pub daemon: Option<artisan_api::daemon::Avatar>,
     pub trail: Vec<(ItemId, String)>,
     pub title: String,
     pub location: Option<String>,
@@ -66,23 +67,17 @@ pub fn strip(
         .collect()
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    clippy::disallowed_types,
-    reason = "the tab label is inset sideways only, and the kit spacing pads all four sides"
-)]
-fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)>) -> Element {
-    let color = if tab.active {
+fn tab_color(theme: &ArtisanTheme, tab: &Tab) -> Oklch {
+    if tab.active {
         theme.colors.text
     } else {
         theme.colors.text_muted
-    };
-    let id = tab.id.clone();
-    let daemon = crate::ui::chat_bubble::daemon_enabled() && tab.trail.is_empty();
-    let label = if daemon {
-        tab.location
-            .clone()
-            .unwrap_or_else(|| super::inbox::ASSISTANT.to_owned())
+    }
+}
+
+fn tab_label(tab: &Tab, daemon: bool) -> String {
+    if daemon {
+        tab.location.clone().unwrap_or_else(|| tab.title.clone())
     } else {
         tab.location
             .iter()
@@ -91,7 +86,20 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
             .chain(tab.trail.iter().map(|(_, name)| name.as_str()))
             .collect::<Vec<_>>()
             .join(" / ")
-    };
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "the tab label is inset sideways only, and the kit spacing pads all four sides"
+)]
+fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)>) -> Element {
+    let color = tab_color(theme, tab);
+    let id = tab.id.clone();
+    let avatar = tab.daemon.filter(|_| tab.trail.is_empty());
+    let daemon = avatar.is_some();
+    let label = tab_label(tab, daemon);
     let content = Container::row()
         .spaced(Space::S6)
         .style(
@@ -108,7 +116,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                     JustifyContent::START
                 }),
         )
-        .children(daemon.then(|| super::inbox::avatar(theme, &tab.project, &tab.mark)))
+        .children(avatar.map(|icon| super::inbox::avatar(theme, &tab.project, &tab.mark, icon)))
         .children(daemon.then(|| {
             words(
                 TextRole::LabelStrong.text(theme, label.clone()),
@@ -367,39 +375,4 @@ fn outline(theme: &ArtisanTheme, progress: f32, emit: Rc<dyn Fn(Event)>) -> Elem
         .style(Style::new().flex_shrink(0.0))
         .child(hit)
         .build()
-}
-
-pub(crate) fn draft(
-    theme: &ArtisanTheme,
-    host: &crate::core::HostData,
-    id: &ProjectId,
-) -> Option<Element> {
-    let label = if id.is_scratch() {
-        super::inbox::ASSISTANT.to_owned()
-    } else {
-        host.projects.get(id)?.name.clone()
-    };
-    let mark = Mark::of(host, id, theme.colors.mode);
-    Some(
-        Container::row()
-            .height(height(theme))
-            .style(
-                Style::new()
-                    .align(AlignItems::CENTER)
-                    .justify(JustifyContent::CENTER)
-                    .min_width(Length::Px(DAEMON_WIDTH))
-                    .max_width(Length::Px(MAX_WIDTH)),
-            )
-            .padded(Space::S8)
-            .spaced(Space::S6)
-            .child(super::inbox::avatar(theme, id, &mark))
-            .child(words(
-                TextRole::LabelStrong.text(theme, label),
-                theme.colors.text,
-                false,
-            ))
-            .build()
-            .with_key("daemon-draft-header")
-            .debug_selector(crate::frame::seam::ACTIVE),
-    )
 }

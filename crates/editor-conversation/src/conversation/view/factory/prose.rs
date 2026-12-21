@@ -44,19 +44,6 @@ impl RowFactory {
             .items
             .get(id)
             .ok_or(RealizeRowError::Unavailable(Part::Item))?;
-        if slot == Slot::Prose
-            && editor_ui::chat_bubble::daemon_enabled()
-            && (item.status == Status::Running
-                || matches!(
-                    item.kind,
-                    artisan_api::ItemKind::AssistantMessage {
-                        phase: artisan_api::Phase::Commentary,
-                        ..
-                    }
-                ))
-        {
-            return Ok(None);
-        }
         let running = item.status == Status::Running && slot == Slot::Prose;
         let key = BodyKey {
             item: id.clone(),
@@ -227,7 +214,10 @@ impl RowFactory {
                 self.bubble_arrival(row_owner, arrived),
                 &self.theme,
             )
-        } else if body.key.slot == Slot::Prose && editor_ui::chat_bubble::daemon_enabled() {
+        } else if body.key.slot == Slot::Prose
+            && self.scope.thread.is_daemon()
+            && self.scope.agent.is_none()
+        {
             use editor_ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
             let segment = ChatBubbleSegment::new(
                 self.theme,

@@ -46,6 +46,7 @@ impl RootViews {
                     core.close_settings();
                     self.sidebar_views.sidebar.show_list(now, reduced);
                 }
+                Command::New if core.daemon_enabled() => core.navigate(crate::core::Screen::Home),
                 Command::New => workspace.sidebar.new_thread(core, None),
                 Command::Project(project) => workspace.sidebar.new_thread(core, Some(project)),
                 Command::Agent(agent) => workspace.conversation.open_agent(core, agent),

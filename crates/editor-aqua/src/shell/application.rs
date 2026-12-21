@@ -199,6 +199,7 @@ pub struct ShellApplication<V> {
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub daemon_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub gear_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -495,6 +496,7 @@ impl<V: SectionViews> ShellApplication<V> {
             &mut self.zoom_popup,
             &mut self.subagent_popup,
             &mut self.retention_popup,
+            &mut self.daemon_popup,
             &mut self.version_popup,
             &mut self.gear_popup,
         ]
@@ -624,6 +626,7 @@ impl<V: SectionViews> ShellApplication<V> {
             artwork_popup: None,
             zoom_popup: None,
             subagent_popup: None,
+            daemon_popup: None,
             retention_popup: None,
             version_popup: None,
             gear_popup: None,
@@ -892,6 +895,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 self.views.control_bar(
                     &self.shell,
                     crate::frame::control_bar::Place {
+                        daemon: self.shell.core.daemon_enabled(),
                         window_height: crate::measure::narrow(observed.inner_size.height),
                         bottom: insets.bottom,
                     },
@@ -1061,6 +1065,7 @@ impl<V: SectionViews> ShellApplication<V> {
         close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
         close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
         close_popup(self.ui.ui_mut(), &mut self.retention_popup);
+        close_popup(self.ui.ui_mut(), &mut self.daemon_popup);
         close_popup(self.ui.ui_mut(), &mut self.version_popup);
         close_popup(self.ui.ui_mut(), &mut self.gear_popup);
         self.version_anchor = None;
@@ -1125,8 +1130,16 @@ impl<V: SectionViews> ShellApplication<V> {
             crate::settings::archive_view::retention_menu(settings, host, &theme, emit())
                 .into_parts()
         });
+        let (daemon_key, daemon) = if settings_open
+            && let Some((key, menu)) = crate::settings::daemon::menu(settings, &theme, emit())
+        {
+            (key, Some(menu.into_parts()))
+        } else {
+            ("settings-daemon", None)
+        };
         let ui = self.ui.ui_mut();
         for (popup, key, content) in [
+            (&mut self.daemon_popup, daemon_key, daemon),
             (&mut self.font_popup, "settings-font-set", font),
             (&mut self.speech_popup, "settings-speech-language", speech),
             (
@@ -1692,6 +1705,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             &mut self.zoom_popup,
             &mut self.subagent_popup,
             &mut self.retention_popup,
+            &mut self.daemon_popup,
             &mut self.version_popup,
             &mut self.gear_popup,
         ]

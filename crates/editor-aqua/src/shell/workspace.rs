@@ -142,6 +142,7 @@ impl SettingsPlatformEffect {
             | ViewAction::SetRelayEnabled(_)
             | ViewAction::ReloadSettings
             | ViewAction::SetHostSetting(..)
+            | ViewAction::Daemon(_)
             | ViewAction::RetryHostSetting(_)
             | ViewAction::SetCacheWarnings(_)
             | ViewAction::DismissHostSetting(_) => None,
@@ -257,6 +258,7 @@ pub struct Workspace {
     notifications: Notifications,
     repository: crate::shell::repository::RepositoryContext,
     start_pending: bool,
+    daemon_quote: super::daemon::Draft,
     composer_retarget: bool,
     repository_pending: bool,
 }
@@ -366,6 +368,7 @@ impl Workspace {
             notifications: Notifications::default(),
             repository: crate::shell::repository::RepositoryContext::default(),
             start_pending: true,
+            daemon_quote: Rc::new(RefCell::new(None)),
             composer_retarget: false,
             repository_pending: true,
         };
@@ -567,6 +570,9 @@ impl Workspace {
     }
 
     pub fn finish_events(&mut self, core: &mut Core, ui: &mut aqua::UiApp) {
+        if core.daemon_enabled() {
+            self.start_pending = false;
+        }
         if self.start_pending {
             match core.screen() {
                 Screen::Home => {
@@ -592,6 +598,9 @@ impl Workspace {
         }
         if self.repository_pending {
             self.repository_pending = false;
+            if core.daemon_enabled() {
+                core.load_daemon_projects();
+            }
             self.repository.sync(core);
             self.sidebar.mark_dirty();
             self.settings_sidebar.mark_dirty();
@@ -600,6 +609,10 @@ impl Workspace {
             self.marketplace.sync(core);
             self.usage.sync(core);
             self.settings.sync(core);
+        }
+        let quote = self.daemon_quote.borrow_mut().take();
+        if let Some(text) = quote.and_then(|draft| draft.into_text(core)) {
+            self.quote_in_composer(&text);
         }
     }
 
@@ -610,6 +623,17 @@ impl Workspace {
         window_active: bool,
         ui: &mut aqua::UiApp,
     ) {
+        if core.daemon_enabled()
+            && matches!(
+                event,
+                CoreEvent::Host {
+                    event: HostEvent::Reset | HostEvent::Changed,
+                    ..
+                }
+            )
+        {
+            core.load_daemon_projects();
+        }
         if matches!(
             event,
             CoreEvent::Host {
@@ -1667,6 +1691,16 @@ impl Workspace {
         theme: &crate::ui::theme::ArtisanTheme,
         clearance: crate::shell::duo::Clearance,
     ) -> aqua_ui::element::Element {
+        if let Some(host) = core.daemon_host() {
+            return super::daemon::home(
+                core,
+                host,
+                theme,
+                clearance,
+                &self.sidebar_emit(false),
+                &self.daemon_quote,
+            );
+        }
         crate::shell::view::home(
             theme,
             crate::settings::account_view::forges(core, theme, &self.home_emit()),
@@ -2036,7 +2070,11 @@ impl Workspace {
     }
 
     pub(crate) fn open_settings(core: &mut Core) {
-        core.navigate(Screen::Settings(SettingsPage::General));
+        core.navigate(Screen::Settings(if core.daemon_enabled() {
+            SettingsPage::Daemon
+        } else {
+            SettingsPage::General
+        }));
     }
 }
 

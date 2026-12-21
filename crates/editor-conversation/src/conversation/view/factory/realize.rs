@@ -788,6 +788,15 @@ impl RowFactory {
             owner: row_owner,
             ..
         } = *cx;
+        if self.scope.thread.is_daemon() && self.scope.agent.is_none() {
+            return Some(self.statuses.borrow().render(
+                key,
+                status::StatusText::Status("Working…".to_owned()),
+                true,
+                self.reduced_motion,
+                &self.theme,
+            ));
+        }
         status::run(&row.model, run, &self.theme, |mut text, live, theme| {
             let label = match &mut text {
                 status::StatusText::Status(label) => Some(label),

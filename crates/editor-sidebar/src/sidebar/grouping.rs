@@ -11,7 +11,7 @@ pub struct Member {
     pub repository: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GroupKey(String);
 
 impl GroupKey {
@@ -186,4 +186,78 @@ fn parent(path: &str) -> Option<&str> {
         .rsplit(['/', '\\'])
         .nth(1)
         .filter(|parent| !parent.is_empty())
+}
+
+#[derive(Debug)]
+pub struct Conversation<'a> {
+    pub host: &'a editor_core::HostData,
+    pub id: &'a ProjectId,
+    pub label: String,
+}
+
+impl Conversation<'_> {
+    fn priority(&self, core: &editor_core::Core) -> (bool, bool, bool, bool, i64) {
+        let id = self.id.conversation();
+        let thread = self.host.threads.get(&id);
+        let selected = matches!(core.workspace_screen(),editor_core::Screen::Thread{host,thread} if *host==self.host.id && *thread==id);
+        (
+            selected,
+            self.host.is_live() && thread.is_some(),
+            self.host.is_waiting(&id),
+            self.host.is_working(&id),
+            thread.map_or(0, |thread| thread.activity_at),
+        )
+    }
+}
+
+#[must_use]
+pub fn conversations(core: &editor_core::Core) -> Vec<Conversation<'_>> {
+    let members = core
+        .hosts()
+        .map(|(_, host)| host)
+        .filter(|host| host.switch(editor_core::HostSwitch::Daemon))
+        .flat_map(|host| {
+            host.projects
+                .values()
+                .filter(|project| !project.id.is_scratch() && !project.removed)
+                .map(|project| Member {
+                    host: host.id.clone(),
+                    project: project.id.clone(),
+                    name: project.name.clone(),
+                    path: project.path.clone(),
+                    repository: host
+                        .repository(&project.id)
+                        .and_then(|repo| repo.web_url.clone()),
+                })
+        })
+        .collect();
+    let mut chosen = BTreeMap::new();
+    for ((host, project), group) in groups(members) {
+        let data = core
+            .host(&host)
+            .expect("invariant: the project host is in the same snapshot");
+        let project = data
+            .projects
+            .get(&project)
+            .expect("invariant: the conversation project is in the same snapshot");
+        let candidate = Conversation {
+            host: data,
+            id: &project.id,
+            label: group.label,
+        };
+        let target = chosen.entry(group.key);
+        match target {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((candidate, project.seq));
+            }
+            std::collections::btree_map::Entry::Occupied(mut previous) => {
+                if candidate.priority(core) > previous.get().0.priority(core) {
+                    previous.insert((candidate, project.seq));
+                }
+            }
+        }
+    }
+    let mut rows = chosen.into_values().collect::<Vec<_>>();
+    rows.sort_by_key(|(_, seq)| std::cmp::Reverse(*seq));
+    rows.into_iter().map(|(row, _)| row).collect()
 }

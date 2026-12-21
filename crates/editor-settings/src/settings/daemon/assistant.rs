@@ -1,0 +1,227 @@
+use super::controls::{Group, Panel, Setting, row, send};
+use super::{
+    Action, Avatar, Change, Emit, Field, HostData, Initiative, OptionValue, QuietHours,
+    SettingsController,
+};
+use artisan_api::daemon::Profile;
+use editor_ui::{
+    segmented_control::{Segment, SegmentedControl},
+    select::SelectEntry,
+    switch::Switch,
+    theme::ArtisanTheme,
+};
+use std::rc::Rc;
+
+fn identity(panel: &Panel<'_>, profile: &Profile) -> Group {
+    let entries = [
+        (Avatar::Robot, "Robot"),
+        (Avatar::Sun, "Sun"),
+        (Avatar::Moon, "Moon"),
+        (Avatar::Bolt, "Bolt"),
+        (Avatar::User, "Person"),
+    ]
+    .into_iter()
+    .map(|(value, label)| SelectEntry::item(OptionValue::Change(Change::Avatar(value)), label))
+    .collect();
+    let avatar = panel.select(
+        "daemon-avatar",
+        "Icon",
+        Some(OptionValue::Change(Change::Avatar(profile.avatar))),
+        entries,
+    );
+    Group::rows(
+        "Your assistant",
+        vec![
+            panel.edit(
+                Field::Name,
+                "Name",
+                "What do you call your assistant?",
+                &profile.name,
+            ),
+            row("Icon", "", Some(avatar)),
+            panel.edit(
+                Field::Personality,
+                "Personality",
+                "Describe how you like to talk and work. All projects share this style.",
+                &profile.personality,
+            ),
+        ],
+    )
+}
+
+fn initiative(panel: &Panel<'_>, value: Initiative) -> Setting {
+    let emit = Rc::clone(panel.emit);
+    let control = SegmentedControl::new(
+        "daemon-initiative",
+        *panel.theme,
+        "Initiative",
+        value,
+        Segment::new(Initiative::Passive, "Passive"),
+    )
+    .options([
+        Segment::new(Initiative::Proactive, "Proactive"),
+        Segment::new(Initiative::Cracked, "Cracked"),
+    ])
+    .carved()
+    .on_change(move |value| send(&emit, Change::Initiative(value)))
+    .build();
+    let detail = match value {
+        Initiative::Passive => "Only acts on requests and watches you set.",
+        Initiative::Proactive => "Investigates failures and asks before editing.",
+        Initiative::Cracked => {
+            "Can start local test repairs in clean projects. Review the changes before publishing."
+        }
+    };
+    row("Initiative", detail, Some(control))
+}
+
+fn quiet(panel: &Panel<'_>, hours: Option<QuietHours>) -> Vec<Setting> {
+    let emit = Rc::clone(panel.emit);
+    let enabled = Switch::new("daemon-quiet", *panel.theme, hours.is_some(), "Quiet hours")
+        .on_change(move |on| {
+            send(
+                &emit,
+                Change::Quiet(on.then_some(QuietHours {
+                    start_utc: 22,
+                    end_utc: 7,
+                })),
+            );
+        })
+        .build();
+    let mut rows = vec![row(
+        "Quiet hours",
+        "Hold reminders and background work during these hours.",
+        Some(enabled),
+    )];
+    if let Some(current) = hours {
+        for (key, label, start) in [
+            ("daemon-sleep", "From (UTC)", true),
+            ("daemon-wake", "Until (UTC)", false),
+        ] {
+            let entries = (0..24)
+                .filter_map(|hour| {
+                    let period = if start {
+                        QuietHours {
+                            start_utc: hour,
+                            ..current
+                        }
+                    } else {
+                        QuietHours {
+                            end_utc: hour,
+                            ..current
+                        }
+                    };
+                    (period.start_utc != period.end_utc).then(|| {
+                        SelectEntry::item(
+                            OptionValue::Change(Change::Quiet(Some(period))),
+                            format!("{hour:02}:00"),
+                        )
+                    })
+                })
+                .collect();
+            rows.push(row(
+                label,
+                "",
+                Some(panel.select(
+                    key,
+                    label,
+                    Some(OptionValue::Change(Change::Quiet(Some(current)))),
+                    entries,
+                )),
+            ));
+        }
+    }
+    rows
+}
+
+pub(in crate::settings) fn assistant(
+    controller: &SettingsController,
+    host: &HostData,
+    theme: &ArtisanTheme,
+    emit: &Emit,
+) -> Vec<Group> {
+    let panel = Panel {
+        form: &controller.daemon,
+        host,
+        theme,
+        emit,
+    };
+    let profile = host.settings.daemon_profile();
+    let mut groups = panel.errors();
+    groups.push(identity(&panel, profile));
+    let project = panel.form.project();
+    let options = profile.projects.get(&project);
+    let mut rows = vec![panel.scope("daemon-assistant-scope")];
+    if !project.is_scratch() {
+        rows.push(panel.edit(
+            Field::Project,
+            "Project instructions",
+            "Additional guidance for this project only.",
+            options.map_or("", |rules| rules.instructions.as_str()),
+        ));
+    }
+    rows.push(initiative(&panel, profile.initiative(&project)));
+    let entries = (1..=8)
+        .map(|count| {
+            SelectEntry::item(
+                OptionValue::Change(Change::Concurrency(count)),
+                count.to_string(),
+            )
+        })
+        .collect();
+    let concurrency = options
+        .and_then(|rules| rules.concurrency)
+        .unwrap_or(profile.concurrency);
+    rows.push(row(
+        "Parallel tasks",
+        "How many workers can run at once.",
+        Some(panel.select(
+            "daemon-capacity",
+            "Tasks",
+            Some(OptionValue::Change(Change::Concurrency(concurrency))),
+            entries,
+        )),
+    ));
+    if project.is_scratch() {
+        let toggle = Rc::clone(emit);
+        let pause = Switch::new(
+            "daemon-pause",
+            *theme,
+            profile.paused,
+            "Pause background work",
+        )
+        .on_change(move |value| send(&toggle, Change::Pause(value)))
+        .build();
+        rows.push(row(
+            "Pause background work",
+            "You can still chat, receive reminders and stop running tasks.",
+            Some(pause),
+        ));
+        rows.extend(quiet(&panel, profile.quiet));
+    } else {
+        rows.push(
+            panel.edit(
+                Field::ProjectLimit,
+                "Daily background limit",
+                "Leave blank to use the shared budget.",
+                &options
+                    .and_then(|rules| rules.daily_limit)
+                    .map_or_else(String::new, |limit| limit.to_string()),
+            ),
+        );
+        rows.extend(quiet(&panel, options.and_then(|rules| rules.quiet)));
+        if options.is_some() {
+            rows.push(row(
+                "Use shared settings",
+                "Remove this project’s overrides, including model choices.",
+                Some(panel.button(
+                    "daemon-inherit",
+                    "Reset",
+                    Action::Select(OptionValue::Change(Change::InheritProject)),
+                )),
+            ));
+        }
+    }
+    groups.push(Group::rows("How it works", rows));
+    groups
+}

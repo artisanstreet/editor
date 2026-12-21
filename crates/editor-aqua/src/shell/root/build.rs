@@ -140,7 +140,12 @@ impl RootViews {
         };
         aqua_core::checkpoint::reach();
         let card_width = self.sidebar_views.sidebar.sheet_width(viewport.width, now);
-        self.resize_key = Some(ResizeKey::of(&screen, card_width, viewport));
+        self.resize_key = Some(ResizeKey::of(
+            &screen,
+            card_width,
+            viewport,
+            shell.core.daemon_enabled(),
+        ));
         let lift = crate::conversation::view::composer_lift(card_width);
         let sent = workspace.take_sent_new_thread();
         let route = match &screen {
@@ -226,7 +231,7 @@ impl RootViews {
                         measurement: Rc::clone(&self.composer_measurement),
                         above: None,
                     },
-                    (crate::ui::chat_bubble::daemon_enabled()
+                    (shell.core.daemon_enabled()
                         || self.navigation_views.composer_glide.launched())
                     .then_some(card_width),
                     clearance,
@@ -286,14 +291,15 @@ impl RootViews {
             settings_space,
         );
         aqua_core::checkpoint::reach();
-        let titlebar_scope = matches!(shell.core.screen(), Screen::Thread { .. })
-            .then(|| {
-                crate::conversation::presentation::PresentationScope::capture(
-                    &workspace.conversation,
-                    &shell.core,
-                )
-            })
-            .flatten();
+        let titlebar_scope = (!shell.core.daemon_enabled()
+            && matches!(shell.core.screen(), Screen::Thread { .. }))
+        .then(|| {
+            crate::conversation::presentation::PresentationScope::capture(
+                &workspace.conversation,
+                &shell.core,
+            )
+        })
+        .flatten();
         let warning = titlebar_scope.as_ref().and_then(|scope| {
             if !shell.core.settings().preferences().cache_warnings.on() {
                 return None;
@@ -369,9 +375,15 @@ impl RootViews {
                         let project = host.projects.get(&thread.project_id)?;
                         let mut title = crate::frame::projects::title_of(thread.title.as_deref());
                         workspace.titles.reveal(id, &mut title, now, reduced);
+                        let daemon = (shell.core.daemon_enabled() && thread.is_daemon())
+                            .then(|| host.settings.daemon_profile().avatar);
+                        if daemon.is_some() && project.id.is_scratch() {
+                            title.clone_from(&host.settings.daemon_profile().name);
+                        }
                         Some(crate::frame::strip::Tab {
                             id: id.clone(),
                             project: project.id.clone(),
+                            daemon,
                             trail: workspace
                                 .conversation
                                 .open
@@ -414,22 +426,12 @@ impl RootViews {
                     reduced,
                     &self.tree_emit(workspace),
                 );
-                let strip = if crate::ui::chat_bubble::daemon_enabled()
-                    && let Screen::NewThread {
-                        project: Some(id), ..
-                    } = &screen
-                {
-                    crate::frame::strip::draft(&theme, host, id)
-                        .into_iter()
-                        .collect()
-                } else {
-                    crate::frame::strip::strip(
-                        &theme,
-                        &tabs,
-                        reduced,
-                        &self.sidebar_views.sidebar.emit(),
-                    )
-                };
+                let strip = crate::frame::strip::strip(
+                    &theme,
+                    &tabs,
+                    reduced,
+                    &self.sidebar_views.sidebar.emit(),
+                );
                 (tree, strip)
             });
         let (tree, tabs) = match navigation {
@@ -443,15 +445,13 @@ impl RootViews {
             .into_iter()
             .chain(tabs)
             .collect();
-        let (search, tree, overlay) = self.search_parts(
-            workspace,
-            &theme,
-            tree,
-            shell.core.account().is_local(),
-            now,
-        );
+        let dest = crate::frame::search::Destinations::of(&shell.core);
+        let (search, tree, overlay) = self.search_parts(workspace, &theme, tree, dest, now);
         let panel_height = crate::frame::overview::panel_height(viewport.height, window.zoom);
-        let overview = match (overview_shown(&screen, card_width), workspace.side_panel) {
+        let overview = match (
+            overview_shown(&screen, card_width, dest.daemon),
+            workspace.side_panel,
+        ) {
             (false, _) => None,
             (true, crate::shell::workspace::SidePanel::Overview) => crate::frame::overview::card(
                 &theme,
@@ -489,12 +489,15 @@ impl RootViews {
         );
         let body = {
             {
-                let titlebar = (!untitled)
-                    .then(|| shell.titlebar.workspace(&theme, window, strip, None, None));
+                let titlebar = (!untitled).then(|| {
+                    shell
+                        .titlebar
+                        .workspace(&theme, window, strip, None, None, dest.daemon)
+                });
                 crate::frame::view::body(
                     &theme,
                     titlebar,
-                    self.sidebar_model(&theme, search, tree, account.as_ref(), now),
+                    self.sidebar_model(&theme, search, tree, account.as_ref(), dest, now),
                     overlay,
                     vec![
                         Container::row()

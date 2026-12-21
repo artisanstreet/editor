@@ -445,6 +445,8 @@ impl Shell {
         for error in unrevealed {
             self.failures.file(error.path(), &error);
         }
+        let switched = self.entry.workspace().is_some() && self.core.reconcile_daemon();
+        causes.note(Cause::WorkspaceActions, switched);
         self.entry.finish_events(&mut self.core, ui);
         causes.note(Cause::EntryState, self.entry.drain(&mut self.core));
         if preferences_changed {
@@ -466,9 +468,7 @@ impl Shell {
             notifications,
             preferences_changed,
             theme_transition: theme_transition.or_else(|| {
-                self.entry
-                    .setup
-                    .take_reveal()
+                (self.entry.setup.take_reveal() || switched)
                     .then(|| self.preferences.theme.is_dark())
             }),
             settings_platform_effects,

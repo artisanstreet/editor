@@ -9,7 +9,7 @@ use aqua_ui::{
     style::{Length, Style},
 };
 
-const CONVERSATION_WIDTH: f32 = 768.0;
+pub(super) const CONVERSATION_WIDTH: f32 = 768.0;
 const FORGES_WIDTH: f32 = 560.0;
 
 pub(crate) struct WorkspaceElements {

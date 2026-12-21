@@ -119,8 +119,7 @@ pub(super) fn user_bubble(
 }
 
 pub(super) fn outgoing(item: &artisan_api::Item) -> bool {
-    editor_ui::chat_bubble::daemon_enabled()
-        && matches!(item.kind, ItemKind::UserMessage { sender: None, .. })
+    item.thread_id.is_daemon() && matches!(item.kind, ItemKind::UserMessage { sender: None, .. })
 }
 
 fn message_badge(

@@ -47,7 +47,7 @@ pub(crate) struct Sidebar {
     pub drawer: Option<f32>,
     pub sheet_lead: f32,
     pub on_duo: bool,
-    pub local: bool,
+    pub dest: crate::frame::search::Destinations,
     pub wordmark: Rows,
     pub emit: Rc<dyn Fn(Event)>,
     pub footer: Option<Element>,
@@ -308,7 +308,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
             sidebar.tree,
         ))
         .children(
-            (!form.phone()).then(|| rail_view(theme, sidebar.blend, &sidebar.emit, sidebar.local)),
+            (!form.phone()).then(|| rail_view(theme, sidebar.blend, &sidebar.emit, sidebar.dest)),
         )
         .child(
             Container::new()
@@ -355,7 +355,12 @@ fn tree_view(blend: f32, gap: f32, search: Option<Element>, tree: Option<Element
     }
 }
 
-fn rail_view(theme: &ArtisanTheme, blend: f32, emit: &Rc<dyn Fn(Event)>, local: bool) -> Element {
+fn rail_view(
+    theme: &ArtisanTheme,
+    blend: f32,
+    emit: &Rc<dyn Fn(Event)>,
+    dest: crate::frame::search::Destinations,
+) -> Element {
     let shown = (-blend).max(0.0);
     let anchor = search_anchor();
     let rail = Container::new().style(
@@ -364,7 +369,7 @@ fn rail_view(theme: &ArtisanTheme, blend: f32, emit: &Rc<dyn Fn(Event)>, local: 
             .opacity(shown),
     );
     if shown > 0.0 {
-        rail.child(crate::frame::search::rail(theme, emit, local))
+        rail.child(crate::frame::search::rail(theme, emit, dest))
             .build()
     } else {
         rail.build().exclude_from_hit_testing()

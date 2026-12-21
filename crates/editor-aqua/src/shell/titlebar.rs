@@ -77,6 +77,7 @@ impl Titlebar {
         header: Vec<Element>,
         meter: Option<Element>,
         inspector_width: Option<f32>,
+        centered: bool,
     ) -> Element {
         let meter_right = layout::meter_right(inspector_width);
         let inset = layout::header_right_inset(meter_right, meter.is_some());
@@ -89,10 +90,7 @@ impl Titlebar {
                     .min_width(Length::Pct(0.0))
                     .align(AlignItems::CENTER),
             );
-        if crate::ui::chat_bubble::daemon_enabled()
-            && !header.is_empty()
-            && theme.form == crate::ui::form::Form::Desktop
-        {
+        if centered && !header.is_empty() && theme.form == crate::ui::form::Form::Desktop {
             if cfg!(not(any(
                 target_os = "macos",
                 target_arch = "wasm32",
