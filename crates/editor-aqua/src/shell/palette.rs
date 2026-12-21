@@ -293,6 +293,10 @@ impl Palette {
                 SettingsPage::Section(SettingsSection::Streaming),
             ),
             (
+                "Model options",
+                SettingsPage::Section(SettingsSection::ModelOptions),
+            ),
+            (
                 "Notifications",
                 SettingsPage::Section(SettingsSection::Notifications),
             ),

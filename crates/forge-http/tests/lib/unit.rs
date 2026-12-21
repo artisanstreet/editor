@@ -578,7 +578,7 @@ async fn rich_resources_use_the_paired_forge_project_and_reject_non_regular_file
 
 #[tokio::test(flavor = "multi_thread")]
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
-async fn refusals_name_what_is_missing_or_stale_and_only_switches_save_raw() {
+async fn refusals_name_what_is_missing_or_stale_and_which_route_accepts_a_setting() {
     let (_dir, address, store) = forge().await;
     let invite = invite(&store).await.unwrap();
     let editor = device(&invite.forge_certificate, address);
@@ -823,6 +823,62 @@ async fn refusals_name_what_is_missing_or_stale_and_only_switches_save_raw() {
             Some(serde_json::json!(false))
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paired_editor_saves_model_rules_and_invalid_edits_leave_the_last_good_revision() {
+    use artisan_api::{
+        ChoiceSemantic, CustomizationScope, Failure, MODEL_CUSTOMIZATIONS_KEY, ModelAxis,
+        ModelCustomization, SettingFailure, SettingSaved, model_customizations,
+        model_customizations_value,
+    };
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "model picker").await;
+    let url = editor.url(&format!("/settings/{MODEL_CUSTOMIZATIONS_KEY}"));
+    let rule = ModelCustomization {
+        name: "Review".into(),
+        scope: CustomizationScope {
+            harness: Some(EngineId::Codex),
+            model: None,
+        },
+        axis: ModelAxis::Thinking,
+        native_id: "high".into(),
+        label: Some("Detailed".into()),
+        semantic: Some(ChoiceSemantic::Native),
+        hidden: Some(false),
+    };
+    let mut patch = model_customizations_value(vec![rule.clone()]).unwrap();
+    let response = editor.http.put(&url).json(&patch).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let saved: SettingSaved = response.json().await.unwrap();
+    patch["rules"][0]["axis"] = serde_json::json!("permission");
+    let refused = editor.http.put(&url).json(&patch).send().await.unwrap();
+    assert_eq!(refused.status(), 400);
+    assert!(matches!(
+        refused.json::<artisan_api::ApiError>().await.unwrap().failure,
+        Failure::Setting(SettingFailure::InvalidValue { key, .. }) if key == MODEL_CUSTOMIZATIONS_KEY
+    ));
+    let state: State = editor
+        .http
+        .get(editor.url("/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state.head, saved.revision);
+    assert_eq!(
+        model_customizations(&state.settings[MODEL_CUSTOMIZATIONS_KEY]).unwrap(),
+        [rule]
+    );
+    let empty = model_customizations_value(Vec::new()).unwrap();
+    let cleared = editor.http.put(&url).json(&empty).send().await.unwrap();
+    assert_eq!(cleared.status(), 200);
+    assert_eq!(
+        store.setting(MODEL_CUSTOMIZATIONS_KEY).await.unwrap(),
+        Some(empty)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

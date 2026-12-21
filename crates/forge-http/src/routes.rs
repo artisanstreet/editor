@@ -1560,14 +1560,16 @@ async fn set_setting(
         });
         return Ok(Json(artisan_api::SettingSaved { revision }));
     }
-    if let Some(switch) = artisan_api::setting_decl(&key).filter(|decl| {
+    if let Some(setting) = artisan_api::setting_decl(&key).filter(|decl| {
         decl.owner == artisan_api::SettingOwner::Forge
             && matches!(
                 decl.kind,
-                artisan_api::SettingKind::Bool | artisan_api::SettingKind::SubagentLimit
+                artisan_api::SettingKind::Bool
+                    | artisan_api::SettingKind::SubagentLimit
+                    | artisan_api::SettingKind::ModelCustomizations
             )
     }) {
-        switch.check(&value).map_err(Rejected::from)?;
+        setting.check(&value).map_err(Rejected::from)?;
         let revision = app.hub.store().set_setting(key, value).await?;
         return Ok(Json(artisan_api::SettingSaved { revision }));
     }

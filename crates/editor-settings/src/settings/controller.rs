@@ -142,6 +142,7 @@ pub(crate) enum Menu {
     Streaming,
     Artwork,
     Subagents,
+    ModelOptions,
     Retention,
     Zoom,
 }
@@ -188,6 +189,7 @@ pub struct SettingsController {
     pub prompt: PromptForm,
     pub prompt_editor: Rc<RefCell<Editor>>,
     pub(crate) memory: MemoryForm,
+    pub(crate) model_options: Option<super::model_options::Form>,
     pub(crate) memory_description: Rc<RefCell<Editor>>,
     pub(crate) memory_body: Rc<RefCell<Editor>>,
     pub(crate) search_editor: Rc<RefCell<Editor>>,
@@ -263,6 +265,7 @@ impl Default for SettingsController {
             prompt: PromptForm::default(),
             prompt_editor: Rc::new(RefCell::new(Editor::new("", Mode::Source))),
             memory: MemoryForm::default(),
+            model_options: None,
             memory_description: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
             memory_body: Rc::new(RefCell::new(Editor::new("", Mode::Source))),
             search_editor: Rc::new(RefCell::new(
@@ -360,6 +363,11 @@ impl SettingsController {
         now: web_time::Instant,
     ) -> bool {
         self.reported_menus.0.iter().any(|menu| match menu {
+            Menu::ModelOptions => self
+                .model_options
+                .as_ref()
+                .and_then(super::model_options::Form::active_select)
+                .is_some_and(|(_, select)| select.borrow().advance_edges(ui, theme, reduced, now)),
             Menu::Version => self
                 .version_selects
                 .values()
@@ -422,6 +430,9 @@ impl SettingsController {
                 Rc::clone(&self.memory_body),
             ),
         ];
+        if let Some(form) = &self.model_options {
+            editors.extend(form.editors());
+        }
         editors.extend(
             self.management
                 .field
@@ -467,6 +478,25 @@ impl SettingsController {
             self.prompt.sync_host(None);
             self.prompt_editor.borrow_mut().set_text("");
             self.memory.sync_host(None);
+            self.model_options = None;
+        }
+    }
+
+    fn sync_model_options(&mut self, core: &mut Core, host: Option<&HostId>) {
+        if matches!(
+            core.screen(),
+            Screen::Settings(SettingsPage::Section(
+                editor_core::SettingsSection::ModelOptions
+            ))
+        ) {
+            if let Some(form) = &mut self.model_options
+                && let Some(host) = host.and_then(|id| core.host_mut(id))
+            {
+                form.sync_catalog(host);
+            }
+        } else {
+            self.model_options = None;
+            self.reported_menus.report(Menu::ModelOptions, false);
         }
     }
 
@@ -477,6 +507,7 @@ impl SettingsController {
         self.sync_speech(core);
         self.sync_instance(core);
         let host = core.active_host().map(|host| host.id.clone());
+        self.sync_model_options(core, host.as_ref());
         let host_name = host.as_ref().map(|host| host.0.clone());
         if self.prompt.host != host_name {
             self.park_prompt();

@@ -47,6 +47,7 @@ pub enum SettingsPage {
 pub enum SettingsSection {
     Appearance,
     Streaming,
+    ModelOptions,
     Notifications,
     Performance,
     Automation,
@@ -64,9 +65,11 @@ impl SettingsSection {
     #[must_use]
     const fn parent(self) -> SettingsPage {
         match self {
-            Self::Appearance | Self::Streaming | Self::Notifications | Self::Performance => {
-                SettingsPage::General
-            }
+            Self::Appearance
+            | Self::Streaming
+            | Self::ModelOptions
+            | Self::Notifications
+            | Self::Performance => SettingsPage::General,
             Self::Automation | Self::Assistance | Self::Archive => SettingsPage::Threads,
             Self::Installation(engine) | Self::Behaviour(engine) | Self::Account(engine) => {
                 SettingsPage::Engine(engine)
@@ -80,6 +83,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => "appearance",
             Self::Streaming => "streaming",
+            Self::ModelOptions => "model-options",
             Self::Notifications => "notifications",
             Self::Performance => "performance",
             Self::Automation => "automation",
@@ -99,6 +103,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => "Appearance",
             Self::Streaming => "Text Streaming",
+            Self::ModelOptions => "Model options",
             Self::Notifications => "Notifications",
             Self::Performance => "Performance",
             Self::Automation => "Recovery & continuation",
@@ -139,6 +144,7 @@ impl SettingsPage {
             Self::General => vec![
                 S::Appearance,
                 S::Streaming,
+                S::ModelOptions,
                 S::Notifications,
                 S::Performance,
             ],

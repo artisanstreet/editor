@@ -93,6 +93,7 @@ pub enum ViewAction {
     McpCancel,
     McpEdited,
     McpPresentationChanged,
+    ModelOptions(super::model_options::Action),
     MemoryOpen(super::memory::MemoryKey),
     MemoryForget(super::memory::MemoryKey),
     MemorySave,
@@ -350,6 +351,9 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::McpRemove(server) => controller.remove_mcp(core, server),
         ViewAction::McpSave => controller.save_mcp(core),
         ViewAction::McpCancel => controller.cancel_mcp(),
+        ViewAction::ModelOptions(action) => {
+            return super::model_options::dispatch(controller, core, action);
+        }
         ViewAction::MemoryOpen(key) => controller.open_memory(core, key),
         ViewAction::MemoryForget(key) => controller.forget_memory(core, key),
         ViewAction::MemorySave => controller.save_memory(core),
@@ -579,7 +583,13 @@ pub fn build_with_account(
         controller,
         theme,
         content,
-        format!("settings-screen-{page:?}"),
+        if page == SettingsPage::Section(SettingsSection::ModelOptions)
+            && controller.model_options.is_some()
+        {
+            "settings-edit-model-option".to_owned()
+        } else {
+            format!("settings-screen-{page:?}")
+        },
         fit,
     )
 }
@@ -804,6 +814,9 @@ impl Scene<'_> {
                 ),
             ],
             SettingsPage::Memory => super::memory_view::sections(controller, host, theme, emit),
+            SettingsPage::Section(S::ModelOptions) => {
+                super::model_options::sections(controller, host, theme, emit)
+            }
             SettingsPage::Extensions => [S::McpServers, S::Skills, S::Browser]
                 .into_iter()
                 .flat_map(|section| self.forge_sections(host, SettingsPage::Section(section)))
@@ -844,13 +857,14 @@ impl Scene<'_> {
 }
 
 fn needs_forge(page: SettingsPage) -> bool {
-    matches!(
-        page.parent(),
-        SettingsPage::Threads
-            | SettingsPage::Memory
-            | SettingsPage::Extensions
-            | SettingsPage::Engine(_)
-    )
+    matches!(page, SettingsPage::Section(SettingsSection::ModelOptions))
+        || matches!(
+            page.parent(),
+            SettingsPage::Threads
+                | SettingsPage::Memory
+                | SettingsPage::Extensions
+                | SettingsPage::Engine(_)
+        )
 }
 
 fn outage_section(
@@ -2163,7 +2177,7 @@ fn interface_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [Row<Element>; 5] {
+) -> [Row<Element>; 6] {
     let preferences = core.settings().preferences();
     let notify = Rc::clone(&emit);
     let notifications = Switch::new(
@@ -2198,7 +2212,7 @@ fn interface_rows(
     .build();
     [
         streaming_row(controller, theme, core, Rc::clone(&emit)),
-        artwork_row(controller, theme, core, emit),
+        artwork_row(controller, theme, core, Rc::clone(&emit)),
         Row::setting("System notifications", "notify alerts", notifications),
         Row::setting(
             "Token cache warnings",
@@ -2206,6 +2220,22 @@ fn interface_rows(
             cache_warnings,
         ),
         Row::setting("Curated models", "picker show all", curated),
+        Row::setting(
+            "Model options",
+            "customize customizations rules picker labels reasoning speed visibility",
+            ui::button(
+                theme,
+                "model-options",
+                "Customize",
+                ButtonTone::Neutral,
+                false,
+                move || {
+                    emit(ViewAction::Navigate(Screen::Settings(
+                        SettingsPage::Section(SettingsSection::ModelOptions),
+                    )));
+                },
+            ),
+        ),
     ]
 }
 

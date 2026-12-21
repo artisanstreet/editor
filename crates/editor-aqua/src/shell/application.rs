@@ -201,8 +201,10 @@ pub struct ShellApplication<V> {
     pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub option_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub gear_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_anchor: Option<String>,
+    pub option_anchor: Option<String>,
     pub gear_anchor: Option<String>,
     pub usage_deadline: Option<Instant>,
     pub fit_launch: bool,
@@ -496,6 +498,7 @@ impl<V: SectionViews> ShellApplication<V> {
             &mut self.subagent_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
+            &mut self.option_popup,
             &mut self.gear_popup,
         ]
         .into_iter()
@@ -626,8 +629,10 @@ impl<V: SectionViews> ShellApplication<V> {
             subagent_popup: None,
             retention_popup: None,
             version_popup: None,
+            option_popup: None,
             gear_popup: None,
             version_anchor: None,
+            option_anchor: None,
             gear_anchor: None,
             usage_deadline: None,
             fit_launch: false,
@@ -1062,8 +1067,10 @@ impl<V: SectionViews> ShellApplication<V> {
         close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
         close_popup(self.ui.ui_mut(), &mut self.retention_popup);
         close_popup(self.ui.ui_mut(), &mut self.version_popup);
+        close_popup(self.ui.ui_mut(), &mut self.option_popup);
         close_popup(self.ui.ui_mut(), &mut self.gear_popup);
         self.version_anchor = None;
+        self.option_anchor = None;
         self.gear_anchor = None;
     }
 
@@ -1193,6 +1200,17 @@ impl<V: SectionViews> ShellApplication<V> {
             })
             .flatten()
             .map(|(key, menu)| (key, menu.into_parts()));
+        let option = settings_open
+            .then(|| {
+                crate::settings::model_options::menu(
+                    &workspace.settings,
+                    &self.shell.core,
+                    &theme,
+                    workspace.settings_emit(),
+                )
+            })
+            .flatten()
+            .map(|(key, menu)| (key, menu.into_parts()));
         let gear = settings_open
             .then(|| {
                 crate::settings::view::gear_menu(
@@ -1207,6 +1225,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let ui = self.ui.ui_mut();
         for (popup, shown_at, menu) in [
             (&mut self.version_popup, &mut self.version_anchor, version),
+            (&mut self.option_popup, &mut self.option_anchor, option),
             (&mut self.gear_popup, &mut self.gear_anchor, gear),
         ] {
             let anchor = menu.as_ref().map(|(key, _)| key.clone());
@@ -1693,6 +1712,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             &mut self.subagent_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
+            &mut self.option_popup,
             &mut self.gear_popup,
         ]
         .into_iter()

@@ -108,6 +108,7 @@ impl SettingsPlatformEffect {
             | ViewAction::McpCancel
             | ViewAction::McpEdited
             | ViewAction::McpPresentationChanged
+            | ViewAction::ModelOptions(_)
             | ViewAction::MemoryOpen(_)
             | ViewAction::MemoryForget(_)
             | ViewAction::MemorySave

@@ -78,6 +78,7 @@ fn settings_entries() -> Vec<Entry> {
         SettingsPage::General,
         SettingsPage::Section(crate::core::SettingsSection::Appearance),
         SettingsPage::Section(crate::core::SettingsSection::Streaming),
+        SettingsPage::Section(crate::core::SettingsSection::ModelOptions),
         SettingsPage::Section(crate::core::SettingsSection::Notifications),
         SettingsPage::Section(crate::core::SettingsSection::Performance),
         SettingsPage::Threads,
