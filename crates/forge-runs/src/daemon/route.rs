@@ -1,7 +1,7 @@
 use crate::Hub;
 use artisan_api::daemon::board::{Activity, Board};
 use artisan_api::daemon::{
-    Availability, Catalog, DAY, InvalidProfile, PROFILE, Profile, Role, Selection,
+    Availability, Catalog, InvalidProfile, PROFILE, Profile, Role, Selection,
 };
 use artisan_api::{
     EngineConfig, EngineStatus, Item, ItemKind, ProjectId, Seq, Thread, ThreadId, Timestamp,
@@ -59,17 +59,14 @@ impl Request {
         {
             return Err(Availability::Paused);
         }
-        let catalog = Catalog {
-            resting: &board.resting,
-            cooling: &board.cooling,
-            engines: self.engines.iter().collect(),
-            now: self.now,
-            reserve: if background { profile.reserve } else { 0 },
-            images: self.images,
-            metered: profile.metered_limit > 0
-                && (board.ledger.day != self.now.div_euclid(DAY)
-                    || board.ledger.metered < u32::from(profile.metered_limit)),
-        };
+        let catalog = Catalog::for_request(
+            self.engines.iter().collect(),
+            board,
+            profile,
+            self.now,
+            background,
+            self.images,
+        );
         catalog.choose(
             &profile.assignment(&self.project, self.role),
             self.default.as_ref(),

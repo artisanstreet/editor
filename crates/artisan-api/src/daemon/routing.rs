@@ -90,7 +90,29 @@ impl Choice {
     }
 }
 
-impl Catalog<'_> {
+impl<'a> Catalog<'a> {
+    #[must_use]
+    pub fn for_request(
+        engines: Vec<&'a EngineStatus>,
+        board: &'a super::board::Board,
+        profile: &super::Profile,
+        now: Timestamp,
+        background: bool,
+        images: bool,
+    ) -> Self {
+        Self {
+            engines,
+            resting: &board.resting,
+            cooling: &board.cooling,
+            now,
+            reserve: if background { profile.reserve } else { 0 },
+            images,
+            metered: profile.metered_limit > 0
+                && (board.ledger.day != now.div_euclid(super::DAY)
+                    || board.ledger.metered < u32::from(profile.metered_limit)),
+        }
+    }
+
     #[must_use]
     pub fn primary(
         &self,
@@ -122,18 +144,17 @@ impl Catalog<'_> {
                     )
                     .map(|model| Choice::of(status.engine, model))
             })
-            .filter_map(|choice| {
-                self.select(&choice).ok().map(|selection| {
-                    (
-                        selection.metered,
-                        default.is_some_and(|config| config.engine != choice.engine),
-                        choice,
-                    )
-                })
+            .map(|choice| {
+                let (blocked, metered) = match self.select(&choice) {
+                    Ok(selected) => (false, selected.metered),
+                    Err(why) => (true, why == Availability::Metered),
+                };
+                let different = default.is_some_and(|config| config.engine != choice.engine);
+                ((blocked, metered, different), choice)
             });
         options
-            .min_by_key(|(paid, different, _)| (*paid, *different))
-            .map(|(_, _, choice)| choice)
+            .min_by_key(|(priority, _)| *priority)
+            .map(|(_, choice)| choice)
     }
 
     pub fn choose(

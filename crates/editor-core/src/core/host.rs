@@ -593,6 +593,29 @@ impl HostData {
             .get(thread)
             .is_some_and(|items| !items.is_empty())
     }
+    pub fn daemon_catalog(
+        &self,
+        role: artisan_api::daemon::Role,
+        now: artisan_api::Timestamp,
+    ) -> artisan_api::daemon::Catalog<'_> {
+        let engines = EngineId::ALL
+            .into_iter()
+            .filter_map(|id| self.engines.get(&id))
+            .filter(|status| {
+                let key = status.engine.enabled_setting();
+                artisan_api::switch_decl(key).switch(self.setting(key)).on()
+            })
+            .collect();
+        artisan_api::daemon::Catalog::for_request(
+            engines,
+            self.settings.daemon_board(),
+            self.settings.daemon_profile(),
+            now,
+            role.maintenance() || role == artisan_api::daemon::Role::Drone,
+            false,
+        )
+    }
+
     pub fn can_open_conversation(&self, chat: &ThreadId) -> bool {
         self.threads.contains_key(chat)
             || self.is_live() && self.settings.daemon_board().activation != 0

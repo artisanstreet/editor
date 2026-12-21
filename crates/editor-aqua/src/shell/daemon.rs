@@ -345,6 +345,96 @@ fn actions(host: &HostData, theme: &ArtisanTheme, emit: &Emit) -> Element {
         .build()
 }
 
+fn setup(host: &HostData, theme: &ArtisanTheme, emit: &Emit) -> Option<Element> {
+    use artisan_api::daemon::{Availability, Role};
+    if !host.is_live() {
+        return None;
+    }
+    let settings = &host.settings;
+    let assignment = settings
+        .daemon_profile()
+        .assignment(&ProjectId::scratch(), Role::Personal);
+    let catalog = host.daemon_catalog(Role::Personal, artisan_api::now());
+    let Err(issue) = catalog.choose(&assignment, settings.default_engine_config()) else {
+        return None;
+    };
+    let (page, detail) = match issue {
+        Availability::SignedOut { engine } => (
+            SettingsPage::Engine(engine),
+            format!(
+                "Sign in to {} or choose a different model.",
+                engine.display_name()
+            ),
+        ),
+        Availability::Missing => (
+            SettingsPage::DaemonModels,
+            "Enable an engine and sign in to start chatting.".to_owned(),
+        ),
+        Availability::Metered
+        | Availability::Exhausted
+        | Availability::CoolingDown
+        | Availability::Images
+        | Availability::Reserved
+        | Availability::Paused
+        | Availability::DailyLimit => (SettingsPage::DaemonModels, issue.to_string()),
+    };
+    let send = Rc::clone(emit);
+    let button = ui::button(
+        theme,
+        "daemon-home-setup",
+        "Set up models",
+        ButtonTone::Neutral,
+        false,
+        move || send(ViewAction::Navigate(Screen::Settings(page))),
+    );
+    Some(ui::card(
+        theme,
+        vec![ui::row(theme, "Personal chat", detail, Some(button))],
+    ))
+}
+
+fn recent(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> Option<Element> {
+    let mut projects = crate::sidebar::grouping::conversations(core);
+    projects.sort_by_key(|item| {
+        std::cmp::Reverse(
+            item.host
+                .threads
+                .get(&item.id.conversation())
+                .map(|thread| thread.activity_at),
+        )
+    });
+    let rows = projects
+        .into_iter()
+        .take(3)
+        .map(|item| {
+            let id = item.id.conversation();
+            let disabled = !item.host.can_open_conversation(&id);
+            let key = format!("daemon-resume-{}-{id}", item.host.id);
+            let action = open(item.host, id);
+            let send = Rc::clone(emit);
+            let button = ui::button(theme, key, "Open", ButtonTone::Quiet, disabled, move || {
+                send(action.clone());
+            });
+            let mark = Mark::of(item.host, item.id, theme.colors.mode);
+            ui::block(
+                Container::row()
+                    .spaced(Space::S8)
+                    .style(Style::new().align(AlignItems::CENTER))
+                    .child(mark.view(theme.colors.text))
+                    .child(
+                        Container::row()
+                            .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
+                            .child(ui::label(theme, item.label))
+                            .build(),
+                    )
+                    .child(button)
+                    .build(),
+            )
+        })
+        .collect::<Vec<_>>();
+    section(theme, "Recent projects", rows)
+}
+
 pub(super) fn home(
     core: &Core,
     host: &HostData,
@@ -357,16 +447,24 @@ pub(super) fn home(
     let items = briefing(core, host, theme, emit, quote);
     let empty = waiting.is_empty() && items.is_empty();
     let name = &host.settings.daemon_profile().name;
-    let title = if empty {
+    let recent = if empty {
+        recent(core, theme, emit)
+    } else {
+        None
+    };
+    let caught_up = empty
+        && core.hosts().any(|(_, host)| {
+            host.switch(crate::core::HostSwitch::Daemon)
+                && host.settings.daemon_board().briefing.is_some()
+        });
+    let title = if caught_up {
+        "You’re caught up".to_owned()
+    } else if empty {
         format!("Message {name} to get started")
     } else {
         "Home".to_owned()
     };
-    let welcome = if host
-        .projects
-        .values()
-        .any(|project| !project.removed && !project.id.is_scratch())
-    {
+    let welcome = if recent.is_some() {
         "Open a project to pick up work. Updates and decisions will appear here."
     } else {
         "Ask a question or add a project. Each project gets one conversation."
@@ -378,7 +476,7 @@ pub(super) fn home(
                 .build()
                 .role(aqua_core::Role::Heading(1)),
         )
-        .children(empty.then(|| ui::desc(theme, welcome)))
+        .children((empty && !caught_up).then(|| ui::desc(theme, welcome)))
         .children(
             (!host.is_live()).then(|| ui::desc(theme, "Offline. Showing the last saved updates.")),
         )
@@ -389,6 +487,8 @@ pub(super) fn home(
         .child(header)
         .children(section(theme, "Needs you", waiting))
         .children(section(theme, "Latest updates", items))
+        .children(setup(host, theme, emit))
+        .children(recent)
         .child(actions(host, theme, emit))
         .build();
     let space = if theme.form.phone() {

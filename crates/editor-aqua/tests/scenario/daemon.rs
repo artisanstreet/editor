@@ -148,3 +148,28 @@ fn a_project_reply_reaches_home_and_can_be_quoted_in_a_personal_draft_without_se
         "discussing a project update only prepares a draft"
     );
 }
+
+#[test]
+fn home_offers_setup_before_the_first_send_and_can_resume_a_project() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("previous", "Old")
+        .open(Opening::Thread("previous"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+    let page = editor.shows("Recent projects");
+    editor.click(Role::Button, "Set up models");
+    if page.contains("Sign in to Claude Code") {
+        editor.shows("Accounts");
+    } else {
+        editor.shows("Model routing");
+    }
+    editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
+    editor.click(Role::Button, "Open");
+    editor.shows("Activity for Project");
+    assert_eq!(
+        editor.engine().launches(),
+        0,
+        "exploring setup and projects uses no model calls"
+    );
+}

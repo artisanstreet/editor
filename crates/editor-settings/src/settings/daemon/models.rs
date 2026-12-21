@@ -36,34 +36,6 @@ fn label(host: &HostData, choice: &Choice) -> String {
     format!("{} · {name}", choice.engine.display_name())
 }
 
-fn catalog(host: &HostData, role: Role, now: Timestamp) -> Catalog<'_> {
-    let profile = host.settings.daemon_profile();
-    let board = host.settings.daemon_board();
-    let engines = EngineId::ALL
-        .into_iter()
-        .filter_map(|id| host.engines.get(&id))
-        .filter(|status| {
-            let key = status.engine.enabled_setting();
-            artisan_api::switch_decl(key).switch(host.setting(key)).on()
-        })
-        .collect();
-    Catalog {
-        engines,
-        resting: &board.resting,
-        cooling: &board.cooling,
-        now,
-        reserve: if role.maintenance() || role == Role::Drone {
-            profile.reserve
-        } else {
-            0
-        },
-        images: false,
-        metered: profile.metered_limit > 0
-            && (board.ledger.day != now.div_euclid(DAY)
-                || board.ledger.metered < u32::from(profile.metered_limit)),
-    }
-}
-
 fn available(host: &HostData, catalog: &Catalog<'_>, choice: &Choice) -> String {
     let selected = match catalog.select(choice) {
         Ok(selected) => selected,
@@ -348,7 +320,7 @@ pub(in crate::settings) fn models(
         ));
     }
     groups.push(Group::rows("Model routing", which));
-    let mut rows = choice_rows(&panel, &catalog(host, role, now), &assignment);
+    let mut rows = choice_rows(&panel, &host.daemon_catalog(role, now), &assignment);
     let ledger = &host.settings.daemon_board().ledger;
     let total = if ledger.day == now.div_euclid(DAY) {
         ledger.totals(panel.form.scope.as_ref(), role)
