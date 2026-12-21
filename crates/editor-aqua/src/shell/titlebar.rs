@@ -74,7 +74,7 @@ impl Titlebar {
         &self,
         theme: &ArtisanTheme,
         window: &ObservedWindowState,
-        (header, height): (Vec<Element>, f32),
+        header: Vec<Element>,
         meter: Option<Element>,
         inspector_width: Option<f32>,
         centered: bool,
@@ -126,24 +126,10 @@ impl Titlebar {
             .build();
         let mut root = Container::row()
             .width(Length::Pct(100.0))
-            .height(height)
+            .height(crate::frame::strip::bar_height(theme))
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
             .child(content)
-            .children(self.controls(theme, window).map(|controls| {
-                if height > crate::frame::strip::bar_height(theme) {
-                    Container::column()
-                        .height(height)
-                        .child(
-                            Container::row()
-                                .height(crate::frame::strip::bar_height(theme))
-                                .child(controls)
-                                .build(),
-                        )
-                        .build()
-                } else {
-                    controls
-                }
-            }));
+            .children(self.controls(theme, window));
         let has_meter = meter.is_some();
         if let Some(meter) = meter {
             root = root.child(
@@ -171,7 +157,7 @@ impl Titlebar {
             root.build().debug_selector("artisan-desktop-titlebar"),
             true,
             has_meter,
-            height,
+            crate::frame::strip::bar_height(theme),
             window.zoom,
         )
     }

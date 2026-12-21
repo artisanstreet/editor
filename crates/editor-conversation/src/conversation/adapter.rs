@@ -278,6 +278,13 @@ pub fn transcript_end(composer_height: Option<f32>) -> f32 {
 
 impl RowLayout<'_> {
     pub(crate) fn gap(&self, index: usize) -> f32 {
+        if index == 0
+            && !self.agent
+            && (self.view.viewport.exhausted || self.view.viewport.oldest.is_none())
+            && self.view.thread == artisan_api::ProjectId::scratch().conversation()
+        {
+            return 116.0;
+        }
         fold::gap(self.view, self.turns, self.rows, index)
     }
 

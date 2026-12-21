@@ -52,14 +52,6 @@ impl Tab {
     fn personal(&self) -> bool {
         self.daemon.is_some() && self.trail.is_empty() && self.project.is_scratch()
     }
-
-    pub(crate) fn header_height(&self, theme: &ArtisanTheme) -> f32 {
-        if self.personal() {
-            IconSize::Xl.px() + Space::S8.px() + height(theme) * 0.5 + Space::S4.px()
-        } else {
-            bar_height(theme)
-        }
-    }
 }
 
 impl std::fmt::Debug for Tab {
@@ -79,6 +71,125 @@ pub fn strip(
         .filter(|tab| tab.active)
         .map(|tab| tab_view(theme, tab, reduced, Rc::clone(emit)))
         .collect()
+}
+
+pub(crate) fn portrait(
+    theme: &ArtisanTheme,
+    tabs: &[Tab],
+    emit: &Rc<dyn Fn(Event)>,
+    zoom: f64,
+) -> Option<Element> {
+    let tab = tabs.iter().find(|tab| tab.active && tab.personal())?;
+    let (icon, look) = tab.daemon?;
+    let avatar = match icon {
+        artisan_api::daemon::Avatar::Studio => editor_ui::companion::view(look, 88.),
+        _ => super::inbox::avatar(theme, &tab.project, &tab.mark, (icon, look), IconSize::Xl),
+    };
+    let factor = 1. / crate::measure::narrow(zoom);
+    let id = tab.id.clone();
+    let emit = Rc::clone(emit);
+    let name = tab_label(tab, true);
+    let button = HitArea::new(
+        "artisan-personal-portrait",
+        theme,
+        Role::Button,
+        format!("Activity for {name}"),
+    )
+    .child(
+        Container::column()
+            .width(DAEMON_WIDTH)
+            .style(Style::new().align(AlignItems::CENTER))
+            .child(avatar)
+            .child(words(
+                TextRole::Heading.text(theme, name),
+                theme.colors.text,
+                false,
+            ))
+            .build(),
+    )
+    .on_activate(move || emit(Event::Navigate(Command::Open(id.clone()))))
+    .build();
+    Some(
+        Container::column()
+            .width(DAEMON_WIDTH * factor)
+            .style(Style::new().align(AlignItems::CENTER))
+            .child(
+                Container::column()
+                    .width(DAEMON_WIDTH)
+                    .style(Style::new().align(AlignItems::CENTER).transform(
+                        Transform2D::scale(factor, factor).then(Transform2D::translate(
+                            DAEMON_WIDTH * (1. - factor) * 0.5,
+                            0.,
+                        )),
+                    ))
+                    .child(shade(theme))
+                    .child(button)
+                    .build(),
+            )
+            .build(),
+    )
+}
+
+fn shade(theme: &ArtisanTheme) -> Element {
+    use aqua_core::vector::{Brush, Drawing, GradientStop, PaintedPath, PathCommand, VectorSource};
+    use aqua_core::{DisplayItem, Point, Rect, Size};
+    use std::sync::Arc;
+    let color = theme.colors.background;
+    let stops = [
+        (0., 1.),
+        (0.43, 1.),
+        (0.63, 0.95),
+        (0.78, 0.67),
+        (0.91, 0.19),
+        (1., 0.),
+    ]
+    .into_iter()
+    .map(|(position, alpha)| GradientStop {
+        position,
+        color: color.with_alpha(alpha).to_paint(),
+    })
+    .collect();
+    let center = Point::new(1., 0.);
+    let mut path = PaintedPath::fill(
+        vec![
+            PathCommand::Move(Point::ZERO),
+            PathCommand::Line(Point::new(2., 0.)),
+            PathCommand::Line(Point::new(2., 1.)),
+            PathCommand::Line(Point::new(0., 1.)),
+            PathCommand::Close,
+        ],
+        Brush::Radial {
+            center,
+            focal: center,
+            radius: 1.,
+            stops,
+        },
+    );
+    let width = 640.;
+    let height = 116.;
+    path.transform = Transform2D::scale(width * 0.5, height);
+    let drawing = Arc::new(Drawing {
+        view_box: Rect::from_origin_size(Point::ZERO, Size::new(width, height)),
+        paths: vec![path],
+    });
+    aqua_ui::element::Canvas::new()
+        .width(width)
+        .height(height)
+        .style(Style::new().absolute_at(
+            Some((DAEMON_WIDTH - width) * 0.5),
+            Some(bar_height(theme)),
+            None,
+            None,
+        ))
+        .on_paint(move |bounds| {
+            vec![DisplayItem::Vector {
+                bounds,
+                source: VectorSource::Drawing(drawing.clone()),
+                opacity: 1.,
+            }]
+        })
+        .build()
+        .exclude_from_hit_testing()
 }
 
 fn tab_color(theme: &ArtisanTheme, tab: &Tab) -> Oklch {
@@ -122,30 +233,22 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     let avatar = tab.daemon.filter(|_| tab.trail.is_empty());
     let daemon = avatar.is_some();
     let label = tab_label(tab, daemon);
-    let content = if let Some(icon) = avatar.filter(|_| tab.personal()) {
-        Container::column()
-            .height(tab.header_height(theme) - Space::S4.px())
-            .style(
-                Style::new()
-                    .align(AlignItems::CENTER)
-                    .justify(JustifyContent::CENTER)
-                    .min_width(Length::Px(0.))
-                    .flex_grow(1.),
+    if tab.personal() {
+        return Container::column()
+            .width(DAEMON_WIDTH)
+            .height(bar_height(theme))
+            .style(Style::new().justify(JustifyContent::END))
+            .child(
+                Container::new()
+                    .height(height(theme))
+                    .width(DAEMON_WIDTH)
+                    .build()
+                    .with_key(format!("artisan-tab-{}", tab.id))
+                    .debug_selector(crate::frame::seam::ACTIVE),
             )
-            .child(super::inbox::avatar(
-                theme,
-                &tab.project,
-                &tab.mark,
-                icon,
-                IconSize::Xl,
-            ))
-            .child(words(
-                TextRole::LabelStrong.text(theme, label.clone()),
-                color,
-                false,
-            ))
-            .build()
-    } else {
+            .build();
+    }
+    let content = {
         let content = Container::row()
             .spaced(Space::S6)
             .style(
@@ -211,7 +314,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     let area = HitArea::new(format!("artisan-tab-{}", tab.id), theme, role, label)
         .child(
             Container::column()
-                .height(tab.header_height(theme) - Space::S4.px())
+                .height(height(theme))
                 .style(
                     Style::new()
                         .flex_grow(1.0)
@@ -230,7 +333,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     };
     Container::column()
         .height(if tab.active {
-            tab.header_height(theme)
+            bar_height(theme)
         } else {
             height(theme)
         })

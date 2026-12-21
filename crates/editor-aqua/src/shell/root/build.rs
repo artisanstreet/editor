@@ -435,15 +435,17 @@ impl RootViews {
                     reduced,
                     &self.sidebar_views.sidebar.emit(),
                 );
-                let bar_height = tabs.iter().find(|tab| tab.active).map_or_else(
-                    || crate::frame::strip::bar_height(&theme),
-                    |tab| tab.header_height(&theme),
+                let portrait = crate::frame::strip::portrait(
+                    &theme,
+                    &tabs,
+                    &self.sidebar_views.sidebar.emit(),
+                    window.zoom,
                 );
-                (tree, strip, bar_height)
+                (tree, strip, portrait)
             });
-        let (tree, tabs, bar_height) = match navigation {
-            Some((tree, strip, height)) => (Some(tree), strip, height),
-            None => (None, Vec::new(), crate::frame::strip::bar_height(&theme)),
+        let (tree, tabs, portrait) = match navigation {
+            Some((tree, strip, portrait)) => (Some(tree), strip, portrait),
+            None => (None, Vec::new(), None),
         };
         let form = self.sidebar_views.sidebar.form();
         let untitled = tabs.is_empty() && self.sidebar_views.sidebar.has_control_bar();
@@ -497,18 +499,13 @@ impl RootViews {
         let body = {
             {
                 let titlebar = (!untitled).then(|| {
-                    shell.titlebar.workspace(
-                        &theme,
-                        window,
-                        (strip, bar_height),
-                        None,
-                        None,
-                        dest.daemon,
-                    )
+                    shell
+                        .titlebar
+                        .workspace(&theme, window, strip, None, None, dest.daemon)
                 });
                 crate::frame::view::body(
                     &theme,
-                    titlebar,
+                    (titlebar, portrait),
                     self.sidebar_model(&theme, search, tree, account.as_ref(), dest, now),
                     overlay,
                     vec![
