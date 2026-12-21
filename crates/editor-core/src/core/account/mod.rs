@@ -8,6 +8,8 @@ pub mod failure;
 pub mod management;
 pub mod passkeys;
 mod phone;
+mod push;
+pub use push::PushSession;
 pub(crate) mod watch;
 use artisan_account::network::settings::Outcome;
 use management::Management;

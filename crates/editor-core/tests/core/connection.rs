@@ -116,7 +116,11 @@ impl Follower {
                 .expect("the connection keeps running")
             {
                 Update::Status(status) => return status,
-                Update::State(_) | Update::Sidebar(_) | Update::Resume(_) | Update::Event(..) => {}
+                Update::State(_)
+                | Update::Sidebar(_)
+                | Update::Resume(_)
+                | Update::Notifications(_)
+                | Update::Event(..) => {}
             }
         }
     }
@@ -359,7 +363,11 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
                     "an unsequenced setting never reaches the host"
                 ),
                 Update::Status(ConnectionStatus::Offline { reason, .. }) => break reason,
-                Update::Status(_) | Update::State(_) | Update::Sidebar(_) | Update::Resume(_) => {}
+                Update::Status(_)
+                | Update::State(_)
+                | Update::Sidebar(_)
+                | Update::Resume(_)
+                | Update::Notifications(_) => {}
             }
         };
         assert!(
@@ -378,7 +386,11 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
             {
                 Update::State(_) => break true,
                 Update::Status(ConnectionStatus::Offline { .. }) => break false,
-                Update::Status(_) | Update::Sidebar(_) | Update::Resume(_) | Update::Event(..) => {}
+                Update::Status(_)
+                | Update::Sidebar(_)
+                | Update::Resume(_)
+                | Update::Notifications(_)
+                | Update::Event(..) => {}
             }
         };
         assert!(
@@ -571,9 +583,15 @@ fn replayed_change(seq: u64, alive: std::sync::mpsc::Sender<()>) -> Response<Bod
         drop(alive);
         Ok(String::new())
     }));
-    Response::builder()
+    let response = Response::builder()
         .header("content-type", "text/event-stream")
-        .header("x-artisan-event-views", "1")
+        .header("x-artisan-event-views", "1");
+    let response = if seq == 2 {
+        response.header("x-artisan-push", "1")
+    } else {
+        response
+    };
+    response
         .body(Body::from_stream(body))
         .expect("invariant: the replay has valid response headers")
 }
@@ -626,6 +644,11 @@ fn background_closes_the_stream_and_each_new_network_replays_only_missed_changes
             let host = core.host(&config.id).unwrap();
             host.is_live() && host.setting("theme") == Some(&serde_json::Value::from(since + 1))
         });
+        assert_eq!(
+            core.host(&config.id).unwrap().sends_notifications(),
+            since == 1,
+            "local alerts must resume when reconnecting to an older Forge"
+        );
         closed
     };
     let closed = advance(&mut core, 0);

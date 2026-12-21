@@ -393,6 +393,7 @@ pub struct HostData {
     pub name: String,
     pub client: ForgeClient,
     pub status: ConnectionStatus,
+    notifications: connection::NotificationSource,
     pub forge_version: Option<String>,
     pub desktop: artisan_api::desktop::Support,
     checkpoint: snapshot::Checkpoint,
@@ -513,6 +514,7 @@ impl HostData {
             name: config.name.clone(),
             client,
             status: ConnectionStatus::Connecting,
+            notifications: connection::NotificationSource::Editor,
             forge_version: None,
             desktop: artisan_api::desktop::Support::Unreported,
             checkpoint: snapshot::Checkpoint::Empty,
@@ -616,6 +618,9 @@ impl HostData {
                 .turn_holders
                 .get(thread)
                 .is_some_and(|tools| !tools.is_empty())
+    }
+    pub fn sends_notifications(&self) -> bool {
+        self.is_live() && self.notifications == connection::NotificationSource::Forge
     }
     pub fn is_live(&self) -> bool {
         self.status == ConnectionStatus::Live
@@ -1220,6 +1225,7 @@ impl HostData {
     }
     fn apply_update(&mut self, update: Update, events: &HostEffects) {
         match update {
+            Update::Notifications(source) => self.notifications = source,
             Update::Status(status) => {
                 if self.status != status {
                     if self.is_live() {

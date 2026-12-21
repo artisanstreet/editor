@@ -690,7 +690,8 @@ impl<V: SectionViews> ShellApplication<V> {
         match NativeNotifications::new() {
             Ok(notifications) => {
                 notifications.bind(ctx, id);
-                let pending = notifications.has_pending();
+                let pending = notifications.has_pending()
+                    || cfg!(any(target_os = "ios", target_arch = "wasm32"));
                 self.notifications = Some(notifications);
                 pending
             }
@@ -1327,6 +1328,12 @@ impl<V: SectionViews> ShellApplication<V> {
     fn apply_network(&mut self) -> bool {
         let network = self.network.network();
         let changed = self.shell.core.set_network(network);
+        if changed
+            && !self.shell.core.network_available()
+            && let Some(notifications) = &mut self.notifications
+        {
+            notifications.suspend();
+        }
         #[cfg(target_os = "ios")]
         if changed {
             self.views.desktop_network(&self.shell, network);

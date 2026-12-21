@@ -828,11 +828,11 @@ impl RelayClient {
                 .await
                 .map_err(CallFailure::Exchange)?;
             check_tunnel(&response).map_err(CallFailure::Refused)?;
-            let Subscribed { start, views } =
+            let subscribed: Subscribed =
                 serde_json::from_value(response.body).map_err(CallFailure::Decode)?;
-            Ok::<_, CallFailure>((conn, start.stream, views))
+            Ok::<_, CallFailure>((conn, subscribed))
         };
-        let (conn, stream_id, views) = cancel
+        let (conn, subscribed) = cancel
             .run_until_cancelled(with_deadline(OPEN_DEADLINE, Box::pin(open)))
             .await
             .ok_or(CallFailure::Closed)
@@ -840,10 +840,11 @@ impl RelayClient {
             .flatten()
             .map_err(|failure| failed(method, path, failure))?;
         Ok(RelayEventStream {
-            views,
+            views: subscribed.views,
+            push: subscribed.push,
             origin: Arc::downgrade(&self.route),
             conn,
-            stream_id,
+            stream_id: subscribed.start.stream,
             liveness: Liveness::Unproven,
             cancel,
         })
@@ -917,6 +918,8 @@ fn failed(method: &str, path: &str, failure: CallFailure) -> RelayCallError {
 struct Subscribed {
     #[serde(default)]
     views: bool,
+    #[serde(default)]
+    push: bool,
     #[serde(rename = "$stream")]
     start: StreamStart,
 }
@@ -931,6 +934,7 @@ enum Liveness {
 #[derive(Debug)]
 pub struct RelayEventStream {
     views: bool,
+    push: bool,
     origin: std::sync::Weak<Route>,
     conn: Conn,
     stream_id: String,
@@ -942,6 +946,11 @@ impl RelayEventStream {
     #[must_use]
     pub const fn supports_views(&self) -> bool {
         self.views
+    }
+
+    #[must_use]
+    pub const fn supports_push(&self) -> bool {
+        self.push
     }
 
     pub async fn next_event(

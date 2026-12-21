@@ -459,6 +459,9 @@ pub(crate) async fn stream(
         .headers_mut()
         .insert("x-artisan-event-views", HeaderValue::from_static("1"));
     response
+        .headers_mut()
+        .insert("x-artisan-push", HeaderValue::from_static("1"));
+    response
 }
 
 fn plain_sse_response(frames: impl Stream<Item = StreamFrame> + Send + 'static) -> Response {

@@ -82,14 +82,16 @@ artisan-updates.workspace = true
 artisan-folders = { workspace = true, features = ["desktop"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+base64.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BroadcastChannel", "ClipboardEvent", "DataTransfer", "Document", "Element", "File", "FileList", "HtmlCanvasElement", "Location", "MessageEvent", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
+web-sys = { version = "0.3", features = ["BroadcastChannel", "ClipboardEvent", "DataTransfer", "Document", "Element", "File", "FileList", "HtmlCanvasElement", "Location", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "PushEncryptionKeyName", "PushManager", "PushSubscription", "PushSubscriptionOptions", "PushSubscriptionOptionsInit", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "=0.6.2"
 dispatch2 = "=0.3.1"
 objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "file_chooser"] }

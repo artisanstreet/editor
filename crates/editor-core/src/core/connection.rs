@@ -22,8 +22,15 @@ const _: () = assert!(
     "an admitted event must fit the event budget"
 );
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationSource {
+    Editor,
+    Forge,
+}
+
 #[derive(Debug)]
 pub enum Update {
+    Notifications(NotificationSource),
     State(Box<artisan_api::State>),
     Sidebar(Box<artisan_api::State>),
     Resume(Box<artisan_api::State>),
@@ -723,6 +730,18 @@ async fn load_snapshot(
     Ok(Some(head))
 }
 
+async fn live(updates: &impl UpdateSink, push: bool) -> bool {
+    let source = if push {
+        NotificationSource::Forge
+    } else {
+        NotificationSource::Editor
+    };
+    updates.deliver(Update::Notifications(source)).await
+        && updates
+            .deliver(Update::Status(ConnectionStatus::Live))
+            .await
+}
+
 async fn session(
     client: &ForgeClient,
     cursor: &mut Cursor,
@@ -745,10 +764,7 @@ async fn session(
     if cursor.needs_fallback(response.headers().contains_key("x-artisan-event-views")) {
         return Ok(End::Reset);
     }
-    if !updates
-        .deliver(Update::Status(ConnectionStatus::Live))
-        .await
-    {
+    if !live(updates, response.headers().contains_key("x-artisan-push")).await {
         return Ok(End::Dropped);
     }
     cursor.live_since = Some(crate::core::runtime::TimerInstant::now());
@@ -943,11 +959,9 @@ async fn relay_session(
     if cursor.needs_fallback(stream.supports_views()) {
         return Ok(End::Reset);
     }
+    let supports_push = stream.supports_push();
     cursor.stream = Some(stream);
-    if !updates
-        .deliver(Update::Status(ConnectionStatus::Live))
-        .await
-    {
+    if !live(updates, supports_push).await {
         return Ok(End::Dropped);
     }
     cursor.live_since = Some(crate::core::runtime::TimerInstant::now());

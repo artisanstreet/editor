@@ -456,6 +456,7 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
     });
     let mut stream = RelayEventStream {
         views: false,
+        push: false,
         origin: std::sync::Weak::new(),
         conn: Conn {
             socket: connect_socket(&url, CancellationToken::new())

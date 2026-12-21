@@ -1229,6 +1229,7 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
     );
     tokio::time::timeout(WAIT, async {
         let mut stream = client.subscribe("/events?view=sidebar").await.unwrap();
+        assert!(stream.supports_push(), "a subscribed Editor can leave delivery to this Forge");
         drop(core);
         for view in ["activity", "sidebar", "activity"] {
             stream = client

@@ -114,6 +114,11 @@ pub(crate) async fn run(
         shutdown.clone(),
         CONFIG_SYNC_INTERVAL,
     ));
+    tasks.spawn(crate::push::run(
+        identity.clone(),
+        app.hub.store().clone(),
+        shutdown.clone(),
+    ));
     tasks.spawn(crate::settings::run(
         identity.clone(),
         app.hub.clone(),

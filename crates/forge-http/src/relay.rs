@@ -1241,7 +1241,7 @@ async fn subscribe(
     }
     let response = artisan_api::TunnelResponse::ok(
         &request.id,
-        serde_json::json!({"$stream": {"stream": id.to_string()}, "views": true}),
+        serde_json::json!({"$stream": {"stream": id.to_string()}, "views": true, "push": true}),
     );
     send_response(id, &response, channels, sink).await?;
     let generation = next_transfer_id();

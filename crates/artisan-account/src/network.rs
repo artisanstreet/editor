@@ -1,5 +1,6 @@
 pub mod fleet;
 pub mod passkeys;
+pub mod push;
 pub mod settings;
 pub mod telemetry;
 
