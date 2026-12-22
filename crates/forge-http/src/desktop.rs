@@ -1,3 +1,4 @@
+use crate::core::RemoteDesktop;
 use artisan_api::desktop::{Failure, Reply, Request};
 use axum::{Extension, Json};
 
@@ -9,11 +10,11 @@ pub(crate) enum Access {
 }
 
 impl Access {
-    pub(crate) fn for_tunnel(hosted: bool, plus: bool) -> Self {
-        match (hosted, plus) {
+    pub(crate) fn for_tunnel(hosted: bool, remote_desktop: RemoteDesktop) -> Self {
+        match (hosted, remote_desktop) {
             (false, _) => Self::Direct,
-            (true, true) => Self::Subscriber,
-            (true, false) => Self::Restricted,
+            (true, RemoteDesktop::Included) => Self::Subscriber,
+            (true, RemoteDesktop::Excluded) => Self::Restricted,
         }
     }
 }

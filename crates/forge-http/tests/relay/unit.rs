@@ -24,7 +24,7 @@ async fn a_channel_runs_a_bounded_number_of_requests_and_closing_it_cancels_them
             instance: 1,
             noise: NoiseChannel::responder(&[0x12_u8; 32], None, ctx(1)).unwrap(),
             client: Client::Verified {
-                plus: false,
+                remote_desktop: crate::core::RemoteDesktop::Excluded,
                 account: ACCOUNT.into(),
             },
             stream: None,
