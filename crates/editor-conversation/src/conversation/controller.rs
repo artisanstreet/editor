@@ -1,4 +1,4 @@
-use super::disclosure::{DisclosureState, Turning};
+use super::disclosure::{DisclosureState, Turn, Turning};
 use super::fold::{self, Row, RowKey, RunSummary};
 use super::shared::Shared;
 use super::thread::{self, AnswerRequest, ItemAnswer, ThreadView};
@@ -216,6 +216,24 @@ fn unread_after(core: &Core, host: &HostId, thread: &ThreadId) -> Option<Seq> {
         .get(thread)
         .filter(|summary| summary.is_unread())
         .map(|summary| summary.read_seq)
+}
+
+fn finished_run<'a>(
+    shown: &BTreeMap<RunId, RunSummary>,
+    next: &'a BTreeMap<RunId, RunSummary>,
+) -> Option<(&'a RunId, Turn)> {
+    next.iter()
+        .rev()
+        .filter(|(_, summary)| !summary.live())
+        .find_map(|(run, summary)| {
+            let before = shown.get(run).filter(|before| before.live())?;
+            Some((
+                run,
+                Turn::Finish {
+                    folds: before.open && !summary.open,
+                },
+            ))
+        })
 }
 
 fn end_hold(view: &ThreadView, shown: &[(Row, u64)], next: &[(Row, u64)]) -> Option<ScrollAction> {
@@ -798,6 +816,13 @@ impl Conversation {
             let fold_started = Instant::now();
             let folded = fold::fold(view, run.as_ref(), self.agent.as_ref());
             let fold_time = fold_started.elapsed();
+            if self.landing.is_none()
+                && view.viewport.state().is_following()
+                && let Some((run, turn)) = finished_run(&self.runs, &folded.runs)
+            {
+                self.disclosures
+                    .toggle(self.rows.clone(), run.clone(), turn, self.clock.now());
+            }
             let sections = fold::sections(&folded.rows, &self.disclosures.runs());
             let expand_started = Instant::now();
             let fold::Expansion {
@@ -1401,9 +1426,10 @@ impl Conversation {
         reduce_motion: bool,
         now: Instant,
     ) {
+        let turn = if open { Turn::Open } else { Turn::Close };
         if !reduce_motion {
             self.disclosures
-                .toggle(self.rows.clone(), run.clone(), open, now);
+                .toggle(self.rows.clone(), run.clone(), turn, now);
         }
         let in_place = open
             && self.runs.get(run).is_some_and(|summary| !summary.live())

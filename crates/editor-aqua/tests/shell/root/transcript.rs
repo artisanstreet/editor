@@ -7,7 +7,7 @@ use artisan_api::{
     NoticeKind, Phase, Run, RunOutcome, RunState, Seat, TextContent, Usage, WorkSpan,
 };
 use editor_aqua::conversation::controller::Conversation;
-use editor_aqua::conversation::fold::RowKey;
+use editor_aqua::conversation::fold::{RowKey, Slot};
 use editor_aqua::conversation::view::transcript::content_key;
 use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::application::{NotificationStart, SectionViews, ShellApplication};
@@ -311,10 +311,12 @@ impl Reader {
         });
         wait_until("the finished work to fold away", LIVENESS, || {
             self.runtime.dispatch_wake(&mut self.app, window_id());
-            self.conversation()
-                .rows
-                .iter()
-                .all(|(row, _)| row.key() != RowKey::Item("step-80".into()))
+            let conversation = self.conversation();
+            conversation.disclosures.active()
+                || conversation
+                    .rows
+                    .iter()
+                    .all(|(row, _)| row.key() != RowKey::Item("step-80".into()))
         });
     }
 }
@@ -940,11 +942,23 @@ fn work_folding_away_after_a_reply_keeps_the_reader_at_the_end() {
     }
 }
 
+fn reply_line(screen: &Screen) -> f32 {
+    let line = RowKey::Text("step-82".into(), Slot::Prose, 9);
+    screen
+        .rows
+        .iter()
+        .find(|(key, _)| *key == line)
+        .unwrap_or_else(|| panic!("the reply is on screen: {screen:?}"))
+        .1
+        .y
+}
+
 #[test]
 fn scrolling_while_work_folds_away_moves_only_by_the_requested_distance() {
     for motion in [Motion::Full, Motion::Reduced] {
         for wheel_first in [true, false] {
             let mut reader = Reader::open(working_turn(12), motion);
+            let before = reply_line(&reader.screen());
             if wheel_first {
                 reader.wheel(-117.0);
             }
@@ -954,8 +968,12 @@ fn scrolling_while_work_folds_away_moves_only_by_the_requested_distance() {
             }
             for _ in 0..3 {
                 let shown = reader.draw(Duration::from_millis(120));
+                let moved = match motion {
+                    Motion::Full => reply_line(&shown) - before,
+                    Motion::Reduced => shown.maximum - shown.offset,
+                };
                 assert!(
-                    (shown.maximum - shown.offset - 117.0).abs() < 1.0,
+                    (moved - 117.0).abs() < 1.0,
                     "{motion:?} {wheel_first} {shown:?}"
                 );
             }
@@ -1341,6 +1359,37 @@ fn opening_a_turn_that_fits_keeps_following_the_conversation() {
 }
 
 #[test]
+fn a_finished_turn_glides_its_steps_closed_before_the_reply() {
+    let mut page = answered_turn(
+        vec![
+            server_warning(),
+            commentary(43),
+            commentary(44),
+            low_disk(45),
+            commentary(46),
+        ],
+        Vec::new(),
+    );
+    page.runs = vec![turn(RunState::Running)];
+    let mut reader = Reader::open(page, Motion::Full);
+    let before = turn_heights(&mut reader, 30)[29];
+    reader.forge.publish(Event::Run {
+        run: turn(RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 1_700_000_000_000,
+        }),
+    });
+    wait_until("the turn to finish", LIVENESS, || {
+        reader.runtime.dispatch_wake(&mut reader.app, window_id());
+        reader.conversation().disclosures.active()
+    });
+    let closing = turn_heights(&mut reader, 40);
+    assert_glides(before, &closing);
+    assert!(follows_the_end(&mut reader));
+}
+
+#[test]
 fn a_new_step_makes_room_gradually_above_the_status() {
     let mut reader = Reader::open(
         ItemsPage {
@@ -1372,4 +1421,41 @@ fn a_new_step_makes_room_gradually_above_the_status() {
         .map(|shown| distance(shown, &work, &status))
         .collect();
     assert_glides(before, &opening);
+}
+
+#[test]
+fn the_status_leaves_gradually_below_a_reply_at_the_end() {
+    let mut page = messages(1);
+    page.items
+        .push(turn_item(41, user_message("Check every result.")));
+    page.items
+        .push(turn_item(50, assistant_reply("The totals match.")));
+    page.runs = vec![turn(RunState::Running)];
+    let mut reader = Reader::open(page, Motion::Full);
+    reader.animate(30);
+    let reply = RowKey::Item("step-50".into());
+    let top = |shown: &Screen| {
+        shown
+            .rows
+            .iter()
+            .find(|(key, _)| *key == reply)
+            .unwrap()
+            .1
+            .y
+    };
+    let before = top(&reader.screen());
+    reader.forge.publish(Event::Run {
+        run: turn(RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 1_700_000_000_000,
+        }),
+    });
+    wait_until("the turn to finish", LIVENESS, || {
+        reader.runtime.dispatch_wake(&mut reader.app, window_id());
+        reader.conversation().disclosures.active()
+    });
+    let settling: Vec<_> = reader.animate(40).iter().map(top).collect();
+    assert_glides(before, &settling);
+    assert!(follows_the_end(&mut reader));
 }

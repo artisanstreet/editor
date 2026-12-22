@@ -1,4 +1,4 @@
-use super::{DisclosureState, Row, RowKey, Shared, ThreadView, fold};
+use super::{DisclosureState, Row, RowKey, Shared, ThreadView, Turn, fold};
 use artisan_api::{Item, ItemId, ItemKind, RunId, ThreadId};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -32,7 +32,12 @@ fn arrange(
 }
 
 fn toggle(state: &mut DisclosureState, shown: &[(Row, u64)], open: bool, at: Instant) {
-    state.toggle(Shared::new(shown.to_vec()), RunId("run".into()), open, at);
+    state.toggle(
+        Shared::new(shown.to_vec()),
+        RunId("run".into()),
+        if open { Turn::Open } else { Turn::Close },
+        at,
+    );
 }
 
 fn rows(view: &ThreadView) -> Vec<(Row, u64)> {
