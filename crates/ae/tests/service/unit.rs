@@ -122,6 +122,63 @@ fn an_open_port_counts_as_ready_only_when_restoring_a_forge_that_records_nothing
 }
 
 #[cfg(unix)]
+fn recorded_gateway(at_stop: Option<&str>) -> forge_http::upgrade::Gateway {
+    let mut record = serde_json::json!({
+        "id": "gateway-1",
+        "pid": 4100,
+        "control": "http://127.0.0.1:9",
+        "token": "gateway-token",
+        "address": "127.0.0.1:9",
+        "binary": "/home/a/.local/share/artisan-street/forge/forge",
+        "protocol": 1,
+        "backend": {
+            "id": "generation-1",
+            "control": "http://127.0.0.1:9",
+            "token": "backend-token",
+            "address": "127.0.0.1:9",
+            "pid": 4101,
+            "protocol": 1,
+            "schema": 40,
+        },
+    });
+    if let Some(at_stop) = at_stop {
+        record["at_stop"] = at_stop.into();
+    }
+    serde_json::from_value(record).expect("read the gateway record")
+}
+
+#[cfg(unix)]
+#[test]
+fn only_a_gateway_that_says_it_ends_its_processes_is_trusted_to_do_so() {
+    let of_0_0_4 = recorded_gateway(None);
+    let current = recorded_gateway(Some("ends_processes"));
+
+    assert_eq!(stop_mode_of(Some(&of_0_0_4)), StopMode::ProcessGroup);
+    assert_eq!(stop_mode_of(Some(&current)), StopMode::Gateway);
+    assert_eq!(stop_mode_of(None), StopMode::ProcessGroup);
+}
+
+#[test]
+fn an_automatic_update_makes_systemd_end_what_0_0_4_leaves_and_keeps_the_rest_of_its_unit() {
+    let forge = Path::new("/home/a/.local/share/artisan-street/forge/forge");
+    let current = unit_text(forge, StopMode::Gateway, Some("/home/a/tools/bin:/usr/bin"));
+    let of_0_0_4 = current.replace("KillMode=mixed\n", "KillMode=mixed\nSendSIGKILL=no\n");
+    assert_ne!(of_0_0_4, current);
+
+    let stopping = stopping_by(&of_0_0_4, StopMode::ProcessGroup);
+
+    assert_eq!(
+        stopping,
+        unit_text(
+            forge,
+            StopMode::ProcessGroup,
+            Some("/home/a/tools/bin:/usr/bin")
+        )
+    );
+    assert_eq!(stopping_by(&stopping, StopMode::Gateway), current);
+}
+
+#[cfg(unix)]
 const fn patience(asked: Duration) -> Patience {
     Patience {
         asked,

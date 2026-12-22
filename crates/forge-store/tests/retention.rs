@@ -167,7 +167,10 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_hours(2))
         .unwrap();
-    assert_eq!(store.gc_blobs().await.unwrap(), 1);
+    assert_eq!(
+        store.gc_blobs().await.unwrap(),
+        forge_store::BlobCollection::Removed(1)
+    );
     assert_eq!(store.blob_path(&blob), None);
 }
 

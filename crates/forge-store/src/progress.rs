@@ -8,7 +8,7 @@ const OPERATIONS_PER_CHECK: i32 = 10_000;
 pub(crate) enum Step {
     Backup { version: usize },
     SetAside { found: usize },
-    ListImages,
+    CopyAhead { version: usize },
     Migration { next: usize },
     RecallIndex,
 }
@@ -16,11 +16,8 @@ pub(crate) enum Step {
 impl Step {
     const fn upgrades(self) -> bool {
         match self {
-            Self::Backup { .. }
-            | Self::SetAside { .. }
-            | Self::ListImages
-            | Self::Migration { .. } => true,
-            Self::RecallIndex => false,
+            Self::Backup { .. } | Self::SetAside { .. } | Self::Migration { .. } => true,
+            Self::CopyAhead { .. } | Self::RecallIndex => false,
         }
     }
 }
@@ -28,11 +25,17 @@ impl Step {
 impl std::fmt::Display for Step {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Backup { version } => write!(f, "backing up schema {version}"),
+            Self::Backup { version } => {
+                write!(f, "backing up schema {version} before Forge serves")
+            }
             Self::SetAside { found } => write!(f, "setting schema {found} aside"),
-            Self::ListImages => f.write_str("listing the images a kept database uses"),
-            Self::Migration { next } => write!(f, "upgrading to schema {next}"),
-            Self::RecallIndex => f.write_str("preparing the recall index"),
+            Self::CopyAhead { version } => {
+                write!(f, "copying schema {version} while Forge runs")
+            }
+            Self::Migration { next } => {
+                write!(f, "upgrading to schema {next} before Forge serves")
+            }
+            Self::RecallIndex => f.write_str("preparing the recall index before Forge serves"),
         }
     }
 }
@@ -69,27 +72,52 @@ impl std::fmt::Debug for Progress {
     }
 }
 
-pub(crate) fn watch(conn: &mut Connection, step: Step, pace: &Progress) -> rusqlite::Result<()> {
-    let heartbeat = step.upgrades().then(|| Arc::clone(&pace.heartbeat));
-    if let Some(heartbeat) = &heartbeat {
-        heartbeat();
+pub(crate) struct Pulse {
+    step: Step,
+    every: Duration,
+    started: Instant,
+    reported: Instant,
+    heartbeat: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Pulse {
+    pub(crate) fn start(step: Step, pace: &Progress) -> Self {
+        let heartbeat = step.upgrades().then(|| Arc::clone(&pace.heartbeat));
+        if let Some(heartbeat) = &heartbeat {
+            heartbeat();
+        }
+        let started = Instant::now();
+        Self {
+            step,
+            every: pace.every,
+            started,
+            reported: started,
+            heartbeat,
+        }
     }
-    let started = Instant::now();
-    let mut reported = started;
-    let every = pace.every;
+
+    pub(crate) fn beat(&mut self) {
+        if self.reported.elapsed() < self.every {
+            return;
+        }
+        self.reported = Instant::now();
+        tracing::info!(
+            elapsed_s = self.started.elapsed().as_secs(),
+            "still {}",
+            self.step
+        );
+        if let Some(heartbeat) = &self.heartbeat {
+            heartbeat();
+        }
+    }
+}
+
+pub(crate) fn watch(conn: &mut Connection, step: Step, pace: &Progress) -> rusqlite::Result<()> {
+    let mut pulse = Pulse::start(step, pace);
     conn.progress_handler(
         OPERATIONS_PER_CHECK,
         Some(move || {
-            if reported.elapsed() >= every {
-                reported = Instant::now();
-                tracing::info!(
-                    elapsed_s = started.elapsed().as_secs(),
-                    "still {step} before Forge serves"
-                );
-                if let Some(heartbeat) = &heartbeat {
-                    heartbeat();
-                }
-            }
+            pulse.beat();
             false
         }),
     )

@@ -47,7 +47,7 @@ pub const fn protect_forge() -> Vec<Outcome> {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{EndRunError, RunGroupError};
+pub use linux::{EndEnginesError, EndRunError, RunGroupError, end_engines};
 
 #[cfg(not(target_os = "linux"))]
 pub type RunGroupError = std::convert::Infallible;

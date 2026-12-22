@@ -4,7 +4,7 @@ use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use forge_http::upgrade::{Gateway, Ready};
+use forge_http::upgrade::{AtStop, Gateway, Ready};
 use forge_runs::runtime::{Member, PROTOCOL};
 use serde_json::Value;
 use std::path::Path;
@@ -37,6 +37,7 @@ fn gateway(control: String) -> Gateway {
             protocol: PROTOCOL,
             schema: 1,
         },
+        at_stop: AtStop::EndsProcesses,
     }
 }
 

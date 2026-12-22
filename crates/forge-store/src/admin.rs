@@ -299,6 +299,23 @@ pub fn roll_back_for(
     )
 }
 
+pub fn copy_ahead_of_upgrade(
+    dir: &Path,
+    version: usize,
+) -> Result<schema::CopiedAhead, schema::CopyAheadError> {
+    schema::copy_ahead(
+        &dir.join(DATABASE),
+        version,
+        &Environment::system().progress,
+    )
+}
+
+pub fn unreadable_kept_databases(
+    dir: &Path,
+) -> Result<Vec<crate::UnreadableKept>, crate::RetainedError> {
+    crate::retained::unreadable(&dir.join(DATABASE))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cleared {
     Nothing,

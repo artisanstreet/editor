@@ -29,7 +29,7 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Artisan Forge";
 const STOP_FILE: &str = "forge.stop";
 const STALL_DEADLINE: Duration = Duration::from_secs(60);
-const STOP_DEADLINE: Duration = Duration::from_secs(30);
+const STOP_DEADLINE: Duration = forge_http::STOP_TIME;
 const FORCE_DEADLINE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(100);
 
@@ -471,10 +471,19 @@ fn unit_quote(value: &str) -> String {
         .expect("invariant: a string always serializes as JSON")
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StopMode {
     Gateway,
     ProcessGroup,
+}
+
+impl StopMode {
+    const fn kill_mode(self) -> &'static str {
+        match self {
+            Self::Gateway => "mixed",
+            Self::ProcessGroup => "control-group",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -506,10 +515,7 @@ fn service_path(installer: &std::ffi::OsStr, temporary: &Path) -> ServicePath {
 }
 
 fn unit_text(forge: &Path, mode: StopMode, path: Option<&str>) -> String {
-    let kill_mode = match mode {
-        StopMode::Gateway => "mixed",
-        StopMode::ProcessGroup => "control-group",
-    };
+    let kill_mode = mode.kill_mode();
     let path = path.map_or_else(String::new, |path| {
         format!("Environment={}\n", unit_quote(&format!("PATH={path}")))
     });
@@ -517,8 +523,9 @@ fn unit_text(forge: &Path, mode: StopMode, path: Option<&str>) -> String {
         "[Unit]\nDescription=Artisan Forge\nAfter=network-online.target\n\n\
          [Service]\nType=notify\nNotifyAccess=all\nDelegate=yes\nDelegateSubgroup=forge\nExecStart={}\n{path}\
          Environment=GLIBC_TUNABLES=glibc.malloc.arena_max=2\n\
-         Restart=on-failure\nRestartSec=5\nTimeoutStartSec=180\nTimeoutStopSec=30\nKillMode={kill_mode}\n\n[Install]\nWantedBy=default.target\n",
-        unit_quote(&forge.to_string_lossy())
+         Restart=on-failure\nRestartSec=5\nTimeoutStartSec=180\nTimeoutStopSec={stop}\nKillMode={kill_mode}\n\n[Install]\nWantedBy=default.target\n",
+        unit_quote(&forge.to_string_lossy()),
+        stop = STOP_DEADLINE.as_secs(),
     )
 }
 
@@ -572,13 +579,41 @@ fn write_unit(mode: StopMode) -> Result<(), AutostartError> {
     sys::write(&unit, &this_unit(mode)?).map_err(AutostartError::Write)
 }
 
+const KILL_REFUSAL: &str = "SendSIGKILL=no";
+
 fn without_kill_refusal(unit: &str) -> Option<String> {
-    const REFUSAL: &str = "SendSIGKILL=no";
-    unit.lines().any(|line| line == REFUSAL).then(|| {
+    unit.lines().any(|line| line == KILL_REFUSAL).then(|| {
         unit.split_inclusive('\n')
-            .filter(|line| line.trim_end() != REFUSAL)
+            .filter(|line| line.trim_end() != KILL_REFUSAL)
             .collect()
     })
+}
+
+fn stopping_by(unit: &str, mode: StopMode) -> String {
+    unit.split_inclusive('\n')
+        .filter(|line| line.trim_end() != KILL_REFUSAL)
+        .map(|line| {
+            if line.starts_with("KillMode=") {
+                format!("KillMode={}\n", mode.kill_mode())
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
+fn stop_installed_unit_by(mode: StopMode) -> Result<(), AutostartError> {
+    let path = unit_path().map_err(UnitError::Config)?;
+    let unit = std::fs::read_to_string(&path).map_err(|source| UnitError::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let changed = stopping_by(&unit, mode);
+    if changed != unit {
+        sys::write(&path, &changed).map_err(AutostartError::Write)?;
+        sys::run("systemctl", &["--user", "daemon-reload"])?;
+    }
+    Ok(())
 }
 
 fn repaired_unit() -> Result<Option<String>, UnitError> {
@@ -600,10 +635,69 @@ pub(crate) fn repair_unit() -> Result<(), AutostartError> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn running_gateway() -> Result<Option<forge_http::upgrade::Gateway>, RunningError> {
+    Ok(forge_http::upgrade::gateway(&data()?)
+        .map_err(RunningError::Gateway)?
+        .filter(|gateway| {
+            crate::platform::running(gateway.pid)
+                .is_some_and(|process| same_path(&process.executable, &gateway.binary))
+        }))
+}
+
+#[cfg(unix)]
+const fn stop_mode_of(running: Option<&forge_http::upgrade::Gateway>) -> StopMode {
+    use forge_http::upgrade::{AtStop, Gateway};
+    match running {
+        Some(Gateway {
+            at_stop: AtStop::EndsProcesses,
+            ..
+        }) => StopMode::Gateway,
+        Some(Gateway {
+            at_stop: AtStop::LeavesProcesses,
+            ..
+        })
+        | None => StopMode::ProcessGroup,
+    }
+}
+
+#[cfg(unix)]
+fn bootstrap_stop_mode() -> StopMode {
+    match running_gateway() {
+        Ok(running) => stop_mode_of(running.as_ref()),
+        Err(error) => {
+            crate::ui::warning(format!(
+                "Couldn't find out which Forge is running, so systemd ends all of its processes: {}",
+                diagnostics::chain(&error)
+            ));
+            StopMode::ProcessGroup
+        }
+    }
+}
+
+#[cfg(not(unix))]
+const fn bootstrap_stop_mode() -> StopMode {
+    StopMode::ProcessGroup
+}
+
 pub(crate) fn prepare_bootstrap_stop() -> Result<(), AutostartError> {
     if uses_systemd()? {
-        write_unit(StopMode::ProcessGroup)?;
+        write_unit(bootstrap_stop_mode())?;
         sys::run("systemctl", &["--user", "daemon-reload"])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_automatic_stop() -> Result<(), AutostartError> {
+    if uses_systemd()? {
+        stop_installed_unit_by(bootstrap_stop_mode())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_automatic_stop() -> Result<(), AutostartError> {
+    if uses_systemd()? {
+        stop_installed_unit_by(StopMode::Gateway)?;
     }
     Ok(())
 }
@@ -1511,10 +1605,7 @@ pub(crate) fn running_pid() -> Result<Option<u32>, RunningError> {
         return Ok(None);
     };
     #[cfg(unix)]
-    if let Some(gateway) = forge_http::upgrade::gateway(&data()?).map_err(RunningError::Gateway)?
-        && gateway.pid == pid
-        && same_path(&process.executable, &gateway.binary)
-    {
+    if running_gateway()?.is_some_and(|gateway| gateway.pid == pid) {
         return Ok(Some(pid));
     }
     let forge = App::Forge.binary().map_err(RunningError::Program)?;

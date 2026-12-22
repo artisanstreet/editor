@@ -51,11 +51,12 @@ pub(crate) fn agent_text(forge: &Path, log: &Path, path: Option<&str>) -> String
          \t<key>RunAtLoad</key><true/>\n\
          \t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key><false/>\n\t</dict>\n\
          \t<key>AbandonProcessGroup</key><true/>\n\
-         \t<key>ExitTimeOut</key><integer>30</integer>\n\
+         \t<key>ExitTimeOut</key><integer>{stop}</integer>\n\
          \t<key>ProcessType</key><string>Interactive</string>\n\
          </dict>\n</plist>\n",
         program = program_entry(forge),
         log = program_entry(log),
+        stop = super::STOP_DEADLINE.as_secs(),
     )
 }
 

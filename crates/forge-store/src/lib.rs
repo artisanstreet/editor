@@ -54,8 +54,8 @@ pub use account_settings::{
     ReadAccountSettingsError, SetMapEntryError, Standing,
 };
 pub use blobs::{
-    BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError, ImageTarget,
-    InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,
+    BlobCollection, BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError,
+    ImageTarget, InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,
     MAX_MESSAGE_IMAGES, PutBlobError, PutImageError, PutImageFileError,
 };
 pub use changes::{ChangesPage, ChangesPageError, PeerCommits};
@@ -95,11 +95,12 @@ pub use resources::{
     CollectSnapshotsError, KeptAtViewError, PendingSnapshot, ResourceFailure,
     keep as keep_resource_snapshot,
 };
-pub use retained::RetainedError;
+pub use retained::{KeptFault, ListKeptImagesError, RetainedError, UnreadableKept};
 pub use retention::RemoveInactiveError;
 pub use rollbacks::DismissRollbackError;
 pub use schema::{
-    BackupError, FinishUpgradeError, MigrationFailure, QuestionPart, RollbackError, SchemaError,
+    BackupError, CopiedAhead, CopyAheadError, CopyError, Delay, FinishUpgradeError, HeldCopy,
+    MigrationFailure, QuestionPart, RollbackError, SchemaError, Shape,
 };
 pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
@@ -493,6 +494,12 @@ pub enum OpenStoreError {
         #[source]
         source: Box<SchemaError>,
     },
+    #[error("hold the data folder while upgrading {}", database.display())]
+    HoldUpgrade {
+        database: PathBuf,
+        #[source]
+        source: LockDataError,
+    },
     #[error("there is no running Forge store to join at {}", database.display())]
     NotRunning { database: PathBuf },
     #[error(
@@ -638,9 +645,8 @@ fn secure_database(dir: &Path, database: &Path) -> Result<(), SecureDatabaseErro
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum Opening {
-    Upgrade,
+enum Opening<'lock> {
+    Upgrade(schema::Upgrading<'lock>),
     Join,
 }
 
@@ -731,9 +737,10 @@ fn writer_connection(
 fn upgrade(
     conn: &mut Connection,
     database: &Path,
+    upgrading: &schema::Upgrading<'_>,
     upgrade: &schema::Upgrade,
 ) -> Result<(), OpenStoreError> {
-    schema::migrate(conn, upgrade).map_err(|source| OpenStoreError::Migrate {
+    schema::upgrade(conn, upgrading, upgrade).map_err(|source| OpenStoreError::Migrate {
         database: database.to_owned(),
         source: Box::new(source),
     })?;
@@ -816,11 +823,30 @@ impl Store {
 
     pub fn open_in(dir: &Path, environment: Environment) -> Result<Self, OpenStoreError> {
         let (database, blob_dir) = Self::prepare(dir)?;
+        let migrate = |source| OpenStoreError::Migrate {
+            database: database.clone(),
+            source: Box::new(source),
+        };
+        let held = if schema::has_data_to_upgrade(&database).map_err(migrate)? {
+            Some(
+                DataLock::acquire(dir).map_err(|source| OpenStoreError::HoldUpgrade {
+                    database: database.clone(),
+                    source,
+                })?,
+            )
+        } else {
+            None
+        };
+        let upgrading = match &held {
+            Some(lock) => schema::safeguard(lock, &database, &environment.progress),
+            None => schema::begin_empty(&database),
+        }
+        .map_err(migrate)?;
         Self::start(
-            database,
+            database.clone(),
             blob_dir,
             dir.join("resources"),
-            Opening::Upgrade,
+            Opening::Upgrade(upgrading),
             environment,
         )
     }
@@ -854,11 +880,18 @@ impl Store {
                 "rolled the database back to a schema this Forge supports; newer data was set aside"
             ),
         }
+        let upgrading =
+            schema::safeguard(data_lock, &database, &environment.progress).map_err(|source| {
+                OpenStoreError::Migrate {
+                    database: database.clone(),
+                    source: Box::new(source),
+                }
+            })?;
         Self::start(
             database,
             blob_dir,
             dir.join("resources"),
-            Opening::Upgrade,
+            Opening::Upgrade(upgrading),
             environment,
         )
     }
@@ -919,7 +952,7 @@ impl Store {
         database: PathBuf,
         blob_dir: PathBuf,
         resource_dir: PathBuf,
-        opening: Opening,
+        opening: Opening<'_>,
         environment: Environment,
     ) -> Result<Self, OpenStoreError> {
         let variant_dir = variant_dir(&resource_dir)?;
@@ -934,12 +967,12 @@ impl Store {
         };
         let mut conn = writer_connection(&connections, &database)?;
         let opened = match opening {
-            Opening::Upgrade => {
+            Opening::Upgrade(allowed) => {
                 let from = conn
                     .pragma_query_value(None, "user_version", |row| row.get(0))
                     .at("read the schema version before upgrading")
                     .map_err(prepare)?;
-                upgrade(&mut conn, &database, &upgrading)?;
+                upgrade(&mut conn, &database, &allowed, &upgrading)?;
                 Opened::Upgraded { from }
             }
             Opening::Join => Opened::Joined,

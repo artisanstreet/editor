@@ -1,9 +1,10 @@
 #![cfg(target_os = "linux")]
 
 use forge_isolation::linux::{
-    Controller, RunOwner, Standing, delegated, engine_memory_ceiling, run_owner, standing,
-    start_time, total_memory, unified_membership,
+    Controller, RunOwner, Standing, delegated, engine_memory_ceiling, processes_under, run_owner,
+    standing, start_time, total_memory, unified_membership,
 };
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::Command;
 
@@ -297,5 +298,83 @@ fn an_engine_whose_watcher_cannot_start_does_not_run() {
     assert!(
         spawned.is_err() && !ran.exists(),
         "an engine ran without the watcher that kills it when Forge dies: {spawned:?}"
+    );
+}
+
+#[test]
+fn a_stopping_forge_ends_even_the_workers_that_ignore_being_asked() {
+    if !founding_forge() {
+        return;
+    }
+    forge_isolation::protect_forge();
+    let run = engines_folder().join("run-12-34-0");
+    std::fs::create_dir(&run).expect("a run cgroup with workers left in it");
+    let mut workers = ["exec sleep 600", "trap '' TERM; echo up; sleep 600"].map(|script| {
+        let mut worker = Command::new("/bin/sh")
+            .args(["-c", &format!("read _; echo up; {script}")])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("a worker");
+        std::fs::write(run.join("cgroup.procs"), worker.id().to_string())
+            .expect("the worker sits in the run's cgroup");
+        worker
+            .stdin
+            .take()
+            .expect("the worker's stdin is piped")
+            .write_all(b"go\n")
+            .expect("tell the worker to go on");
+        worker
+    });
+    let mut said = String::new();
+    let mut stubborn = BufReader::new(workers[1].stdout.take().expect("piped stdout"));
+    while said != "up\nup\n" {
+        assert_ne!(
+            stubborn.read_line(&mut said).expect("read the worker"),
+            0,
+            "the worker ended before it ignored being asked: {said}"
+        );
+    }
+
+    forge_isolation::end_engines(std::time::Duration::from_millis(200))
+        .expect("every worker is ended");
+
+    let left = processes_under(&engines_folder()).expect("list the processes");
+    let signals = workers.map(|mut worker| {
+        std::os::unix::process::ExitStatusExt::signal(&worker.wait().expect("the worker ended"))
+    });
+    assert_eq!(left, []);
+    assert_eq!(
+        signals,
+        [Some(15), Some(9)],
+        "a worker that stops when asked is never killed"
+    );
+}
+
+#[test]
+fn workers_left_in_any_group_below_the_engines_are_found() {
+    let engines = tempfile::tempdir().expect("stand in for the engines group");
+    let run = engines.path().join("run-12-34-0");
+    std::fs::create_dir_all(run.join("nested")).expect("stand in for a run's groups");
+    for (group, processes) in [
+        (engines.path(), "101\n102\n"),
+        (run.as_path(), ""),
+        (run.join("nested").as_path(), "103\n"),
+    ] {
+        std::fs::write(group.join("cgroup.procs"), processes).expect("list the group's processes");
+    }
+
+    let mut found: Vec<i32> = processes_under(engines.path())
+        .expect("list the processes")
+        .into_iter()
+        .map(|pid| pid.as_raw_nonzero().get())
+        .collect();
+    found.sort_unstable();
+    assert_eq!(found, [101, 102, 103]);
+
+    std::fs::write(run.join("cgroup.procs"), "0\n").expect("list a process outside this namespace");
+    assert!(
+        processes_under(engines.path()).is_err(),
+        "a process id that can't be signalled safely was accepted"
     );
 }

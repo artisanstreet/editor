@@ -388,7 +388,6 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
                 })?;
                 server.maintain_engines();
                 server.run_until(stop).await;
-                Ok(())
             } else {
                 let log = cli
                     .log
@@ -397,15 +396,33 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
                 let binary = std::env::current_exe()
                     .and_then(|binary| binary.canonicalize())
                     .map_err(PlatformError::Executable)?;
-                forge_http::upgrade::serve(config, binary, cli.handoff.clone(), log, stop)
-                    .await
-                    .map_err(|error| PlatformError::from(error).into())
+                let ended =
+                    forge_http::upgrade::serve(config, binary, cli.handoff.clone(), log, stop)
+                        .await
+                        .map_err(PlatformError::from)?;
+                tracing::info!(?ended, "the gateway stopped");
+                #[cfg(target_os = "linux")]
+                match ended {
+                    forge_http::upgrade::Ended::Forge => end_leftover_workers(),
+                    forge_http::upgrade::Ended::GatewayOnly => {}
+                }
             }
+            Ok(())
         })
     }
     #[cfg(not(unix))]
     {
         runtime.block_on(serve_recorded(config, stop, &restart_options(cli)))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn end_leftover_workers() {
+    if let Err(error) = forge_isolation::end_engines(forge_http::upgrade::LEFTOVERS_DEADLINE) {
+        tracing::warn!(
+            error = diagnostics::chain(&error),
+            "end the workers the engines left running"
+        );
     }
 }
 

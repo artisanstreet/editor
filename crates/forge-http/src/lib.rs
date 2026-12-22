@@ -61,7 +61,8 @@ pub struct PairInvite {
     pub expires_at: Timestamp,
 }
 
-const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+pub const STOP_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+const STOP_GRACE: std::time::Duration = STOP_TIME.checked_div(3).expect("a third of the stop time");
 
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -364,13 +365,8 @@ async fn start_mode(
                 "collect unreferenced text sources"
             );
         }
-        if registry.is_none()
-            && let Err(error) = store.gc_blobs().await
-        {
-            tracing::warn!(
-                error = diagnostics::chain(&error),
-                "collect unreferenced blobs"
-            );
+        if registry.is_none() {
+            collect_blobs(&store).await;
         }
         if let HeldLock::Data { exclusive } = &lock {
             forge_runs::sweep_leftovers(&config.data_dir, &store, exclusive).await;
@@ -802,6 +798,20 @@ impl Drop for Server {
     }
 }
 
+async fn collect_blobs(store: &Store) {
+    match store.gc_blobs().await {
+        Ok(forge_store::BlobCollection::Removed(_)) => {}
+        Ok(forge_store::BlobCollection::Awaits { kept }) => tracing::info!(
+            ?kept,
+            "unused images stay until the images of the kept databases are listed"
+        ),
+        Err(error) => tracing::warn!(
+            error = diagnostics::chain(&error),
+            "collect unreferenced blobs"
+        ),
+    }
+}
+
 async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationToken) {
     loop {
         if let Err(error) = hub.remove_inactive_threads().await {
@@ -816,12 +826,16 @@ async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationT
                 "collect unreferenced text sources"
             );
         }
-        if let Err(error) = store.gc_blobs().await {
-            tracing::warn!(
-                error = diagnostics::chain(&error),
-                "collect unreferenced blobs"
-            );
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            listed = store.list_kept_images() => if let Err(error) = listed {
+                tracing::warn!(
+                    error = diagnostics::chain(&error),
+                    "list the images the kept databases use"
+                );
+            }
         }
+        collect_blobs(&store).await;
         if let Err(error) = store.gc_resource_snapshots().await {
             tracing::warn!(
                 error = diagnostics::chain(&error),

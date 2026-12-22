@@ -85,7 +85,7 @@ fn an_idle_gateway_sleeps_until_its_generation_or_an_upgrade_needs_it() {
         tokio::select! {
             served = &mut serve => panic!(
                 "the gateway stopped before recording itself: {}",
-                served.map_or_else(|error| diagnostics::chain(&error), |()| "no error".to_owned())
+                served.map_or_else(|error| diagnostics::chain(&error), |ended| format!("{ended:?}"))
             ),
             () = recorded(&data) => {}
         }

@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
-#[cfg(unix)]
 const SCHEMA_PROBE_DEADLINE: Duration = Duration::from_secs(30);
 const DATA_RELEASE_DEADLINE: Duration = Duration::from_secs(120);
 const LEGACY_INSTALL_LOCK: &str = ".install.lock";
@@ -228,7 +227,7 @@ pub(crate) enum InstallAppError {
     Busy,
     #[error(transparent)]
     Activity(#[from] forge_runs::maintenance::LockError),
-    #[error("check whether Forge was running before the automatic update")]
+    #[error("check whether Forge runs before replacing it")]
     Running(#[source] service::RunningError),
     #[error(transparent)]
     Locate(#[from] LocateError),
@@ -239,6 +238,12 @@ pub(crate) enum InstallAppError {
         data: PathBuf,
         #[source]
         source: forge_store::admin::StorageVersionError,
+    },
+    #[error("copy Forge's database in {} before stopping it", data.display())]
+    CopyDatabase {
+        data: PathBuf,
+        #[source]
+        source: Box<forge_store::CopyAheadError>,
     },
     #[error("create {}", path.display())]
     CreateDir {
@@ -442,15 +447,8 @@ impl std::fmt::Display for Settled {
     }
 }
 
-#[cfg(unix)]
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum UpgradeOnlineError {
-    #[error(transparent)]
-    Locate(#[from] LocateError),
-    #[error("check whether Forge is running")]
-    Running(#[source] service::RunningError),
-    #[error("check whether Forge hands over to a new version")]
-    Gateway(#[source] forge_http::upgrade::GatewayRecordError),
+pub(crate) enum IncomingSchemaError {
     #[error("run {} --schema-version", forge.display())]
     Probe {
         forge: PathBuf,
@@ -465,6 +463,19 @@ pub(crate) enum UpgradeOnlineError {
         #[source]
         source: serde_json::Error,
     },
+}
+
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum UpgradeOnlineError {
+    #[error(transparent)]
+    Locate(#[from] LocateError),
+    #[error("check whether Forge is running")]
+    Running(#[source] service::RunningError),
+    #[error("check whether Forge hands over to a new version")]
+    Gateway(#[source] forge_http::upgrade::GatewayRecordError),
+    #[error(transparent)]
+    Incoming(#[from] IncomingSchemaError),
     #[error("start the async runtime")]
     Runtime(#[source] io::Error),
     #[error("hand Forge over to {}", forge.display())]
@@ -1755,26 +1766,66 @@ fn choose_forge(release: &Release, version: &str) -> Result<ForgePlace, InstallE
         .map_err(ui::prompt_error)?)
 }
 
-#[cfg(unix)]
-fn incoming_schema(forge: &Path) -> Result<StorageVersion, UpgradeOnlineError> {
+fn incoming_schema(forge: &Path) -> Result<StorageVersion, IncomingSchemaError> {
     let output = sys::output_within(
         std::process::Command::new(forge).arg("--schema-version"),
         SCHEMA_PROBE_DEADLINE,
     )
-    .map_err(|source| UpgradeOnlineError::Probe {
+    .map_err(|source| IncomingSchemaError::Probe {
         forge: forge.to_owned(),
         source,
     })?;
     if !output.status.success() {
-        return Err(UpgradeOnlineError::ProbeFailed {
+        return Err(IncomingSchemaError::ProbeFailed {
             forge: forge.to_owned(),
             status: output.status,
         });
     }
-    serde_json::from_slice(&output.stdout).map_err(|source| UpgradeOnlineError::ProbeOutput {
+    serde_json::from_slice(&output.stdout).map_err(|source| IncomingSchemaError::ProbeOutput {
         forge: forge.to_owned(),
         source,
     })
+}
+
+fn copy_database_ahead(
+    stored: StoredBefore,
+    incoming: &Path,
+    progress: &ui::Progress,
+) -> Result<Option<forge_store::HeldCopy>, InstallAppError> {
+    let StoredBefore::Schema(stored) = stored else {
+        return Ok(None);
+    };
+    if !service::is_running().map_err(InstallAppError::Running)? {
+        return Ok(None);
+    }
+    match incoming_schema(&incoming.join(App::Forge.binary_name())) {
+        Ok(version) if version.schema > stored => {}
+        Ok(_same_or_older) => return Ok(None),
+        Err(error) => {
+            ui::warning(format!(
+                "Couldn't tell whether this version changes Forge's database: {}",
+                diagnostics::chain(&error)
+            ));
+            return Ok(None);
+        }
+    }
+    progress.message("Copying Forge's database while Forge keeps running");
+    let data = paths::data(App::Forge)?;
+    match forge_store::admin::copy_ahead_of_upgrade(&data, stored) {
+        Ok(forge_store::CopiedAhead::Held(copy)) => Ok(Some(copy)),
+        Ok(forge_store::CopiedAhead::Unneeded) => Ok(None),
+        Err(error) if error.is_bad_timing() => {
+            ui::warning(format!(
+                "Forge stays down longer during this upgrade, because its database couldn't be copied while it ran: {}",
+                diagnostics::chain(&error)
+            ));
+            Ok(None)
+        }
+        Err(source) => Err(InstallAppError::CopyDatabase {
+            data,
+            source: Box::new(source),
+        }),
+    }
 }
 
 #[cfg(unix)]
@@ -1923,15 +1974,7 @@ fn put_in_place(
         }
         App::Editor | App::Ae => None,
     };
-    write_beside(incoming, "LICENSE.md", LICENSE)?;
-    if let Some(notices) = crate::bundle::notices(app) {
-        let path = incoming.join("NOTICES.txt");
-        notices
-            .write(&path)
-            .map_err(|source| InstallAppError::Notices { path, source })?;
-    }
-    write_beside(incoming, ORIGIN_FILE, &origin.record())?;
-    write_beside(incoming, "version", &format!("{version}\n"))?;
+    describe_incoming(origin, app, version, incoming)?;
     let previous = previous(&binary)?;
     let activation = match database {
         #[cfg(unix)]
@@ -1941,12 +1984,19 @@ fn put_in_place(
         Some(database) => Activation::Restart(StoredBefore::of(database)),
         None => Activation::Files,
     };
-    let _pause = if matches!(mode, Mode::Automatic) && matches!(activation, Activation::Restart(_))
-    {
-        Some(
-            forge_runs::maintenance::pause_if_idle(&paths::data(App::Forge)?)?
-                .ok_or(InstallAppError::Busy)?,
-        )
+    let waits_for_idle =
+        matches!(mode, Mode::Automatic) && matches!(activation, Activation::Restart(_));
+    if waits_for_idle {
+        drop(paused()?);
+    }
+    let copied = match activation {
+        Activation::Restart(stored) => copy_database_ahead(stored, incoming, progress)?,
+        Activation::Files => None,
+        #[cfg(unix)]
+        Activation::Online => None,
+    };
+    let _pause = if waits_for_idle {
+        Some(paused()?)
     } else {
         None
     };
@@ -1960,22 +2010,21 @@ fn put_in_place(
         Activation::Online => Before::Files,
     };
     if matches!(activation, Activation::Restart(_)) {
-        progress.message("Stopping Forge");
-        if matches!(mode, Mode::Manual(_)) {
-            service::prepare_bootstrap_stop().map_err(InstallAppError::PrepareStop)?;
-        }
-        service::stop()?;
+        stop_replaced_forge(mode, progress)?;
     }
     let replaced = match replace(dir, incoming, before) {
         Ok(replaced) => replaced,
         Err(Unreplaced::Undone { failed, undone }) => {
+            drop(copied);
             return Err(put_back((*failed).into(), undone, progress));
         }
         Err(Unreplaced::Broken { failed, restore }) => {
             return Err(ReplaceError::Restore { failed, restore }.into());
         }
     };
-    match finish(app, version, activation, mode, progress) {
+    let finished = finish(app, version, activation, mode, progress);
+    drop(copied);
+    match finished {
         Ok(message) => {
             replaced.keep().map_err(InstallAppError::Settle)?;
             Ok(message)
@@ -2000,6 +2049,38 @@ fn put_in_place(
             Err(withdrawn(previous, app, failed))
         }
     }
+}
+
+fn describe_incoming(
+    origin: &Origin,
+    app: App,
+    version: &str,
+    incoming: &Path,
+) -> Result<(), InstallAppError> {
+    write_beside(incoming, "LICENSE.md", LICENSE)?;
+    if let Some(notices) = crate::bundle::notices(app) {
+        let path = incoming.join("NOTICES.txt");
+        notices
+            .write(&path)
+            .map_err(|source| InstallAppError::Notices { path, source })?;
+    }
+    write_beside(incoming, ORIGIN_FILE, &origin.record())?;
+    write_beside(incoming, "version", &format!("{version}\n"))
+}
+
+fn stop_replaced_forge(mode: Mode<'_>, progress: &ui::Progress) -> Result<(), InstallAppError> {
+    progress.message("Stopping Forge");
+    match mode {
+        Mode::Manual(_) => service::prepare_bootstrap_stop(),
+        Mode::Automatic => service::prepare_automatic_stop(),
+    }
+    .map_err(InstallAppError::PrepareStop)?;
+    service::stop()?;
+    Ok(())
+}
+
+fn paused() -> Result<std::fs::File, InstallAppError> {
+    forge_runs::maintenance::pause_if_idle(&paths::data(App::Forge)?)?.ok_or(InstallAppError::Busy)
 }
 
 fn previous(binary: &Path) -> Result<Previous, InstallAppError> {
@@ -2180,7 +2261,7 @@ fn finish(
             ),
         },
         App::Forge if matches!(mode, Mode::Automatic) => {
-            service::repair_unit().map_err(InstallAppError::Autostart)?;
+            service::finish_automatic_stop().map_err(InstallAppError::Autostart)?;
             if matches!(activation, Activation::Restart(_)) {
                 service::start(service::Readiness::Recorded)?;
             }

@@ -2,7 +2,7 @@ use super::process::Exited;
 use super::process::{
     CandidateError, HealthyError, InheritError, NotifyError, ReadyError, SpawnError,
 };
-use super::{Gateway, Outcome, Ready, Upgrade, process, read, write};
+use super::{AtStop, Gateway, Outcome, Ready, Upgrade, process, read, write};
 use axum::{
     Json, Router,
     extract::State,
@@ -607,10 +607,10 @@ pub(super) async fn serve(
     handoff: Option<PathBuf>,
     log: diagnostics::Destination,
     stop: impl Future<Output = ()>,
-) -> Result<(), ServeError> {
+) -> Result<Ended, ServeError> {
     tokio::pin!(stop);
     if futures::poll!(&mut stop).is_ready() {
-        return Ok(());
+        return Ok(Ended::GatewayOnly);
     }
     let registry = Registry::open(&config.data_dir).map_err(|source| ServeError::Registry {
         data: config.data_dir.clone(),
@@ -663,6 +663,11 @@ pub(super) async fn serve(
         binary,
         protocol: PROTOCOL,
         backend: member,
+        at_stop: if cfg!(target_os = "linux") {
+            AtStop::EndsProcesses
+        } else {
+            AtStop::LeavesProcesses
+        },
     };
     let stop_token = CancellationToken::new();
     let replaced = Arc::new(Notify::new());
@@ -743,7 +748,7 @@ pub(super) async fn serve(
             gateway: id.clone(),
             source,
         })?;
-    drain(&service, replaced, &mut connections, backend).await?;
+    let ended = drain(&service, replaced, &mut connections, backend).await?;
     control_task
         .await
         .map_err(|source| ServeError::ControlTask {
@@ -754,14 +759,22 @@ pub(super) async fn serve(
             gateway: id.clone(),
             source,
         })?;
-    Ok(())
+    Ok(ended)
 }
 
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
-const SETTLE_DEADLINE: Duration = Duration::from_secs(25);
+pub const LEFTOVERS_DEADLINE: Duration = Duration::from_secs(3);
+
+const EXIT_MARGIN: Duration = Duration::from_secs(2);
+
+const SETTLE_DEADLINE: Duration = crate::STOP_TIME
+    .checked_sub(LEFTOVERS_DEADLINE)
+    .expect("ending leftover workers takes a part of the stop time")
+    .checked_sub(EXIT_MARGIN)
+    .expect("settling, ending leftover workers and exiting fit in the stop time");
 
 const SETTLE_POLL: Duration = Duration::from_millis(50);
 
@@ -914,18 +927,26 @@ async fn request_logged(member: &runtime::Member, command: &Command) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Forge,
+    GatewayOnly,
+}
+
 async fn drain(
     service: &Service,
     replaced: bool,
     connections: &mut JoinSet<Result<(), ConnectionError>>,
     mut backend: Backend,
-) -> Result<(), DrainError> {
+) -> Result<Ended, DrainError> {
     let gateway = || service.gateway.id.clone();
     let peers = |source| DrainError::Peers {
         gateway: gateway(),
         source,
     };
+    let deadline = tokio::time::Instant::now() + SETTLE_DEADLINE;
     let mut stopped = Vec::new();
+    let mut ended = Ended::GatewayOnly;
     if !replaced {
         if read::<Gateway>(&service.registry.root().join("gateway.json"))
             .map_err(|source| DrainError::Record {
@@ -942,10 +963,35 @@ async fn drain(
                 request_logged(member, &Command::Stop).await;
             }
             stopped = members;
+            ended = Ended::Forge;
         } else {
             request_logged(&service.gateway.backend, &Command::Stop).await;
         }
     }
+    if replaced {
+        finish_connections(service, connections, &mut backend).await;
+        return Ok(Ended::GatewayOnly);
+    }
+    let settling = async {
+        finish_connections(service, connections, &mut backend).await;
+        settled(&service.registry, &stopped, &mut backend).await
+    };
+    match tokio::time::timeout_at(deadline, settling).await {
+        Ok(settled) => settled.map_err(peers)?,
+        Err(_elapsed) => tracing::warn!(
+            gateway = %service.gateway.id,
+            waited_s = SETTLE_DEADLINE.as_secs(),
+            "the gateway stops before its generations have settled"
+        ),
+    }
+    Ok(ended)
+}
+
+async fn finish_connections(
+    service: &Service,
+    connections: &mut JoinSet<Result<(), ConnectionError>>,
+    backend: &mut Backend,
+) {
     if matches!(backend, Backend::Gone) {
         connections.abort_all();
     }
@@ -958,22 +1004,6 @@ async fn drain(
             () = backend.exited() => connections.abort_all(),
         }
     }
-    if !replaced {
-        match tokio::time::timeout(
-            SETTLE_DEADLINE,
-            settled(&service.registry, &stopped, &mut backend),
-        )
-        .await
-        {
-            Ok(settled) => settled.map_err(peers)?,
-            Err(_elapsed) => tracing::warn!(
-                gateway = %service.gateway.id,
-                waited_s = SETTLE_DEADLINE.as_secs(),
-                "the gateway stops before its generations have settled"
-            ),
-        }
-    }
-    Ok(())
 }
 
 async fn settled(

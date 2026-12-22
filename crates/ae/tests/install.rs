@@ -49,7 +49,77 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    struct DiskWithoutClones {
+        folder: PathBuf,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl DiskWithoutClones {
+        fn as_folder(folder: &Path) -> Self {
+            let image = folder.with_extension("sparseimage");
+            let hdiutil = |command: &mut Command| {
+                let output = command.output().expect("run hdiutil");
+                assert!(output.status.success(), "{output:?}");
+            };
+            hdiutil(
+                Command::new("hdiutil")
+                    .args(["create", "-quiet", "-size", "1g", "-fs", "HFS+"])
+                    .args(["-type", "SPARSE", "-volname", "without clones"])
+                    .arg(&image),
+            );
+            hdiutil(
+                Command::new("hdiutil")
+                    .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
+                    .arg(folder)
+                    .arg(&image),
+            );
+            Self {
+                folder: folder.to_owned(),
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for DiskWithoutClones {
+        fn drop(&mut self) {
+            let detached = Command::new("hdiutil")
+                .args(["detach", "-quiet", "-force"])
+                .arg(&self.folder)
+                .status();
+            assert!(
+                std::thread::panicking()
+                    || detached
+                        .as_ref()
+                        .is_ok_and(std::process::ExitStatus::success),
+                "detach {}: {detached:?}",
+                self.folder.display()
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    struct DiskWithoutClones {
+        _memory: tempfile::TempDir,
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl DiskWithoutClones {
+        fn as_folder(folder: &Path) -> Self {
+            let memory = tempfile::tempdir_in("/dev/shm").expect("create a folder in memory");
+            std::fs::remove_dir(folder).expect("clear the place of the folder in memory");
+            std::os::unix::fs::symlink(memory.path(), folder).expect("link the folder in memory");
+            Self { _memory: memory }
+        }
+    }
+
+    enum DataDisk {
+        Any,
+        WithoutClones,
+    }
+
     struct Sandbox {
+        _data_disk: Option<DiskWithoutClones>,
         root: tempfile::TempDir,
         installed: PathBuf,
         listen: Listen,
@@ -74,6 +144,10 @@ mod tests {
         }
 
         fn without_forge(listen: Listen) -> Self {
+            Self::without_forge_on(&DataDisk::Any, listen)
+        }
+
+        fn without_forge_on(disk: &DataDisk, listen: Listen) -> Self {
             let root = tempfile::Builder::new()
                 .prefix("artisan-install-rollback ")
                 .tempdir()
@@ -81,6 +155,10 @@ mod tests {
             let app = App::Forge.dir_under(&artisan_street(root.path()));
             let data = app.join("data");
             std::fs::create_dir_all(&data).expect("create Forge's data folder");
+            let data_disk = match disk {
+                DataDisk::Any => None,
+                DataDisk::WithoutClones => Some(DiskWithoutClones::as_folder(&data)),
+            };
             let installed = app.join(App::Forge.binary_name());
             std::fs::write(
                 data.join("config.json"),
@@ -99,6 +177,7 @@ mod tests {
                 ),
             );
             Self {
+                _data_disk: data_disk,
                 root,
                 installed,
                 listen,
@@ -243,6 +322,16 @@ mod tests {
                     }
                 }
                 Listen::Reserved(port) => answers(port.address()),
+            }
+        }
+
+        fn forge_log(&self) -> PathBuf {
+            if cfg!(target_os = "linux") {
+                self.root
+                    .path()
+                    .join("state/artisan-street/forge/forge.log")
+            } else {
+                self.installed.with_file_name("data").join("forge.log")
             }
         }
 
@@ -431,20 +520,25 @@ mod tests {
             .expect("read the schema version")
     }
 
+    fn released_database() -> Vec<u8> {
+        use std::io::Read as _;
+        let mut released = Vec::new();
+        flate2::read::GzDecoder::new(RELEASED_DATABASE)
+            .read_to_end(&mut released)
+            .expect("unpack the released database");
+        released
+    }
+
     #[test]
     fn a_first_update_that_fails_after_upgrading_the_database_puts_the_released_forge_back_running()
     {
-        use std::io::Read as _;
         let sandbox = Sandbox::released();
         let data = App::Forge
             .dir_under(&artisan_street(sandbox.root.path()))
             .join("data");
         let database = data.join("forge.sqlite3");
-        let mut released = Vec::new();
-        flate2::read::GzDecoder::new(RELEASED_DATABASE)
-            .read_to_end(&mut released)
-            .expect("unpack the released database");
-        std::fs::write(&database, released).expect("give the released Forge its database");
+        std::fs::write(&database, released_database())
+            .expect("give the released Forge its database");
         sandbox.start_installed();
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
@@ -492,6 +586,193 @@ mod tests {
             "the upgraded database is kept beside it"
         );
         assert!(sandbox.listening(), "the released Forge serves again");
+    }
+
+    fn update_where_files_cannot_be_cloned(
+        incoming: impl FnOnce(&Path),
+        judge: impl FnOnce(&Sandbox, &Path, &Output, &str),
+    ) {
+        let sandbox = Sandbox::without_forge_on(
+            &DataDisk::WithoutClones,
+            Listen::Reserved(PortReservation::loopback()),
+        );
+        test_support::executable::install(&released_forge(), &sandbox.installed);
+        let data = sandbox.installed.with_file_name("data");
+        let database = data.join("forge.sqlite3");
+        std::fs::write(&database, released_database())
+            .expect("give the released Forge its database");
+        rusqlite::Connection::open(&database)
+            .and_then(|conn| conn.pragma_update(None, "journal_mode", "WAL"))
+            .expect("log ahead as a running Forge does");
+        std::fs::File::options()
+            .write(true)
+            .open(&database)
+            .and_then(|file| {
+                file.set_modified(std::time::SystemTime::now() - Duration::from_hours(1))
+            })
+            .expect("date the last checkpoint");
+        sandbox.start_installed();
+        let stage = sandbox.stage_forge(&forge_binary());
+        incoming(
+            &Path::new(&stage)
+                .join(std::env::consts::OS)
+                .join(App::Forge.binary_name()),
+        );
+
+        let update = sandbox.ae(&[
+            "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
+        ]);
+
+        let said = said(&update);
+        let left: Vec<String> = std::fs::read_dir(&data)
+            .expect("list the data folder")
+            .map(|entry| {
+                entry
+                    .expect("read an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.contains("copied-ahead") || name.contains(".partial"))
+            .collect();
+        assert_eq!(left, Vec::<String>::new(), "{said}");
+        let logged = std::fs::read_to_string(sandbox.forge_log()).expect("read Forge's log");
+        assert!(
+            logged
+                .contains("backed the database up from the copy made while the previous Forge ran"),
+            "the new Forge used the copy ae made: {said}\n{logged}"
+        );
+        judge(&sandbox, &database, &update, &said);
+    }
+
+    #[test]
+    fn on_a_disk_without_clones_the_new_forge_backs_up_from_the_copy_made_while_the_old_one_ran() {
+        update_where_files_cannot_be_cloned(
+            |_the_new_forge| {},
+            |sandbox, database, update, said| {
+                assert!(update.status.success(), "{said}");
+                assert_eq!(schema_of(database), forge_store::Store::schema_version());
+                assert_eq!(
+                    schema_of(
+                        &database.with_file_name(format!("forge.sqlite3.schema-{RELEASED_SCHEMA}"))
+                    ),
+                    RELEASED_SCHEMA
+                );
+                assert!(sandbox.listening(), "the new Forge serves: {said}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_failed_start_lets_go_of_the_copied_database_before_the_released_one_is_restored() {
+        update_where_files_cannot_be_cloned(
+            |new_forge| {
+                std::fs::remove_file(new_forge).expect("take the new Forge out of the release");
+                script(
+                    new_forge,
+                    &format!(
+                        "#!/bin/sh\nexec '{}' --listen 192.0.2.1:9 \"$@\"\n",
+                        forge_binary().display()
+                    ),
+                );
+            },
+            |sandbox, database, update, said| {
+                assert!(!update.status.success(), "the update fails: {said}");
+                assert!(
+                    said.contains("the previous Forge is back in place and running"),
+                    "{said}"
+                );
+                assert_eq!(schema_of(database), RELEASED_SCHEMA);
+                assert!(sandbox.listening(), "the released Forge serves again");
+            },
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unit_in_force_while_updating(running: impl FnOnce(&mut serde_json::Value)) -> String {
+        use forge_http::upgrade::{AtStop, Gateway};
+        use forge_runs::runtime::{Member, PROTOCOL};
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let forge = sandbox.installed_here();
+        std::fs::create_dir_all(sandbox.forge_install_dir()).expect("create the install folder");
+        test_support::executable::install(&released_forge(), &forge);
+        let data = sandbox.installed.with_file_name("data");
+        std::fs::write(data.join("forge.sqlite3"), released_database())
+            .expect("give the released Forge its database");
+        let address = "127.0.0.1:9".parse().expect("fixed socket address");
+        let mut gateway = serde_json::to_value(Gateway {
+            id: "gateway-1".into(),
+            pid: std::process::id(),
+            control: "http://127.0.0.1:9".into(),
+            token: "gateway-token".into(),
+            address,
+            binary: std::env::current_exe().expect("the test binary path"),
+            protocol: PROTOCOL,
+            backend: Member {
+                id: "generation-1".into(),
+                control: "http://127.0.0.1:9".into(),
+                token: "backend-token".into(),
+                address,
+                pid: std::process::id(),
+                protocol: PROTOCOL,
+                schema: RELEASED_SCHEMA,
+            },
+            at_stop: AtStop::EndsProcesses,
+        })
+        .expect("encode the gateway record");
+        running(&mut gateway);
+        let runtime = data.join("runtime");
+        std::fs::create_dir_all(&runtime).expect("create Forge's runtime folder");
+        std::fs::write(runtime.join("gateway.json"), gateway.to_string())
+            .expect("write the gateway record");
+        let lock = std::fs::File::create(runtime.join("gateway.lock")).expect("create the lock");
+        lock.lock().expect("hold the lock a running gateway holds");
+        let unit = sandbox
+            .root
+            .path()
+            .join("config/systemd/user/artisan-forge.service");
+        std::fs::create_dir_all(unit.parent().expect("a unit has a folder"))
+            .expect("create the unit folder");
+        std::fs::write(
+            &unit,
+            format!(
+                "[Service]\nExecStart=\"{}\"\nTimeoutStopSec=30\nKillMode=mixed\nSendSIGKILL=no\n",
+                forge.display()
+            ),
+        )
+        .expect("write the unit of 0.0.4");
+        let at_stop = sandbox.root.path().join("unit-at-stop");
+        script(
+            &sandbox.root.path().join("bin/systemctl"),
+            &format!(
+                "#!/bin/sh\nif [ \"$2\" = stop ]; then cp '{}' '{}'; fi\nexit 0\n",
+                unit.display(),
+                at_stop.display()
+            ),
+        );
+
+        let installed = sandbox.install_forge_here(None);
+
+        assert!(installed.status.success(), "{}", said(&installed));
+        std::fs::read_to_string(at_stop).expect("ae stopped Forge's service")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_ends_what_a_released_gateway_leaves_and_only_waits_for_one_that_ends_everything() {
+        let released = unit_in_force_while_updating(|gateway| {
+            gateway
+                .as_object_mut()
+                .expect("a gateway record is an object")
+                .remove("at_stop")
+                .expect("0.0.4 never wrote this");
+        });
+        assert!(released.contains("KillMode=control-group\n"), "{released}");
+        assert!(!released.contains("SendSIGKILL=no"), "{released}");
+
+        let current = unit_in_force_while_updating(|_gateway| {});
+        assert!(current.contains("KillMode=mixed\n"), "{current}");
+        assert!(!current.contains("SendSIGKILL=no"), "{current}");
     }
 
     fn a_failed_first_start_puts_the_released_forge_back_without_the_new_database(
@@ -564,17 +845,13 @@ mod tests {
 
     #[test]
     fn an_update_that_cannot_read_the_database_version_leaves_the_released_forge_running() {
-        use std::io::Read as _;
         let sandbox = Sandbox::released();
         let database = App::Forge
             .dir_under(&artisan_street(sandbox.root.path()))
             .join("data")
             .join("forge.sqlite3");
-        let mut released = Vec::new();
-        flate2::read::GzDecoder::new(RELEASED_DATABASE)
-            .read_to_end(&mut released)
-            .expect("unpack the released database");
-        std::fs::write(&database, released).expect("give the released Forge its database");
+        std::fs::write(&database, released_database())
+            .expect("give the released Forge its database");
         sandbox.start_installed();
         std::fs::write(&database, "not a database").expect("damage the database file");
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
@@ -788,14 +1065,10 @@ mod tests {
     }
 
     fn cut_short_first_update(sandbox: &Sandbox) -> PathBuf {
-        use std::io::Read as _;
         let forge = App::Forge.dir_under(&artisan_street(sandbox.root.path()));
         let database = forge.join("data").join("forge.sqlite3");
-        let mut released = Vec::new();
-        flate2::read::GzDecoder::new(RELEASED_DATABASE)
-            .read_to_end(&mut released)
-            .expect("unpack the released database");
-        std::fs::write(&database, released).expect("give the released Forge its database");
+        std::fs::write(&database, released_database())
+            .expect("give the released Forge its database");
         std::fs::write(
             forge.join(".install-journal"),
             format!(

@@ -192,6 +192,38 @@ fn paired_devices(problems: &mut Vec<String>) -> Option<usize> {
     }
 }
 
+fn unreadable_kept_databases(problems: &mut Vec<String>) {
+    let unreadable = App::Forge
+        .data()
+        .map_err(|error| diagnostics::chain(&error))
+        .and_then(|data| {
+            if data.is_dir() {
+                forge_store::admin::unreadable_kept_databases(&data)
+                    .map_err(|error| diagnostics::chain(&error))
+            } else {
+                Ok(Vec::new())
+            }
+        });
+    match unreadable {
+        Ok(unreadable) => problems.extend(unreadable.into_iter().map(|kept| {
+            let path = kept.path.display();
+            match kept.fault {
+                forge_store::KeptFault::Damaged => {
+                    format!(
+                        "Forge can't go back to {path}: it is damaged ({})",
+                        kept.reason
+                    )
+                }
+                forge_store::KeptFault::Failing { .. } => format!(
+                    "Forge couldn't read {path}, so it may be unable to go back to it ({})",
+                    kept.reason
+                ),
+            }
+        })),
+        Err(error) => problems.push(format!("Couldn't check Forge's database backups: {error}")),
+    }
+}
+
 #[cfg(unix)]
 fn health(problems: &mut Vec<String>, log: Option<&str>) -> Option<forge_http::upgrade::Health> {
     match service::check_health() {
@@ -398,6 +430,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         ));
     }
     let devices = paired_devices(problems);
+    unreadable_kept_databases(problems);
     let direct = direct_connections(problems, port.unwrap_or(DirectPort::Primary));
     let account = match AccountReport::read() {
         Ok(account) => Some(account),
