@@ -7,7 +7,7 @@ pub use super::speech_view::microphone_menu;
 pub use super::speech_view::speech_menu;
 use std::rc::Rc;
 
-use artisan_account::network::RelayQuota;
+use artisan_account::network::plan::{Allowance, RelayQuota};
 
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -1459,11 +1459,15 @@ fn relay_rows(
 }
 
 fn relay_usage(theme: &ArtisanTheme, quota: &RelayQuota) -> Element {
-    let amount = format!(
-        "{} of {}",
-        relay_bytes(quota.bytes_used),
-        relay_bytes(quota.bytes_limit),
-    );
+    let title = format!("Monthly quota on {}", quota.subscription.label());
+    let used = relay_bytes(quota.bytes_used);
+    let (amount, spoken) = match quota.allowance {
+        Allowance::Limited { bytes } => {
+            let amount = format!("{used} of {}", relay_bytes(bytes));
+            (amount.clone(), amount)
+        }
+        Allowance::Unlimited => (format!("{used} of ∞"), format!("{used}, unlimited")),
+    };
     let heading = Container::new()
         .spaced(Space::S24)
         .style(
@@ -1471,27 +1475,29 @@ fn relay_usage(theme: &ArtisanTheme, quota: &RelayQuota) -> Element {
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::SPACE_BETWEEN),
         )
-        .child(ui::label(theme, RELAY_USAGE_TITLE))
-        .child(ui::typed(theme, ui::DESC, Ink::Muted, amount))
+        .child(ui::label(theme, title.clone()))
+        .child(ui::typed(theme, ui::DESC, Ink::Muted, amount).aria_label(spoken))
         .build();
-    let bar = editor_ui::progress::bar(
-        theme,
-        f64::from(quota.used_percent()),
-        editor_ui::progress::HEIGHT,
-    )
-    .aria_label(RELAY_USAGE_TITLE);
-    ui::block(
-        ui::stack_gap(10.0)
-            .child(heading)
-            .child(Container::new().child(bar).build())
-            .build(),
-    )
+    let usage = ui::stack_gap(10.0).child(heading);
+    let usage = match quota.allowance.used_percent(quota.bytes_used) {
+        Some(percent) => {
+            let bar =
+                editor_ui::progress::bar(theme, f64::from(percent), editor_ui::progress::HEIGHT)
+                    .aria_label(title);
+            usage.child(Container::new().child(bar).build())
+        }
+        None => usage,
+    };
+    ui::block(usage.build())
 }
 
-fn relay_bytes(bytes: u64) -> String {
+pub fn relay_bytes(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     const GIB: u64 = 1024 * MIB;
-    let (unit, name) = if bytes >= GIB {
+    const TIB: u64 = 1024 * GIB;
+    let (unit, name) = if bytes >= TIB {
+        (TIB, "TB")
+    } else if bytes >= GIB {
         (GIB, "GB")
     } else {
         (MIB, "MB")

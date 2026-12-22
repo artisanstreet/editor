@@ -1,11 +1,13 @@
 pub mod fleet;
 pub mod passkeys;
+pub mod plan;
 pub mod push;
 pub mod settings;
 pub mod telemetry;
 
 use serde::{Deserialize, Serialize};
 
+pub use self::plan::RelayQuota;
 use crate::signin::{
     DesktopRedeemRequest, MagicFinalizeRequest, MagicFinalizeResponse, MagicRequest,
     MagicRequestResponse, MagicStatusRequest, MagicStatusResponse, PhoneSignInRequest,
@@ -217,47 +219,6 @@ pub struct MachineEntry {
     pub last_seen_at: Option<String>,
     #[serde(default)]
     pub endpoints: Vec<crate::endpoint::Endpoint>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PlanTier {
-    Free,
-    Go,
-    Pro,
-    Ultra,
-}
-
-impl PlanTier {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Free => "Free",
-            Self::Go => "Go",
-            Self::Pro => "Pro",
-            Self::Ultra => "Ultra",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct RelayQuota {
-    pub plan: PlanTier,
-    pub period: String,
-    pub bytes_used: u64,
-    pub bytes_limit: u64,
-}
-
-impl RelayQuota {
-    #[must_use]
-    pub fn used_percent(&self) -> u8 {
-        self.bytes_used
-            .saturating_mul(100)
-            .checked_div(self.bytes_limit)
-            .map_or(100, |percent| {
-                u8::try_from(percent.min(100)).expect("invariant: a percentage is at most 100")
-            })
-    }
 }
 
 #[derive(Serialize)]
