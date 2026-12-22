@@ -537,11 +537,11 @@ impl Store {
             let pending = match run.continuation {
                 Some(reason) => read::continue_request(tx, &run.thread_id)? == Some(reason),
                 None => tx
-                    .query_row(
-                        include_str!("sql/pending/observed_input.sql"),
-                        params![run.thread_id.as_str(), run.input_cutoff],
-                        |row| row.get(0),
-                    )
+                    .prepare_cached(include_str!("sql/pending/observed_input.sql"))
+                    .at("pending/observed_input.sql")?
+                    .query_row(params![run.thread_id.as_str(), run.input_cutoff], |row| {
+                        row.get(0)
+                    })
                     .at("pending/observed_input.sql")?,
             };
             if !pending {
@@ -619,10 +619,10 @@ impl Store {
 
     pub async fn next_parked(&self) -> Result<Option<artisan_api::Timestamp>, NextParkedError> {
         self.read(|conn| {
-            conn.query_row(include_str!("sql/continues/next_due.sql"), [], |row| {
-                row.get(0)
-            })
-            .at("continues/next_due.sql")
+            conn.prepare_cached(include_str!("sql/continues/next_due.sql"))
+                .at("continues/next_due.sql")?
+                .query_row([], |row| row.get(0))
+                .at("continues/next_due.sql")
         })
         .await
         .map_err(|cause| NextParkedError {
@@ -634,12 +634,10 @@ impl Store {
         let asked = thread.clone();
         let thread = thread.clone();
         self.read(move |conn| {
-            conn.query_row(
-                include_str!("sql/continues/pending.sql"),
-                [thread.as_str()],
-                |row| row.get(0),
-            )
-            .at("continues/pending.sql")
+            conn.prepare_cached(include_str!("sql/continues/pending.sql"))
+                .at("continues/pending.sql")?
+                .query_row([thread.as_str()], |row| row.get(0))
+                .at("continues/pending.sql")
         })
         .await
         .map_err(|cause| ContinuePendingError {
@@ -962,16 +960,13 @@ impl Store {
         query: ItemsQuery,
     ) -> Result<ItemsPage, TranscriptPageError> {
         let thread = thread_id.clone();
-        let tail = crate::hot::Tail::items(parent, &query);
         let parent = parent.cloned();
-        self.tail_page(thread_id, tail, move |conn| {
-            read::scoped_items_page(conn, &thread, &query, Some(parent.as_ref()))
-        })
-        .await
-        .map_err(|cause| TranscriptPageError {
-            thread: thread_id.clone(),
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::scoped_items_page(conn, &thread, &query, Some(parent.as_ref())))
+            .await
+            .map_err(|cause| TranscriptPageError {
+                thread: thread_id.clone(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn transcript_unchanged(
@@ -984,12 +979,10 @@ impl Store {
             if since > read::max_seq(conn)? || crate::rollbacks::current(conn)?.is_some() {
                 return Ok(false);
             }
-            conn.query_row(
-                include_str!("sql/state/transcript_unchanged.sql"),
-                params![thread.0, since],
-                |row| row.get(0),
-            )
-            .at("state/transcript_unchanged.sql")
+            conn.prepare_cached(include_str!("sql/state/transcript_unchanged.sql"))
+                .at("state/transcript_unchanged.sql")?
+                .query_row(params![thread.0, since], |row| row.get(0))
+                .at("state/transcript_unchanged.sql")
         })
         .await
         .map_err(|cause| TranscriptRowsError {
@@ -1004,15 +997,12 @@ impl Store {
         query: ItemsQuery,
     ) -> Result<ItemsPage, TranscriptRowsError> {
         let thread = thread_id.clone();
-        let tail = crate::hot::Tail::rows(&query);
-        self.tail_page(thread_id, tail, move |conn| {
-            read::transcript_page(conn, &thread, &query)
-        })
-        .await
-        .map_err(|cause| TranscriptRowsError {
-            thread: thread_id.clone(),
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::transcript_page(conn, &thread, &query))
+            .await
+            .map_err(|cause| TranscriptRowsError {
+                thread: thread_id.clone(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn work_page(
@@ -1171,11 +1161,10 @@ impl Tx<'_> {
         self.take_continue(&run.thread_id)?;
         let saved = self.upsert_run(run)?;
         if let Some(account) = account {
-            self.execute(
-                include_str!("sql/runs/account.sql"),
-                params![saved.id.as_str(), account],
-            )
-            .at("runs/account.sql")?;
+            self.prepare_cached(include_str!("sql/runs/account.sql"))
+                .at("runs/account.sql")?
+                .execute(params![saved.id.as_str(), account])
+                .at("runs/account.sql")?;
         }
         Ok(saved)
     }

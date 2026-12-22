@@ -28,6 +28,7 @@ fn hello() -> String {
     let envelope = Envelope {
         seq: None,
         live_revision: 0,
+        edits: None,
         event: Event::Hello {
             head: 0,
             protocol: artisan_api::PROTOCOL_VERSION,
@@ -46,6 +47,7 @@ fn announcing_hello(heartbeat_ms: u64) -> String {
     let envelope = Envelope {
         seq: None,
         live_revision: 0,
+        edits: None,
         event: Event::Hello {
             head: 0,
             protocol: artisan_api::PROTOCOL_VERSION,
@@ -326,6 +328,7 @@ async fn hello_then_unsequenced_setting() -> Response {
     let setting = Envelope {
         seq: None,
         live_revision: 0,
+        edits: None,
         event: Event::Setting {
             key: "suggestions".into(),
             value: serde_json::json!(false),
@@ -568,6 +571,7 @@ fn replayed_change(seq: u64, alive: std::sync::mpsc::Sender<()>) -> Response<Bod
     let event = serde_json::to_string(&Envelope {
         seq: Some(seq),
         live_revision: 0,
+        edits: None,
         event: Event::Setting {
             key: "theme".into(),
             value: seq.into(),

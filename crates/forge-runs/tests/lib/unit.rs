@@ -466,7 +466,7 @@ async fn clients_catch_up_on_engine_statuses_after_a_burst_of_changes() {
 
     tokio::time::timeout(test_support::wait::LIVENESS, async {
         loop {
-            if let Event::Engine { status, .. } = events.recv().await.unwrap().event
+            if let Event::Engine { status, .. } = &events.recv().await.unwrap().event
                 && status.engine == EngineId::Codex
             {
                 return;
@@ -2345,7 +2345,7 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Native reply","usa
     assert!(items.iter().any(|item| item.id == question.id && item.status == Status::Done && matches!(&item.kind, ItemKind::Question { answers: Some(answers), .. } if answers.inline() == Some(vec![Some(artisan_api::QuestionAnswer::Choices { ids: vec!["option-0".into()].into() })].as_slice()))));
     let mut full_prose_saves = 0;
     while let Ok(envelope) = events.try_recv() {
-        if matches!(envelope.event, Event::Item { item } if matches!(&item.kind, ItemKind::AssistantMessage { text, .. } if text.inline() == Some("Native reply")))
+        if matches!(&envelope.event, Event::Item { item } if matches!(&item.kind, ItemKind::AssistantMessage { text, .. } if text.inline() == Some("Native reply")))
         {
             full_prose_saves += 1;
         }
@@ -2448,10 +2448,10 @@ async fn new_input_during_failed_preparation_allows_one_new_attempt() {
     assert!(latest.input_cutoff > earlier.seq);
     let mut attempts = std::collections::HashSet::new();
     while let Ok(event) = events.try_recv() {
-        if let Event::Run { run } = event.event
+        if let Event::Run { run } = &event.event
             && run.status() == RunStatus::Running
         {
-            attempts.insert(run.id);
+            attempts.insert(run.id.clone());
         }
     }
     assert_eq!(attempts.len(), 2);
@@ -3559,7 +3559,7 @@ async fn a_full_shell_preview_is_not_resent_whole_for_every_small_chunk() {
     let mut published = 0;
     let mut drain = |events: &mut forge_store::Subscription| {
         while let Ok(envelope) = events.try_recv() {
-            if let Event::Live { text, .. } = envelope.event {
+            if let Event::Live { text, .. } = &envelope.event {
                 published += text.len();
             }
         }
@@ -3831,8 +3831,8 @@ async fn a_suggested_next_message_lasts_until_the_thread_runs_again() {
     let mut next_suggestion = async move || {
         tokio::time::timeout(test_support::wait::LIVENESS, async {
             loop {
-                if let Event::Suggestion { thread_id, text } = events.recv().await.unwrap().event {
-                    return (thread_id, text);
+                if let Event::Suggestion { thread_id, text } = &events.recv().await.unwrap().event {
+                    return (thread_id.clone(), text.clone());
                 }
             }
         })

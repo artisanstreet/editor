@@ -505,6 +505,23 @@ pub struct EditTotals {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ThreadEdits {
+    Unedited,
+    Edited(EditTotals),
+}
+
+impl ThreadEdits {
+    #[must_use]
+    pub fn totals(self) -> Option<EditTotals> {
+        match self {
+            Self::Unedited => None,
+            Self::Edited(totals) => Some(totals),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRequest {
     pub code: String,
     pub device_name: String,

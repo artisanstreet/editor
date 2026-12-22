@@ -1,5 +1,5 @@
 use artisan_api::tls::{Identity, fingerprint, server_config};
-use artisan_api::{Envelope, Event, Seq, State};
+use artisan_api::{Envelope, Event, Seq, State, ThreadEdits};
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -282,12 +282,21 @@ impl StubForge {
     }
 
     pub fn publish(&self, event: Event) -> Seq {
+        self.publish_with(event, None)
+    }
+
+    pub fn publish_counted(&self, event: Event, edits: ThreadEdits) -> Seq {
+        self.publish_with(event, Some(edits))
+    }
+
+    fn publish_with(&self, event: Event, edits: Option<ThreadEdits>) -> Seq {
         let mut log = self.log();
         let seq = log.state.head + 1;
         log.state.head = seq;
         log.events.push(Envelope {
             seq: Some(seq),
             live_revision: 0,
+            edits,
             event,
         });
         drop(log);
@@ -318,6 +327,10 @@ impl StubForge {
 
     pub fn stop_streaming(&self) {
         self.shared.streams.send_replace(Streams::Stopped);
+    }
+
+    pub fn resume_streaming(&self) {
+        self.shared.streams.send_replace(Streams::Open { epoch: 0 });
     }
 
     #[track_caller]

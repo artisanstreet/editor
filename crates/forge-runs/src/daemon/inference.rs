@@ -217,17 +217,18 @@ async fn attempt(
 async fn superseded(feed: &mut forge_store::Subscription, query: Query<'_>) {
     let (_, project) = query.target();
     loop {
-        let event = match feed.recv().await {
-            Ok(envelope) => envelope.event,
+        let published = match feed.recv().await {
+            Ok(published) => published,
             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                 tracing::debug!(skipped,%project,"recheck background evidence");
                 return;
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
+        let event = &published.event;
         if matches!(event, Event::Reset)
-            || matches!(&event,Event::Setting{key,..} if key==ENABLED || key==PROFILE)
-            || matches!(&event,Event::Project{project:removed} if removed.removed && query.includes(&removed.id.conversation()))
+            || matches!(event,Event::Setting{key,..} if key==ENABLED || key==PROFILE)
+            || matches!(event,Event::Project{project:removed} if removed.removed && query.includes(&removed.id.conversation()))
         {
             return;
         }

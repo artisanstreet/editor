@@ -348,22 +348,21 @@ async fn install_engines(hub: &Hub) {
     }
 }
 
+fn shared_setting(event: &Event) -> bool {
+    matches!(event, Event::Setting { key, .. } if local::shares(key))
+}
+
 async fn changed(changes: &mut Subscription) {
     loop {
         match changes.recv().await {
-            Ok(envelope) => {
-                if matches!(&envelope.event, Event::Setting { key, .. } if local::shares(key)) {
-                    return;
-                }
-            }
-            Err(RecvError::Lagged(_)) => return,
+            Ok(_) | Err(RecvError::Lagged(_)) => return,
             Err(RecvError::Closed) => std::future::pending().await,
         }
     }
 }
 
 async fn keep_synced(mut sync: Sync, fleet: CoreMachineClient, synced: watch::Sender<u64>) {
-    let mut changes = sync.hub.store().subscribe();
+    let mut changes = sync.hub.store().subscribe_only(shared_setting);
     let mut applied_fleet = None;
     let mut failure = None;
     loop {

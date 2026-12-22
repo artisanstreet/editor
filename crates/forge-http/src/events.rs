@@ -5,6 +5,7 @@ use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::sse::{Event as SseEvent, Sse};
 use axum::response::{IntoResponse as _, Response};
+use forge_store::{Change, Follower, Published};
 use futures::{Stream, StreamExt as _};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -21,9 +22,65 @@ const QUEUE_BYTES: usize = 8 * 1024 * 1024;
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const HEARTBEAT_READ: Duration = Duration::from_secs(8);
 
+#[derive(Clone, Debug)]
+pub(crate) enum Outgoing {
+    Shared(Arc<Published>),
+    Own(Box<Envelope>),
+}
+
+impl From<Envelope> for Outgoing {
+    fn from(envelope: Envelope) -> Self {
+        Self::Own(Box::new(envelope))
+    }
+}
+
+impl std::ops::Deref for Outgoing {
+    type Target = Envelope;
+
+    fn deref(&self) -> &Envelope {
+        match self {
+            Self::Shared(published) => published,
+            Self::Own(envelope) => envelope,
+        }
+    }
+}
+
+impl Outgoing {
+    fn with(&self, event: Event) -> Self {
+        Self::from(Envelope {
+            seq: self.seq,
+            live_revision: self.live_revision,
+            edits: None,
+            event,
+        })
+    }
+
+    pub(crate) fn reset() -> Self {
+        Self::from(Envelope {
+            seq: None,
+            live_revision: 0,
+            edits: None,
+            event: Event::Reset,
+        })
+    }
+
+    pub(crate) fn json(&self) -> Result<Arc<str>, SinkError> {
+        match self {
+            Self::Shared(published) => published.json(),
+            Self::Own(envelope) => serde_json::to_string(envelope)
+                .map(Arc::from)
+                .map_err(Arc::new),
+        }
+        .map_err(|source| SinkError::Encode {
+            seq: self.seq,
+            source,
+        })
+    }
+}
+
 struct Queued {
     seq: Option<Seq>,
-    data: String,
+    data: Arc<str>,
     _bytes: OwnedSemaphorePermit,
 }
 struct Queue {
@@ -36,7 +93,7 @@ pub(crate) enum SinkError {
     Encode {
         seq: Option<Seq>,
         #[source]
-        source: serde_json::Error,
+        source: Arc<serde_json::Error>,
     },
     #[error("wait for room in the stream's byte budget")]
     Budget(#[source] tokio::sync::AcquireError),
@@ -49,21 +106,11 @@ pub(crate) enum SinkError {
 }
 
 impl EnvelopeSink for Queue {
-    async fn send(&self, envelope: Envelope) -> Result<(), SinkError> {
-        let encoded = |envelope: &Envelope| {
-            serde_json::to_string(envelope).map_err(|source| SinkError::Encode {
-                seq: envelope.seq,
-                source,
-            })
-        };
-        let data = encoded(&envelope)?;
+    async fn send(&self, envelope: Outgoing) -> Result<(), SinkError> {
+        let data = envelope.json()?;
         let oversized = (data.len() > QUEUE_BYTES).then_some(data.len());
         let data = if oversized.is_some() {
-            encoded(&Envelope {
-                seq: None,
-                live_revision: 0,
-                event: Event::Reset,
-            })?
+            Outgoing::reset().json()?
         } else {
             data
         };
@@ -105,6 +152,8 @@ pub(crate) enum ForwardError {
     },
     #[error(transparent)]
     Backlog(#[from] forge_store::ChangesSinceError),
+    #[error(transparent)]
+    CatchUp(#[from] forge_store::ChangesPageError),
     #[error(transparent)]
     Seed(#[from] forge_store::StreamSeedError),
     #[error(transparent)]
@@ -169,6 +218,54 @@ impl Since {
         })
     }
 
+    fn sends(&self, event: &Event) -> bool {
+        let in_view = match self.view {
+            View::Activity => activity_effect(event) != ActivityEffect::Nothing,
+            View::Sidebar => matches!(
+                event,
+                Event::Project { .. }
+                    | Event::Thread { .. }
+                    | Event::ThreadRemoved { .. }
+                    | Event::Item { .. }
+                    | Event::ItemState { .. }
+                    | Event::Run { .. }
+                    | Event::EditorCall { .. }
+                    | Event::Reset
+            ),
+            View::Workspace => true,
+        };
+        in_view
+            && match event {
+                Event::Browsers { .. } => self.browsers,
+                Event::Live {
+                    thread_id, target, ..
+                } => {
+                    !self.summary
+                        || (self.thread.as_ref() == Some(thread_id)
+                            && drawn_in_a_conversation(target))
+                }
+                Event::Hello { .. }
+                | Event::Project { .. }
+                | Event::Thread { .. }
+                | Event::ThreadRemoved { .. }
+                | Event::Item { .. }
+                | Event::Run { .. }
+                | Event::RunUsage { .. }
+                | Event::ItemState { .. }
+                | Event::Setting { .. }
+                | Event::Suggestion { .. }
+                | Event::Engine { .. }
+                | Event::EngineInstall { .. }
+                | Event::EngineUsage { .. }
+                | Event::EngineDiscovery { .. }
+                | Event::EngineSignIn { .. }
+                | Event::Activity { .. }
+                | Event::SettledThreads { .. }
+                | Event::EditorCall { .. }
+                | Event::Reset => true,
+            }
+    }
+
     fn hello(&self, app: &App) -> Event {
         Event::Hello {
             head: app.hub.store().head(),
@@ -199,15 +296,17 @@ impl Since {
 }
 
 pub(crate) trait EnvelopeSink: Sync {
-    fn send(&self, envelope: Envelope) -> impl Future<Output = Result<(), SinkError>> + Send;
+    fn send(&self, envelope: Outgoing) -> impl Future<Output = Result<(), SinkError>> + Send;
 }
 
-impl EnvelopeSink for mpsc::Sender<Envelope> {
-    async fn send(&self, envelope: Envelope) -> Result<(), SinkError> {
-        if Self::send(self, envelope).await.is_err() {
-            return Err(SinkError::Gone);
-        }
-        Ok(())
+struct Paced<'a, S> {
+    changes: &'a Follower,
+    reader: &'a S,
+}
+
+impl<S: EnvelopeSink> EnvelopeSink for Paced<'_, S> {
+    async fn send(&self, envelope: Outgoing) -> Result<(), SinkError> {
+        self.changes.while_blocked(self.reader.send(envelope)).await
     }
 }
 
@@ -567,18 +666,25 @@ fn zstd_sse_response(frames: impl Stream<Item = StreamFrame> + Send + 'static) -
 pub(crate) async fn forward(
     app: &App,
     scope: &Since,
-    sender: &impl EnvelopeSink,
+    reader: &impl EnvelopeSink,
 ) -> Result<(), ForwardError> {
     let narrow = scope.sidebar();
     let scope = narrow.as_ref().unwrap_or(scope);
     let since = scope.since;
     let store = app.hub.store();
-    let mut changes = store.subscribe();
+    let changes = store.follow({
+        let scope = scope.clone();
+        move |event| scope.sends(event)
+    });
+    let sender = &Paced {
+        changes: &changes,
+        reader,
+    };
     send(sender, None, scope.hello(app))
         .await
         .map_err(sent("hello"))?;
     if scope.view == View::Activity {
-        return activity(store, changes, sender).await;
+        return activity(store, &changes, sender).await;
     }
     let mut filter = if scope.deltas {
         StreamFilter::seed(store.stream_seed().await?, since)
@@ -594,7 +700,7 @@ pub(crate) async fn forward(
         for envelope in backlog {
             record_completed(&envelope.event, &mut completed_items, &mut completed_runs);
             last = last.max(envelope.seq.unwrap_or(last));
-            if let Some(envelope) = filter.apply(envelope, scope, false) {
+            if let Some(envelope) = filter.apply(envelope.into(), scope, false) {
                 sender.send(envelope).await.map_err(sent("backlog"))?;
             }
         }
@@ -604,7 +710,7 @@ pub(crate) async fn forward(
             .map_err(sent("reset"))?;
         return Ok(());
     }
-    let mut cursor = if scope.view == View::Sidebar {
+    let cursor = if scope.view == View::Sidebar {
         Cursor::after_snapshot(last, 0, &[])
     } else {
         let cursor =
@@ -614,57 +720,150 @@ pub(crate) async fn forward(
             .map_err(sent("engine statuses"))?;
         cursor
     };
-    let mut settled = if scope.settled {
+    let settled = if scope.settled {
         Some(subscribe_settled(app, sender).await?)
     } else {
         None
     };
-    loop {
-        match changes.recv().await {
-            Ok(mut envelope) => {
-                if !cursor.accept(&envelope) {
-                    continue;
-                }
-                if scope.view == View::Workspace {
-                    refresh_live_event(app, scope, &mut envelope.event);
-                }
-                let reset = matches!(envelope.event, Event::Reset);
-                let recount = (settled.is_some()
-                    && matches!(
-                        envelope.event,
-                        Event::Thread { .. } | Event::ThreadRemoved { .. }
-                    ))
-                .then_some(envelope.seq);
-                if let Some(envelope) = filter.apply(envelope, scope, true) {
-                    sender.send(envelope).await.map_err(sent("change"))?;
-                }
-                if reset {
-                    return Ok(());
-                }
-                if let (Some(recount_seq), Some((_, current))) = (recount, settled.as_mut()) {
-                    let count = app.settled.count_at_least(store, recount_seq).await?;
-                    if *current != count {
-                        *current = count;
-                        send(sender, None, Event::SettledThreads { count })
-                            .await
-                            .map_err(sent("settled thread count"))?;
+    Forwarding {
+        app,
+        scope,
+        sender,
+        filter,
+        cursor,
+        settled,
+    }
+    .run(&changes)
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Open,
+    Ended,
+}
+
+struct Forwarding<'a, S> {
+    app: &'a App,
+    scope: &'a Since,
+    sender: &'a S,
+    filter: StreamFilter,
+    cursor: Cursor,
+    settled: Option<(SettledSubscription<'a>, u32)>,
+}
+
+impl<S: EnvelopeSink> Forwarding<'_, S> {
+    async fn run(mut self, changes: &Follower) -> Result<(), ForwardError> {
+        loop {
+            match changes.next().await {
+                Ok(Change::Event(published)) => {
+                    if self.deliver(Outgoing::Shared(published)).await? == Flow::Ended {
+                        return Ok(());
                     }
                 }
+                Ok(Change::Missed { through }) => self.catch_up(through).await?,
+                Err(RecvError::Lagged(_)) => {
+                    self.sender
+                        .send(Outgoing::reset())
+                        .await
+                        .map_err(sent("reset"))?;
+                    return Ok(());
+                }
+                Err(RecvError::Closed) => return Ok(()),
             }
-            Err(RecvError::Lagged(_)) => {
-                send(sender, None, Event::Reset)
-                    .await
-                    .map_err(sent("reset"))?;
-                return Ok(());
-            }
-            Err(RecvError::Closed) => return Ok(()),
         }
+    }
+
+    async fn catch_up(&mut self, through: Seq) -> Result<(), ForwardError> {
+        let mut after = self.cursor.last;
+        while after < through {
+            let page = self.app.hub.store().changes_between(after, through).await?;
+            for change in page.changes {
+                self.deliver(change.into()).await?;
+            }
+            after = page.reached;
+        }
+        Ok(())
+    }
+
+    async fn deliver(&mut self, envelope: Outgoing) -> Result<Flow, ForwardError> {
+        if !self.cursor.accept(&envelope) {
+            return Ok(Flow::Open);
+        }
+        let envelope = if self.scope.view == View::Workspace
+            && let Some(current) = refreshed_live_event(self.app, self.scope, &envelope.event)
+        {
+            envelope.with(current)
+        } else {
+            envelope
+        };
+        let flow = if matches!(envelope.event, Event::Reset) {
+            Flow::Ended
+        } else {
+            Flow::Open
+        };
+        let recount = matches!(
+            envelope.event,
+            Event::Thread { .. } | Event::ThreadRemoved { .. }
+        )
+        .then_some(envelope.seq);
+        if let Some(envelope) = self.filter.apply(envelope, self.scope, true) {
+            self.sender.send(envelope).await.map_err(sent("change"))?;
+        }
+        if let (Some(recount_seq), Some((_, current))) = (recount, self.settled.as_mut()) {
+            let count = self
+                .app
+                .settled
+                .count_at_least(self.app.hub.store(), recount_seq)
+                .await?;
+            if *current != count {
+                *current = count;
+                send(self.sender, None, Event::SettledThreads { count })
+                    .await
+                    .map_err(sent("settled thread count"))?;
+            }
+        }
+        Ok(flow)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityEffect {
+    Forward,
+    Recount,
+    End,
+    Nothing,
+}
+
+const fn activity_effect(event: &Event) -> ActivityEffect {
+    match event {
+        Event::EditorCall { .. } => ActivityEffect::Forward,
+        Event::Reset => ActivityEffect::End,
+        Event::Thread { .. }
+        | Event::ThreadRemoved { .. }
+        | Event::Run { .. }
+        | Event::Project { .. }
+        | Event::ItemState { .. }
+        | Event::Item { .. } => ActivityEffect::Recount,
+        Event::Hello { .. }
+        | Event::Activity { .. }
+        | Event::RunUsage { .. }
+        | Event::Setting { .. }
+        | Event::Live { .. }
+        | Event::Suggestion { .. }
+        | Event::Engine { .. }
+        | Event::EngineInstall { .. }
+        | Event::EngineUsage { .. }
+        | Event::EngineDiscovery { .. }
+        | Event::EngineSignIn { .. }
+        | Event::Browsers { .. }
+        | Event::SettledThreads { .. } => ActivityEffect::Nothing,
     }
 }
 
 async fn activity(
     store: &forge_store::Store,
-    mut changes: forge_store::Subscription,
+    changes: &Follower,
     sender: &impl EnvelopeSink,
 ) -> Result<(), ForwardError> {
     let mut current = store.activity().await?;
@@ -688,28 +887,33 @@ async fn activity(
                     current = activity;
                 }
             }
-            received = changes.recv() => match received {
-                Ok(envelope) => match envelope.event {
-                    Event::EditorCall { .. } => sender.send(envelope).await.map_err(sent("editor call"))?,
-                    Event::Reset => {
-                        send(sender, None, Event::Reset).await.map_err(sent("reset"))?;
+            received = changes.next() => match received {
+                Ok(Change::Event(published)) => match activity_effect(&published.event) {
+                    ActivityEffect::Forward => sender
+                        .send(Outgoing::Shared(published))
+                        .await
+                        .map_err(sent("editor call"))?,
+                    ActivityEffect::End => {
+                        sender.send(Outgoing::Shared(published)).await.map_err(sent("reset"))?;
                         return Ok(());
                     }
-                    Event::Thread { .. } | Event::ThreadRemoved { .. } | Event::Run { .. }
-                    | Event::Project { .. } | Event::ItemState { .. } | Event::Item { .. } => {
-                        recount.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(250));
+                    ActivityEffect::Recount => {
+                        recount.get_or_insert_with(activity_recount);
                     }
-                    Event::Hello { .. } | Event::Activity { .. } | Event::RunUsage { .. }
-                    | Event::Setting { .. } | Event::Live { .. } | Event::Suggestion { .. }
-                    | Event::Engine { .. } | Event::EngineInstall { .. } | Event::EngineUsage { .. }
-                    | Event::EngineDiscovery { .. } | Event::EngineSignIn { .. }
-                    | Event::Browsers { .. } | Event::SettledThreads { .. } => {}
+                    ActivityEffect::Nothing => {}
                 },
+                Ok(Change::Missed { .. }) => {
+                    recount.get_or_insert_with(activity_recount);
+                }
                 Err(RecvError::Lagged(_)) => recount = Some(tokio::time::Instant::now()),
                 Err(RecvError::Closed) => return Ok(()),
             },
         }
     }
+}
+
+fn activity_recount() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_millis(250)
 }
 
 async fn subscribe_settled<'a>(
@@ -788,96 +992,82 @@ async fn send_live_snapshot(
                 continue;
             }
         }
-        if let Some(envelope) = scoped(
-            Envelope {
-                seq: None,
-                live_revision: 0,
-                event,
-            },
-            scope,
-        ) {
+        let live = Outgoing::from(Envelope {
+            seq: None,
+            live_revision: 0,
+            edits: None,
+            event,
+        });
+        if let Some(envelope) = scoped(live, scope) {
             sender.send(envelope).await.map_err(sent("live snapshot"))?;
         }
     }
     Ok(cursor)
 }
 
-fn refresh_live_event(app: &App, scope: &Since, event: &mut Event) {
+fn refreshed_live_event(app: &App, scope: &Since, event: &Event) -> Option<Event> {
+    let engines = app.hub.engines();
+    let whole_status = |engine| Event::Engine {
+        status: engines.status(engine),
+        revision: None,
+    };
     match event {
-        Event::Engine { status, revision } => {
-            let rev = app.hub.engines().revision();
-            let current = app.hub.engines().status(status.engine);
-            *status = if scope.deltas {
-                crate::routes::compact_engine_status(current, None, false)
-            } else {
-                current
-            };
-            *revision = scope.deltas.then_some(rev);
+        Event::Engine { status, .. } => {
+            let revision = engines.revision();
+            let current = engines.status(status.engine);
+            Some(Event::Engine {
+                status: if scope.deltas {
+                    crate::routes::compact_engine_status(current, None, false)
+                } else {
+                    current
+                },
+                revision: scope.deltas.then_some(revision),
+            })
         }
-        Event::EngineInstall {
-            engine,
-            install,
-            revision,
-        } => {
-            let rev = app.hub.engines().revision();
-            *install = app.hub.engines().install_state(*engine);
-            *revision = scope.deltas.then_some(rev);
+        Event::EngineInstall { engine, .. } => {
+            let revision = engines.revision();
+            Some(Event::EngineInstall {
+                engine: *engine,
+                install: engines.install_state(*engine),
+                revision: scope.deltas.then_some(revision),
+            })
         }
-        Event::EngineUsage {
-            engine,
-            usage,
-            revision,
-        } => {
-            let engine = *engine;
-            if scope.deltas {
-                let rev = app.hub.engines().revision();
-                *usage = app.hub.engines().usage_limits(engine);
-                *revision = Some(rev);
-            } else {
-                *event = Event::Engine {
-                    status: app.hub.engines().status(engine),
-                    revision: None,
-                };
+        Event::EngineUsage { engine, .. } => Some(if scope.deltas {
+            let revision = engines.revision();
+            Event::EngineUsage {
+                engine: *engine,
+                usage: engines.usage_limits(*engine),
+                revision: Some(revision),
             }
-        }
-        Event::EngineDiscovery {
-            engine,
-            discovery,
-            revision,
-        } => {
-            let engine = *engine;
-            if scope.deltas {
-                let rev = app.hub.engines().revision();
-                *discovery = app.hub.engines().discovery_state(engine);
-                *revision = Some(rev);
-            } else {
-                *event = Event::Engine {
-                    status: app.hub.engines().status(engine),
-                    revision: None,
-                };
+        } else {
+            whole_status(*engine)
+        }),
+        Event::EngineDiscovery { engine, .. } => Some(if scope.deltas {
+            let revision = engines.revision();
+            Event::EngineDiscovery {
+                engine: *engine,
+                discovery: engines.discovery_state(*engine),
+                revision: Some(revision),
             }
-        }
-        Event::EngineSignIn {
-            engine,
-            sign_in,
-            revision,
-        } => {
-            let engine = *engine;
-            if scope.deltas {
-                let rev = app.hub.engines().revision();
-                *sign_in = app.hub.engines().sign_in_state(engine);
-                *revision = Some(rev);
-            } else {
-                *event = Event::Engine {
-                    status: app.hub.engines().status(engine),
-                    revision: None,
-                };
+        } else {
+            whole_status(*engine)
+        }),
+        Event::EngineSignIn { engine, .. } => Some(if scope.deltas {
+            let revision = engines.revision();
+            Event::EngineSignIn {
+                engine: *engine,
+                sign_in: engines.sign_in_state(*engine),
+                revision: Some(revision),
             }
-        }
-        Event::Browsers { browsers, revision } => {
-            let rev = app.browsers.revision();
-            *browsers = app.browsers.browsers();
-            *revision = scope.deltas.then_some(rev);
+        } else {
+            whole_status(*engine)
+        }),
+        Event::Browsers { .. } => {
+            let revision = app.browsers.revision();
+            Some(Event::Browsers {
+                browsers: app.browsers.browsers(),
+                revision: scope.deltas.then_some(revision),
+            })
         }
         Event::Hello { .. }
         | Event::Project { .. }
@@ -893,7 +1083,7 @@ fn refresh_live_event(app: &App, scope: &Since, event: &mut Event) {
         | Event::Live { .. }
         | Event::Suggestion { .. }
         | Event::EditorCall { .. }
-        | Event::Reset => {}
+        | Event::Reset => None,
     }
 }
 
@@ -1153,16 +1343,14 @@ impl StreamFilter {
         }
     }
 
-    fn apply(&mut self, envelope: Envelope, scope: &Since, is_live: bool) -> Option<Envelope> {
-        let mut envelope = scoped(envelope, scope)?;
+    fn apply(&mut self, envelope: Outgoing, scope: &Since, is_live: bool) -> Option<Outgoing> {
+        let envelope = scoped(envelope, scope)?;
         if !scope.deltas {
             return Some(envelope);
         }
-        match envelope.event {
-            Event::Run { mut run } => {
-                run.session_id = None;
-                run.config = None;
-                let meta = RunMeta::from(&run);
+        match &envelope.event {
+            Event::Run { run } => {
+                let meta = RunMeta::from(run);
                 let observed = !scope.summary || scope.thread.as_ref() == Some(&run.thread_id);
                 if run.status().is_live() {
                     if let Some(previous) = self.runs.get_mut(&run.id)
@@ -1172,15 +1360,13 @@ impl StreamFilter {
                             return None;
                         }
                         previous.usage = run.usage.clone();
-                        if !observed {
-                            return None;
-                        }
-                        envelope.event = Event::RunUsage {
-                            id: run.id,
-                            thread_id: run.thread_id,
-                            usage: run.usage,
-                        };
-                        return Some(envelope);
+                        return observed.then(|| {
+                            envelope.with(Event::RunUsage {
+                                id: run.id.clone(),
+                                thread_id: run.thread_id.clone(),
+                                usage: run.usage.clone(),
+                            })
+                        });
                     }
                     self.runs.insert(
                         run.id.clone(),
@@ -1193,22 +1379,27 @@ impl StreamFilter {
                     self.runs.remove(&run.id);
                     self.turn_holders.remove(&run.thread_id);
                 }
-                envelope.event = Event::Run { run };
-                Some(envelope)
+                Some(envelope.with(Event::Run {
+                    run: artisan_api::Run {
+                        session_id: None,
+                        config: None,
+                        ..run.clone()
+                    },
+                }))
             }
             Event::ItemState {
-                ref id,
-                ref thread_id,
+                id,
+                thread_id,
                 status,
                 holds_the_turn,
             } if scope.summary && scope.thread.as_ref() != Some(thread_id) => {
-                let changed = self.apply_item_state(thread_id, id, status, holds_the_turn);
+                let changed = self.apply_item_state(thread_id, id, *status, *holds_the_turn);
                 if is_live && !changed {
                     return None;
                 }
                 Some(envelope)
             }
-            Event::ThreadRemoved { ref thread_id } => {
+            Event::ThreadRemoved { thread_id } => {
                 self.waiting.remove(thread_id);
                 self.turn_holders.remove(thread_id);
                 Some(envelope)
@@ -1280,38 +1471,19 @@ impl StreamFilter {
     }
 }
 
-fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
-    if scope.view == View::Sidebar
-        && !matches!(
-            envelope.event,
-            Event::Project { .. }
-                | Event::Thread { .. }
-                | Event::ThreadRemoved { .. }
-                | Event::Item { .. }
-                | Event::ItemState { .. }
-                | Event::Run { .. }
-                | Event::EditorCall { .. }
-                | Event::Reset
-        )
-    {
+fn scoped(envelope: Outgoing, scope: &Since) -> Option<Outgoing> {
+    if !scope.sends(&envelope.event) {
         return None;
     }
-    if matches!(envelope.event, Event::Browsers { .. }) && !scope.browsers {
-        return None;
-    }
-    if !scope.summary {
-        return Some(envelope);
-    }
-    match &envelope.event {
-        Event::Item { item } if scope.thread.as_ref() != Some(&item.thread_id) => {
-            envelope.event = Event::ItemState {
+    Some(match &envelope.event {
+        Event::Item { item } if scope.summary && scope.thread.as_ref() != Some(&item.thread_id) => {
+            envelope.with(Event::ItemState {
                 id: item.id.clone(),
                 thread_id: item.thread_id.clone(),
                 status: item.status,
                 holds_the_turn: Some(item.holds_the_turn()),
-            };
+            })
         }
-        Event::Live { thread_id, .. } if scope.thread.as_ref() != Some(thread_id) => return None,
         Event::Hello { .. }
         | Event::Project { .. }
         | Event::Thread { .. }
@@ -1332,19 +1504,25 @@ fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
         | Event::Activity { .. }
         | Event::SettledThreads { .. }
         | Event::EditorCall { .. }
-        | Event::Reset => {}
+        | Event::Reset => envelope,
+    })
+}
+
+const fn drawn_in_a_conversation(target: &LiveTarget) -> bool {
+    match target {
+        LiveTarget::Text { .. } | LiveTarget::Reasoning { .. } | LiveTarget::Status { .. } => true,
+        LiveTarget::Shell { .. } | LiveTarget::Progress { .. } => false,
     }
-    Some(envelope)
 }
 
 async fn send(sender: &impl EnvelopeSink, seq: Option<Seq>, event: Event) -> Result<(), SinkError> {
-    sender
-        .send(Envelope {
-            seq,
-            live_revision: 0,
-            event,
-        })
-        .await
+    let envelope = Envelope {
+        seq,
+        live_revision: 0,
+        edits: None,
+        event,
+    };
+    sender.send(envelope.into()).await
 }
 
 #[cfg(test)]

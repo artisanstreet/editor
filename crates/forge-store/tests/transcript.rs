@@ -461,7 +461,6 @@ async fn a_thread_reopened_through_another_forge_generation_shows_its_writes() {
         user("Rig it", false),
     )
     .await;
-    let mut cursor = serving.head();
     serving.transcript_rows(&thread, TAIL).await.unwrap();
 
     let working = Store::join(directory.path()).unwrap();
@@ -473,7 +472,7 @@ async fn a_thread_reopened_through_another_forge_generation_shows_its_writes() {
         text("Rigged.", Phase::Final),
     )
     .await;
-    serving.synchronize(&mut cursor).await.unwrap();
+    serving.synchronize().await.unwrap();
 
     let reopened = serving.transcript_rows(&thread, TAIL).await.unwrap();
     assert_eq!(

@@ -1,10 +1,11 @@
+use crate::changes::{Publisher, Publishing};
 use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
 use crate::read::{self, tag, to_body, to_value};
 use crate::{
     CONTINUE_AFTER_RESTART_KEY, CreateThreadError, MAX_RESTART_CONTINUATIONS, RunMoved,
-    SendRejected, project_name,
+    SendRejected, SynchronizeError, project_name,
 };
 use artisan_api::{
     Continuation, CreateProject, CreateThread, Envelope, Event, Item, ItemId, ItemKind, Project,
@@ -123,13 +124,11 @@ pub(crate) struct Commits {
     pub(crate) attention: tokio::sync::broadcast::Sender<crate::Attention>,
     pub(crate) count: Arc<AtomicU64>,
     pub(crate) committed: std::sync::mpsc::SyncSender<()>,
-    pub(crate) watch: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl Commits {
     fn note(&self) {
-        let count = self.count.fetch_add(1, Ordering::AcqRel) + 1;
-        self.watch.send_replace(count);
+        self.count.fetch_add(1, Ordering::AcqRel);
         match self.committed.try_send(()) {
             Ok(()) | Err(std::sync::mpsc::TrySendError::Full(())) => {}
             Err(std::sync::mpsc::TrySendError::Disconnected(())) => {
@@ -141,9 +140,7 @@ impl Commits {
 
 pub(crate) struct Writer {
     conn: Connection,
-    head: Arc<AtomicU64>,
-    events: Option<crate::feed::Feed>,
-    hot: Arc<crate::hot::HotPages>,
+    publisher: Publisher,
     commits: Commits,
     lock_waits: Arc<tokio::sync::watch::Sender<u64>>,
     clock: artisan_api::WallClock,
@@ -157,23 +154,20 @@ enum OnHeldLock {
 
 impl Writer {
     pub(crate) fn new(
-        conn: Connection,
-        head: Arc<AtomicU64>,
-        events: Option<crate::feed::Feed>,
-        hot: Arc<crate::hot::HotPages>,
+        mut conn: Connection,
+        publishing: Publishing,
         commits: Commits,
         lock_waits: Arc<tokio::sync::watch::Sender<u64>>,
         clock: artisan_api::WallClock,
     ) -> Result<Self> {
-        let seq = read::max_seq(&conn)?;
-        head.store(seq, Ordering::Release);
         conn.pragma_update(None, "synchronous", "NORMAL")
             .at("set the commit durability")?;
+        let snapshot = conn.transaction().at("begin a read snapshot")?;
+        let publisher = Publisher::new(&snapshot, publishing)?;
+        snapshot.commit().at("finish a read snapshot")?;
         Ok(Self {
             conn,
-            head,
-            events,
-            hot,
+            publisher,
             commits,
             lock_waits,
             clock,
@@ -188,6 +182,18 @@ impl Writer {
 
     pub(crate) const fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    pub(crate) fn publish_peers(&mut self) -> Result<Seq, SynchronizeError> {
+        let published = self
+            .conn
+            .transaction()
+            .at("begin a read snapshot")
+            .and_then(|snapshot| self.publisher.publish_peers(&snapshot));
+        published.map_err(|cause| SynchronizeError {
+            cursor: self.publisher.through(),
+            cause: Box::new(cause),
+        })
     }
 
     pub(crate) fn transact_waiting_at_most<R, E: From<StorageError>>(
@@ -237,7 +243,7 @@ impl Writer {
                 }
             }
         };
-        let seq = read::max_seq(&sql).map_err(failed)?;
+        let (seq, peers) = self.publisher.prepare_commit(&sql).map_err(failed)?;
         let mut tx = Tx {
             sql,
             seq,
@@ -255,13 +261,7 @@ impl Writer {
                 tracing::trace!("no device notification service is attached");
             }
         }
-        self.hot.committed(&events);
-        self.head.fetch_max(seq, Ordering::AcqRel);
-        if let Some(feed) = &self.events {
-            for envelope in events {
-                feed.send(envelope);
-            }
-        }
+        self.publisher.committed(peers, seq, events);
         Ok(result)
     }
 }
@@ -568,6 +568,7 @@ impl Tx<'_> {
         self.events.push(Envelope {
             seq: Some(seq),
             live_revision: 0,
+            edits: None,
             event,
         });
     }
@@ -666,11 +667,9 @@ impl Tx<'_> {
         } else {
             let exists: bool = self
                 .sql
-                .query_row(
-                    include_str!("sql/state/thread_exists.sql"),
-                    [item.thread_id.as_str()],
-                    |row| row.get(0),
-                )
+                .prepare_cached(include_str!("sql/state/thread_exists.sql"))
+                .at("state/thread_exists.sql")?
+                .query_row([item.thread_id.as_str()], |row| row.get(0))
                 .at("state/thread_exists.sql")?;
             if !exists {
                 return Err(WriteFailure::ThreadNotFound {
@@ -733,7 +732,8 @@ impl Tx<'_> {
                 item: item.id.clone(),
             });
         }
-        self.emit(item.seq, Event::Item { item: item.clone() });
+        let change = read::item_change(self, item.clone())?;
+        self.events.push(change);
 
         Ok(item)
     }
@@ -795,10 +795,9 @@ impl Tx<'_> {
         self.save_thread(thread)?;
         if let Some(draft) = draft {
             self.sql
-                .execute(
-                    include_str!("sql/settings/clear_draft.sql"),
-                    params![draft.scope, draft.revision],
-                )
+                .prepare_cached(include_str!("sql/settings/clear_draft.sql"))
+                .at("settings/clear_draft.sql")?
+                .execute(params![draft.scope, draft.revision])
                 .at("settings/clear_draft.sql")?;
         }
         Ok(())
@@ -946,7 +945,9 @@ impl Tx<'_> {
             .map_or(0, |old| old.len());
         if body.len() > old_bytes {
             let stored: u64 = self
-                .query_row(include_str!("sql/settings/bytes.sql"), [], |row| row.get(0))
+                .prepare_cached(include_str!("sql/settings/bytes.sql"))
+                .at("settings/bytes.sql")?
+                .query_row([], |row| row.get(0))
                 .at("settings/bytes.sql")?;
             let bytes = (stored + body.len() as u64).saturating_sub(old_bytes as u64);
             if bytes > SETTINGS_BYTES {
@@ -1085,11 +1086,9 @@ impl Tx<'_> {
             return Ok(false);
         }
         let pending: bool = self
-            .query_row(
-                include_str!("sql/items/has_running_input.sql"),
-                [run.thread_id.as_str()],
-                |row| row.get(0),
-            )
+            .prepare_cached(include_str!("sql/items/has_running_input.sql"))
+            .at("items/has_running_input.sql")?
+            .query_row([run.thread_id.as_str()], |row| row.get(0))
             .at("items/has_running_input.sql")?;
         if pending {
             return Ok(false);

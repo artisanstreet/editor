@@ -2,8 +2,8 @@ use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
 use artisan_api::{
-    Envelope, Event, Item, ItemId, ItemsPage, ItemsQuery, Project, ProjectId, Run, RunId, Seq,
-    Thread, ThreadId, WorkSpan,
+    EditTotals, Envelope, Event, Item, ItemId, ItemsPage, ItemsQuery, Project, ProjectId, Run,
+    RunId, Seq, Thread, ThreadEdits, ThreadId, WorkSpan,
 };
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -888,9 +888,10 @@ pub(crate) fn changes_since(
             "thread_removed" => Event::ThreadRemoved {
                 thread_id: from_body(&body)?,
             },
-            "item" => Event::Item {
-                item: from_body(&body)?,
-            },
+            "item" => {
+                envelopes.push(item_change(conn, from_body(&body)?)?);
+                continue;
+            }
             "item_state" => {
                 #[derive(serde::Deserialize)]
                 struct ItemState {
@@ -931,6 +932,7 @@ pub(crate) fn changes_since(
         envelopes.push(Envelope {
             seq: Some(seq),
             live_revision: 0,
+            edits: None,
             event,
         });
     }
@@ -938,6 +940,30 @@ pub(crate) fn changes_since(
         return Ok(None);
     }
     Ok(Some(envelopes))
+}
+
+pub(crate) fn item_change(conn: &Connection, item: Item) -> Result<Envelope> {
+    Ok(Envelope {
+        seq: Some(item.seq),
+        live_revision: 0,
+        edits: Some(thread_edits(conn, &item.thread_id)?),
+        event: Event::Item { item },
+    })
+}
+
+fn thread_edits(conn: &Connection, thread: &ThreadId) -> Result<ThreadEdits> {
+    let totals = conn
+        .prepare_cached(include_str!("sql/inspector/edit_totals.sql"))
+        .at("inspector/edit_totals.sql")?
+        .query_row([thread.as_str()], |row| {
+            Ok(EditTotals {
+                added: row.get(0)?,
+                removed: row.get(1)?,
+            })
+        })
+        .optional()
+        .at("inspector/edit_totals.sql")?;
+    Ok(totals.map_or(ThreadEdits::Unedited, ThreadEdits::Edited))
 }
 
 const OUTLINE_ENTRIES: u32 = 1024;
@@ -979,19 +1005,7 @@ pub(crate) fn inspector(
         include_str!("sql/inspector/questions.sql"),
         [thread.as_str()],
     )?;
-    let edits = conn
-        .query_row(
-            include_str!("sql/inspector/edit_totals.sql"),
-            [thread.as_str()],
-            |row| {
-                Ok(artisan_api::EditTotals {
-                    added: row.get(0)?,
-                    removed: row.get(1)?,
-                })
-            },
-        )
-        .optional()
-        .at("inspector/edit_totals.sql")?;
+    let edits = thread_edits(conn, thread)?.totals();
     let outline_revision: Seq = conn
         .prepare_cached(include_str!("sql/inspector/outline_revision.sql"))
         .at("inspector/outline_revision.sql")?

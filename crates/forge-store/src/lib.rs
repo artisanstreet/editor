@@ -1,6 +1,7 @@
 mod account_settings;
 pub mod admin;
 mod blobs;
+mod changes;
 mod collection;
 mod content;
 pub mod daemon;
@@ -10,12 +11,12 @@ mod encoded;
 mod environment;
 mod error;
 mod feed;
-pub mod hot;
 mod items;
 pub mod memories;
 mod pairing;
 mod progress;
 mod read;
+mod readers;
 mod recall;
 mod resources;
 mod retained;
@@ -35,16 +36,17 @@ mod writer;
 
 use crate::error::AtStep as _;
 use artisan_api::{
-    BlobHash, DeviceId, Envelope, Event, Item, ItemId, ItemKind, Project, ProjectId, Run, RunId,
-    Seq, Status, Thread, ThreadId, Timestamp,
+    BlobHash, DeviceId, Event, Item, ItemId, ItemKind, Project, ProjectId, Run, RunId, Seq, Status,
+    Thread, ThreadId, Timestamp,
 };
 use pairing::{Authorizer, Devices};
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
 use writer::{Job, Tx, Writer};
 
 pub use account_settings::{
@@ -56,6 +58,7 @@ pub use blobs::{
     InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,
     MAX_MESSAGE_IMAGES, PutBlobError, PutImageError, PutImageFileError,
 };
+pub use changes::{ChangesPage, ChangesPageError, PeerCommits};
 pub use collection::{AnswerRefused, MAX_COLLECTION_BYTES};
 pub use content::{
     ContentError, Damage, MAX_FIELD_BYTES, MAX_FIELD_ENTRIES, MAX_ITEM_BYTES, MAX_SOURCE_BYTES,
@@ -65,7 +68,7 @@ pub use data_lock::{
 };
 pub use environment::{Connections, Environment};
 pub use error::StorageError;
-pub use feed::Subscription;
+pub use feed::{Change, Follower, Published, Subscription};
 pub use items::{
     AcceptInputsError, Acceptance, AgentByAddressError, AnswerFailure, AnswerQuestionError,
     AwaitingItemsError, BeginRunError, CancelInputsError, CancelledItemsError, CarriedItemsError,
@@ -135,9 +138,9 @@ pub use writer::{
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
 
-const CHANGES: feed::Budget = feed::Budget {
+const UNREAD_LIVE: feed::LiveLimit = feed::LiveLimit {
     bytes: 32 * 1024 * 1024,
-    envelopes: 8192,
+    events: 8192,
 };
 const READ_SLOTS: usize = 4;
 const SCAN_SLOTS: usize = 2;
@@ -153,6 +156,7 @@ const WRITE_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const SMALL_WRITE_BYTES: usize = 4 * 1024;
 const BLOB_UPLOADS: usize = 4;
 const VARIANT_SLOTS: usize = 2;
+const EVERY_STATEMENT: usize = usize::MAX;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub const CONTINUE_AFTER_RESTART_KEY: &str = "continue_after_restart";
 pub const MAX_RESTART_CONTINUATIONS: usize = 3;
@@ -309,7 +313,7 @@ impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Store")
             .field("database", &self.inner.database)
-            .field("head", &self.inner.head)
+            .field("head", &self.head())
             .finish_non_exhaustive()
     }
 }
@@ -332,20 +336,15 @@ impl Attention {
 struct Inner {
     jobs: mpsc::Sender<Job>,
     queued_write_bytes: Arc<Semaphore>,
-    events: feed::Feed,
+    published: changes::Publishing,
     attention: broadcast::Sender<Attention>,
-    local_live: feed::Feed,
     revocations: broadcast::Sender<DeviceId>,
-    head: Arc<AtomicU64>,
-    live_revision: AtomicU64,
     commits: Arc<AtomicU64>,
-    committed: Arc<watch::Sender<u64>>,
     lock_waits: Arc<watch::Sender<u64>>,
-    readers: Mutex<Vec<Connection>>,
+    readers: readers::Idle,
     reads: AtomicU64,
     read_slots: Arc<Semaphore>,
     scan_slots: Arc<Semaphore>,
-    hot: Arc<hot::HotPages>,
     index_build: Arc<Semaphore>,
     recall_index: watch::Receiver<RecallIndex>,
     authorizer: Authorizer,
@@ -367,6 +366,7 @@ struct Threads {
     recall: Option<recall::Builder>,
     writer: Option<std::thread::JoinHandle<()>>,
     checkpointer: Option<std::thread::JoinHandle<()>>,
+    readers: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Threads {
@@ -382,6 +382,7 @@ impl Threads {
             }
             drop(self.writer.take());
             drop(self.checkpointer.take());
+            drop(self.readers.take());
             return Ok(());
         }
         if let Some(recall) = self.recall.take() {
@@ -395,6 +396,7 @@ impl Threads {
                 self.checkpointer.take(),
                 ShutdownError::CheckpointerPanicked,
             ),
+            (self.readers.take(), ShutdownError::ReadersPanicked),
         ] {
             if let Some(thread) = thread {
                 thread.join().map_err(|_panic| panicked)?;
@@ -415,6 +417,8 @@ impl Drop for Threads {
 fn open_database(connections: &Connections, path: &Path) -> Result<Connection> {
     let opened = connections.open(path).and_then(|conn| {
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.set_prepared_statement_cache_capacity(EVERY_STATEMENT);
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         Ok(conn)
     });
     opened.map_err(|source| StorageError::Open {
@@ -565,6 +569,8 @@ pub enum ShutdownError {
     WriterPanicked,
     #[error("the Forge store checkpointer panicked")]
     CheckpointerPanicked,
+    #[error("the Forge store's reader opener panicked")]
+    ReadersPanicked,
     #[error("the Forge store's recall index builder panicked")]
     RecallBuilderPanicked,
 }
@@ -939,24 +945,18 @@ impl Store {
             Opening::Join => Opened::Joined,
         };
 
-        let events = feed::Feed::new(CHANGES);
+        let published = changes::Publishing::to(feed::Feed::new(UNREAD_LIVE));
         let (attention, _) = broadcast::channel(256);
-        let head = Arc::new(AtomicU64::new(0));
-        let hot = Arc::new(hot::HotPages::default());
         let commits = Arc::new(AtomicU64::new(0));
-        let committed_watch = Arc::new(watch::Sender::new(0));
         let lock_waits = Arc::new(watch::Sender::new(0));
         let (committed, wakes) = std::sync::mpsc::sync_channel(1);
         let mut writer = Writer::new(
             conn,
-            Arc::clone(&head),
-            matches!(opened, Opened::Upgraded { .. }).then(|| events.clone()),
-            Arc::clone(&hot),
+            published.clone(),
             writer::Commits {
                 attention: attention.clone(),
                 count: Arc::clone(&commits),
                 committed,
-                watch: Arc::clone(&committed_watch),
             },
             Arc::clone(&lock_waits),
             clock.clone(),
@@ -982,7 +982,15 @@ impl Store {
         let checkpoint_conn = open_database(&connections, &database).map_err(prepare)?;
         threads.checkpointer = Some(spawn_checkpointer(checkpoint_conn, &commits, wakes)?);
 
-        let first_reader = open_database(&connections, &database).map_err(prepare)?;
+        let readers = readers::Idle::default();
+        threads.readers = Some(
+            readers
+                .open_ahead(connections.clone(), database.clone())
+                .map_err(|source| OpenStoreError::Spawn {
+                    thread: "readers",
+                    source,
+                })?,
+        );
         let revocations = broadcast::channel(64).0;
         let (authorizer, device_watch) =
             start_devices(&connections, &database, revocations.clone())?;
@@ -990,20 +998,15 @@ impl Store {
             inner: Arc::new(Inner {
                 jobs,
                 queued_write_bytes: Arc::new(Semaphore::new(WRITE_QUEUE_BYTES)),
-                events,
+                published,
                 attention,
-                local_live: feed::Feed::new(CHANGES),
                 revocations,
-                head,
-                live_revision: AtomicU64::new(0),
                 commits,
-                committed: committed_watch,
                 lock_waits,
-                readers: Mutex::new(vec![first_reader]),
+                readers,
                 reads: AtomicU64::new(0),
                 read_slots: Arc::new(Semaphore::new(READ_SLOTS)),
                 scan_slots: Arc::new(Semaphore::new(SCAN_SLOTS)),
-                hot,
                 index_build: Arc::new(Semaphore::new(1)),
                 recall_index,
                 authorizer,
@@ -1060,40 +1063,69 @@ impl Store {
 
     #[must_use]
     pub fn subscribe(&self) -> Subscription {
-        self.inner.events.subscribe()
+        self.inner
+            .published
+            .feed
+            .subscribe(feed::Interest::Everything)
     }
 
     #[must_use]
-    pub fn retained_change_bytes(&self) -> usize {
-        self.inner.events.retained_bytes()
+    pub fn subscribe_only(
+        &self,
+        wanted: impl Fn(&Event) -> bool + Send + Sync + 'static,
+    ) -> Subscription {
+        self.inner
+            .published
+            .feed
+            .subscribe(feed::Interest::Only(Box::new(wanted)))
     }
 
     #[must_use]
-    pub fn retained_changes(&self) -> usize {
-        self.inner.events.retained_envelopes()
-    }
-
-    pub fn publish_live(&self, event: Event) {
-        self.inner.local_live.send(Envelope {
-            seq: None,
-            live_revision: 0,
-            event: event.clone(),
-        });
-        self.relay_live(event);
+    pub fn subscribe_peer_commits(&self) -> Subscription {
+        self.inner
+            .published
+            .feed
+            .subscribe(feed::Interest::PeerCommits)
     }
 
     #[must_use]
     pub fn subscribe_local_live(&self) -> Subscription {
-        self.inner.local_live.subscribe()
+        self.inner
+            .published
+            .feed
+            .subscribe(feed::Interest::LocalLive)
+    }
+
+    #[must_use]
+    pub fn follow(&self, wanted: impl Fn(&Event) -> bool + Send + Sync + 'static) -> Follower {
+        self.inner
+            .published
+            .feed
+            .follow(feed::Interest::Only(Box::new(wanted)))
+    }
+
+    #[must_use]
+    pub fn unread_events(&self) -> usize {
+        self.inner.published.feed.unread_events()
+    }
+
+    #[must_use]
+    pub fn unread_live_bytes(&self) -> usize {
+        self.inner.published.feed.unread_live_bytes()
+    }
+
+    pub fn publish_live(&self, event: Event) {
+        self.inner
+            .published
+            .feed
+            .publish_live(event, feed::Origin::Local);
     }
 
     pub fn relay_live(&self, event: Event) {
-        let live_revision = self.inner.live_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.inner.events.send(Envelope {
-            seq: None,
-            live_revision,
-            event,
-        });
+        self.inner
+            .published
+            .feed
+            .publish_live(event, feed::Origin::Relayed);
     }
 
     #[must_use]
@@ -1102,8 +1134,13 @@ impl Store {
     }
 
     #[must_use]
-    pub fn watch_commits(&self) -> watch::Receiver<u64> {
-        self.inner.committed.subscribe()
+    pub fn watch_own_commits(&self) -> watch::Receiver<Seq> {
+        self.inner.published.own_commits.subscribe()
+    }
+
+    #[must_use]
+    pub fn watch_peer_commits(&self) -> watch::Receiver<PeerCommits> {
+        self.inner.published.peer_commits.subscribe()
     }
 
     #[must_use]
@@ -1118,39 +1155,23 @@ impl Store {
 
     #[must_use]
     pub fn live_revision(&self) -> u64 {
-        self.inner.live_revision.load(Ordering::Acquire)
+        self.inner.published.feed.live_revision()
     }
 
     #[must_use]
     pub fn head(&self) -> Seq {
-        self.inner.head.load(Ordering::Acquire)
+        self.inner.published.head.load(Ordering::Acquire)
     }
 
-    pub async fn synchronize(&self, cursor: &mut Seq) -> Result<(), SynchronizeError> {
-        let from = *cursor;
+    pub async fn synchronize(&self) -> Result<Seq, SynchronizeError> {
         let failed = |cause| SynchronizeError {
-            cursor: from,
+            cursor: self.head(),
             cause: Box::new(cause),
         };
-        let changes = self
-            .read(move |conn| read::changes_since(conn, from, 20_000, false, None))
+        let permit = self.queue_write(SMALL_WRITE_BYTES).await.map_err(failed)?;
+        self.on_writer(permit, Writer::publish_peers)
             .await
-            .map_err(failed)?;
-        if let Some(changes) = changes {
-            self.inner.hot.committed(&changes);
-            for envelope in changes {
-                if let Some(seq) = envelope.seq {
-                    *cursor = (*cursor).max(seq);
-                }
-                self.inner.events.send(envelope);
-            }
-        } else {
-            *cursor = self.read(read::max_seq).await.map_err(failed)?;
-            self.inner.hot.reset();
-            self.relay_live(Event::Reset);
-        }
-        self.inner.head.fetch_max(*cursor, Ordering::AcqRel);
-        Ok(())
+            .map_err(failed)?
     }
 
     pub async fn recover_thread(&self, thread: ThreadId) -> Result<(), RecoverThreadError> {
@@ -1166,7 +1187,7 @@ impl Store {
     pub async fn running_threads(&self) -> Result<Vec<ThreadId>, RunningThreadsError> {
         self.read(|conn| {
             let mut statement = conn
-                .prepare(include_str!("sql/recovery/threads.sql"))
+                .prepare_cached(include_str!("sql/recovery/threads.sql"))
                 .at("recovery/threads.sql")?;
             statement
                 .query_map([], |row| Ok(ThreadId::from(row.get::<_, String>(0)?)))
@@ -1195,46 +1216,36 @@ impl Store {
         E: From<StorageError> + Send + 'static,
         F: FnOnce(&mut Tx<'_>) -> Result<R, E> + Send + 'static,
     {
+        let permit = self.queue_write(bytes).await?;
+        self.on_writer(permit, move |writer| writer.transact(job))
+            .await?
+    }
+
+    async fn queue_write(&self, bytes: usize) -> Result<OwnedSemaphorePermit> {
         let charged = u32::try_from(bytes.clamp(SMALL_WRITE_BYTES, WRITE_QUEUE_BYTES))
             .expect("invariant: the write queue's byte budget fits a semaphore");
-        let permit = Arc::clone(&self.inner.queued_write_bytes)
+        Arc::clone(&self.inner.queued_write_bytes)
             .acquire_many_owned(charged)
             .await
-            .map_err(|_closed| StorageError::WriterStopped)?;
+            .map_err(|_closed| StorageError::WriterStopped)
+    }
+
+    async fn on_writer<R: Send + 'static>(
+        &self,
+        permit: OwnedSemaphorePermit,
+        job: impl FnOnce(&mut Writer) -> R + Send + 'static,
+    ) -> Result<R> {
         let (reply, result) = oneshot::channel();
         self.inner
             .jobs
             .send(Box::new(move |writer: &mut Writer| {
-                let outcome = writer.transact(job);
+                let outcome = job(writer);
                 drop(permit);
                 let _requester_gone = reply.send(outcome);
             }))
             .await
             .map_err(|_unsent_job| StorageError::WriterStopped)?;
-        result.await.map_err(StorageError::WriteDropped)?
-    }
-
-    async fn tail_page<E, F>(
-        &self,
-        thread: &ThreadId,
-        tail: Option<hot::Tail>,
-        query: F,
-    ) -> Result<artisan_api::ItemsPage, E>
-    where
-        E: From<StorageError> + Send + 'static,
-        F: FnOnce(&Connection) -> Result<artisan_api::ItemsPage, E> + Send + 'static,
-    {
-        let Some(tail) = tail else {
-            return self.read(query).await;
-        };
-        match self.inner.hot.lookup(thread, &tail) {
-            hot::Lookup::Hit(page) => Ok(artisan_api::ItemsPage::clone(&page)),
-            hot::Lookup::Miss(read_at) => {
-                let page = self.read(query).await?;
-                self.inner.hot.hold(thread, tail, read_at, &page);
-                Ok(page)
-            }
-        }
+        result.await.map_err(StorageError::WriteDropped)
     }
 
     #[must_use]
@@ -1300,20 +1311,12 @@ impl Inner {
         &self,
         query: impl FnOnce(&Connection) -> Result<R, E>,
     ) -> Result<R, E> {
-        let pooled = self
-            .readers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
-        let conn = match pooled {
+        let conn = match self.readers.take() {
             Some(conn) => conn,
-            None => open_database(&self.connections, &self.database)?,
+            None => readers::open(&self.connections, &self.database)?,
         };
         let result = query(&conn);
-        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
-        if readers.len() < READERS_KEPT {
-            readers.push(conn);
-        }
+        self.readers.put(conn);
         result
     }
 }

@@ -14,6 +14,7 @@ use forge_runs::{
         Command, Member, Overlap, PROTOCOL, Phase, Registry, RegistryFileError, Reply, ReplyFailure,
     },
 };
+use forge_store::{PeerCommits, Store, Subscription};
 use futures::StreamExt as _;
 use std::{
     collections::{BTreeSet, HashSet},
@@ -22,7 +23,7 @@ use std::{
 };
 use tokio::{
     net::TcpListener,
-    sync::{Notify, watch},
+    sync::{Notify, broadcast::error::RecvError, watch},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -62,7 +63,7 @@ pub(crate) async fn prepare(
             address,
             pid: std::process::id(),
             protocol: PROTOCOL,
-            schema: forge_store::Store::schema_version(),
+            schema: Store::schema_version(),
         })
         .map_err(|source| PrepareGenerationError::Register { address, source })?;
     Ok((generation, listener))
@@ -155,9 +156,8 @@ enum Frame {
 }
 
 struct Following {
-    live: forge_store::Subscription,
-    durable: forge_store::Subscription,
-    commits: u64,
+    live: Subscription,
+    own_commits: watch::Receiver<artisan_api::Seq>,
     held: watch::Receiver<u64>,
     overlap: watch::Receiver<Overlap>,
     holds: Option<BTreeSet<artisan_api::ThreadId>>,
@@ -182,13 +182,14 @@ impl Following {
             tokio::select! {
                 received = self.live.recv() => {
                     let envelope = match received {
-                        Ok(envelope) => envelope,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Envelope {
+                        Ok(published) => Envelope::clone(&published),
+                        Err(RecvError::Lagged(_)) => Envelope {
                             seq: None,
                             live_revision: 0,
+                            edits: None,
                             event: artisan_api::Event::Reset,
                         },
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                        Err(RecvError::Closed) => return None,
                     };
                     if matches!(envelope.event, artisan_api::Event::Browsers { .. }) {
                         continue;
@@ -197,17 +198,9 @@ impl Following {
                         envelope: Box::new(envelope),
                     });
                 }
-                received = self.durable.recv() => {
-                    let durable = match received {
-                        Ok(envelope) => envelope.seq.is_some(),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                    };
-                    let commits = self.hub.store().commits();
-                    if durable && commits != self.commits {
-                        self.commits = commits;
-                        return Some(Frame::Committed);
-                    }
+                changed = self.own_commits.changed() => {
+                    changed.ok()?;
+                    return Some(Frame::Committed);
                 }
                 changed = self.held.changed() => {
                     changed.ok()?;
@@ -236,8 +229,7 @@ async fn live(State(service): State<Service>, headers: HeaderMap) -> Response {
     let store = service.hub.store();
     let following = Following {
         live: store.subscribe_local_live(),
-        durable: store.subscribe(),
-        commits: store.commits(),
+        own_commits: store.watch_own_commits(),
         held: service.hub.watch_held(),
         overlap: generation.watch(),
         holds: None,
@@ -281,7 +273,6 @@ fn start_control(
             tracing::error!(error = %error, "generation control stopped");
         }
     });
-    tasks.spawn(synchronize(hub.clone(), stop.clone(), tasks.clone()));
 }
 
 #[derive(Default)]
@@ -290,50 +281,120 @@ struct Wake {
     peers: Notify,
 }
 
-enum Cause {
-    Committed,
-    Peers,
+const READ_AGAIN_SOONEST: Duration = Duration::from_millis(50);
+const READ_AGAIN_LATEST: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PeerReads {
+    Working,
+    Failing {
+        again: tokio::time::Instant,
+        pause: Duration,
+    },
 }
 
-async fn synchronize(hub: Hub, stop: CancellationToken, tasks: TaskTracker) {
-    let Some(generation) = hub.generation().cloned() else {
-        return;
-    };
-    let mut overlap = generation.watch();
-    let mut local_commits = hub.store().watch_commits();
-    let mut cursor = hub.store().head();
-    let mut peers = HashSet::new();
-    let wake = Arc::new(Wake::default());
-    let mut last: Option<tokio::time::Instant> = None;
-    loop {
-        let overlapping = overlap.borrow_and_update().overlapping();
-        let cause = tokio::select! {
-            () = stop.cancelled() => break,
-            changed = local_commits.changed() => if changed.is_err() { break } else { Cause::Committed },
-            () = wake.committed.notified(), if overlapping => Cause::Committed,
-            () = wake.peers.notified(), if overlapping => Cause::Peers,
-            changed = overlap.changed() => if changed.is_err() { break } else { Cause::Peers },
+impl PeerReads {
+    fn failed(self) -> Self {
+        let pause = match self {
+            Self::Working => READ_AGAIN_SOONEST,
+            Self::Failing { pause, .. } => pause.saturating_mul(2).min(READ_AGAIN_LATEST),
         };
-        if let Some(previous) = last {
-            tokio::select! {
-                () = stop.cancelled() => break,
-                () = tokio::time::sleep_until(previous + SYNC_SOONEST) => {}
+        Self::Failing {
+            again: tokio::time::Instant::now() + pause,
+            pause,
+        }
+    }
+
+    fn observed(self, commits: PeerCommits) -> Self {
+        match (self, commits) {
+            (Self::Working, PeerCommits::Unread) => self.failed(),
+            (Self::Working, PeerCommits::Published)
+            | (Self::Failing { .. }, PeerCommits::Published | PeerCommits::Unread) => self,
+        }
+    }
+
+    pub(crate) async fn publish(self, store: &Store) -> Self {
+        let error = match store.synchronize().await {
+            Ok(_through) => return Self::Working,
+            Err(error) => error,
+        };
+        let next = self.failed();
+        tracing::warn!(
+            cursor = error.cursor,
+            retry = ?next,
+            error = diagnostics::chain(&error),
+            "read the changes another generation committed"
+        );
+        next
+    }
+
+    pub(crate) async fn due(self) {
+        match self {
+            Self::Working => std::future::pending().await,
+            Self::Failing { again, .. } => tokio::time::sleep_until(again).await,
+        }
+    }
+}
+
+pub(crate) async fn publish_peer_commits(
+    store: &Store,
+    committed: &Notify,
+    stop: &CancellationToken,
+) {
+    let mut commits = store.watch_peer_commits();
+    let mut reads = PeerReads::Working;
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = committed.notified(), if reads == PeerReads::Working => {}
+            () = reads.due() => {}
+            changed = commits.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                reads = reads.observed(*commits.borrow_and_update());
+                continue;
             }
         }
-        last = Some(tokio::time::Instant::now());
-        if let Err(error) = hub.store().synchronize(&mut cursor).await {
-            tracing::warn!(
-                generation = %generation.member().id,
-                error = diagnostics::chain(&error),
-                "synchronize generation store"
-            );
+        reads = tokio::select! {
+            () = stop.cancelled() => return,
+            reads = reads.publish(store) => reads,
+        };
+    }
+}
+
+async fn act_on_peer_commits(hub: Hub, mut commits: Subscription, stop: CancellationToken) {
+    loop {
+        let received = tokio::select! {
+            () = stop.cancelled() => return,
+            received = commits.recv() => received,
+        };
+        match received {
+            Ok(commit) => hub.peer_committed(&commit.event),
+            Err(RecvError::Lagged(_)) => hub.runtime_changed(),
+            Err(RecvError::Closed) => return,
         }
-        if !overlapping && matches!(cause, Cause::Committed) {
-            continue;
+    }
+}
+
+async fn follow_generations(
+    hub: Hub,
+    generation: forge_runs::runtime::Generation,
+    wake: Arc<Wake>,
+    stop: CancellationToken,
+    tasks: TaskTracker,
+) {
+    let mut overlap = generation.watch();
+    let mut peers = HashSet::new();
+    loop {
+        let overlapping = overlap.borrow_and_update().overlapping();
+        tokio::select! {
+            () = stop.cancelled() => break,
+            () = wake.peers.notified(), if overlapping => {}
+            changed = overlap.changed() => if changed.is_err() { break },
         }
-        if matches!(cause, Cause::Peers) {
-            follow(&hub, &generation, &mut peers, &wake, &stop, &tasks).await;
-        }
+        wake.committed.notify_one();
+        follow(&hub, &generation, &mut peers, &wake, &stop, &tasks).await;
         hub.runtime_changed();
     }
 }
@@ -378,7 +439,6 @@ async fn follow(
     }
 }
 
-const SYNC_SOONEST: Duration = Duration::from_millis(50);
 const RELAY_RETRY_SOONEST: Duration = Duration::from_millis(100);
 const RELAY_RETRY_LATEST: Duration = Duration::from_secs(10);
 
@@ -391,6 +451,7 @@ async fn relay_peer(hub: Hub, member: Member, stop: CancellationToken, wake: Arc
                 if let Err(error) = result { tracing::debug!(generation = %member.id, error = diagnostics::chain(&error), "live relay"); }
             }
         }
+        wake.committed.notify_one();
         wake.peers.notify_one();
         let Some(generation) = hub.generation() else {
             break;
@@ -420,9 +481,26 @@ pub(crate) fn start(
     let (report, port) = watch::channel(None);
     let stop = app.shutdown.clone();
     let tasks = app.tasks.clone();
+    let wake = Arc::new(Wake::default());
+    tasks.spawn(act_on_peer_commits(
+        app.hub.clone(),
+        app.hub.store().subscribe_peer_commits(),
+        stop.clone(),
+    ));
+    tasks.spawn({
+        let (store, wake, stop) = (app.hub.store().clone(), Arc::clone(&wake), stop.clone());
+        async move { publish_peer_commits(&store, &wake.committed, &stop).await }
+    });
     match (app.hub.generation().cloned(), control) {
         (Some(generation), Some(listener)) => {
             start_control(&app.hub, listener, port, &stop, drain, &tasks);
+            tasks.spawn(follow_generations(
+                app.hub.clone(),
+                generation.clone(),
+                wake,
+                stop.clone(),
+                tasks.clone(),
+            ));
             tasks.spawn(primary_services(data, app, stop, generation, report));
         }
         (None, None) => {

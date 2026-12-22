@@ -1,3 +1,4 @@
+mod peer_commits;
 mod registry;
 
 pub use registry::{

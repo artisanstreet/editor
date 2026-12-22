@@ -381,22 +381,19 @@ impl TunnelSink {
     }
 }
 
+fn event_frame(stream: &str, envelope: &str) -> Vec<u8> {
+    format!(r#"{{"$event":{{"stream":"{stream}","envelope":{envelope}}}}}"#).into_bytes()
+}
+
 impl crate::events::EnvelopeSink for TunnelSink {
-    async fn send(&self, envelope: artisan_api::Envelope) -> Result<(), crate::events::SinkError> {
-        let seq = envelope.seq;
-        let frame = |envelope: &artisan_api::Envelope| {
-            serde_json::to_vec(&serde_json::json!({
-                "$event": {"stream": self.name(), "envelope": envelope},
-            }))
-            .map_err(|source| crate::events::SinkError::Encode { seq, source })
-        };
-        let mut bytes = frame(&envelope)?;
+    async fn send(
+        &self,
+        envelope: crate::events::Outgoing,
+    ) -> Result<(), crate::events::SinkError> {
+        let stream = self.name();
+        let mut bytes = event_frame(&stream, &envelope.json()?);
         if bytes.len() > QUEUED_BYTES {
-            bytes = frame(&artisan_api::Envelope {
-                seq: None,
-                live_revision: 0,
-                event: artisan_api::Event::Reset,
-            })?;
+            bytes = event_frame(&stream, &crate::events::Outgoing::reset().json()?);
         }
         if self
             .outbound

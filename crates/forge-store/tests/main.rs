@@ -12,8 +12,6 @@ mod daemon;
 mod feed;
 #[path = "handoff.rs"]
 mod handoff;
-#[path = "hot.rs"]
-mod hot;
 #[path = "items.rs"]
 mod items;
 #[path = "memories.rs"]

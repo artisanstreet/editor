@@ -1,3 +1,4 @@
+use crate::generation::{PeerReads, publish_peer_commits};
 use crate::{ServeConfig, start_generation_with_harness};
 use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
@@ -287,7 +288,7 @@ async fn new_turns_use_the_replacement_while_old_turns_keep_their_identity_and_c
         .send_message(&threads[0], message("steered"))
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10),async {loop {if matches!(events.recv().await.unwrap().event,artisan_api::Event::Live {text,..} if text=="old:steered") {break;}}}).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10),async {loop {if matches!(&events.recv().await.unwrap().event,artisan_api::Event::Live {text,..} if text=="old:steered") {break;}}}).await.unwrap();
     let question = awaiting_question(&store).await;
     replacement
         .answer(
@@ -300,7 +301,7 @@ async fn new_turns_use_the_replacement_while_old_turns_keep_their_identity_and_c
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10),async {loop {if matches!(events.recv().await.unwrap().event,artisan_api::Event::Live {text,..} if text=="old:answered") {break;}}}).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10),async {loop {if matches!(&events.recv().await.unwrap().event,artisan_api::Event::Live {text,..} if text=="old:answered") {break;}}}).await.unwrap();
     assert_eq!(
         store.latest_run(&threads[0]).await.unwrap().unwrap().id,
         original.id
@@ -660,7 +661,7 @@ async fn a_lone_generation_streams_what_it_stores_without_a_reload() {
         test_support::wait::LIVENESS,
         async {
             loop {
-                if matches!(events.recv().await.unwrap().event, artisan_api::Event::Project { project } if project.id == id)
+                if matches!(&events.recv().await.unwrap().event, artisan_api::Event::Project { project } if project.id == id)
                 {
                     break;
                 }
@@ -669,4 +670,372 @@ async fn a_lone_generation_streams_what_it_stores_without_a_reload() {
     )
     .await;
     runtime::request(&member, &Command::Stop).await.unwrap();
+}
+
+fn suggestion(text: &str) -> artisan_api::Event {
+    artisan_api::Event::Suggestion {
+        thread_id: ThreadId::from("anywhere"),
+        text: Some(text.to_owned()),
+    }
+}
+
+async fn suggestions_through(
+    events: &mut forge_store::Subscription,
+    last: &str,
+) -> Vec<Option<String>> {
+    test_support::wait::within(
+        "a suggestion from the other generation",
+        test_support::wait::LIVENESS,
+        async {
+            let mut seen = Vec::new();
+            loop {
+                let published = events.recv().await.expect("the store stays open");
+                if let artisan_api::Event::Suggestion { text, .. } = &published.event {
+                    seen.push(text.clone());
+                    if text.as_deref() == Some(last) {
+                        return seen;
+                    }
+                }
+            }
+        },
+    )
+    .await
+}
+
+async fn relaying_both_ways(overlap: &Overlap) {
+    for (from, to) in [(&overlap.old, &overlap.new), (&overlap.new, &overlap.old)] {
+        let mut arriving = to.store().subscribe();
+        test_support::wait::within(
+            "live events to reach the other generation",
+            test_support::wait::LIVENESS,
+            async {
+                let mut probes = tokio::time::interval(Duration::from_millis(20));
+                loop {
+                    tokio::select! {
+                        _ = probes.tick() => from.store().publish_live(artisan_api::Event::Setting {
+                            key: "probe".into(),
+                            value: serde_json::Value::Null,
+                        }),
+                        published = arriving.recv() => if matches!(
+                            &published.expect("the store stays open").event,
+                            artisan_api::Event::Setting { key, .. } if key == "probe"
+                        ) {
+                            return;
+                        },
+                    }
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_delta_arrives_once_on_each_of_two_generations() {
+    let overlap = overlap(&["hold"]).await;
+    overlapping(&overlap.new).await;
+    overlapping(&overlap.old).await;
+    relaying_both_ways(&overlap).await;
+    let mut on_old = overlap.old.store().subscribe();
+    let mut on_new = overlap.new.store().subscribe();
+
+    overlap.old.store().publish_live(suggestion("from old"));
+    let mut seen_on_new = suggestions_through(&mut on_new, "from old").await;
+    overlap.new.store().publish_live(suggestion("from new"));
+    let seen_on_old = suggestions_through(&mut on_old, "from new").await;
+    overlap.old.store().publish_live(suggestion("last"));
+    seen_on_new.extend(suggestions_through(&mut on_new, "last").await);
+
+    let texts = |texts: &[&str]| -> Vec<Option<String>> {
+        texts.iter().map(|text| Some((*text).to_owned())).collect()
+    };
+    assert_eq!(seen_on_old, texts(&["from old", "from new"]));
+    assert_eq!(seen_on_new, texts(&["from old", "from new", "last"]));
+    runtime::request(&overlap.new_member, &Command::Stop)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_one_generation_commits_reaches_the_other_ones_clients_once_and_in_order() {
+    let overlap = overlap(&["hold"]).await;
+    overlapping(&overlap.new).await;
+    overlapping(&overlap.old).await;
+    relaying_both_ways(&overlap).await;
+    let mut on_new = overlap.new.store().subscribe();
+
+    for number in 0..20 {
+        overlap
+            .old
+            .store()
+            .set_setting(format!("number-{number}"), number.into())
+            .await
+            .unwrap();
+    }
+
+    let mut arrived = Vec::new();
+    test_support::wait::within(
+        "the old generation's settings to reach the new one",
+        test_support::wait::LIVENESS,
+        async {
+            while arrived.len() < 20 {
+                let published = on_new.recv().await.unwrap();
+                if let (Some(seq), artisan_api::Event::Setting { value, .. }) =
+                    (published.seq, &published.event)
+                {
+                    arrived.push((seq, value.as_u64().unwrap()));
+                }
+            }
+        },
+    )
+    .await;
+    assert!(arrived.is_sorted_by(|a, b| a.0 < b.0), "{arrived:?}");
+    assert_eq!(
+        arrived
+            .iter()
+            .map(|(_, number)| *number)
+            .collect::<Vec<_>>(),
+        (0..20).collect::<Vec<_>>()
+    );
+    runtime::request(&overlap.new_member, &Command::Stop)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_of_another_generations_commits_is_retried_later_and_loses_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let start = store.head();
+    let mut changes = store.subscribe();
+    let other = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    let theirs = |seq, value| {
+        other
+            .execute(
+                include_str!("generation/save_setting.sql"),
+                (format!("theirs-{seq}"), seq, value),
+            )
+            .unwrap();
+    };
+    theirs(start + 1, "1");
+    theirs(start + 2, "{");
+
+    let began = tokio::time::Instant::now();
+    let mut reads = PeerReads::Working;
+    for waited in [0, 50, 150] {
+        reads = reads.publish(&store).await;
+        assert!(matches!(reads, PeerReads::Failing { .. }));
+        assert_eq!(began.elapsed(), Duration::from_millis(waited));
+        reads.due().await;
+    }
+    theirs(start + 2, "2");
+    theirs(start + 3, "3");
+    reads = reads.publish(&store).await;
+
+    assert_eq!(reads, PeerReads::Working);
+    for seq in start + 1..=start + 3 {
+        assert_eq!(changes.recv().await.unwrap().seq, Some(seq));
+    }
+    assert!(changes.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn writes_during_a_failing_read_do_not_postpone_its_retry() {
+    const WRITES: u64 = 20;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let start = store.head();
+    let mut changes = store.subscribe();
+    let other = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    let theirs = |value| {
+        other
+            .execute(
+                include_str!("generation/save_setting.sql"),
+                ("theirs", start + 1, value),
+            )
+            .unwrap();
+    };
+    theirs("{");
+    let committed = Arc::new(Notify::new());
+    let stop = tokio_util::sync::CancellationToken::new();
+    let publishing = tokio::spawn({
+        let (store, committed, stop) = (store.clone(), Arc::clone(&committed), stop.clone());
+        async move { publish_peer_commits(&store, &committed, &stop).await }
+    });
+    let (resume_clock, clock_held) = std::sync::mpsc::channel::<()>();
+    let holding_clock = tokio::task::spawn_blocking(move || clock_held.recv());
+
+    let began = tokio::time::Instant::now();
+    for number in 0..WRITES {
+        store
+            .set_setting(format!("mine-{number}"), number.into())
+            .await
+            .unwrap();
+        committed.notify_one();
+        tokio::task::yield_now().await;
+    }
+    theirs("1");
+    assert!(changes.is_empty(), "nothing overtakes the unread change");
+    drop(resume_clock);
+    holding_clock.await.unwrap().unwrap_err();
+
+    for seq in start + 1..=start + 1 + WRITES {
+        assert_eq!(changes.recv().await.unwrap().seq, Some(seq));
+    }
+    assert_eq!(began.elapsed(), Duration::from_millis(50));
+    stop.cancel();
+    publishing.await.unwrap();
+}
+
+fn stored(
+    thread: &ThreadId,
+    run: Option<artisan_api::RunId>,
+    status: Status,
+    kind: ItemKind,
+) -> forge_store::NewItem {
+    forge_store::NewItem {
+        id: ItemId::new(),
+        thread_id: thread.clone(),
+        run_id: run,
+        parent_id: None,
+        native_id: None,
+        status,
+        kind,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_run_on_the_old_generation_does_not_make_the_new_one_look_for_work_per_item() {
+    const ITEMS: u64 = 200;
+    let overlap = overlap(&["hold"]).await;
+    let thread = &overlap.threads[0];
+    awaiting_question(&overlap.store).await;
+    overlapping(&overlap.new).await;
+    relaying_both_ways(&overlap).await;
+    let run = overlap.store.latest_run(thread).await.unwrap().unwrap();
+    let mut on_new = overlap.new.store().subscribe_peer_commits();
+
+    let before = overlap.new.store().read_count();
+    for number in 0..ITEMS {
+        let item = overlap
+            .old
+            .store()
+            .upsert_item(stored(
+                thread,
+                Some(run.id.clone()),
+                Status::Done,
+                ItemKind::AssistantMessage {
+                    text: format!("step {number}").into(),
+                    phase: Phase::Commentary,
+                },
+            ))
+            .await
+            .unwrap();
+        test_support::wait::within(
+            "the item to reach the new generation",
+            test_support::wait::LIVENESS,
+            async { while on_new.recv().await.unwrap().seq != Some(item.seq) {} },
+        )
+        .await;
+    }
+
+    let reads = overlap.new.store().read_count() - before;
+    assert!(
+        reads < ITEMS / 10,
+        "{reads} reads for {ITEMS} items of a run the new generation does not own"
+    );
+    runtime::request(&overlap.new_member, &Command::Stop)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_old_generation_stores_for_an_idle_thread_starts_a_turn_on_the_new_one() {
+    let overlap = overlap(&["hold"]).await;
+    let thread = &overlap.threads[1];
+    overlapping(&overlap.new).await;
+    relaying_both_ways(&overlap).await;
+
+    overlap
+        .old
+        .store()
+        .insert_user_message(stored(
+            thread,
+            None,
+            Status::Running,
+            ItemKind::UserMessage {
+                text: "fresh".into(),
+                images: Vec::new(),
+                steer: false,
+                from_agent: None,
+                sender: None,
+            },
+        ))
+        .await
+        .unwrap();
+    wait(&overlap.store, thread, RunStatus::Done).await;
+    assert_eq!(
+        overlap.store.last_reply(thread).await.unwrap().unwrap(),
+        "new:fresh"
+    );
+    assert_eq!(overlap.new_starts.load(Ordering::SeqCst), 1);
+    runtime::request(&overlap.new_member, &Command::Stop)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_a_thread_on_the_new_generation_ends_when_the_old_one_stores_a_question() {
+    let overlap = overlap(&["hold"]).await;
+    let thread = &overlap.threads[1];
+    overlapping(&overlap.new).await;
+    relaying_both_ways(&overlap).await;
+    let before = overlap.new.store().read_count();
+    let watching = tokio::spawn({
+        let (hub, thread) = (overlap.new.clone(), thread.clone());
+        async move {
+            hub.watch_thread(
+                &thread,
+                artisan_api::PeerWatch {
+                    after: Some(artisan_api::AgentState::Cancelled),
+                    wait_seconds: 3600,
+                },
+            )
+            .await
+        }
+    });
+    test_support::wait::eventually(
+        "the wait to have read the thread's state",
+        test_support::wait::LIVENESS,
+        || async { overlap.new.store().read_count() >= before + 4 },
+    )
+    .await;
+    overlap
+        .old
+        .store()
+        .upsert_item(stored(
+            thread,
+            None,
+            Status::AwaitingUser,
+            ItemKind::Plan {
+                steps: Vec::new().into(),
+                proposal: Some("wait for me".into()),
+                approval: None,
+            },
+        ))
+        .await
+        .unwrap();
+
+    let peer = test_support::wait::within(
+        "the wait to end well before its own deadline",
+        Duration::from_secs(10),
+        watching,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(peer.state, artisan_api::AgentState::WaitingForUser);
+    runtime::request(&overlap.new_member, &Command::Stop)
+        .await
+        .unwrap();
 }

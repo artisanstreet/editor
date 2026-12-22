@@ -541,10 +541,10 @@ async fn a_reply_keeps_the_file_as_it_was_when_the_reply_was_published() {
         .unwrap();
     let item = tokio::time::timeout(test_support::wait::LIVENESS, async {
         loop {
-            if let Event::Item { item } = events.recv().await.unwrap().event
+            if let Event::Item { item } = &events.recv().await.unwrap().event
                 && matches!(item.kind, ItemKind::AssistantMessage { .. })
             {
-                return item.id;
+                return item.id.clone();
             }
         }
     })

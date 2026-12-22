@@ -1,9 +1,18 @@
 use super::*;
 
+impl EnvelopeSink for mpsc::Sender<Envelope> {
+    async fn send(&self, envelope: Outgoing) -> Result<(), SinkError> {
+        Self::send(self, Envelope::clone(&envelope))
+            .await
+            .map_err(|_unread| SinkError::Gone)
+    }
+}
+
 fn live(text: &str, revision: u64) -> Envelope {
     Envelope {
         seq: None,
         live_revision: revision,
+        edits: None,
         event: Event::Live {
             thread_id: ThreadId("thread".into()),
             target: LiveTarget::Text {
@@ -32,12 +41,15 @@ async fn byte_budget_blocks_even_when_the_entry_queue_has_space() {
         sender,
         bytes: Arc::new(Semaphore::new(encoded)),
     };
-    queue.send(envelope.clone()).await.unwrap();
-    tokio::time::timeout(Duration::from_millis(10), queue.send(envelope.clone()))
-        .await
-        .unwrap_err();
+    queue.send(envelope.clone().into()).await.unwrap();
+    tokio::time::timeout(
+        Duration::from_millis(10),
+        queue.send(envelope.clone().into()),
+    )
+    .await
+    .unwrap_err();
     drop(receiver.recv().await.unwrap());
-    queue.send(envelope).await.unwrap();
+    queue.send(envelope.into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -51,7 +63,10 @@ async fn oversized_events_send_a_reset_without_retaining_the_large_body() {
         sender,
         bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
     };
-    assert!(queue.send(live(&"x".repeat(QUEUE_BYTES), 1)).await.is_err());
+    queue
+        .send(live(&"x".repeat(QUEUE_BYTES), 1).into())
+        .await
+        .expect_err("the client resets instead");
     let frame = receiver.recv().await.unwrap();
     assert!(matches!(
         serde_json::from_str::<Envelope>(&frame.data).unwrap().event,
@@ -77,11 +92,11 @@ async fn queued_live_deltas_covered_by_snapshot_are_not_replayed() {
         if !cursor.accept(&envelope) {
             continue;
         }
-        if let Event::Live { text, append, .. } = envelope.event {
-            if append {
-                rendered.push_str(&text);
+        if let Event::Live { text, append, .. } = &envelope.event {
+            if *append {
+                rendered.push_str(text);
             } else {
-                rendered = text;
+                rendered.clone_from(text);
             }
         }
     }
@@ -365,4 +380,239 @@ async fn settled_count_refreshes_lazily_and_coalesces_across_concurrent_subscrib
     assert_eq!(app.settled.refreshes(), after_disconnect + 1);
     drop(rx);
     rejoin.abort();
+}
+
+#[tokio::test]
+async fn every_stream_that_sends_an_event_unchanged_shares_one_encoding_of_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(directory.path()).unwrap();
+    let mut changes = store.subscribe();
+    store.publish_live(live("shared", 0).event);
+    let published = changes.recv().await.unwrap();
+    let mut queued = Vec::new();
+    for _ in 0..2 {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let queue = Queue {
+            sender,
+            bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
+        };
+        queue
+            .send(Outgoing::Shared(Arc::clone(&published)))
+            .await
+            .unwrap();
+        queued.push(receiver.recv().await.unwrap().data);
+    }
+    assert!(Arc::ptr_eq(&queued[0], &queued[1]));
+}
+
+async fn next_within(receiver: &mut mpsc::Receiver<Envelope>, what: &str) -> Envelope {
+    test_support::wait::within(what, test_support::wait::LIVENESS, receiver.recv())
+        .await
+        .expect("the stream stays open")
+}
+
+async fn until_engines_are_sent(receiver: &mut mpsc::Receiver<Envelope>) {
+    let last = *artisan_api::EngineId::ALL
+        .last()
+        .expect("invariant: Forge knows at least one engine");
+    loop {
+        let envelope = next_within(receiver, "the engine statuses").await;
+        if matches!(&envelope.event, Event::Engine { status, .. } if status.engine == last) {
+            return;
+        }
+    }
+}
+
+fn setting(envelope: &Envelope) -> Option<(Seq, String, serde_json::Value)> {
+    if let (Some(seq), Event::Setting { key, value }) = (envelope.seq, &envelope.event) {
+        Some((seq, key.clone(), value.clone()))
+    } else {
+        None
+    }
+}
+
+#[tokio::test]
+async fn a_commit_reaches_a_stream_without_another_read_of_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let (mut receiver, streaming) = spawn_stream(&app, format!("/events?since={}", store.head()));
+    until_engines_are_sent(&mut receiver).await;
+    let reads = store.read_count();
+
+    store.set_setting("theme".into(), 1.into()).await.unwrap();
+
+    let committed = next_within(&mut receiver, "the committed setting").await;
+    assert_eq!(
+        setting(&committed),
+        Some((store.head(), "theme".to_owned(), 1.into()))
+    );
+    assert_eq!(store.read_count(), reads);
+    streaming.abort();
+}
+
+#[tokio::test]
+async fn a_reader_that_stalls_continues_from_the_store_without_a_reset() {
+    const SETTINGS: u64 = 700;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let (mut receiver, streaming) = spawn_stream(&app, format!("/events?since={}", store.head()));
+    until_engines_are_sent(&mut receiver).await;
+
+    for value in 0..2_u64 {
+        for number in 0..SETTINGS {
+            store
+                .set_setting(
+                    format!("setting-{number}"),
+                    (value * SETTINGS + number).into(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    test_support::wait::eventually(
+        "a stalled reader to leave what it has yet to read in the store",
+        test_support::wait::LIVENESS,
+        || async { store.unread_events() == 0 },
+    )
+    .await;
+
+    let mut latest = HashMap::new();
+    let mut last = 0;
+    while last < store.head() {
+        let envelope = next_within(&mut receiver, "the rest of the settings").await;
+        let (seq, key, value) = setting(&envelope).expect("nothing but settings changed");
+        assert!(seq > last, "seq {seq} arrived after {last}");
+        last = seq;
+        latest.insert(key, value);
+    }
+    let expected: HashMap<_, _> = (0..SETTINGS)
+        .map(|number| (format!("setting-{number}"), (SETTINGS + number).into()))
+        .collect();
+    assert_eq!(latest, expected);
+    streaming.abort();
+}
+
+#[tokio::test]
+async fn a_conversation_stream_leaves_out_live_output_it_never_draws() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let since = store.head();
+    let (mut conversation, drawing) = spawn_stream(
+        &app,
+        format!("/events?since={since}&summary=true&thread=thread&deltas=true"),
+    );
+    let (mut everything, watching) = spawn_stream(&app, format!("/events?since={since}"));
+    until_engines_are_sent(&mut conversation).await;
+    until_engines_are_sent(&mut everything).await;
+
+    let item_id = artisan_api::ItemId::from("item");
+    let targets = [
+        LiveTarget::Shell {
+            item_id: item_id.clone(),
+        },
+        LiveTarget::Progress {
+            item_id: item_id.clone(),
+        },
+        LiveTarget::Text { item_id },
+    ];
+    for target in targets.clone() {
+        store.publish_live(Event::Live {
+            thread_id: ThreadId("thread".into()),
+            target,
+            text: "output".into(),
+            append: true,
+            coverage: artisan_api::LiveCoverage { start: 0, total: 6 },
+        });
+    }
+
+    let target = |envelope: Envelope| {
+        if let Event::Live { target, .. } = envelope.event {
+            Some(target)
+        } else {
+            None
+        }
+    };
+    assert_eq!(
+        target(next_within(&mut conversation, "the live text").await),
+        Some(targets[2].clone())
+    );
+    for expected in targets {
+        assert_eq!(
+            target(next_within(&mut everything, "every live target").await),
+            Some(expected)
+        );
+    }
+    drawing.abort();
+    watching.abort();
+}
+
+#[tokio::test]
+async fn a_stalled_reader_is_not_reset_by_live_text_of_threads_it_does_not_show() {
+    const RENAMES: u64 = 100;
+    const DELTAS: u64 = 9_000;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: "/work".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let shown = new_thread(&store, project.id.clone()).await.id;
+    let busy = new_thread(&store, project.id).await.id;
+    let since = store.head();
+    let streams = [
+        format!("/events?since={since}&view=sidebar"),
+        format!("/events?since={since}&summary=true&thread={shown}&deltas=true"),
+    ]
+    .map(|path| spawn_stream(&app, path));
+
+    let rename = |title: String| {
+        store.update_thread(
+            &shown,
+            artisan_api::UpdateThread {
+                title: Some(title),
+                ..artisan_api::UpdateThread::default()
+            },
+        )
+    };
+    for number in 0..RENAMES {
+        rename(format!("title {number}")).await.unwrap();
+    }
+    test_support::wait::eventually(
+        "both stalled readers to leave the renames in the store",
+        test_support::wait::LIVENESS,
+        || async { store.unread_events() == 0 },
+    )
+    .await;
+    for total in 1..=DELTAS {
+        store.publish_live(Event::Live {
+            thread_id: busy.clone(),
+            target: LiveTarget::Text {
+                item_id: artisan_api::ItemId::from("item"),
+            },
+            text: "x".into(),
+            append: true,
+            coverage: artisan_api::LiveCoverage { start: 0, total },
+        });
+    }
+    rename("last title".into()).await.unwrap();
+
+    for (mut receiver, streaming) in streams {
+        loop {
+            let envelope = next_within(&mut receiver, "the thread's last title").await;
+            assert!(
+                !matches!(envelope.event, Event::Reset | Event::Live { .. }),
+                "{envelope:?}"
+            );
+            if matches!(&envelope.event, Event::Thread { thread } if thread.title.as_deref() == Some("last title"))
+            {
+                assert_eq!(envelope.seq, Some(store.head()));
+                break;
+            }
+        }
+        streaming.abort();
+    }
 }

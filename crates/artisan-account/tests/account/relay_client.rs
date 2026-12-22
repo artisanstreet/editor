@@ -548,6 +548,7 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
             let envelope = Envelope {
                 seq: Some(7),
                 live_revision: 0,
+                edits: None,
                 event: artisan_api::Event::Reset,
             };
             for event in [

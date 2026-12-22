@@ -1,11 +1,14 @@
 use crate::events::Cursor;
 use crate::tests::{forge, paired, read_events};
-use artisan_api::{Envelope, Event, ItemId, LiveCoverage, LiveTarget, ThreadId};
+use artisan_api::{
+    EditTotals, Envelope, Event, ItemId, LiveCoverage, LiveTarget, ThreadEdits, ThreadId,
+};
 
 fn live(text: &str, append: bool, total: u64, revision: u64) -> Envelope {
     Envelope {
         seq: None,
         live_revision: revision,
+        edits: None,
         event: Event::Live {
             thread_id: ThreadId::from("thread"),
             target: LiveTarget::Text {
@@ -23,6 +26,7 @@ fn render(snapshot: &[Event], queued: &[Envelope], cursor: &mut Cursor) -> Strin
     let snapshot = snapshot.iter().cloned().map(|event| Envelope {
         seq: None,
         live_revision: u64::MAX,
+        edits: None,
         event,
     });
     let delivered = queued
@@ -67,6 +71,7 @@ fn a_reset_published_before_the_live_snapshot_still_reaches_the_client() {
     let reset = Envelope {
         seq: None,
         live_revision: 3,
+        edits: None,
         event: Event::Reset,
     };
     assert!(
@@ -507,6 +512,127 @@ async fn settling_a_thread_updates_the_settled_count_of_editors_that_ask_for_it(
             Event::SettledThreads { count: 1 }
         ]
     );
+}
+
+fn edit(
+    id: &ItemId,
+    thread: &ThreadId,
+    status: artisan_api::Status,
+    diff: &str,
+) -> forge_store::NewItem {
+    forge_store::NewItem {
+        id: id.clone(),
+        thread_id: thread.clone(),
+        run_id: None,
+        parent_id: None,
+        native_id: None,
+        status,
+        kind: artisan_api::ItemKind::Tool {
+            tool: artisan_api::ToolKind::Edit {
+                changes: vec![artisan_api::FileChange {
+                    path: "garden.rs".into(),
+                    op: artisan_api::FileOp::Modify,
+                    diff: Some(diff.into()),
+                }]
+                .into(),
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+    }
+}
+
+fn edits_sent(events: Vec<Envelope>) -> Vec<ThreadEdits> {
+    events
+        .into_iter()
+        .filter_map(|envelope| envelope.edits)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_edit_of_the_open_thread_carries_what_its_edits_add_up_to() {
+    use artisan_api::Status::{Done, Running};
+    const ONE: &str = "@@ -1 +1,2 @@\n-old\n+new\n+more\n";
+    const TWO: &str = "@@ -1,2 +1 @@\n-old\n-older\n+new\n";
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "laptop").await;
+    let ids = seed_delta_threads(&store).await;
+    let since = store.head();
+    let path = editor.url(&format!(
+        "/events?since={since}&summary=true&deltas=true&thread={}",
+        ids.observed
+    ));
+    let open = || async { editor.http().get(&path).send().await.unwrap() };
+    let (first, second) = (ItemId::from("first"), ItemId::from("second"));
+    store
+        .upsert_item(edit(&ItemId::from("elsewhere"), &ids.background, Done, ONE))
+        .await
+        .unwrap();
+    let replaced = |id: &ItemId| forge_store::NewItem {
+        kind: artisan_api::ItemKind::Tool {
+            tool: artisan_api::ToolKind::Shell {
+                command: "cat garden.rs".into(),
+                cwd: None,
+                background: false,
+                watch: false,
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+        ..edit(id, &ids.observed, Done, ONE)
+    };
+    let changes = std::sync::Mutex::new(
+        [
+            edit(&first, &ids.observed, Running, ONE),
+            edit(&first, &ids.observed, Done, ONE),
+            edit(&second, &ids.observed, Done, TWO),
+            edit(&second, &ids.observed, Done, ONE),
+            replaced(&second),
+            replaced(&first),
+        ]
+        .into_iter(),
+    );
+    let received = read_events(open().await, "the last edit", |envelope| {
+        if !matches!(envelope.event, Event::Hello { .. } | Event::Item { .. }) {
+            return false;
+        }
+        let next = changes.lock().unwrap().next();
+        let done = next.is_none();
+        if let Some(change) = next {
+            let store = store.clone();
+            tokio::spawn(async move { store.upsert_item(change).await.unwrap() });
+        }
+        done
+    })
+    .await;
+    let edited = |added, removed| ThreadEdits::Edited(EditTotals { added, removed });
+    assert_eq!(
+        edits_sent(received),
+        [
+            ThreadEdits::Unedited,
+            edited(2, 1),
+            edited(3, 3),
+            edited(4, 2),
+            edited(2, 1),
+            ThreadEdits::Unedited,
+        ],
+        "another thread's edit sends no totals"
+    );
+
+    let last = store
+        .upsert_item(edit(&second, &ids.observed, Done, TWO))
+        .await
+        .unwrap()
+        .seq;
+    let received = read_events(open().await, "the replayed edit", |envelope| {
+        envelope.seq == Some(last)
+    })
+    .await;
+    assert_eq!(edits_sent(received).last(), Some(&edited(1, 2)));
 }
 
 async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: ThreadId) {

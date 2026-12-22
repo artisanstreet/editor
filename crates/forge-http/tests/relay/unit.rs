@@ -70,12 +70,13 @@ async fn a_tunneled_stream_nobody_reads_holds_at_most_the_connection_budget() {
             let envelope = artisan_api::Envelope {
                 seq: None,
                 live_revision: 0,
+                edits: None,
                 event: artisan_api::Event::Suggestion {
                     thread_id: artisan_api::ThreadId("thread".into()),
                     text: Some(item.clone()),
                 },
             };
-            if crate::events::EnvelopeSink::send(&sink, envelope)
+            if crate::events::EnvelopeSink::send(&sink, envelope.into())
                 .await
                 .is_err()
             {
