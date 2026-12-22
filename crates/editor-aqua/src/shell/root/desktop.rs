@@ -153,7 +153,8 @@ impl Desktop {
     pub(super) fn page(&self, core: &Core, theme: &ArtisanTheme, width: f32) -> Option<Element> {
         let viewer = self.viewer.as_ref()?;
         let host = core.host_if_instance(&viewer.host, viewer.instance)?;
-        Some(view::page(theme, host, viewer, width))
+        let adr = view::AdrAccess::of(core.account().relay_quota());
+        Some(view::page(theme, host, viewer, adr, width))
     }
 
     pub(super) fn captures(&self, event: &InputEvent) -> bool {
@@ -506,7 +507,7 @@ fn problem(error: &session::Error) -> Problem {
             "On the Mac, open System Settings and allow Screen Recording and Accessibility for Artisan Screen under Privacy & Security.",
         ),
         session::Error::Host(Failure::PlusRequired) => Problem::new(
-            "Remote desktop over ADR requires Plus. Connect directly to use remote desktop without a subscription.",
+            "Remote desktop over ADR requires the ADR extension. Connect directly to use remote desktop without it.",
         ),
         session::Error::Host(reason) => Problem::new(reason.to_string()),
         session::Error::Connection(source) => {

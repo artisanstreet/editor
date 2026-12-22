@@ -147,7 +147,7 @@ pub struct Frame {
 
 #[derive(Deserialize, Serialize, Debug, thiserror::Error)]
 pub enum Failure {
-    #[error("Remote desktop over ADR requires a verified Plus subscription.")]
+    #[error("Remote desktop over ADR requires the ADR extension.")]
     PlusRequired,
     #[error("Install Artisan Screen on the Mac to enable remote desktop.")]
     Disabled,

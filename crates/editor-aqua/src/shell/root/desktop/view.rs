@@ -18,13 +18,37 @@ use aqua_ui::{
     element::{Container, Element},
     style::{Length, Style},
 };
+use artisan_account::network::RelayQuota;
 use artisan_api::desktop::Support;
 use editor_assets::AssetId;
 use std::{cell::Cell, rc::Rc};
 
 type Actions = Rc<Cell<Option<Action>>>;
 
-pub(super) fn page(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, width: f32) -> Element {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AdrAccess {
+    Included,
+    ExtensionNeeded,
+    Unknown,
+}
+
+impl AdrAccess {
+    pub(super) fn of(quota: Option<&RelayQuota>) -> Self {
+        match quota {
+            Some(quota) if quota.subscription.includes_remote_desktop() => Self::Included,
+            Some(_) => Self::ExtensionNeeded,
+            None => Self::Unknown,
+        }
+    }
+}
+
+pub(super) fn page(
+    theme: &ArtisanTheme,
+    host: &HostData,
+    viewer: &Viewer,
+    adr: AdrAccess,
+    width: f32,
+) -> Element {
     let action = &viewer.action;
     let back = Rc::clone(action);
     let back_label = if viewer.connected() {
@@ -44,7 +68,7 @@ pub(super) fn page(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, width
     let mut body = computers::body(width)
         .spaced(Space::S16)
         .child(Container::row().child(breadcrumb).build())
-        .child(header(theme, host, viewer));
+        .child(header(theme, host, viewer, adr));
     if let State::Failed(problem) = &viewer.state {
         body = body.child(ProblemNotice::new("desktop-problem", *theme, problem).build());
     }
@@ -103,11 +127,11 @@ pub(super) fn page(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, width
     computers::frame(format!("desktop-settings-{}", host.id), body.build())
 }
 
-fn header(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer) -> Element {
+fn header(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, adr: AdrAccess) -> Element {
     let connection = if !host.is_live() {
         "Offline"
-    } else if viewer.path == ForgePath::Relay {
-        "ADR requires Plus"
+    } else if viewer.path == ForgePath::Relay && adr == AdrAccess::ExtensionNeeded {
+        "Requires the ADR extension"
     } else {
         computers::route(viewer.path)
     };
@@ -120,8 +144,8 @@ fn header(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer) -> Element {
             view: View::AwaitingApproval,
             ..
         } => format!("Waiting for approval on {}…", host.name),
-        State::Active { .. } => format!("Sharing the screen  ·  {connection}"),
-        State::Ready | State::Failed(_) => format!("Remote desktop  ·  {connection}"),
+        State::Active { .. } => format!("Sharing the screen, {connection}"),
+        State::Ready | State::Failed(_) => format!("Remote desktop, {connection}"),
     };
     let text = Container::column()
         .spaced(Space::S4)
