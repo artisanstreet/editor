@@ -1,0 +1,44 @@
+[package]
+name = "desktop-service"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+description = "The small privileged broker that lets remote desktop follow sign-in, lock and administrator screens."
+autobins = false
+autotests = false
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "artisan-desktop-service"
+path = "src/bin/service.rs"
+required-features = ["service"]
+
+[features]
+service = []
+
+[dependencies]
+diagnostics.workspace = true
+getrandom.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[lints]
+workspace = true

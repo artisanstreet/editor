@@ -2350,6 +2350,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
 
 [[package]]
+name = "desktop-service"
+version = "0.0.5"
+dependencies = [
+ "diagnostics",
+ "getrandom 0.4.3",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "workspace-hack",
+]
+
+[[package]]
 name = "dhat"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3443,12 +3459,14 @@ dependencies = [
  "async-io",
  "base64 0.22.1",
  "cc",
+ "desktop-service",
  "diagnostics",
  "futures",
  "getrandom 0.4.3",
  "hex",
  "image",
  "pkg-config",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",

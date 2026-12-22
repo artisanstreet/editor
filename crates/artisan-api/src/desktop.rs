@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub mod shared;
+
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Debug)]
 pub enum Support {
     #[default]

@@ -1,4 +1,6 @@
 mod daemon;
+#[path = "desktop/shared.rs"]
+mod desktop_shared;
 #[path = "failure.rs"]
 mod failure;
 #[path = "model.rs"]

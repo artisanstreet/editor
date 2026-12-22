@@ -1,0 +1,831 @@
+use super::{
+    Action, Capture, Clipboard, ClipboardItem, Consent, Decision, Desktop, HelperContext, Hub,
+    Image, Input, Legacy, Link, Observer, Parts, Pointer, Sight, Source, Video, Viewer, run_helper,
+};
+use crate::frame::{Size, Surface};
+use artisan_api::{
+    DeviceId,
+    desktop::{
+        self as old, Quality,
+        shared::{
+            Button, ButtonChange, CaptureFailure, ClipboardCommand, ClipboardContent,
+            ClipboardFailure, ClipboardText, Codecs, Command, Content, Control, Display, DisplayId,
+            Displays, EntryFailure, Envelope, Event, Extent, Host, HostPlatform, InputFailure,
+            KeyChange, Modifiers, PROTOCOL, PhysicalKey, PictureId, Position, Refusal, Reply,
+            Request, Rotation, Scale, Scene, SessionToken, Setup, Stage, VideoCodec, Watch,
+        },
+    },
+};
+use desktop_service::{
+    broker::{RunError, Settings, run},
+    ipc::{
+        Access, Account, DeviceAccess, Endpoint, HelperRole, Program, ScreenSession, Seat,
+        SessionId, SessionScene,
+    },
+    platform::{
+        Attention, Connector, Installation, Launched, Launcher, Listener, Peer, Platform, Service,
+        ServiceStatus, Sessions,
+    },
+};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    convert::Infallible,
+    future::ready,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{DuplexStream, duplex},
+    sync::mpsc,
+    time::sleep,
+};
+
+type Calls = mpsc::UnboundedSender<(DuplexStream, Peer)>;
+
+#[derive(Debug, thiserror::Error)]
+#[error("nothing answers there")]
+struct Unreachable;
+
+#[derive(Default)]
+struct Seen {
+    actions: Vec<Action>,
+    pasted: Vec<usize>,
+    prompts: usize,
+    dismissed: usize,
+    sessions: Vec<SessionId>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Behaviour {
+    video: bool,
+    allows: bool,
+}
+
+#[derive(Default)]
+struct World {
+    broker: Option<Calls>,
+    helpers: BTreeMap<u32, Calls>,
+    process: u32,
+    behaviour: Behaviour,
+    seen: Arc<Mutex<Seen>>,
+}
+
+thread_local! {
+    static WORLD: RefCell<World> = RefCell::default();
+}
+
+fn seen<T>(read: impl FnOnce(&mut Seen) -> T) -> T {
+    let shared = WORLD.with_borrow(|world| Arc::clone(&world.seen));
+    let mut seen = shared.lock().expect("test lock");
+    read(&mut seen)
+}
+
+fn owner() -> Account {
+    Account::new("sander")
+}
+
+fn dial(calls: &Calls, process: u32, program: Program) -> Result<DuplexStream, Unreachable> {
+    let (near, far) = duplex(1 << 20);
+    let peer = Peer {
+        process,
+        account: owner(),
+        session: None,
+        program,
+    };
+    calls.send((far, peer)).map_err(|_gone| Unreachable)?;
+    Ok(near)
+}
+
+struct Door(mpsc::UnboundedReceiver<(DuplexStream, Peer)>);
+
+impl Listener for Door {
+    type Stream = DuplexStream;
+    type Error = Unreachable;
+
+    async fn accept(&mut self) -> Result<(DuplexStream, Peer), Unreachable> {
+        self.0.recv().await.ok_or(Unreachable)
+    }
+}
+
+struct Seats(mpsc::UnboundedReceiver<Seat>);
+
+impl Sessions for Seats {
+    type Error = Infallible;
+
+    async fn next(&mut self) -> Result<Seat, Infallible> {
+        match self.0.recv().await {
+            Some(seat) => Ok(seat),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+struct Starter;
+
+impl Launcher for Starter {
+    type Error = Infallible;
+
+    fn launch(
+        &mut self,
+        _role: HelperRole,
+        session: &ScreenSession,
+    ) -> Result<Launched, Infallible> {
+        seen(|seen| seen.sessions.push(session.id.clone()));
+        let process = WORLD.with_borrow_mut(|world| {
+            world.process += 1;
+            world.process
+        });
+        tokio::spawn(run_helper::<Computer, Screen>());
+        Ok(Launched::Process(process))
+    }
+
+    fn devices(
+        &mut self,
+        _role: HelperRole,
+        _session: &ScreenSession,
+        _helper: &Peer,
+    ) -> Result<DeviceAccess, Infallible> {
+        Ok(DeviceAccess::Own)
+    }
+
+    fn stop(&mut self, _helper: &Launched) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+struct NoAttention;
+
+impl Attention for NoAttention {
+    type Error = Unreachable;
+
+    fn send(&mut self, _session: &ScreenSession) -> Result<(), Unreachable> {
+        Err(Unreachable)
+    }
+}
+
+struct NoService;
+
+impl Service for NoService {
+    type Error = Infallible;
+
+    fn status(&self) -> Result<ServiceStatus, Infallible> {
+        Ok(ServiceStatus::Missing)
+    }
+
+    fn install(&self, _installation: &Installation) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn start(&self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn remove(&self) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+struct Wire {
+    process: u32,
+    program: Program,
+}
+
+impl Connector for Wire {
+    type Stream = DuplexStream;
+    type Error = Unreachable;
+
+    fn connect(&self) -> impl Future<Output = Result<DuplexStream, Unreachable>> {
+        let broker = WORLD.with_borrow(|world| world.broker.clone());
+        ready(
+            broker
+                .ok_or(Unreachable)
+                .and_then(|broker| dial(&broker, self.process, self.program)),
+        )
+    }
+
+    fn link(&self, endpoint: &Endpoint) -> impl Future<Output = Result<DuplexStream, Unreachable>> {
+        let helper = match endpoint {
+            Endpoint::Pipe(name) => {
+                let process: u32 = name.parse().expect("a helper number");
+                WORLD.with_borrow(|world| world.helpers.get(&process).cloned())
+            }
+            Endpoint::Socket(_) => None,
+        };
+        ready(
+            helper
+                .ok_or(Unreachable)
+                .and_then(|helper| dial(&helper, self.process, self.program)),
+        )
+    }
+}
+
+struct Computer;
+
+impl Platform for Computer {
+    type Listener = Door;
+    type Sessions = Seats;
+    type Launcher = Starter;
+    type Attention = NoAttention;
+    type Service = NoService;
+    type Connector = Wire;
+    type Error = Unreachable;
+
+    fn settings() -> PathBuf {
+        PathBuf::from("settings.json")
+    }
+
+    fn listener() -> Result<Door, Unreachable> {
+        Err(Unreachable)
+    }
+
+    fn helper_listener(_forge: &Account) -> Result<(Endpoint, Door), Unreachable> {
+        let (calls, door) = mpsc::unbounded_channel();
+        let process = WORLD.with_borrow_mut(|world| {
+            world.helpers.insert(world.process, calls);
+            world.process
+        });
+        Ok((Endpoint::Pipe(process.to_string()), Door(door)))
+    }
+
+    fn sessions() -> Result<Seats, Unreachable> {
+        Err(Unreachable)
+    }
+
+    fn launcher() -> Result<Starter, Unreachable> {
+        Ok(Starter)
+    }
+
+    fn attention() -> NoAttention {
+        NoAttention
+    }
+
+    fn service() -> NoService {
+        NoService
+    }
+
+    fn connector() -> Wire {
+        Wire {
+            process: WORLD.with_borrow(|world| world.process),
+            program: Program::Helper,
+        }
+    }
+
+    fn run(_serve: impl FnOnce() -> Result<(), RunError>) -> Result<(), Unreachable> {
+        Err(Unreachable)
+    }
+}
+
+struct Screen;
+
+struct Eyes {
+    scene: Scene,
+    told: bool,
+}
+
+struct Lens(u8);
+
+struct Hands;
+
+#[derive(Default)]
+struct Board(Option<ClipboardText>);
+
+struct Doorman;
+
+struct Film(&'static [VideoCodec]);
+
+struct Dismissed;
+
+impl Drop for Dismissed {
+    fn drop(&mut self) {
+        seen(|seen| seen.dismissed += 1);
+    }
+}
+
+fn display() -> DisplayId {
+    DisplayId::stable("one")
+}
+
+impl Observer for Eyes {
+    async fn next(&mut self) -> Result<Sight, CaptureFailure> {
+        if self.told {
+            std::future::pending::<()>().await;
+        }
+        self.told = true;
+        let displays = Displays::new(
+            display(),
+            vec![Display {
+                id: display(),
+                name: "One".to_owned(),
+                position: Position { x: 0, y: 0 },
+                pixels: Extent {
+                    width: 32,
+                    height: 16,
+                },
+                scale: Scale::try_from(100).expect("a valid scale"),
+                rotation: Rotation::Upright,
+            }],
+        );
+        Ok(Sight {
+            stage: Stage::Showing {
+                scene: self.scene,
+                control: Control::Possible,
+            },
+            displays: Some(displays.expect("one display")),
+            pointer: Pointer::Hidden,
+            touched: false,
+        })
+    }
+}
+
+impl Capture for Lens {
+    fn grab(&mut self, _display: DisplayId) -> impl Future<Output = Result<Image, CaptureFailure>> {
+        self.0 = self.0.wrapping_add(1);
+        let size = Size::new(32, 16).expect("a small screen");
+        let surface = Surface::new(size, vec![self.0; size.bytes()]).expect("packed pixels");
+        ready(Ok(Image(Arc::new(surface))))
+    }
+}
+
+impl Input for Hands {
+    fn apply(
+        &mut self,
+        action: Action,
+        _displays: &Displays,
+    ) -> impl Future<Output = Result<(), InputFailure>> {
+        seen(|seen| seen.actions.push(action));
+        ready(Ok(()))
+    }
+}
+
+impl Clipboard for Board {
+    fn read(&mut self) -> impl Future<Output = Result<ClipboardItem, ClipboardFailure>> {
+        ready(
+            self.0
+                .clone()
+                .map(ClipboardItem::Text)
+                .ok_or(ClipboardFailure::Empty),
+        )
+    }
+
+    fn write(&mut self, item: ClipboardItem) -> impl Future<Output = Result<(), ClipboardFailure>> {
+        ready(match item {
+            ClipboardItem::Text(text) => {
+                seen(|seen| seen.pasted.push(seen.actions.len()));
+                self.0 = Some(text);
+                Ok(())
+            }
+            ClipboardItem::Png(_) => Err(ClipboardFailure::Unavailable),
+        })
+    }
+}
+
+impl Consent for Doorman {
+    async fn ask(&mut self, _name: &str) -> Result<Decision, EntryFailure> {
+        seen(|seen| seen.prompts += 1);
+        if WORLD.with_borrow(|world| world.behaviour.allows) {
+            return Ok(Decision::Allow);
+        }
+        let dismissed = Dismissed;
+        std::future::pending::<()>().await;
+        drop(dismissed);
+        Ok(Decision::Decline)
+    }
+
+    fn show_sharing(&mut self, _viewers: usize) -> impl Future<Output = ()> {
+        ready(())
+    }
+
+    fn stopped(&mut self) -> impl Future<Output = ()> {
+        std::future::pending()
+    }
+}
+
+impl Video for Film {
+    fn codecs(&self) -> &[VideoCodec] {
+        self.0
+    }
+
+    fn encode(
+        &mut self,
+        _codec: VideoCodec,
+        _image: &Image,
+        key: bool,
+        _mbps: Option<u32>,
+    ) -> Result<Vec<u8>, CaptureFailure> {
+        Ok(vec![u8::from(key)])
+    }
+}
+
+impl Source for Screen {
+    type Observer = Eyes;
+    type Capture = Lens;
+    type Input = Hands;
+    type Clipboard = Board;
+    type Consent = Doorman;
+
+    fn open(context: &HelperContext) -> impl Future<Output = Result<Parts<Self>, EntryFailure>> {
+        let scene = match context.session.borrow().scene {
+            SessionScene::SignIn => Scene::SignIn,
+            SessionScene::Active { .. } => Scene::Desktop,
+            SessionScene::Locked { .. } => Scene::Locked,
+        };
+        ready(Ok(Parts {
+            observer: Eyes { scene, told: false },
+            capture: Lens(0),
+            input: Hands,
+            clipboard: Board::default(),
+            consent: Doorman,
+        }))
+    }
+}
+
+impl Desktop for Screen {
+    type Video = Film;
+
+    fn video() -> Film {
+        Film(if WORLD.with_borrow(|world| world.behaviour.video) {
+            &[VideoCodec::H264]
+        } else {
+            &[]
+        })
+    }
+}
+
+struct Setting {
+    hub: Arc<Hub<Link>>,
+    seats: mpsc::UnboundedSender<Seat>,
+    device: DeviceId,
+    _files: tempfile::TempDir,
+}
+
+fn active(id: &str) -> Seat {
+    Seat::Showing(ScreenSession {
+        id: SessionId::new(id),
+        scene: SessionScene::Active { account: owner() },
+    })
+}
+
+fn forge() -> Arc<Hub<Link>> {
+    Hub::start(Link::start(
+        Wire {
+            process: 1000,
+            program: Program::Forge,
+        },
+        Host {
+            platform: HostPlatform::Linux,
+            setup: Setup::ServiceMissing,
+            capabilities: Vec::new(),
+        },
+    ))
+}
+
+fn start(access: Access, behaviour: Behaviour) -> Setting {
+    let files = tempfile::tempdir().expect("a settings folder");
+    let path = files.path().join("settings.json");
+    Settings {
+        owner: owner(),
+        access,
+    }
+    .save(&path)
+    .expect("settings are saved");
+    let (calls, door) = mpsc::unbounded_channel();
+    let (seats, changes) = mpsc::unbounded_channel();
+    seats.send(active("1")).expect("the broker listens");
+    WORLD.with_borrow_mut(|world| {
+        *world = World {
+            broker: Some(calls),
+            behaviour,
+            ..World::default()
+        };
+    });
+    tokio::spawn(async move {
+        run(&path, Door(door), Seats(changes), Starter, NoAttention)
+            .await
+            .expect("the broker keeps running");
+    });
+    Setting {
+        hub: forge(),
+        seats,
+        device: DeviceId::new(),
+        _files: files,
+    }
+}
+
+async fn ask(hub: &Arc<Hub<Link>>, device: &DeviceId, request: Request) -> Envelope<Reply> {
+    let viewer = Viewer {
+        device: device.clone(),
+    };
+    let wire = Envelope::new(request).encode().expect("encodes");
+    let reply = hub.serve(viewer, wire).await.expect("answers");
+    Envelope::decode(&reply).expect("decodes")
+}
+
+impl Setting {
+    async fn ask(&self, request: Request) -> Envelope<Reply> {
+        ask(&self.hub, &self.device, request).await
+    }
+
+    async fn ready(&self) {
+        self.hub
+            .subscribe()
+            .wait_for(|facts| {
+                facts.displays.is_some() && matches!(facts.host.setup, Setup::Ready { .. })
+            })
+            .await
+            .expect("the helper connects");
+    }
+
+    async fn open(&self) -> SessionToken {
+        let version = PROTOCOL.agree(PROTOCOL).expect("one version");
+        let name = "Laptop".to_owned();
+        let reply = self.ask(Request::Open { version, name }).await.message;
+        let Reply::Opened { session } = reply else {
+            panic!("expected a session, got {reply:?}");
+        };
+        session
+    }
+
+    async fn exchange(
+        &self,
+        session: &SessionToken,
+        sequence: u64,
+        commands: Vec<Command>,
+        codecs: Codecs,
+        shown: Option<PictureId>,
+    ) -> Envelope<Reply> {
+        self.ask(Request::Exchange {
+            session: session.clone(),
+            sequence,
+            commands,
+            watch: Watch::Display {
+                display: display(),
+                quality: Quality::Native,
+                mbps: None,
+                codecs,
+                shown,
+            },
+        })
+        .await
+    }
+}
+
+fn press() -> Command {
+    Command::Input(vec![Event::Key {
+        key: PhysicalKey::try_from(4).expect("the A key"),
+        change: KeyChange::Down,
+        modifiers: Modifiers::NONE,
+    }])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_viewer_sees_types_and_copies_and_is_followed_through_sign_out() {
+    let setting = start(Access::Unattended, Behaviour::default());
+    setting.ready().await;
+    let session = setting.open().await;
+    let text = ClipboardText::try_from("copied".to_owned()).expect("short text");
+    let write = ClipboardCommand::Write(ClipboardContent::Text(text.clone()));
+    let first = setting
+        .exchange(
+            &session,
+            0,
+            vec![Command::Clipboard(write), press()],
+            Codecs::default(),
+            None,
+        )
+        .await;
+    let Reply::Update(update) = &first.message else {
+        panic!("expected an update, got {:?}", first.message);
+    };
+    assert!(update.notices.is_empty(), "{:?}", update.notices);
+    assert_eq!(
+        seen(|seen| (seen.pasted.clone(), seen.actions.len())),
+        (vec![0], 1),
+        "a paste key comes after the clipboard it pastes"
+    );
+    let picture = update.picture.as_ref().expect("a first picture");
+    let Content::Tiles { tiles, .. } = &picture.content else {
+        panic!("expected tiles, got {:?}", picture.content);
+    };
+    let tile = image::load_from_memory(first.bytes(tiles[0].bytes).expect("the tile's bytes"))
+        .expect("a readable tile");
+    assert_eq!((tile.width(), tile.height()), (32, 16));
+
+    let read = vec![Command::Clipboard(ClipboardCommand::Read)];
+    let second = setting
+        .exchange(&session, 1, read, Codecs::default(), Some(picture.id))
+        .await;
+    let Reply::Update(update) = second.message else {
+        panic!("expected an update, got {:?}", second.message);
+    };
+    assert_eq!(update.clipboard, Some(ClipboardContent::Text(text)));
+
+    setting
+        .seats
+        .send(Seat::Showing(ScreenSession {
+            id: SessionId::new("0"),
+            scene: SessionScene::SignIn,
+        }))
+        .expect("the broker listens");
+    setting
+        .hub
+        .subscribe()
+        .wait_for(|facts| {
+            matches!(
+                facts.stage,
+                Stage::Showing {
+                    scene: Scene::SignIn,
+                    ..
+                }
+            )
+        })
+        .await
+        .expect("the sign-in screen is shared");
+    sleep(Duration::from_millis(1)).await;
+    let released = seen(|seen| {
+        assert_eq!(seen.sessions, [SessionId::new("1"), SessionId::new("0")]);
+        seen.actions
+            .iter()
+            .filter(|action| {
+                matches!(
+                    action,
+                    Action::Key {
+                        change: KeyChange::Up,
+                        ..
+                    }
+                )
+            })
+            .count()
+    });
+    assert!(released >= 1, "the first session keeps no key held");
+    let third = setting
+        .exchange(&session, 2, Vec::new(), Codecs::default(), None)
+        .await;
+    let Reply::Update(update) = third.message else {
+        panic!("expected an update, got {:?}", third.message);
+    };
+    assert!(update.picture.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn video_continues_from_the_picture_a_viewer_has_and_restarts_when_it_lost_one() {
+    let behaviour = Behaviour {
+        video: true,
+        ..Behaviour::default()
+    };
+    let setting = start(Access::Unattended, behaviour);
+    setting.ready().await;
+    let session = setting.open().await;
+    let mut shown = None;
+    let mut kinds = Vec::new();
+    for (sequence, lost) in [(0, false), (1, false), (2, true)] {
+        if lost {
+            shown = Some(PictureId::new(999));
+        }
+        let codecs = Codecs::video(vec![VideoCodec::Av1, VideoCodec::H264]);
+        let reply = setting
+            .exchange(&session, sequence, Vec::new(), codecs, shown)
+            .await;
+        let Reply::Update(update) = reply.message else {
+            panic!("expected an update, got {:?}", reply.message);
+        };
+        let picture = update.picture.expect("the screen changes every time");
+        kinds.push(match picture.content {
+            Content::KeyFrame { .. } => None,
+            Content::DeltaFrame { after, .. } => Some(after),
+            Content::Tiles { .. } => panic!("expected video"),
+        });
+        if sequence == 0 {
+            assert_eq!(shown, None);
+        }
+        shown = Some(picture.id);
+        if sequence == 1 {
+            assert!(kinds[1].is_some_and(|after| Some(after) != shown));
+        }
+    }
+    assert_eq!((kinds[0], kinds[2]), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_a_viewer_takes_its_question_off_the_screen() {
+    let setting = start(Access::AskSomeone, Behaviour::default());
+    setting.ready().await;
+    let session = setting.open().await;
+    let waiting = setting
+        .exchange(&session, 0, Vec::new(), Codecs::default(), None)
+        .await;
+    assert!(matches!(waiting.message, Reply::AwaitingApproval { .. }));
+    assert_eq!(seen(|seen| (seen.prompts, seen.dismissed)), (1, 0));
+    let closed = setting.ask(Request::Close { session }).await;
+    assert_eq!(closed.message, Reply::Closed);
+    sleep(Duration::from_millis(1)).await;
+    assert_eq!(seen(|seen| (seen.prompts, seen.dismissed)), (1, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forge_without_the_service_says_so() {
+    let hub = forge();
+    let version = PROTOCOL.agree(PROTOCOL).expect("one version");
+    let name = "Laptop".to_owned();
+    let reply = ask(&hub, &DeviceId::new(), Request::Open { version, name }).await;
+    assert_eq!(
+        reply.message,
+        Reply::Refused(Refusal::Entry(EntryFailure::ServiceMissing))
+    );
+}
+
+fn poll(events: Vec<old::Input>) -> old::Poll {
+    old::Poll {
+        capture: true,
+        mbps: None,
+        quality: Quality::Native,
+        keyboard: old::Keyboard::Native,
+        events,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_viewer_still_connects_sees_double_clicks_and_copies() {
+    let behaviour = Behaviour {
+        video: true,
+        allows: true,
+    };
+    let setting = start(Access::AskSomeone, behaviour);
+    setting.ready().await;
+    let legacy = Legacy::new(Arc::clone(&setting.hub));
+    let device = DeviceId::new();
+    let old::Reply::Opened(session) = legacy.serve(&device, old::Request::Open).await else {
+        panic!("expected a session");
+    };
+    let update = |sequence, events| {
+        let request = old::Request::Update {
+            session: session.clone(),
+            sequence,
+            poll: poll(events),
+        };
+        legacy.serve(&device, request)
+    };
+    let mut sequence = 0;
+    let frame = loop {
+        let reply = update(sequence, Vec::new()).await;
+        if let old::Reply::Frame(frame) = reply {
+            break frame;
+        }
+        assert!(
+            matches!(reply, old::Reply::AwaitingApproval),
+            "expected a frame, got {reply:?}"
+        );
+        sequence += 1;
+        assert!(sequence < 10, "the approval arrives");
+    };
+    assert_eq!((frame.width, frame.height), (32, 16));
+    let tile = frame.tiles[0].decode().expect("base64");
+    image::load_from_memory(&tile).expect("a readable tile");
+
+    let click = |down| old::Input::Click {
+        x: 3,
+        y: 4,
+        button: old::Button::Left,
+        down,
+    };
+    let clicked = update(
+        sequence + 1,
+        vec![
+            old::Input::WriteClipboard {
+                text: "copied".to_owned(),
+            },
+            click(true),
+            click(false),
+            click(true),
+            click(false),
+            old::Input::ReadClipboard,
+        ],
+    )
+    .await;
+    let old::Reply::Frame(frame) = clicked else {
+        panic!("expected a frame, got {clicked:?}");
+    };
+    assert_eq!(frame.clipboard.as_deref(), Some("copied"));
+    let clicks: Vec<u8> = seen(|seen| {
+        seen.actions
+            .iter()
+            .filter_map(|action| {
+                let Action::Button {
+                    at,
+                    button: Button::Left,
+                    change: ButtonChange::Down { clicks },
+                } = action
+                else {
+                    return None;
+                };
+                ((at.x, at.y) == (3, 4)).then_some(clicks.get())
+            })
+            .collect()
+    });
+    assert_eq!(clicks, [1, 2]);
+}
