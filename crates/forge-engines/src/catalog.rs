@@ -1071,7 +1071,10 @@ fn opencode_model_ids(output: &str, digest: Option<&Value>) -> Result<Listing, L
         }
         models.push(Model {
             id: id.to_owned(),
-            name: name.to_owned(),
+            name: digest
+                .and_then(|data| data.get("names")?.get(id)?.as_str())
+                .unwrap_or(name)
+                .to_owned(),
             evidence: artisan_api::ModelEvidence { sources },
             group: Some(
                 digest
@@ -1391,6 +1394,7 @@ async fn models_dev(http: &reqwest::Client, home: &Path) -> Result<Option<Value>
     if let Some((digest, Some(age))) = &cached
         && *age < MODELS_DEV_FRESH
         && digest.get("contexts").is_some()
+        && digest.get("names").is_some()
     {
         return Ok(Some(digest.clone()));
     }
@@ -1430,6 +1434,7 @@ async fn models_dev(http: &reqwest::Client, home: &Path) -> Result<Option<Value>
 fn models_dev_digest(catalog: &Value) -> Value {
     let mut labs = serde_json::Map::new();
     let mut models = serde_json::Map::new();
+    let mut names = serde_json::Map::new();
     let mut credits: HashMap<String, HashMap<String, usize>> = HashMap::new();
     let mut contexts: HashMap<String, (bool, u64)> = HashMap::new();
     for (provider, entry) in catalog.as_object().into_iter().flatten() {
@@ -1442,6 +1447,9 @@ fn models_dev_digest(catalog: &Value) -> Value {
             .into_iter()
             .flatten()
         {
+            if let Some(name) = text(model.get("name")) {
+                names.insert(format!("{provider}/{id}"), json!(name));
+            }
             let canonical = model
                 .get("canonical_model_id")
                 .and_then(Value::as_str)
@@ -1516,7 +1524,7 @@ fn models_dev_digest(catalog: &Value) -> Value {
         .into_iter()
         .map(|(canonical, (_, context))| (canonical, json!(context)))
         .collect();
-    json!({ "labs": labs, "models": models, "families": families, "contexts": contexts })
+    json!({ "labs": labs, "models": models, "names": names, "families": families, "contexts": contexts })
 }
 
 fn variant_label(id: &str) -> String {
