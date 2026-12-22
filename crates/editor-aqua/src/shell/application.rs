@@ -1732,10 +1732,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 self.ui.ui().last_input_consumed()
             }
         };
-        if let Some(workspace) = self.shell.entry.workspace_mut() {
-            let _tm = Tm::new("input.switch_dialog");
-            workspace.sync_switch_dialog_input(self.ui.ui_mut());
-        }
         let changed = {
             let _tm = Tm::new("input.views");
             self.views

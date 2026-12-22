@@ -2156,3 +2156,33 @@ fn a_setting_menu_opened_from_the_keyboard_starts_at_the_current_choice() {
     assert_eq!(record.semantics.role, aqua_core::Role::RadioButton);
     assert!(record.semantics.selected);
 }
+
+#[test]
+fn the_x_on_the_model_switch_warning_cancels_the_switch() {
+    use crate::composer::model_switch::{Compaction, SwitchChoice, SwitchPrompt};
+    let mut open = OpenModelMenu::new();
+    open.owner.controller.borrow_mut().switch_prompt = Some(SwitchPrompt {
+        config: artisan_api::EngineConfig::new(artisan_api::EngineId::Claude),
+        from: "Neon".into(),
+        to: "Argon".into(),
+        context_tokens: 400_000,
+        compaction: Compaction::Available,
+    });
+    let mut app = test_support::editor::ui::mounted(
+        900.0,
+        700.0,
+        Container::new()
+            .width(900.0)
+            .height(700.0)
+            .build()
+            .debug_selector("workspace-root"),
+    );
+    let theme = ArtisanTheme::resolved();
+    open.owner.sync_switch_dialog(&mut app, &theme);
+    app.build_frame().unwrap();
+    test_support::editor::ui::click(&mut app, "dialog-close");
+    assert_eq!(
+        open.sent.borrow().as_slice(),
+        [ComposerAction::ResolveSwitch(SwitchChoice::Cancel)]
+    );
+}

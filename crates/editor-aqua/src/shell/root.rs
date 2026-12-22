@@ -539,3 +539,7 @@ mod blob_tests;
 #[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]
 #[path = "../../tests/shell/root/audio.rs"]
 mod audio_tests;
+
+#[cfg(all(test, feature = "test-support"))]
+#[path = "../../tests/shell/root/dialogs.rs"]
+mod dialog_tests;

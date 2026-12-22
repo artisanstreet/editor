@@ -148,9 +148,6 @@ impl SidebarOverlays {
         now: f64,
         emit: &Rc<dyn Fn(ViewAction)>,
     ) -> Result<(), SyncOverlaysError> {
-        if let Some(rename) = &self.rename {
-            rename.dialog.sync(app);
-        }
         let host = sidebar
             .menu
             .as_ref()
