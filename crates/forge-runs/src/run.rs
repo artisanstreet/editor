@@ -103,6 +103,8 @@ pub(crate) enum DriveError {
     #[error(transparent)]
     Begin(#[from] forge_store::BeginRunError),
     #[error(transparent)]
+    DropWake(#[from] forge_store::TakeContinueError),
+    #[error(transparent)]
     Restore(#[from] forge_store::RestoreInputsError),
     #[error(transparent)]
     Carried(#[from] forge_store::CarriedItemsError),
@@ -116,7 +118,8 @@ impl DriveError {
             | Self::ReadThread(_)
             | Self::Restore(_)
             | Self::Carried(_)
-            | Self::Begin(_) => true,
+            | Self::Begin(_)
+            | Self::DropWake(_) => true,
             Self::ThreadGone { .. } | Self::LatestRun(_) | Self::CancelledItems(_) => false,
         }
     }
@@ -326,6 +329,13 @@ pub(crate) async fn drive(
             thread: thread_id.clone(),
         })?;
     let engine = thread.config.engine;
+    if continuation == Some(artisan_api::Continuation::Background)
+        && !hub.holds_parked_session(thread_id, engine)
+    {
+        tracing::info!(thread = %thread_id, %engine, "the session that asked for a run is gone; nothing to pick up");
+        store.take_continue(thread_id.clone()).await?;
+        return Ok(Drove::Nothing);
+    }
     if let Some(live) = hub.lock().get_mut(thread_id) {
         live.engine = Some(engine);
     }
