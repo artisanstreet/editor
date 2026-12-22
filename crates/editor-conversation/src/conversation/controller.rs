@@ -797,6 +797,7 @@ impl Conversation {
             let fold_started = Instant::now();
             let folded = fold::fold(view, run.as_ref(), self.agent.as_ref());
             let fold_time = fold_started.elapsed();
+            let sections = fold::sections(&folded.rows, &self.disclosures.runs());
             let expand_started = Instant::now();
             let fold::Expansion {
                 rows: expanded,
@@ -809,31 +810,21 @@ impl Conversation {
             };
             let expand_time = expand_started.elapsed();
             let project_started = Instant::now();
-            self.body_versions.clear();
-            for (row, version) in &expanded {
-                if let Row::Text { id, slot, .. } = row {
-                    self.body_versions.insert(
-                        super::presentation::BodyKey {
-                            item: id.clone(),
-                            slot: *slot,
-                        },
-                        *version,
-                    );
-                }
-            }
+            self.body_versions = body_versions(&expanded);
             let projected = self.projections.expand(
                 expanded,
                 |id, slot| slot.inline_text(view.item(id)?).map(str::to_owned),
                 |id, slot| shape_source(view, id, slot),
             );
-            let rows = self.disclosures.retain_disclosure_rows(projected);
+            let rows =
+                self.disclosures
+                    .arrange(projected, &sections, &self.row_heights, self.clock.now());
             if self.rows != rows {
                 self.scroll.extend(end_hold(view, &self.rows, &rows));
                 self.rows = Shared::new(rows);
                 self.rows_epoch = next_rows_epoch();
                 self.retain_row_heights();
             }
-            self.disclosures.index_disclosure_rows(&self.rows);
             self.frozen_at = if self.reachable(core) {
                 None
             } else {
@@ -1410,39 +1401,8 @@ impl Conversation {
         now: Instant,
     ) {
         if !reduce_motion {
-            let headers: Vec<_> = self
-                .rows
-                .iter()
-                .filter_map(|(row, _)| match row {
-                    Row::Work {
-                        run: Some(row_run), ..
-                    }
-                    | Row::WorkHeader(row_run)
-                        if row_run == run =>
-                    {
-                        Some(row.key())
-                    }
-                    Row::Projected { .. }
-                    | Row::Work { .. }
-                    | Row::WorkHeader(_)
-                    | Row::WorkEntry { .. }
-                    | Row::Chain { .. }
-                    | Row::Text { .. }
-                    | Row::Prompt(_)
-                    | Row::Compaction(_)
-                    | Row::Failure(..)
-                    | Row::Notice(..)
-                    | Row::Image(_)
-                    | Row::Unread
-                    | Row::Status(_)
-                    | Row::AgentResult(_)
-                    | Row::AgentStatus(..) => None,
-                })
-                .collect();
-            for header in headers {
-                self.disclosures
-                    .start_disclosure(&self.rows, &self.row_heights, header, open, now);
-            }
+            self.disclosures
+                .toggle(self.rows.clone(), run.clone(), open, now);
         }
         if let Some(view) = &mut self.view {
             view.work_open.make_mut().insert(run.clone(), open);
@@ -1934,6 +1894,22 @@ fn answer_failure(error: &CallError) -> String {
         Some(Failure::Internal | Failure::Legacy { .. }) | None => diagnostics::chain(error),
     };
     format!("Couldn't send the answer: {why}")
+}
+
+fn body_versions(rows: &[(Row, u64)]) -> HashMap<super::presentation::BodyKey, u64> {
+    let mut versions = HashMap::new();
+    for (row, version) in rows {
+        if let Row::Text { id, slot, .. } = row {
+            versions.insert(
+                super::presentation::BodyKey {
+                    item: id.clone(),
+                    slot: *slot,
+                },
+                *version,
+            );
+        }
+    }
+    versions
 }
 
 fn shape_source<'a>(

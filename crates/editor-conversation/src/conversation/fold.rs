@@ -6,7 +6,7 @@ use artisan_api::{
     Timestamp,
 };
 use editor_ui::text::slice::slice;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher as _};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1590,6 +1590,72 @@ impl Expansion {
             .collect();
         Self { rows, work }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Follows {
+    Row(RowKey),
+    Item(ItemId),
+}
+
+impl Follows {
+    pub(crate) fn is(&self, row: &Row) -> bool {
+        match self {
+            Self::Row(key) => row.semantic().key() == *key,
+            Self::Item(id) => row.member() == Some(id),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct WorkSection {
+    pub run: RunId,
+    pub segment: usize,
+    pub members: HashSet<ItemId>,
+    pub follows: Follows,
+    unloaded: bool,
+}
+
+impl WorkSection {
+    pub(crate) fn awaits_steps(&self) -> bool {
+        self.members.is_empty() && self.unloaded
+    }
+}
+
+pub(crate) fn sections(rows: &[Row], runs: &BTreeSet<RunId>) -> Vec<WorkSection> {
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    rows.iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let Row::Work {
+                run: Some(run),
+                segment,
+                members: WorkMembers::Section { entries, spans, .. },
+            } = row
+            else {
+                return None;
+            };
+            if !runs.contains(run) {
+                return None;
+            }
+            let header = || Follows::Row(RowKey::Work(run.clone(), 0));
+            let follows = match index.checked_sub(1).map(|before| &rows[before]) {
+                Some(before) if *segment > 0 => before
+                    .last_anchor()
+                    .map_or_else(header, |id| Follows::Item(id.clone())),
+                Some(_) | None => header(),
+            };
+            Some(WorkSection {
+                run: run.clone(),
+                segment: *segment,
+                members: entries.iter().cloned().collect(),
+                follows,
+                unloaded: !spans.is_empty(),
+            })
+        })
+        .collect()
 }
 
 fn clips_oldest_work(view: &ThreadView, run: Option<&RunId>, members: &WorkMembers) -> bool {

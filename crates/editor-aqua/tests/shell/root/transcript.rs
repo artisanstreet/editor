@@ -4,7 +4,7 @@ use aqua::prelude::WindowEvent;
 use aqua_core::{InputEvent, Rect, ScrollDelta};
 use artisan_api::{
     EngineId, Event, Item, ItemKind, ItemsPage, McpServerIssue, McpServerOrigin, McpServerProblem,
-    NoticeKind, Phase, Run, RunOutcome, RunState, Seat, TextContent, Usage,
+    NoticeKind, Phase, Run, RunOutcome, RunState, Seat, TextContent, Usage, WorkSpan,
 };
 use editor_aqua::conversation::controller::Conversation;
 use editor_aqua::conversation::fold::RowKey;
@@ -1058,90 +1058,232 @@ fn a_server_warning_makes_room_gradually_above_the_running_turn() {
     );
 }
 
-#[test]
-fn work_under_a_server_warning_opens_and_closes_gradually() {
-    use editor_aqua::conversation::adapter::{Action, ScopedAction};
-    use editor_aqua::conversation::stored::StoredConversation;
+fn commentary(position: u64) -> Item {
+    turn_item(
+        position,
+        ItemKind::AssistantMessage {
+            text: format!("Reading result {position} next.").into(),
+            phase: Phase::Commentary,
+        },
+    )
+}
 
+fn low_disk(position: u64) -> Item {
+    turn_item(
+        position,
+        ItemKind::Notice {
+            kind: NoticeKind::DiskLow {
+                free_bytes: 5 << 30,
+            },
+            text: String::new().into(),
+        },
+    )
+}
+
+fn answered_turn(steps: Vec<Item>, work: Vec<WorkSpan>) -> ItemsPage {
+    let mut items = vec![turn_item(41, user_message("Check every result."))];
+    items.extend(steps);
+    items.push(turn_item(50, assistant_reply("The totals match.")));
+    ItemsPage {
+        items,
+        runs: vec![turn(RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 1_700_000_000_000,
+        })],
+        work,
+        more: false,
+    }
+}
+
+fn unloaded(first: u64, last: u64) -> WorkSpan {
+    WorkSpan {
+        first,
+        last,
+        count: u32::try_from(last - first + 1).unwrap(),
+        run_id: Some("turn".into()),
+        worked: true,
+    }
+}
+
+fn click_work(reader: &mut Reader) {
+    let header = RowKey::Work("turn".into(), 0);
+    let screen = reader.screen();
+    let bounds = screen
+        .rows
+        .iter()
+        .find(|(key, _)| *key == header)
+        .unwrap_or_else(|| panic!("the turn's header is on screen: {screen:?}"))
+        .1;
+    let at = |buttons| aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: aqua_core::Point::new(bounds.x + 60.0, bounds.y + bounds.h / 2.0),
+        buttons,
+    };
+    let button = aqua_core::PointerButton::Primary;
+    for event in [
+        InputEvent::PointerMove(at(0)),
+        InputEvent::PointerDown(at(1), button),
+        InputEvent::PointerUp(at(0), button),
+    ] {
+        reader
+            .runtime
+            .dispatch_input(&mut reader.app, window_id(), &event);
+    }
+}
+
+fn turn_heights(reader: &mut Reader, frames: u32) -> Vec<f32> {
     let (work, reply) = (
         RowKey::Work("turn".into(), 0),
-        RowKey::Item("step-46".into()),
+        RowKey::Item("step-50".into()),
     );
-    let mut items = vec![
-        turn_item(41, user_message("Check every result.")),
-        server_warning(),
-    ];
-    items.extend((43..46).map(|position| {
-        turn_item(
-            position,
-            ItemKind::AssistantMessage {
-                text: format!("Reading result {position} next.").into(),
-                phase: Phase::Commentary,
-            },
-        )
-    }));
-    items.push(turn_item(46, assistant_reply("The totals match.")));
+    reader
+        .animate(frames)
+        .iter()
+        .map(|shown| distance(shown, &work, &reply))
+        .collect()
+}
+
+#[track_caller]
+fn assert_glides(from: f32, frames: &[f32]) {
+    let to = *frames.last().unwrap();
+    assert!(
+        (to - from).abs() > 40.0,
+        "the turn changes height: {frames:?}"
+    );
+    let largest = std::iter::once(from)
+        .chain(frames.iter().copied())
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        largest < (to - from).abs() / 5.0,
+        "no frame moves more than a fifth of the way, from {from}: {frames:?}"
+    );
+}
+
+#[test]
+fn work_glides_open_and_closed_around_every_card_in_the_turn() {
+    for steps in [
+        vec![server_warning(), commentary(43), commentary(44)],
+        vec![commentary(42), low_disk(43), commentary(44), commentary(45)],
+        vec![
+            server_warning(),
+            commentary(43),
+            low_disk(44),
+            commentary(45),
+            low_disk(46),
+            commentary(47),
+        ],
+    ] {
+        let mut reader = Reader::open(answered_turn(steps, Vec::new()), Motion::Full);
+        let closed = turn_heights(&mut reader, 30)[29];
+        click_work(&mut reader);
+        let opening = turn_heights(&mut reader, 40);
+        assert_glides(closed, &opening);
+        click_work(&mut reader);
+        let closing = turn_heights(&mut reader, 40);
+        assert_glides(opening[39], &closing);
+        test_support::assert_near!(closing[39], closed);
+    }
+}
+
+#[test]
+fn work_reversed_halfway_glides_back_from_where_it_was() {
+    let steps = vec![commentary(42), low_disk(43), commentary(44), commentary(45)];
+    let mut reader = Reader::open(answered_turn(steps, Vec::new()), Motion::Full);
+    let closed = turn_heights(&mut reader, 30)[29];
+    click_work(&mut reader);
+    let halfway = turn_heights(&mut reader, 10)[9];
+    assert!(halfway > closed + 20.0);
+    click_work(&mut reader);
+    let back = turn_heights(&mut reader, 40);
+    assert!((back[0] - halfway).abs() < 15.0, "{halfway} {back:?}");
+    test_support::assert_near!(back[39], closed);
+}
+
+#[test]
+fn steps_that_load_after_the_click_glide_open_when_they_arrive() {
+    let work = "/threads/thread/work";
+    let page = |items: Vec<Item>| ItemsPage {
+        items,
+        runs: Vec::new(),
+        work: Vec::new(),
+        more: false,
+    };
     let mut reader = Reader::open(
-        ItemsPage {
-            items,
-            runs: vec![turn(RunState::Finished {
-                outcome: RunOutcome::Done,
-                error: None,
-                ended_at: 1_700_000_000_000,
-            })],
-            work: Vec::new(),
-            more: false,
-        },
+        answered_turn(vec![low_disk(45)], vec![unloaded(42, 43), unloaded(46, 47)]),
         Motion::Full,
     );
-    let closed = distance(&reader.screen(), &work, &reply);
-    let mut toggle = |open| {
-        let now = reader.clock.clock().now();
-        let conversation = reader
-            .app
-            .shell
-            .entry
-            .workspace_mut()
-            .unwrap()
-            .conversation_mut();
-        let action = Action::ToggleWork {
-            run: "turn".into(),
-            open,
-        };
-        assert!(ScopedAction::new(conversation, action).unwrap().dispatch(
-            conversation,
-            &mut StoredConversation::default(),
-            &reader.app.shell.core,
-            false,
-            now,
-        ));
-        let window = reader.runtime.observed(window_id()).unwrap().clone();
-        let ui = reader.app.ui.ui_mut();
-        let element = reader
-            .app
-            .views
-            .build(&mut reader.app.shell, ui, &window)
-            .unwrap();
-        ui.refresh(vec![element]).unwrap();
+    let closed = turn_heights(&mut reader, 30)[29];
+    click_work(&mut reader);
+    let waiting = turn_heights(&mut reader, 40);
+    assert!(
+        waiting.iter().all(|shown| (shown - closed).abs() < 0.05),
+        "nothing moves before the steps arrive: {waiting:?}"
+    );
+    let mut before = closed;
+    for later in [true, false] {
+        let first = if later { 46 } else { 42 };
         reader
-            .animate(40)
-            .iter()
-            .map(|shown| distance(shown, &work, &reply))
-            .collect::<Vec<_>>()
-    };
-    let opening = toggle(true);
-    let open = opening[39];
-    let closing = toggle(false);
-    assert!(open > closed + 80.0, "{opening:?}");
-    for frames in [&opening, &closing] {
-        assert!(
-            frames
+            .forge
+            .take("GET", work)
+            .respond(page((first..first + 2).map(commentary).collect()));
+        let arrived = RowKey::Item(format!("step-{first}").as_str().into());
+        wait_until("the steps", LIVENESS, || {
+            reader.runtime.dispatch_wake(&mut reader.app, window_id());
+            reader
+                .conversation()
+                .rows
                 .iter()
-                .filter(|shown| **shown > closed + 5.0 && **shown < open - 5.0)
-                .count()
-                > 4,
-            "the steps move over several frames: {frames:?}"
-        );
+                .any(|(row, _)| row.key() == arrived)
+        });
+        let opening = turn_heights(&mut reader, 40);
+        assert_glides(before, &opening);
+        before = opening[39];
     }
+    click_work(&mut reader);
+    let closing = turn_heights(&mut reader, 40);
+    assert_glides(before, &closing);
     test_support::assert_near!(closing[39], closed);
+}
+
+#[test]
+fn closing_a_turn_before_its_steps_load_keeps_it_closed() {
+    let mut reader = Reader::open(
+        answered_turn(Vec::new(), vec![unloaded(42, 44)]),
+        Motion::Full,
+    );
+    let closed = turn_heights(&mut reader, 30)[29];
+    click_work(&mut reader);
+    turn_heights(&mut reader, 5);
+    click_work(&mut reader);
+    reader
+        .forge
+        .take("GET", "/threads/thread/work")
+        .respond(ItemsPage {
+            items: (42..45).map(commentary).collect(),
+            runs: Vec::new(),
+            work: Vec::new(),
+            more: false,
+        });
+    wait_until("the steps", LIVENESS, || {
+        reader.runtime.dispatch_wake(&mut reader.app, window_id());
+        reader
+            .conversation()
+            .view
+            .as_ref()
+            .unwrap()
+            .item(&"step-42".into())
+            .is_some()
+    });
+    let after = turn_heights(&mut reader, 40);
+    assert!(
+        after.iter().all(|shown| (shown - closed).abs() < 0.05),
+        "{closed} {after:?}"
+    );
+    assert!(!reader.conversation().disclosures.active());
 }
