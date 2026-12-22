@@ -804,7 +804,13 @@ impl RowFactory {
                     | Row::Failure(id, _)
                     | Row::Notice(id, _)
                     | Row::Image(id)
-                    | Row::AgentResult(id) => (Some(id), true),
+                    | Row::AgentResult(id)
+                    | Row::Text {
+                        id,
+                        slot: Slot::Prose,
+                        block: 0,
+                        ..
+                    } => (Some(id), true),
                     Row::Text {
                         id, slot, block: 0, ..
                     } if slot.is_card() => (Some(id), true),
@@ -832,7 +838,8 @@ impl RowFactory {
                     if row.disclosure.clip.is_some() {
                         Some(element)
                     } else if let Some(entrance) = entrance {
-                        work_settling = entrance.settling();
+                        work_settling = entrance.settling()
+                            && !matches!(row.model.row.semantic(), Row::Text { .. });
                         gap = Some(entrance.gap(row.disclosure.gap.unwrap_or(row.model.gap)));
                         Some(entrance.wrap(element, Rc::clone(&self.invalidate)))
                     } else {

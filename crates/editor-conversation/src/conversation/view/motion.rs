@@ -172,7 +172,7 @@ impl RowMotion {
         }
         self.animating = true;
         Some(EntranceFrame {
-            grow: MotionCurve::SmoothOut.sample_f32(elapsed.as_secs_f64() / 0.25),
+            grow: MotionCurve::EaseInOut.sample_f32(elapsed.as_secs_f64() / 0.25),
             reveal: MotionCurve::EaseOut.sample_f32(elapsed.as_secs_f64() / 0.25),
             height,
             settling: elapsed < std::time::Duration::from_millis(205),

@@ -352,13 +352,13 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
     let height = next.tree().pre_transform_rect(node).unwrap().h;
     assert!(
         32.0f32
-            .mul_add(-MotionCurve::SmoothOut.sample_f32(0.5), height)
+            .mul_add(-MotionCurve::EaseInOut.sample_f32(0.5), height)
             .abs()
             < 0.01
     );
 
     let scale = 1.25_f32;
-    let grow = MotionCurve::SmoothOut.sample_f32(0.5);
+    let grow = MotionCurve::EaseInOut.sample_f32(0.5);
     let element = motion
         .entrance(
             key.clone(),

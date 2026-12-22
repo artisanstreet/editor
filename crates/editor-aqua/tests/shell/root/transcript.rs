@@ -1048,14 +1048,7 @@ fn a_server_warning_makes_room_gradually_above_the_running_turn() {
         frames.windows(2).all(|pair| pair[1] >= pair[0] - 0.05),
         "the turn never moves back up: {frames:?}"
     );
-    assert!(
-        frames
-            .iter()
-            .filter(|shown| **shown > before + 5.0 && **shown < frames[23] - 5.0)
-            .count()
-            > 4,
-        "the card opens over several frames: {frames:?}"
-    );
+    assert_glides(before, &frames);
 }
 
 fn commentary(position: u64) -> Item {
@@ -1286,4 +1279,38 @@ fn closing_a_turn_before_its_steps_load_keeps_it_closed() {
         "{closed} {after:?}"
     );
     assert!(!reader.conversation().disclosures.active());
+}
+
+#[test]
+fn a_new_step_makes_room_gradually_above_the_status() {
+    let mut reader = Reader::open(
+        ItemsPage {
+            items: vec![
+                turn_item(41, user_message("Check every result.")),
+                commentary(42),
+            ],
+            runs: vec![turn(RunState::Running)],
+            work: Vec::new(),
+            more: false,
+        },
+        Motion::Full,
+    );
+    let (work, status) = (
+        RowKey::Work("turn".into(), 0),
+        RowKey::Status("turn".into()),
+    );
+    reader.runtime.dispatch_window_event(
+        &mut reader.app,
+        window_id(),
+        &WindowEvent::Focused(window_id(), true),
+    );
+    reader.animate(30);
+    let before = distance(&reader.screen(), &work, &status);
+    reader.publish(commentary(43));
+    let opening: Vec<_> = reader
+        .animate(40)
+        .iter()
+        .map(|shown| distance(shown, &work, &status))
+        .collect();
+    assert_glides(before, &opening);
 }
