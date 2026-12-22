@@ -609,6 +609,14 @@ impl ClaudeDecoder {
         }
     }
 
+    #[must_use]
+    pub(crate) fn succeeded(&self) -> Self {
+        Self {
+            counter: self.counter,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn start_next_run(&mut self) {
         self.said_since_work.clear();
         self.usage = Usage {
@@ -1624,6 +1632,13 @@ impl ClaudeDecoder {
 
     fn control_response(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {
         let response = &frame["response"];
+        if str_at(response, "subtype") == Some("error") {
+            tracing::warn!(
+                request = str_at(response, "request_id"),
+                error = str_at(response, "error"),
+                "Claude refused a control request"
+            );
+        }
         if !matches!(self.title, Title::Requested)
             || str_at(response, "request_id") != Some(TITLE_REQUEST_ID)
         {

@@ -28,6 +28,9 @@ mod resident;
 mod resident_tests;
 mod side;
 #[cfg(test)]
+#[path = "../tests/opencode/takeover.rs"]
+mod takeover_tests;
+#[cfg(test)]
 #[path = "../tests/opencode/unit.rs"]
 mod tests;
 
@@ -37,11 +40,12 @@ pub use side::SideQueryError;
 
 use crate::process::{self, EngineProcess, ReadError, SpawnError, StderrWritten};
 use crate::{EngineEvent, Harness, Input, Outcome, RunIo, Turn, UserInput};
-use artisan_api::{ItemId, Permissions, ThreadId};
+use artisan_api::{EngineConfig, ItemId, Permissions, ThreadId};
 use base64::Engine as _;
 use decoder::{Answered, Decoder, Method};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use resident::{Change, Claim, Opening, Tenancy};
 use serde_json::{Value, json};
 use sse_core::{SseDecoder, SseEvent, SseStream};
 use std::collections::BTreeSet;
@@ -311,12 +315,6 @@ impl Harness for OpenCodeHarness {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Opening {
-    Prompt,
-    Woken,
-}
-
 enum Driven {
     Ended(Outcome),
     Parked {
@@ -399,24 +397,79 @@ async fn connect(server: &mut EngineProcess, password: String) -> Result<Api, Se
     Api::new(base, password)
 }
 
-async fn adopt(turn: &Turn, io: &RunIo) -> Option<resident::Held> {
-    let mut held = resident::claim(&turn.thread_id).await?;
-    let same_session = turn
+enum Adoption {
+    Held(Box<resident::Held>),
+    Lost { session: String },
+    Absent,
+}
+
+async fn adopt(turn: &Turn, io: &RunIo, opening: Opening) -> Adoption {
+    let mut held = match resident::claim(&turn.thread_id).await {
+        Claim::Held(held) => held,
+        Claim::Lost(mut held) => {
+            emit_all(io, std::mem::take(&mut held.heard)).await;
+            return Adoption::Lost {
+                session: held.live.session,
+            };
+        }
+        Claim::Absent => return Adoption::Absent,
+    };
+    let mut changes = held.tenancy.changes(turn);
+    if turn
         .session_id
         .as_deref()
-        .is_none_or(|id| id == held.live.session);
-    if held.launched != resident::Launched::of(turn) || !same_session {
-        held.live
-            .server
-            .note("the thread's launch settings changed; the parked OpenCode session ends");
+        .is_some_and(|id| id != held.live.session)
+    {
+        changes.push(Change::Session);
+    }
+    let kept = resident::outlasts(&changes, opening, resident::heard(&held.live.decoder));
+    if !changes.is_empty() {
+        tracing::info!(thread = %turn.thread_id, ?changes, kept, "the launch settings changed while OpenCode was parked");
+    }
+    if !kept {
+        held.live.server.note(&format!(
+            "the thread's launch settings changed ({changes:?}); the parked OpenCode session ends"
+        ));
         held.live.server.kill().await;
         held.live.server.finish().await;
         emit_all(io, std::mem::take(&mut held.heard)).await;
         emit_all(io, held.live.decoder.finish()).await;
-        return None;
+        return Adoption::Absent;
     }
     emit_all(io, std::mem::take(&mut held.heard)).await;
-    Some(held)
+    follow_settings(&mut held, turn).await;
+    Adoption::Held(held)
+}
+
+async fn follow_settings(held: &mut resident::Held, turn: &Turn) {
+    let resident::Live { api, session, .. } = &held.live;
+    let applied = &held.tenancy.applied;
+    let wanted = &turn.config;
+    let followed = async {
+        if applied.permissions != wanted.permissions {
+            choose_agent(api, session, wanted.permissions).await?;
+        }
+        if (&applied.model, &applied.variant) != (&wanted.model, &wanted.variant) {
+            choose_model(api, session, wanted).await?;
+        }
+        Ok::<_, RunError>(())
+    }
+    .await;
+    match followed {
+        Ok(()) => held.tenancy.applied = wanted.clone(),
+        Err(failure) => {
+            let error: &dyn std::error::Error = &failure;
+            tracing::warn!(thread = %turn.thread_id, error, "OpenCode did not take the changed settings");
+        }
+    }
+}
+
+fn recovering(turn: &Turn, session: String) -> Turn {
+    let mut turn = turn.clone();
+    turn.session_id = Some(session);
+    resident::RECOVERY_PROMPT.clone_into(&mut turn.input.text);
+    turn.input.images.clear();
+    turn
 }
 
 async fn run(
@@ -425,62 +478,97 @@ async fn run(
     opening: Opening,
     grace: Duration,
 ) -> (Result<Outcome, RunError>, StderrWritten) {
-    let adopted = adopt(turn, io).await;
-    if opening == Opening::Woken && adopted.is_none() {
-        return (
-            Ok(Outcome::failed(
-                "OpenCode's parked session ended before Artisan could pick up the turn it started",
-            )),
-            StderrWritten::default(),
-        );
+    match (adopt(turn, io, opening).await, opening) {
+        (Adoption::Held(held), Opening::Prompt) => {
+            let resident::Held { live, tenancy, .. } = *held;
+            converse(turn, io, Entry::Prompted, live, tenancy, grace).await
+        }
+        (Adoption::Held(held), Opening::Woken) => {
+            let resident::Held { live, tenancy, .. } = *held;
+            let session = live.session.clone();
+            let ended = converse(turn, io, Entry::Woken, live, tenancy, grace).await;
+            if matches!(ended.0, Err(RunError::Exited | RunError::StreamClosed)) {
+                tracing::warn!(thread = %turn.thread_id, "OpenCode exited as a run took it over; resuming it in a new process");
+                begin(&recovering(turn, session), io, grace).await
+            } else {
+                ended
+            }
+        }
+        (Adoption::Lost { session }, Opening::Woken) => {
+            tracing::warn!(thread = %turn.thread_id, "the parked OpenCode session ended on its own; resuming it in a new process");
+            begin(&recovering(turn, session), io, grace).await
+        }
+        (Adoption::Absent, Opening::Woken) => {
+            tracing::info!(thread = %turn.thread_id, "no parked OpenCode session waits for this run");
+            (Ok(Outcome::Done), StderrWritten::default())
+        }
+        (Adoption::Lost { .. } | Adoption::Absent, Opening::Prompt) => begin(turn, io, grace).await,
     }
-    let (live, fresh) = if let Some(held) = adopted {
-        (held.live, false)
-    } else {
-        let (mut server, password, agents) = match prepare(turn).await {
-            Ok(prepared) => prepared,
-            Err(source) => return (Err(RunError::Server(source)), StderrWritten::default()),
-        };
-        let cancel = io.cancel.clone();
-        let connected = async {
-            let api = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Ok(None),
-                api = connect(&mut server, password) => api.map_err(RunError::Server)?,
-            };
-            let events = subscribe(&api).await.map_err(RunError::Subscribe)?;
-            let session = open_session(turn, &api).await?;
-            Ok(Some((api, events, session)))
-        }
-        .await;
-        match connected {
-            Ok(Some((api, events, session))) => {
-                let decoder = Decoder::new(Some(session.clone()));
-                (
-                    resident::Live {
-                        server,
-                        api,
-                        events,
-                        _agents: agents,
-                        session,
-                        decoder,
-                    },
-                    true,
-                )
-            }
-            Ok(None) => {
-                server.kill().await;
-                server.finish().await;
-                return (Ok(Outcome::Cancelled), server.stderr());
-            }
-            Err(error) => {
-                server.kill().await;
-                server.finish().await;
-                return (Err(error), server.stderr());
-            }
-        }
+}
+
+async fn begin(
+    turn: &Turn,
+    io: &mut RunIo,
+    grace: Duration,
+) -> (Result<Outcome, RunError>, StderrWritten) {
+    let (mut server, password, agents) = match prepare(turn).await {
+        Ok(prepared) => prepared,
+        Err(source) => return (Err(RunError::Server(source)), StderrWritten::default()),
     };
-    match drive(turn, io, opening, fresh, live).await {
+    let cancel = io.cancel.clone();
+    let connected = async {
+        let api = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(None),
+            api = connect(&mut server, password) => api.map_err(RunError::Server)?,
+        };
+        let events = subscribe(&api).await.map_err(RunError::Subscribe)?;
+        let session = open_session(turn, &api).await?;
+        Ok(Some((api, events, session)))
+    }
+    .await;
+    match connected {
+        Ok(Some((api, events, session))) => {
+            let decoder = Decoder::new(Some(session.clone()));
+            let live = resident::Live {
+                server,
+                api,
+                events,
+                _agents: agents,
+                session,
+                decoder,
+            };
+            converse(turn, io, Entry::Fresh, live, Tenancy::of(turn), grace).await
+        }
+        Ok(None) => {
+            server.kill().await;
+            server.finish().await;
+            (Ok(Outcome::Cancelled), server.stderr())
+        }
+        Err(error) => {
+            server.kill().await;
+            server.finish().await;
+            (Err(error), server.stderr())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Fresh,
+    Prompted,
+    Woken,
+}
+
+async fn converse(
+    turn: &Turn,
+    io: &mut RunIo,
+    entry: Entry,
+    live: resident::Live,
+    tenancy: Tenancy,
+    grace: Duration,
+) -> (Result<Outcome, RunError>, StderrWritten) {
+    match drive(turn, io, entry, live, tenancy).await {
         Ok(Driven::Parked { held, lodging }) => {
             resident::park(turn.thread_id.clone(), lodging, *held, grace, &io.residency);
             (Ok(Outcome::Done), StderrWritten::default())
@@ -537,9 +625,9 @@ struct DriveFailure {
 async fn drive(
     turn: &Turn,
     io: &mut RunIo,
-    opening: Opening,
-    fresh: bool,
+    entry: Entry,
     mut live: resident::Live,
+    mut tenancy: Tenancy,
 ) -> Result<Driven, Box<DriveFailure>> {
     io.emit(EngineEvent::Session {
         id: live.session.clone(),
@@ -549,14 +637,14 @@ async fn drive(
     let exchanged = tokio::select! {
         biased;
         () = cancel.cancelled() => interrupt(io, &mut live).await,
-        result = exchange(turn, io, opening, fresh, &mut live) => result,
+        result = exchange(turn, io, entry, &mut live, &mut tenancy.applied) => result,
     };
     match exchanged {
         Ok(Exchanged::Parked(lodging)) => Ok(Driven::Parked {
             lodging,
             held: Box::new(resident::Held {
                 live,
-                launched: resident::Launched::of(turn),
+                tenancy,
                 heard: Vec::new(),
             }),
         }),
@@ -592,9 +680,9 @@ async fn interrupt(io: &RunIo, live: &mut resident::Live) -> Result<Exchanged, R
 async fn exchange(
     turn: &Turn,
     io: &mut RunIo,
-    opening: Opening,
-    fresh: bool,
+    entry: Entry,
     held: &mut resident::Live,
+    applied: &mut EngineConfig,
 ) -> Result<Exchanged, RunError> {
     let resident::Live {
         server,
@@ -605,7 +693,7 @@ async fn exchange(
         ..
     } = held;
     let session = &*session;
-    if fresh {
+    if entry == Entry::Fresh {
         if let Some(commands) = commands(api).await {
             io.emit(EngineEvent::Commands(commands)).await;
         }
@@ -614,7 +702,7 @@ async fn exchange(
             tracing::debug!(session, error, "OpenCode goal unavailable");
         }
     }
-    if opening == Opening::Prompt {
+    if entry != Entry::Woken {
         send_input(api, session, &turn.input, decoder, io).await?;
     }
     loop {
@@ -632,7 +720,7 @@ async fn exchange(
         if decoder.idle() || decoder.should_park() {
             match io.inbox.try_recv() {
                 Ok(input) => {
-                    handle_input(api, session, decoder, io, input).await?;
+                    handle_input(api, session, decoder, io, input, applied).await?;
                     continue;
                 }
                 Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
@@ -642,7 +730,7 @@ async fn exchange(
         }
         tokio::select! {
             biased;
-            Some(input) = io.inbox.recv() => handle_input(api, session, decoder, io, input).await?,
+            Some(input) = io.inbox.recv() => handle_input(api, session, decoder, io, input, applied).await?,
             event = events.recv() => match event {
                 Some(data) => emit_all(io, decoder.feed(&data).map_err(RunError::Decode)?).await,
                 None => return Err(RunError::StreamClosed),
@@ -674,41 +762,51 @@ async fn settle(io: &RunIo, decoder: &mut Decoder) -> Exchanged {
     Exchanged::Parked(lodging)
 }
 
+async fn choose_agent(api: &Api, session: &str, permissions: Permissions) -> Result<(), RunError> {
+    let agent = agent_name(permissions);
+    api.post(
+        &format!("/api/session/{session}/agent"),
+        Some(&json!({ "agent": agent })),
+    )
+    .await
+    .map(drop)
+    .map_err(|source| RunError::Agent {
+        session: session.to_owned(),
+        agent,
+        source: Box::new(source),
+    })
+}
+
+async fn choose_model(api: &Api, session: &str, config: &EngineConfig) -> Result<(), RunError> {
+    let Some(model) = model_ref(config.model.as_deref(), config.variant.as_deref()) else {
+        return Ok(());
+    };
+    api.post(
+        &format!("/api/session/{session}/model"),
+        Some(&json!({ "model": model })),
+    )
+    .await
+    .map(drop)
+    .map_err(|source| RunError::Model {
+        session: session.to_owned(),
+        model,
+        source: Box::new(source),
+    })
+}
+
 async fn open_session(turn: &Turn, api: &Api) -> Result<String, RunError> {
-    let agent = agent_name(turn.config.permissions);
-    let variant = turn.config.variant.as_deref();
-    let model = model_ref(turn.config.model.as_deref(), variant);
     Ok(if let Some(session) = &turn.session_id {
-        api.post(
-            &format!("/api/session/{session}/agent"),
-            Some(&json!({ "agent": agent })),
-        )
-        .await
-        .map_err(|source| RunError::Agent {
-            session: session.clone(),
-            agent,
-            source: Box::new(source),
-        })?;
-        if let Some(model) = &model {
-            api.post(
-                &format!("/api/session/{session}/model"),
-                Some(&json!({ "model": model })),
-            )
-            .await
-            .map_err(|source| RunError::Model {
-                session: session.clone(),
-                model: model.clone(),
-                source: Box::new(source),
-            })?;
-        }
+        choose_agent(api, session, turn.config.permissions).await?;
+        choose_model(api, session, &turn.config).await?;
         session.clone()
     } else {
         let mut body = json!({
-            "agent": agent,
+            "agent": agent_name(turn.config.permissions),
             "location": { "directory": turn.cwd.to_string_lossy() },
         });
-        if let Some(model) = &model {
-            body["model"] = model.clone();
+        if let Some(model) = model_ref(turn.config.model.as_deref(), turn.config.variant.as_deref())
+        {
+            body["model"] = model;
         }
         let created = api
             .post("/api/session", Some(&body))
@@ -727,6 +825,7 @@ async fn handle_input(
     decoder: &mut Decoder,
     io: &RunIo,
     input: Input,
+    applied: &mut EngineConfig,
 ) -> Result<(), RunError> {
     match input {
         Input::Steer(input) => {
@@ -757,17 +856,8 @@ async fn handle_input(
             emit_all(io, decoder.goal_changed(session, None)).await;
         }
         Input::SetPermissions(permissions) => {
-            let agent = agent_name(permissions);
-            api.post(
-                &format!("/api/session/{session}/agent"),
-                Some(&json!({ "agent": agent })),
-            )
-            .await
-            .map_err(|source| RunError::Agent {
-                session: session.to_owned(),
-                agent,
-                source: Box::new(source),
-            })?;
+            choose_agent(api, session, permissions).await?;
+            applied.permissions = permissions;
         }
         Input::Answer { key, answer } => match decoder.answer(&key, &answer) {
             Answered::Reply { reply, events } => {

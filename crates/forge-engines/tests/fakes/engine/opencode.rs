@@ -1,4 +1,4 @@
-use crate::{alive, append, emit, touch};
+use crate::{alive, append, emit, touch, wait_at_gate};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
@@ -21,6 +21,7 @@ pub(crate) enum Mode {
     Compaction { hang: bool },
     Cancellation { hang_prompt: bool },
     OversizedOutput,
+    Background,
 }
 
 impl Mode {
@@ -41,6 +42,7 @@ impl Mode {
 struct Server {
     mode: Mode,
     stopped: CancellationToken,
+    died: CancellationToken,
     queued: mpsc::UnboundedSender<Value>,
     events: Mutex<mpsc::UnboundedReceiver<Value>>,
 }
@@ -69,12 +71,17 @@ async fn listen(mode: Mode) -> ExitCode {
     let server = Arc::new(Server {
         mode,
         stopped: CancellationToken::new(),
+        died: CancellationToken::new(),
         queued,
         events: Mutex::new(events),
     });
-    axum::serve(listener, Router::new().fallback(handle).with_state(server))
-        .await
-        .expect("the fake OpenCode server serves");
+    let exit_early = server.died.clone();
+    tokio::select! {
+        ended = axum::serve(listener, Router::new().fallback(handle).with_state(server)) => {
+            ended.expect("the fake OpenCode server serves");
+        }
+        () = exit_early.cancelled() => {}
+    }
     ExitCode::SUCCESS
 }
 
@@ -99,6 +106,7 @@ async fn handle(
         Mode::Cancellation { hang_prompt } => {
             cancellation(&server, hang_prompt, &method, &path).await
         }
+        Mode::Background => background(&server, &method, &path, &body),
         Mode::OversizedOutput => oversized_output(&server, &method, &path),
     }
 }
@@ -206,6 +214,81 @@ async fn cancellation(
                     .filter_map(std::future::ready)
                     .chain(then_stop),
             ))
+        }
+        _ => unexpected(method, path),
+    }
+}
+
+fn background(server: &Arc<Server>, method: &Method, path: &str, body: &Value) -> Response {
+    let send = |server: &Server, kind: &str, data: Value| {
+        server
+            .queued
+            .send(json!({ "id": "evt", "type": kind, "data": data }))
+            .expect("the fake keeps its event queue");
+    };
+    match (method.as_str(), path) {
+        ("GET", "/api/event") => events(queued(Arc::clone(server))),
+        ("GET", _) => reply(&json!([])),
+        ("POST", "/api/rpc/opencode.goal/get") => reply(&json!({ "output": null })),
+        ("POST", "/api/session/root/prompt") => {
+            append(std::path::Path::new("prompts"), &format!("{body}\n"));
+            let root = json!({ "sessionID": "root" });
+            send(server, "session.execution.started", root.clone());
+            send(
+                server,
+                "session.inbox.delivered",
+                json!({ "sessionID": "root", "inboxID": "prompt" }),
+            );
+            if std::fs::exists("died").expect("the fake looks for its marker") {
+                send(server, "session.execution.succeeded", root);
+                return reply(&json!({ "data": { "id": "prompt" } }));
+            }
+            send(
+                server,
+                "session.tool.input.started",
+                json!({ "sessionID": "root", "id": "call", "name": "shell" }),
+            );
+            send(
+                server,
+                "session.tool.called",
+                json!({ "sessionID": "root", "id": "call", "input": { "command": "build", "background": true } }),
+            );
+            send(
+                server,
+                "session.tool.success",
+                json!({ "sessionID": "root", "id": "call", "metadata": { "status": "running", "shellID": "sh_build" }, "content": [] }),
+            );
+            send(server, "session.execution.succeeded", root.clone());
+            let server = Arc::clone(server);
+            std::thread::spawn(move || {
+                wait_at_gate("ARTISAN_TEST_JOB_GATE");
+                send(
+                    &server,
+                    "session.inbox.enqueued",
+                    json!({ "sessionID": "root", "inboxID": "notification", "item": { "type": "synthetic", "payload": { "text": "built", "metadata": { "source": "shell", "shellID": "sh_build", "state": "completed", "exit": 0 } } } }),
+                );
+                send(&server, "session.execution.started", root.clone());
+                wait_at_gate("ARTISAN_TEST_END_GATE");
+                if std::env::var_os("ARTISAN_TEST_DIES").is_some() {
+                    touch("died");
+                    server.died.cancel();
+                    return;
+                }
+                send(
+                    &server,
+                    "session.inbox.delivered",
+                    json!({ "sessionID": "root", "inboxID": "notification" }),
+                );
+                send(&server, "session.execution.succeeded", root);
+            });
+            reply(&json!({ "data": { "id": "prompt" } }))
+        }
+        ("POST", _) => {
+            append(
+                std::path::Path::new("requests"),
+                &format!("{}\n", json!([path, body])),
+            );
+            reply(&Value::Null)
         }
         _ => unexpected(method, path),
     }

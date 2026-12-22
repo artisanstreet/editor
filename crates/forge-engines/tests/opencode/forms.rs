@@ -118,6 +118,7 @@ async fn a_form_reply_opencode_rejects_does_not_mark_the_question_answered() {
             key: "call_1".to_owned(),
             answer: typed("3"),
         },
+        &mut artisan_api::EngineConfig::new(artisan_api::EngineId::OpenCode),
     )
     .await;
     assert!(matches!(answered, Err(super::RunError::Answer { .. })));
