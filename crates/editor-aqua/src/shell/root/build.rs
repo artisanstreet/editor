@@ -521,21 +521,15 @@ impl RootViews {
         );
         let body = {
             {
-                let compact = if !dest.daemon && overview_shown(&screen, card_width, dest.daemon) {
-                    Some(crate::frame::overview::toggle(
-                        &theme,
-                        workspace.side_panel,
-                        Rc::clone(&self.side_panel_toggled),
-                    ))
-                } else if dest.daemon && overview.is_none() {
-                    crate::frame::overview::compact_activity(
-                        &theme,
-                        &shell.core,
-                        self.sidebar_views.sidebar.emit(),
-                    )
-                } else {
-                    None
-                };
+                let compact = (dest.daemon && overview.is_none())
+                    .then(|| {
+                        crate::frame::overview::compact_activity(
+                            &theme,
+                            &shell.core,
+                            self.sidebar_views.sidebar.emit(),
+                        )
+                    })
+                    .flatten();
                 let titlebar = (!untitled || compact.is_some()).then(|| {
                     shell
                         .titlebar

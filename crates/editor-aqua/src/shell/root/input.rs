@@ -194,19 +194,6 @@ impl RootViews {
         self.offer_wheel(ui, input, now)
     }
 
-    fn toggle_side_panel(&self, shell: &mut Shell) -> bool {
-        if !self.side_panel_toggled.replace(false) {
-            return false;
-        }
-        match shell.entry.workspace_mut() {
-            Some(workspace) => {
-                workspace.side_panel = workspace.side_panel.toggled();
-                true
-            }
-            None => false,
-        }
-    }
-
     fn offer_wheel(
         &mut self,
         ui: &mut UiApp,
@@ -336,9 +323,6 @@ impl RootViews {
             shell.core.close_settings();
             return true;
         }
-        if self.toggle_side_panel(shell) {
-            return true;
-        }
         let pane_changed = self.dialogs.settings_pane.get() != self.dialogs.settings_pane_shown;
         if pane_changed {
             return true;
@@ -392,8 +376,10 @@ impl RootViews {
         let alt = modifiers.contains(aqua_core::Modifiers::ALT);
         match event.key {
             aqua_core::Key::Char('b' | 'B') if alt => {
-                self.side_panel_toggled.set(true);
-                return self.toggle_side_panel(shell);
+                if let Some(workspace) = shell.entry.workspace_mut() {
+                    workspace.side_panel = workspace.side_panel.toggled();
+                    return true;
+                }
             }
             aqua_core::Key::Char('b' | 'B') if !alt => {
                 (self.sidebar_views.sidebar.emit())(crate::frame::sidebar::Event::Toggle);
@@ -441,7 +427,6 @@ impl RootViews {
         if let Some(workspace) = shell.entry.workspace_mut() {
             shell.failures.offer_drafts(workspace.unkept_drafts());
         }
-        let panel_toggled = self.toggle_side_panel(shell);
         let link_changed = match shell.failures.drain(ui) {
             Some(crate::shell::action_failure::Effect::CopyUrl(url)) => {
                 if let Err(error) = ctx.clipboard().set_text(url) {
@@ -470,7 +455,6 @@ impl RootViews {
         } else {
             palette_changed
                 | link_changed
-                | panel_toggled
                 | cache_expired
                 | (self.dialogs.settings_pane.get() != self.dialogs.settings_pane_shown)
         }

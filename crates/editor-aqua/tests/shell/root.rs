@@ -971,59 +971,6 @@ fn ctrl_alt_b_swaps_the_overview_for_the_full_inspector() {
     assert!(keyed(&resources.ui, "artisan-thread-overview").is_some());
 }
 
-fn click(
-    root: &mut RootViews,
-    shell: &mut editor_aqua::shell::host::Shell,
-    ui: &mut aqua::UiApp,
-    window: &aqua::prelude::ObservedWindowState,
-    key: &str,
-) {
-    let target = keyed(ui, key).unwrap_or_else(|| panic!("{key} is on screen"));
-    test_support::editor::ui::click(ui, key);
-    let released = aqua::prelude::InputEvent::PointerUp(
-        aqua_core::PointerEvent {
-            detail: aqua_core::PointerDetail::NOT_REPORTED,
-            contact: 0,
-            kind: aqua_core::PointerKind::Mouse,
-            position: aqua_core::Point::new(target.x + target.w / 2.0, target.y + target.h / 2.0),
-            buttons: 0,
-        },
-        aqua_core::PointerButton::Primary,
-    );
-    headless(window.clone()).dispatch_input(&mut Keys { root, shell, ui }, window_id(), &released);
-}
-
-#[test]
-fn the_titlebar_button_swaps_the_overview_for_the_full_inspector_where_the_panel_fits() {
-    let toggle = editor_aqua::frame::overview::TOGGLE;
-    let mut opened = ThreadShell::open("details-host", "details-thread", Motion::Reduced);
-    let narrow = wide(&mut opened, 900.0);
-    let window = wide(&mut opened, 1800.0);
-    let ThreadShell {
-        mut shell,
-        mut resources,
-        ..
-    } = opened;
-    let mut root = RootViews::default();
-    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
-    click(&mut root, &mut shell, &mut resources.ui, &window, toggle);
-    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
-    assert!(keyed(&resources.ui, "artisan-thread-overview").is_none());
-    assert!(keyed(&resources.ui, "artisan-thread-inspector").is_some());
-    click(&mut root, &mut shell, &mut resources.ui, &window, toggle);
-    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
-    assert!(keyed(&resources.ui, "artisan-thread-overview").is_some());
-    assert!(keyed(&resources.ui, "artisan-thread-inspector").is_none());
-    resources.ui.set_viewport(900.0, 700.0, 1.0);
-    rebuild(&mut root, &mut shell, &mut resources.ui, &narrow);
-    assert!(
-        keyed(&resources.ui, toggle).is_none(),
-        "no button is offered where the panel cannot show"
-    );
-}
-
 #[test]
 fn the_context_meter_starts_empty_then_respects_the_configured_compaction_window() {
     use artisan_api::{EngineConfig, EngineId, ProjectId, Run, RunId, RunState, Thread, Usage};
