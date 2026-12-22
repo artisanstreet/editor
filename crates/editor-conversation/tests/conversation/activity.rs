@@ -1,4 +1,5 @@
 use super::Line;
+use crate::conversation::content::SourceField;
 use artisan_api::{
     Collection, CollectionRef, ContentId, ContentRef, Item, ItemId, ItemKind, Status, ThreadId,
     ToolKind,
@@ -291,4 +292,49 @@ fn a_goal_reads_as_one_more_step_of_the_turn_s_activity() {
         super::chain_clause([super::category(&goal).unwrap()].into_iter()),
         "Set a goal"
     );
+}
+
+#[test]
+fn a_row_without_its_undrawn_bodies_reads_and_counts_like_the_whole_item() {
+    let names = HashMap::from([(ItemId("agent".into()), "Ada".to_owned())]);
+    for item in test_support::items::every_kind() {
+        let row = item.for_transcript();
+        let words = |item: &Item| match &item.kind {
+            ItemKind::Tool { tool, title, .. } => Some(super::line(tool, title.as_deref(), &names)),
+            ItemKind::UserMessage { .. }
+            | ItemKind::AssistantMessage { .. }
+            | ItemKind::Agent { .. }
+            | ItemKind::Question { .. }
+            | ItemKind::Plan { .. }
+            | ItemKind::Image { .. }
+            | ItemKind::Compaction { .. }
+            | ItemKind::Notice { .. }
+            | ItemKind::Error { .. } => None,
+        };
+        assert_eq!(words(&row), words(&item), "{item:?}");
+        assert_eq!(super::category(&row), super::category(&item), "{item:?}");
+        assert_eq!(
+            super::chain_clause(super::category(&row).into_iter()),
+            super::chain_clause(super::category(&item).into_iter()),
+            "{item:?}"
+        );
+        assert_eq!(
+            super::doing(&[&row], &names),
+            super::doing(&[&item], &names),
+            "{item:?}"
+        );
+        assert_eq!(super::agent_message(&row), super::agent_message(&item));
+        if item.status == Status::AwaitingUser {
+            for field in [
+                SourceField::ApprovalCommand,
+                SourceField::ApprovalDescription,
+                SourceField::ApprovalReason,
+            ] {
+                assert_eq!(field.text(&row), field.text(&item), "{field:?} of {item:?}");
+            }
+        }
+        assert_eq!(row.status, item.status);
+        assert_eq!(row.folds_into_work(), item.folds_into_work());
+        assert_eq!(row.holds_the_turn(), item.holds_the_turn());
+    }
 }

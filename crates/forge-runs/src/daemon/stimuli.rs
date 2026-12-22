@@ -22,6 +22,8 @@ pub(super) enum ObserveError {
     Board(#[from] forge_store::daemon::ReadBoardError),
     #[error(transparent)]
     Command(#[from] forge_store::ResolveTextError),
+    #[error(transparent)]
+    Elided(#[from] artisan_api::ElidedItem),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +36,8 @@ pub(super) enum RespondError {
     Project(#[from] forge_store::ReadProjectError),
     #[error(transparent)]
     ReadOutput(#[from] forge_store::ResolveTextError),
+    #[error(transparent)]
+    Elided(#[from] artisan_api::ElidedItem),
     #[error(transparent)]
     Existing(#[from] forge_store::ReadItemError),
     #[error(transparent)]
@@ -262,7 +266,10 @@ impl Batch {
         if command.byte_len() > 512 {
             return Ok(None);
         }
-        let raw = hub.store().resolve_text(command).await?;
+        let raw = hub
+            .store()
+            .resolve_text(command.require_full(&item.id)?)
+            .await?;
         let Some(TestCommand { label: command, .. }) = test_command(&raw) else {
             return Ok(None);
         };
@@ -422,7 +429,11 @@ async fn propose(
         ..
     } = &item.kind
     {
-        test_evidence(&hub.store().resolve_text(&output.text).await?)
+        test_evidence(
+            &hub.store()
+                .resolve_text(output.text.require_full(&item.id)?)
+                .await?,
+        )
     } else {
         String::new()
     };
@@ -496,7 +507,12 @@ async fn recovered(
             } = item.kind
                 && item.status == Status::Done
                 && command.byte_len() <= 512
-                && suite_key(&hub.store().resolve_text(&command).await?, cwd.as_deref()) == *suite
+                && suite_key(
+                    &hub.store()
+                        .resolve_text(command.require_full(&item.id)?)
+                        .await?,
+                    cwd.as_deref(),
+                ) == *suite
                 && hub
                     .store()
                     .thread(&item.thread_id)

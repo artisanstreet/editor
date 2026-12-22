@@ -2,7 +2,8 @@ use crate::collection::AnswerRefused;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
 use artisan_api::{
-    ContentId, ContentQuery, ContentRange, ContentRef, EditTotals, Item, TextContent, ToolKind,
+    ContentId, ContentQuery, ContentRange, ContentRef, EditTotals, ElidedItem, FileChange, Item,
+    TextContent, ToolBody, ToolKind,
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -74,6 +75,8 @@ pub enum ContentError {
     #[error(transparent)]
     Refused(#[from] AnswerRefused),
     #[error(transparent)]
+    Elided(#[from] ElidedItem),
+    #[error(transparent)]
     Storage(#[from] StorageError),
 }
 
@@ -131,6 +134,9 @@ pub(crate) fn normalize(
     item: &mut Item,
     previous: Option<&Item>,
 ) -> Result<()> {
+    if let Err(ElidedItem { item }) = item.require_full() {
+        unreachable!("invariant: a stored item is never elided, item {item}");
+    }
     let mut bytes = 0u64;
     item.kind.try_visit_texts_mut(|text| {
         bytes = bytes.saturating_add(text.byte_len());
@@ -514,6 +520,16 @@ fn stored_diff_totals(conn: &Connection, source: &ContentRef) -> Result<EditTota
     Ok(totals)
 }
 
+pub(crate) fn stored_diff(change: &FileChange) -> Option<&TextContent> {
+    change.diff.as_ref().map(|diff| match diff {
+        ToolBody::Full(text) => text,
+        ToolBody::Elided { .. } => unreachable!(
+            "invariant: the stored change to {} is never elided",
+            change.path
+        ),
+    })
+}
+
 pub(crate) fn edit_totals(conn: &Connection, tool: &ToolKind) -> Result<Option<EditTotals>> {
     let ToolKind::Edit { changes } = tool else {
         return Ok(None);
@@ -525,7 +541,7 @@ pub(crate) fn edit_totals(conn: &Connection, tool: &ToolKind) -> Result<Option<E
         let slice = match changes {
             artisan_api::Collection::Inline(records) => records.as_slice(),
             artisan_api::Collection::Stored(reference) => {
-                stored_page = crate::collection::range::<artisan_api::FileChange>(
+                stored_page = crate::collection::range::<FileChange>(
                     conn,
                     &reference.source.id,
                     artisan_api::CollectionQuery {
@@ -542,7 +558,7 @@ pub(crate) fn edit_totals(conn: &Connection, tool: &ToolKind) -> Result<Option<E
                 stored_page.records.as_slice()
             }
         };
-        for diff in slice.iter().filter_map(|change| change.diff.as_ref()) {
+        for diff in slice.iter().filter_map(stored_diff) {
             let count = match diff {
                 TextContent::Inline(text) => diff::totals(text),
                 TextContent::Stored(source) => stored_diff_totals(conn, source)?,

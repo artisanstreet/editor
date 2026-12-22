@@ -19,8 +19,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch created.txt",
+                    command: Full(
+                        Inline(
+                            "touch created.txt",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -40,8 +42,10 @@ expression: "(events, outcome)"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch created.txt",
+                    command: Full(
+                        Inline(
+                            "touch created.txt",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -55,14 +59,18 @@ expression: "(events, outcome)"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "touch created.txt",
+                            command: Full(
+                                Inline(
+                                    "touch created.txt",
+                                ),
                             ),
                             cwd: None,
                         },
                         reason: Some(
-                            Inline(
-                                "Create empty file created.txt",
+                            Full(
+                                Inline(
+                                    "Create empty file created.txt",
+                                ),
                             ),
                         ),
                         options: [
@@ -96,8 +104,10 @@ expression: "(events, outcome)"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch created.txt",
+                    command: Full(
+                        Inline(
+                            "touch created.txt",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -108,8 +118,10 @@ expression: "(events, outcome)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "(Bash completed with no output)",
+                        text: Full(
+                            Inline(
+                                "(Bash completed with no output)",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -118,14 +130,18 @@ expression: "(events, outcome)"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "touch created.txt",
+                            command: Full(
+                                Inline(
+                                    "touch created.txt",
+                                ),
                             ),
                             cwd: None,
                         },
                         reason: Some(
-                            Inline(
-                                "Create empty file created.txt",
+                            Full(
+                                Inline(
+                                    "Create empty file created.txt",
+                                ),
                             ),
                         ),
                         options: [

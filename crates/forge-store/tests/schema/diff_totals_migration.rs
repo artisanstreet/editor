@@ -30,7 +30,7 @@ fn stored_diffs_keep_their_totals_after_the_counts_leave_the_content_table() {
         changes: vec![artisan_api::FileChange {
             path: "a".into(),
             op: artisan_api::FileOp::Modify,
-            diff: Some(artisan_api::TextContent::Stored(source)),
+            diff: Some(artisan_api::TextContent::Stored(source).into()),
         }]
         .into(),
     };

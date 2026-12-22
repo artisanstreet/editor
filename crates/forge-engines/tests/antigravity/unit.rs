@@ -1786,7 +1786,7 @@ fn a_long_script_is_titled_by_its_summary_and_keeps_the_whole_command() {
     let artisan_api::ToolKind::Shell { command, .. } = tool else {
         panic!("the command row is not a shell row: {tool:?}");
     };
-    assert_eq!(command.inline(), Some(script.as_str()));
+    assert_eq!(command.shown(), Some(script.as_str()));
 }
 
 #[test]

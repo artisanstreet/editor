@@ -648,9 +648,8 @@ async fn continue_prompt(
     };
     let mut ended = Vec::new();
     for item in hub.store().cancelled_items(&previous.id).await? {
-        let summary = |content: &artisan_api::TextContent| {
-            content
-                .inline()
+        let summary = |shown: Option<&str>| {
+            shown
                 .map(|text| {
                     text.lines()
                         .next()
@@ -668,7 +667,7 @@ async fn continue_prompt(
                 name,
                 ..
             } => {
-                let task = summary(description)
+                let task = summary(description.inline())
                     .or_else(|| name.clone())
                     .unwrap_or_else(|| "a task".to_owned());
                 ended.push(format!("- subagent: {task}"));
@@ -682,7 +681,7 @@ async fn continue_prompt(
                     },
                 ..
             } => {
-                let command = summary(command).unwrap_or_else(|| "a command".to_owned());
+                let command = summary(command.shown()).unwrap_or_else(|| "a command".to_owned());
                 ended.push(format!("- background shell: {command}"));
             }
             ItemKind::UserMessage { .. }
@@ -2090,7 +2089,7 @@ async fn apply_item(
         ..
     } = &mut kind
         && server == forge_engines::ARTISAN_MCP
-        && let Some(input) = input.as_ref().and_then(|input| input.inline())
+        && let Some(input) = input.as_ref().and_then(artisan_api::ToolBody::shown)
     {
         *title = artisan_title(store, input).await?;
     }

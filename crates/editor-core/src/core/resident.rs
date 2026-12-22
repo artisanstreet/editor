@@ -1,6 +1,6 @@
 use artisan_api::{
     Approval, ApprovalRequest, BlobHash, Collection, Decision, FileOp, Item, ItemKind, NoticeKind,
-    QuestionAnswer, TextContent, ToolKind,
+    QuestionAnswer, TextContent, ToolBody, ToolKind,
 };
 
 pub trait ResidentBytes {
@@ -32,12 +32,21 @@ impl ResidentBytes for TextContent {
     }
 }
 
+impl ResidentBytes for ToolBody {
+    fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Full(text) => text.resident_bytes(),
+            Self::Elided { shown, .. } => shown.capacity(),
+        }
+    }
+}
+
 fn optional(value: Option<&String>) -> usize {
     value.map_or(0, String::capacity)
 }
 
-fn payload(value: Option<&TextContent>) -> usize {
-    value.map_or(0, TextContent::resident_bytes)
+fn payload<T: ResidentBytes>(value: Option<&T>) -> usize {
+    value.map_or(0, T::resident_bytes)
 }
 
 fn approval(value: Option<&Approval>) -> usize {

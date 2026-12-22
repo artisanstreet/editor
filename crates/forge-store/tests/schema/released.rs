@@ -48,10 +48,10 @@ fn text(kind: &ItemKind) -> Option<String> {
             ..
         } => Some(format!(
             "shell: {} -> {}",
-            command.inline().unwrap_or("[stored]"),
+            command.shown().unwrap_or("[stored]"),
             output
                 .as_ref()
-                .and_then(|output| output.text.inline())
+                .and_then(|output| output.text.shown())
                 .unwrap_or("[no output]")
                 .trim_end()
                 .replace('\n', " ")

@@ -47,6 +47,8 @@ pub(crate) enum ContextError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("read the whole item for the handoff")]
+    Elided(#[from] artisan_api::ElidedItem),
     #[error("read parent thread {parent} of thread {thread}")]
     ReadParent {
         thread: ThreadId,
@@ -235,14 +237,15 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
     let store = hub.store();
     let status = item.status;
     let id = item.id.clone();
-    let mut kind = store
+    let item = store
         .resolve_item_collections(item)
         .await
         .map_err(|source| ContextError::Collections {
             item: id.clone(),
             source,
-        })?
-        .kind;
+        })?;
+    item.require_full()?;
+    let mut kind = item.kind;
     let mut texts = Vec::new();
     let Ok(()) = kind.try_visit_texts(|text| {
         texts.push(text.clone());
@@ -287,7 +290,7 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         ItemKind::AssistantMessage { text, .. } => (false, "Assistant", inline(text)),
         ItemKind::Tool { output, .. } => {
             if let Some(output) = output {
-                let text = inline(&output.text);
+                let text = inline(output.text.require_full(&id)?);
                 let shortened: String = text.chars().take(1250).collect();
                 output.text = if shortened.len() < text.len() {
                     format!("{shortened}\n[tool output truncated]").into()
@@ -418,6 +421,7 @@ async fn summarize_or_fall_back(
             | ContextError::Collections { .. }
             | ContextError::Text { .. }
             | ContextError::Encode { .. }
+            | ContextError::Elided(_)
             | ContextError::ReadParent { .. }
             | ContextError::NoParent { .. }
             | ContextError::ParentRun { .. }

@@ -167,6 +167,7 @@ pub fn content(error: &ContentError) -> Failure {
         ContentError::Refused(refused) => answer_refused(None, refused),
         ContentError::Damaged { .. }
         | ContentError::SavedAnswerCount { .. }
+        | ContentError::Elided(_)
         | ContentError::Storage(_) => Failure::Internal,
     }
 }

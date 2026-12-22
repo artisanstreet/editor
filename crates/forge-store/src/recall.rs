@@ -108,9 +108,9 @@ fn searchable(conn: &Connection, item: &Item) -> Result<Searchable> {
             ..
         } => {
             push(text, title.as_deref().unwrap_or_default());
-            push_tool(conn, tool, text, &mut found.paths)?;
+            push_tool(conn, item, tool, text, &mut found.paths)?;
             if let Some(output) = output.as_ref().filter(|_| item.status.is_terminal()) {
-                let output = text_of(conn, &output.text)?;
+                let output = text_of(conn, output.text.require_full(&item.id)?)?;
                 if exit_code.is_some_and(|code| code != 0) || item.status == Status::Failed {
                     push(text, &output);
                 }
@@ -175,6 +175,7 @@ fn searchable(conn: &Connection, item: &Item) -> Result<Searchable> {
 
 fn push_tool(
     conn: &Connection,
+    item: &Item,
     tool: &ToolKind,
     text: &mut String,
     paths: &mut String,
@@ -182,7 +183,9 @@ fn push_tool(
     match tool {
         ToolKind::AgentMessage { text: body, .. } => push(text, &text_of(conn, body)?),
         ToolKind::Agents { .. } => {}
-        ToolKind::Shell { command, .. } => push(text, &text_of(conn, command)?),
+        ToolKind::Shell { command, .. } => {
+            push(text, &text_of(conn, command.require_full(&item.id)?)?);
+        }
         ToolKind::Read { path, .. } | ToolKind::ViewImage { path } => {
             push(paths, &format!("read\t{path}"));
         }
@@ -212,19 +215,19 @@ fn push_tool(
         } => {
             push(text, &format!("{server} {tool}"));
             if let Some(input) = input {
-                push(text, &text_of(conn, input)?);
+                push(text, &text_of(conn, input.require_full(&item.id)?)?);
             }
         }
         ToolKind::Workflow { name, input, .. } => {
             push(text, name.as_deref().unwrap_or("Workflow"));
             if let Some(input) = input {
-                push(text, &text_of(conn, input)?);
+                push(text, &text_of(conn, input.require_full(&item.id)?)?);
             }
         }
         ToolKind::Other { name, input } => {
             push(text, name);
             if let Some(input) = input {
-                push(text, &text_of(conn, input)?);
+                push(text, &text_of(conn, input.require_full(&item.id)?)?);
             }
         }
     }

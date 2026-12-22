@@ -82,6 +82,7 @@ pub const fn content(error: &ContentError) -> ErrorClass {
         | ContentError::AnswerDisplayTooLarge => ErrorClass::BadRequest,
         ContentError::Damaged { .. }
         | ContentError::SavedAnswerCount { .. }
+        | ContentError::Elided(_)
         | ContentError::Storage(_) => ErrorClass::Internal,
     }
 }

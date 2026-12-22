@@ -98,16 +98,20 @@ expression: "replay(\"malformed-items\")"
                 tool: Other {
                     name: "lookup",
                     input: Some(
-                        Inline(
-                            "{\"q\":1}",
+                        Full(
+                            Inline(
+                                "{\"q\":1}",
+                            ),
                         ),
                     ),
                 },
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "not found",
+                        text: Full(
+                            Inline(
+                                "not found",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -131,8 +135,10 @@ expression: "replay(\"malformed-items\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "server down",
+                        text: Full(
+                            Inline(
+                                "server down",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

@@ -1,238 +1,72 @@
 use artisan_api::{
-    AgentAction, FileOp, Item, ItemId, ItemKind, MessageDirection, NoticeKind, SearchMode, Status,
-    TextContent, ToolKind,
+    AgentAction, FileOp, Item, ItemId, ItemKind, MessageDirection, SearchMode, Status, TextContent,
+    ToolBody, ToolKind,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
 
 mod call;
 
-use call::{MemoryCall, Target};
+pub use artisan_api::activity::ActivityCategory;
+pub(crate) use artisan_api::activity::category;
+use artisan_api::activity::{
+    GoalEvent, TOOL_SEARCH, Target, edit_op, first_line, is_image_path, tool_search_query,
+};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum ActivityCategory {
-    Command,
-    FileCreate,
-    FileDelete,
-    FileEdit,
-    FileMove,
-    FileRead,
-    ImageView,
-    FileSearch,
-    FolderList,
-    MemoryCheck,
-    MemoryForget,
-    MemoryMake,
-    MemoryRead { memories: u16 },
-    Workflow,
-    Message,
-    Subagent,
-    Tool,
-    WebSearch,
-    WebPage,
-    Goal(GoalEvent),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum GoalEvent {
-    Set,
-    Updated,
-    Paused,
-    Blocked,
-    Complete,
-    Cleared,
-    UsageLimited,
-    BudgetLimited,
-}
-
-impl GoalEvent {
-    fn of(state: &str) -> Self {
-        match state {
-            "active" => Self::Set,
-            "complete" | "completed" => Self::Complete,
-            "paused" => Self::Paused,
-            "blocked" => Self::Blocked,
-            "usageLimited" | "usage_limited" => Self::UsageLimited,
-            "budgetLimited" | "budget_limited" => Self::BudgetLimited,
-            "cleared" => Self::Cleared,
-            _ => Self::Updated,
+fn count_label(category: ActivityCategory, count: usize) -> String {
+    let counted = |one: &str, many: &str| {
+        if count == 1 {
+            one.to_owned()
+        } else {
+            many.replace("{n}", &editor_ui::locale::integer(count))
         }
-    }
-}
-
-impl ActivityCategory {
-    const fn units(self) -> usize {
-        match self {
-            Self::MemoryRead { memories } => memories as usize,
-            Self::Goal(_)
-            | Self::Command
-            | Self::FileCreate
-            | Self::FileDelete
-            | Self::FileEdit
-            | Self::FileMove
-            | Self::FileRead
-            | Self::ImageView
-            | Self::FileSearch
-            | Self::FolderList
-            | Self::MemoryCheck
-            | Self::MemoryForget
-            | Self::MemoryMake
-            | Self::Workflow
-            | Self::Message
-            | Self::Subagent
-            | Self::Tool
-            | Self::WebSearch
-            | Self::WebPage => 1,
+    };
+    match category {
+        ActivityCategory::Command => counted("ran a command", "ran {n} commands"),
+        ActivityCategory::FileCreate => counted("created a file", "created {n} files"),
+        ActivityCategory::FileDelete => counted("deleted a file", "deleted {n} files"),
+        ActivityCategory::FileEdit => counted("edited a file", "edited {n} files"),
+        ActivityCategory::FileMove => counted("moved a file", "moved {n} files"),
+        ActivityCategory::FileRead => counted("read a file", "read {n} files"),
+        ActivityCategory::ImageView => counted("viewed an image", "viewed {n} images"),
+        ActivityCategory::FileSearch => counted("searched files", "ran {n} searches"),
+        ActivityCategory::FolderList => counted("listed a folder", "listed {n} folders"),
+        ActivityCategory::MemoryCheck => counted("checked memory", "checked memory {n} times"),
+        ActivityCategory::MemoryForget => counted("forgot a memory", "forgot {n} memories"),
+        ActivityCategory::MemoryMake => counted("made a memory", "made {n} memories"),
+        ActivityCategory::MemoryRead { .. } => counted("read a memory", "read {n} memories"),
+        ActivityCategory::Workflow => counted("ran a workflow", "ran {n} workflows"),
+        ActivityCategory::Message => counted("exchanged a message", "exchanged {n} messages"),
+        ActivityCategory::Subagent => counted("delegated a task", "delegated {n} tasks"),
+        ActivityCategory::Tool => counted("made a tool call", "made {n} tool calls"),
+        ActivityCategory::WebSearch => counted("searched the web", "ran {n} web searches"),
+        ActivityCategory::WebPage => counted("read a web page", "read {n} web pages"),
+        ActivityCategory::Goal(GoalEvent::Set) => counted("set a goal", "set {n} goals"),
+        ActivityCategory::Goal(GoalEvent::Updated) => {
+            counted("updated the goal", "updated the goal {n} times")
         }
-    }
-
-    const fn is_memory(self) -> bool {
-        matches!(
-            self,
-            Self::MemoryCheck | Self::MemoryForget | Self::MemoryMake | Self::MemoryRead { .. }
-        )
-    }
-
-    fn count_label(self, count: usize) -> String {
-        let counted = |one: &str, many: &str| {
-            if count == 1 {
-                one.to_owned()
-            } else {
-                many.replace("{n}", &editor_ui::locale::integer(count))
-            }
-        };
-        match self {
-            Self::Command => counted("ran a command", "ran {n} commands"),
-            Self::FileCreate => counted("created a file", "created {n} files"),
-            Self::FileDelete => counted("deleted a file", "deleted {n} files"),
-            Self::FileEdit => counted("edited a file", "edited {n} files"),
-            Self::FileMove => counted("moved a file", "moved {n} files"),
-            Self::FileRead => counted("read a file", "read {n} files"),
-            Self::ImageView => counted("viewed an image", "viewed {n} images"),
-            Self::FileSearch => counted("searched files", "ran {n} searches"),
-            Self::FolderList => counted("listed a folder", "listed {n} folders"),
-            Self::MemoryCheck => counted("checked memory", "checked memory {n} times"),
-            Self::MemoryForget => counted("forgot a memory", "forgot {n} memories"),
-            Self::MemoryMake => counted("made a memory", "made {n} memories"),
-            Self::MemoryRead { .. } => counted("read a memory", "read {n} memories"),
-            Self::Workflow => counted("ran a workflow", "ran {n} workflows"),
-            Self::Message => counted("exchanged a message", "exchanged {n} messages"),
-            Self::Subagent => counted("delegated a task", "delegated {n} tasks"),
-            Self::Tool => counted("made a tool call", "made {n} tool calls"),
-            Self::WebSearch => counted("searched the web", "ran {n} web searches"),
-            Self::WebPage => counted("read a web page", "read {n} web pages"),
-            Self::Goal(GoalEvent::Set) => counted("set a goal", "set {n} goals"),
-            Self::Goal(GoalEvent::Updated) => {
-                counted("updated the goal", "updated the goal {n} times")
-            }
-            Self::Goal(GoalEvent::Paused) => {
-                counted("paused the goal", "paused the goal {n} times")
-            }
-            Self::Goal(GoalEvent::Blocked) => counted(
-                "was blocked on the goal",
-                "was blocked on the goal {n} times",
-            ),
-            Self::Goal(GoalEvent::Complete) => counted("completed the goal", "completed {n} goals"),
-            Self::Goal(GoalEvent::Cleared) => counted("cleared the goal", "cleared {n} goals"),
-            Self::Goal(GoalEvent::UsageLimited) => counted(
-                "paused the goal at the usage limit",
-                "paused the goal at the usage limit {n} times",
-            ),
-            Self::Goal(GoalEvent::BudgetLimited) => counted(
-                "paused the goal at the budget limit",
-                "paused the goal at the budget limit {n} times",
-            ),
+        ActivityCategory::Goal(GoalEvent::Paused) => {
+            counted("paused the goal", "paused the goal {n} times")
         }
+        ActivityCategory::Goal(GoalEvent::Blocked) => counted(
+            "was blocked on the goal",
+            "was blocked on the goal {n} times",
+        ),
+        ActivityCategory::Goal(GoalEvent::Complete) => {
+            counted("completed the goal", "completed {n} goals")
+        }
+        ActivityCategory::Goal(GoalEvent::Cleared) => {
+            counted("cleared the goal", "cleared {n} goals")
+        }
+        ActivityCategory::Goal(GoalEvent::UsageLimited) => counted(
+            "paused the goal at the usage limit",
+            "paused the goal at the usage limit {n} times",
+        ),
+        ActivityCategory::Goal(GoalEvent::BudgetLimited) => counted(
+            "paused the goal at the budget limit",
+            "paused the goal at the budget limit {n} times",
+        ),
     }
-}
-
-pub(crate) fn category(item: &Item) -> Option<ActivityCategory> {
-    use ActivityCategory as C;
-    match &item.kind {
-        ItemKind::Agent { .. } => Some(C::Subagent),
-        ItemKind::UserMessage {
-            from_agent: Some(_),
-            ..
-        } => Some(C::Message),
-        ItemKind::Tool { tool, title, .. } => Some(match tool {
-            ToolKind::Shell { .. } => C::Command,
-            ToolKind::Read { path, .. } if is_image_path(path) => C::ImageView,
-            ToolKind::ViewImage { .. } => C::ImageView,
-            ToolKind::Read { .. } => C::FileRead,
-            ToolKind::Edit { changes } => match edit_op(changes) {
-                Some(FileOp::Add) => C::FileCreate,
-                Some(FileOp::Delete) => C::FileDelete,
-                Some(FileOp::Move { .. }) => C::FileMove,
-                Some(FileOp::Modify) | None => C::FileEdit,
-            },
-            ToolKind::Search {
-                mode: SearchMode::List,
-                ..
-            } => C::FolderList,
-            ToolKind::Search { .. } => C::FileSearch,
-            ToolKind::WebSearch { .. } => C::WebSearch,
-            ToolKind::WebFetch { .. } => C::WebPage,
-            ToolKind::Workflow { .. } => C::Workflow,
-            ToolKind::AgentMessage { .. } => C::Message,
-            ToolKind::Mcp {
-                server,
-                tool,
-                input,
-            } => target_category(&Target::mcp(server, tool, input.as_ref())),
-            ToolKind::Other { name, input } => {
-                Target::other(name, title.as_deref(), input.as_ref())
-                    .map_or(C::Tool, |target| target_category(&target))
-            }
-            ToolKind::Agents { .. } => C::Tool,
-        }),
-        ItemKind::Notice {
-            kind: NoticeKind::Goal { state },
-            ..
-        } => Some(C::Goal(GoalEvent::of(state))),
-        ItemKind::UserMessage { .. }
-        | ItemKind::AssistantMessage { .. }
-        | ItemKind::Question { .. }
-        | ItemKind::Plan { .. }
-        | ItemKind::Image { .. }
-        | ItemKind::Compaction { .. }
-        | ItemKind::Notice { .. }
-        | ItemKind::Error { .. } => None,
-    }
-}
-
-fn edit_op(changes: &artisan_api::Collection<artisan_api::FileChange>) -> Option<&FileOp> {
-    let changes = changes.inline()?;
-    let first = &changes.first()?.op;
-    changes
-        .iter()
-        .all(|change| std::mem::discriminant(&change.op) == std::mem::discriminant(first))
-        .then_some(first)
-}
-
-fn is_image_path(path: &str) -> bool {
-    std::path::Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "png"
-                    | "jpg"
-                    | "jpeg"
-                    | "gif"
-                    | "apng"
-                    | "avis"
-                    | "webp"
-                    | "bmp"
-                    | "svg"
-                    | "ico"
-                    | "tif"
-                    | "tiff"
-                    | "avif"
-                    | "heic"
-                    | "heif"
-            )
-        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,9 +97,7 @@ fn words(
             ..
         } => (
             if *background { "Starting" } else { "Running" }.into(),
-            command
-                .inline()
-                .map_or_else(|| "a command".to_owned(), first_line),
+            command.shown().map_or("a command", first_line).to_owned(),
         ),
         ToolKind::Read { path, .. } if is_image_path(path) => {
             ("Viewing".into(), display_path(path))
@@ -311,13 +143,11 @@ fn words(
             server,
             tool,
             input,
-        } => Target::mcp(server, tool, input.as_ref()).words(),
-        ToolKind::Other { name, input } if name == "ToolSearch" => {
-            tool_search_words(input.as_ref())
-        }
+        } => call::words(&Target::mcp(server, tool, input.as_ref())),
+        ToolKind::Other { name, input } if name == TOOL_SEARCH => tool_search_words(input.as_ref()),
         ToolKind::Other { name, input } => Target::other(name, title, input.as_ref()).map_or_else(
             || ("Calling".into(), other_label(name, title)),
-            |target| target.words(),
+            |target| call::words(&target),
         ),
         ToolKind::AgentMessage {
             recipient,
@@ -348,7 +178,8 @@ fn words(
             "Running".into(),
             title
                 .or(name.as_deref())
-                .map_or_else(|| "a workflow".to_owned(), first_line),
+                .map_or("a workflow", first_line)
+                .to_owned(),
         ),
     }
 }
@@ -363,10 +194,7 @@ fn message_words(
         MessageDirection::Report => (
             "Reporting".into(),
             summary.map_or_else(
-                || {
-                    text.inline()
-                        .map_or_else(|| "a result".to_owned(), first_line)
-                },
+                || text.inline().map_or("a result", first_line).to_owned(),
                 str::to_owned,
             ),
         ),
@@ -421,18 +249,13 @@ fn edit_words(
     (verb.into(), object)
 }
 
-fn tool_search_words(input: Option<&TextContent>) -> (Cow<'static, str>, String) {
-    match input
-        .and_then(TextContent::inline)
-        .map(serde_json::from_str::<ToolQuery>)
-    {
-        Some(Ok(ToolQuery { query })) if query.starts_with("select:") => {
-            ("Loading".into(), "tools".to_owned())
-        }
-        Some(Ok(ToolQuery { query })) if !query.trim().is_empty() => {
+fn tool_search_words(input: Option<&ToolBody>) -> (Cow<'static, str>, String) {
+    match tool_search_query(input) {
+        Some(query) if query.starts_with("select:") => ("Loading".into(), "tools".to_owned()),
+        Some(query) if !query.trim().is_empty() => {
             ("Searching".into(), format!("tools for {query}"))
         }
-        Some(Ok(_) | Err(_)) | None => ("Searching".into(), "tools".to_owned()),
+        Some(_) | None => ("Searching".into(), "tools".to_owned()),
     }
 }
 
@@ -476,7 +299,8 @@ fn doing_one(item: &Item, agents: &HashMap<ItemId, String>) -> String {
             .as_deref()
             .map(first_line)
             .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "Running a command".to_owned()),
+            .unwrap_or("Running a command")
+            .to_owned(),
         ItemKind::Tool { tool, title, .. } => {
             let line = line(tool, title.as_deref(), agents);
             format!("{} {}", line.verb, line.object).trim().to_owned()
@@ -544,24 +368,13 @@ fn display_path(path: &str) -> String {
     format!("…{}", path.split_at(start).1)
 }
 
-fn target_category(target: &Target<'_>) -> ActivityCategory {
-    match target.memory() {
-        Some(MemoryCall::Check) => ActivityCategory::MemoryCheck,
-        Some(MemoryCall::Read(names)) => ActivityCategory::MemoryRead {
-            memories: u16::try_from(names.len()).unwrap_or(u16::MAX),
-        },
-        Some(MemoryCall::Make) => ActivityCategory::MemoryMake,
-        Some(MemoryCall::Forget) => ActivityCategory::MemoryForget,
-        None => ActivityCategory::Tool,
-    }
-}
-
 fn other_label(name: &str, title: Option<&str>) -> String {
     match name.trim() {
         "" | "tool" => title
             .map(first_line)
             .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "a tool".to_owned()),
+            .unwrap_or("a tool")
+            .to_owned(),
         name => name.to_owned(),
     }
 }
@@ -572,19 +385,6 @@ fn counted_agents(count: usize) -> String {
         1 => "an agent".to_owned(),
         count => editor_ui::locale::count(count, "agent", "agents"),
     }
-}
-
-fn first_line(text: &str) -> String {
-    text.lines()
-        .map(|line| line.trim().trim_start_matches('#').trim())
-        .find(|line| !line.is_empty())
-        .unwrap_or_default()
-        .to_owned()
-}
-
-#[derive(serde::Deserialize)]
-struct ToolQuery {
-    query: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -645,7 +445,7 @@ pub(crate) fn chain_clause(categories: impl Iterator<Item = ActivityCategory>) -
     }
     let mut text = String::new();
     for (index, (category, count)) in composition.iter().enumerate() {
-        let clause = category.count_label(*count);
+        let clause = count_label(*category, *count);
         if index == 0 {
             let mut characters = clause.chars();
             if let Some(first) = characters.next() {

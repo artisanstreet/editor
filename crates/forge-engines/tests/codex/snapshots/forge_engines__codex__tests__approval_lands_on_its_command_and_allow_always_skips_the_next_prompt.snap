@@ -67,8 +67,10 @@ expression: "replay(\"approval\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch a.txt",
+                    command: Full(
+                        Inline(
+                            "touch a.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -90,8 +92,10 @@ expression: "replay(\"approval\")"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch a.txt",
+                    command: Full(
+                        Inline(
+                            "touch a.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -105,16 +109,20 @@ expression: "replay(\"approval\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "touch a.txt",
+                            command: Full(
+                                Inline(
+                                    "touch a.txt",
+                                ),
                             ),
                             cwd: Some(
                                 "/work",
                             ),
                         },
                         reason: Some(
-                            Inline(
-                                "May I create a.txt in the workspace as requested?",
+                            Full(
+                                Inline(
+                                    "May I create a.txt in the workspace as requested?",
+                                ),
                             ),
                         ),
                         options: [
@@ -136,8 +144,10 @@ expression: "replay(\"approval\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch a.txt",
+                    command: Full(
+                        Inline(
+                            "touch a.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -151,16 +161,20 @@ expression: "replay(\"approval\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "touch a.txt",
+                            command: Full(
+                                Inline(
+                                    "touch a.txt",
+                                ),
                             ),
                             cwd: Some(
                                 "/work",
                             ),
                         },
                         reason: Some(
-                            Inline(
-                                "May I create a.txt in the workspace as requested?",
+                            Full(
+                                Inline(
+                                    "May I create a.txt in the workspace as requested?",
+                                ),
                             ),
                         ),
                         options: [
@@ -192,8 +206,10 @@ expression: "replay(\"approval\")"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch a.txt",
+                    command: Full(
+                        Inline(
+                            "touch a.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -209,16 +225,20 @@ expression: "replay(\"approval\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "touch a.txt",
+                            command: Full(
+                                Inline(
+                                    "touch a.txt",
+                                ),
                             ),
                             cwd: Some(
                                 "/work",
                             ),
                         },
                         reason: Some(
-                            Inline(
-                                "May I create a.txt in the workspace as requested?",
+                            Full(
+                                Inline(
+                                    "May I create a.txt in the workspace as requested?",
+                                ),
                             ),
                         ),
                         options: [
@@ -263,8 +283,10 @@ expression: "replay(\"approval\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch a.txt",
+                    command: Full(
+                        Inline(
+                            "touch a.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -286,8 +308,10 @@ expression: "replay(\"approval\")"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch a.txt",
+                    command: Full(
+                        Inline(
+                            "touch a.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",

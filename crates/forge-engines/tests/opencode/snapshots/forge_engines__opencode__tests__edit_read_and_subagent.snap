@@ -59,8 +59,10 @@ expression: "replay(\"tools\")"
                                 path: "TODO.md",
                                 op: Modify,
                                 diff: Some(
-                                    Inline(
-                                        "Index: TODO.md\n===================================================================\n--- TODO.md\n+++ TODO.md\n@@ -1,4 +1,4 @@\n # Todo\n \n-- [ ] Item 1 — Run `echo hello-probe` to verify the shell tool works\n+- [ ] First — Run `echo hello-probe` to verify the shell tool works\n - [ ] Item 2 — Record the todo list and report back to the user\n",
+                                    Full(
+                                        Inline(
+                                            "Index: TODO.md\n===================================================================\n--- TODO.md\n+++ TODO.md\n@@ -1,4 +1,4 @@\n # Todo\n \n-- [ ] Item 1 — Run `echo hello-probe` to verify the shell tool works\n+- [ ] First — Run `echo hello-probe` to verify the shell tool works\n - [ ] Item 2 — Record the todo list and report back to the user\n",
+                                        ),
                                     ),
                                 ),
                             },
@@ -70,8 +72,10 @@ expression: "replay(\"tools\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Edited TODO.md (1 replacement)",
+                        text: Full(
+                            Inline(
+                                "Edited TODO.md (1 replacement)",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -132,8 +136,10 @@ expression: "replay(\"tools\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Read file /work/TODO.md, lines 1-4\n1: # Todo\n2: \n3: - [ ] First — Run `echo hello-probe` to verify the shell tool works\n4: - [ ] Item 2 — Record the todo list and report back to the user",
+                        text: Full(
+                            Inline(
+                                "Read file /work/TODO.md, lines 1-4\n1: # Todo\n2: \n3: - [ ] First — Run `echo hello-probe` to verify the shell tool works\n4: - [ ] Item 2 — Record the todo list and report back to the user",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -260,8 +266,10 @@ expression: "replay(\"tools\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Read file /work/TODO.md, lines 1-4\n1: # Todo\n2: \n3: - [ ] First — Run `echo hello-probe` to verify the shell tool works\n4: - [ ] Item 2 — Record the todo list and report back to the user",
+                        text: Full(
+                            Inline(
+                                "Read file /work/TODO.md, lines 1-4\n1: # Todo\n2: \n3: - [ ] First — Run `echo hello-probe` to verify the shell tool works\n4: - [ ] Item 2 — Record the todo list and report back to the user",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -316,8 +324,10 @@ expression: "replay(\"tools\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "wc -l /work/TODO.md; printf 'bytes=%s\\n' \"$(wc -c < /work/TODO.md)\"; tail -c 1 /work/TODO.md | od -c | head -2",
+                    command: Full(
+                        Inline(
+                            "wc -l /work/TODO.md; printf 'bytes=%s\\n' \"$(wc -c < /work/TODO.md)\"; tail -c 1 /work/TODO.md | od -c | head -2",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -339,8 +349,10 @@ expression: "replay(\"tools\")"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "wc -l /work/TODO.md; printf 'bytes=%s\\n' \"$(wc -c < /work/TODO.md)\"; tail -c 1 /work/TODO.md | od -c | head -2",
+                    command: Full(
+                        Inline(
+                            "wc -l /work/TODO.md; printf 'bytes=%s\\n' \"$(wc -c < /work/TODO.md)\"; tail -c 1 /work/TODO.md | od -c | head -2",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -349,8 +361,10 @@ expression: "replay(\"tools\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "4 /work/TODO.md\nbytes=144\n0000000  \\n\n0000001\n",
+                        text: Full(
+                            Inline(
+                                "4 /work/TODO.md\nbytes=144\n0000000  \\n\n0000001\n",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

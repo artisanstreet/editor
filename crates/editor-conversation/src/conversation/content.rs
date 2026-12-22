@@ -57,7 +57,7 @@ impl SourceField {
                 ItemKind::Tool {
                     output: Some(output),
                     ..
-                } => Some(&output.text),
+                } => output.text.full(),
                 ItemKind::UserMessage { .. }
                 | ItemKind::AssistantMessage { .. }
                 | ItemKind::Tool { .. }
@@ -111,12 +111,12 @@ impl SourceField {
                     | ItemKind::Error { .. } => None,
                 }?;
                 match (self, &approval.request) {
-                    (Self::ApprovalReason, _) => approval.reason.as_ref(),
+                    (Self::ApprovalReason, _) => approval.reason.as_ref()?.full(),
                     (Self::ApprovalCommand, ApprovalRequest::Command { command, .. }) => {
-                        Some(command)
+                        command.full()
                     }
                     (Self::ApprovalDescription, ApprovalRequest::Action { description }) => {
-                        Some(description)
+                        description.full()
                     }
                     _ => None,
                 }

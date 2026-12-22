@@ -81,8 +81,10 @@ expression: "replay(\"steer\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 4",
+                    command: Full(
+                        Inline(
+                            "sleep 4",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -131,8 +133,10 @@ expression: "replay(\"steer\")"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 4",
+                    command: Full(
+                        Inline(
+                            "sleep 4",
+                        ),
                     ),
                     cwd: Some(
                         "/work",

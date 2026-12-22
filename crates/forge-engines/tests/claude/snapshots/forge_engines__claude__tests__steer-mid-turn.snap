@@ -19,8 +19,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 3 && ls",
+                    command: Full(
+                        Inline(
+                            "sleep 3 && ls",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -57,8 +59,10 @@ expression: "(events, outcome)"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 3 && ls",
+                    command: Full(
+                        Inline(
+                            "sleep 3 && ls",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -69,8 +73,10 @@ expression: "(events, outcome)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "a.txt\ncreated.txt\nnotes.txt",
+                        text: Full(
+                            Inline(
+                                "a.txt\ncreated.txt\nnotes.txt",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

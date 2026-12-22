@@ -247,6 +247,58 @@ pub(crate) enum Batch {
     Stale,
 }
 
+enum Indexed {
+    Searchable,
+    LeftOut,
+}
+
+fn index_item(conn: &Connection, item: &Item) -> Result<Indexed, StorageError> {
+    match super::index(conn, item) {
+        Ok(()) => Ok(Indexed::Searchable),
+        Err(ContentError::Storage(StorageError::Decode { kind, source })) => {
+            tracing::warn!(
+                item = %item.id,
+                kind,
+                error = %diagnostics::chain(&source),
+                "left an item whose stored data doesn't read out of recall"
+            );
+            Ok(Indexed::LeftOut)
+        }
+        Err(ContentError::Storage(source)) => Err(source),
+        Err(
+            damage @ (ContentError::TextTooLarge { .. }
+            | ContentError::FieldTooLong { .. }
+            | ContentError::TooManyEntries { .. }
+            | ContentError::MetadataTooLarge { .. }
+            | ContentError::DataTooLarge { .. }
+            | ContentError::InvalidIdentity { .. }
+            | ContentError::UnknownReference { .. }
+            | ContentError::Missing { .. }
+            | ContentError::RangeLimit { .. }
+            | ContentError::OffsetPastEnd { .. }
+            | ContentError::Damaged { .. }
+            | ContentError::RecordTooLarge { .. }
+            | ContentError::RecordIdentity
+            | ContentError::CollectionTooLarge { .. }
+            | ContentError::SelfDependency { .. }
+            | ContentError::MissingDependency { .. }
+            | ContentError::CollectionLimit { .. }
+            | ContentError::RecordOffsetPastEnd { .. }
+            | ContentError::AnswerDisplayTooLarge
+            | ContentError::SavedAnswerCount { .. }
+            | ContentError::Refused(_)
+            | ContentError::Elided(_)),
+        ) => {
+            tracing::warn!(
+                item = %item.id,
+                error = %diagnostics::chain(&damage),
+                "left a damaged item out of recall"
+            );
+            Ok(Indexed::LeftOut)
+        }
+    }
+}
+
 pub(crate) fn build_batch(
     conn: &Connection,
     budget: &mut Budget,
@@ -289,52 +341,14 @@ pub(crate) fn build_batch(
                 continue;
             }
         };
-        match super::index(conn, &item) {
-            Ok(()) => items += 1,
-            Err(ContentError::Storage(StorageError::Decode { kind, source })) => {
-                tracing::warn!(
-                    item = %item.id,
-                    kind,
-                    error = %diagnostics::chain(&source),
-                    "left an item whose stored data doesn't read out of recall"
-                );
-                skipped += 1;
-            }
-            Err(ContentError::Storage(source)) => {
+        match index_item(conn, &item) {
+            Ok(Indexed::Searchable) => items += 1,
+            Ok(Indexed::LeftOut) => skipped += 1,
+            Err(source) => {
                 return Err(BuildIndexError::Index {
                     item: item.id,
                     source,
                 });
-            }
-            Err(
-                damage @ (ContentError::TextTooLarge { .. }
-                | ContentError::FieldTooLong { .. }
-                | ContentError::TooManyEntries { .. }
-                | ContentError::MetadataTooLarge { .. }
-                | ContentError::DataTooLarge { .. }
-                | ContentError::InvalidIdentity { .. }
-                | ContentError::UnknownReference { .. }
-                | ContentError::Missing { .. }
-                | ContentError::RangeLimit { .. }
-                | ContentError::OffsetPastEnd { .. }
-                | ContentError::Damaged { .. }
-                | ContentError::RecordTooLarge { .. }
-                | ContentError::RecordIdentity
-                | ContentError::CollectionTooLarge { .. }
-                | ContentError::SelfDependency { .. }
-                | ContentError::MissingDependency { .. }
-                | ContentError::CollectionLimit { .. }
-                | ContentError::RecordOffsetPastEnd { .. }
-                | ContentError::AnswerDisplayTooLarge
-                | ContentError::SavedAnswerCount { .. }
-                | ContentError::Refused(_)),
-            ) => {
-                tracing::warn!(
-                    item = %item.id,
-                    error = %diagnostics::chain(&damage),
-                    "left a damaged item out of recall"
-                );
-                skipped += 1;
             }
         }
     };

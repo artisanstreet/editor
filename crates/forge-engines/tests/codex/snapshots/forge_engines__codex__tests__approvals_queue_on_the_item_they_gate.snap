@@ -26,8 +26,10 @@ expression: "replay(\"approval-queue\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "printf \"a  b\"",
+                    command: Full(
+                        Inline(
+                            "printf \"a  b\"",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -47,8 +49,10 @@ expression: "replay(\"approval-queue\")"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "printf \"a  b\"",
+                    command: Full(
+                        Inline(
+                            "printf \"a  b\"",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -60,8 +64,10 @@ expression: "replay(\"approval-queue\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "printf \"a  b\"",
+                            command: Full(
+                                Inline(
+                                    "printf \"a  b\"",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -85,8 +91,10 @@ expression: "replay(\"approval-queue\")"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "printf \"a  b\"",
+                    command: Full(
+                        Inline(
+                            "printf \"a  b\"",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -98,8 +106,10 @@ expression: "replay(\"approval-queue\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "printf \"a  b\"",
+                            command: Full(
+                                Inline(
+                                    "printf \"a  b\"",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -131,8 +141,10 @@ expression: "replay(\"approval-queue\")"
             status: Declined,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "printf \"a  b\"",
+                    command: Full(
+                        Inline(
+                            "printf \"a  b\"",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -144,8 +156,10 @@ expression: "replay(\"approval-queue\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "printf \"a  b\"",
+                            command: Full(
+                                Inline(
+                                    "printf \"a  b\"",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -188,8 +202,10 @@ expression: "replay(\"approval-queue\")"
                 approval: Some(
                     Approval {
                         request: Action {
-                            description: Inline(
-                                "Approve command execution",
+                            description: Full(
+                                Inline(
+                                    "Approve command execution",
+                                ),
                             ),
                         },
                         reason: None,
@@ -212,8 +228,10 @@ expression: "replay(\"approval-queue\")"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo later",
+                    command: Full(
+                        Inline(
+                            "echo later",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -225,8 +243,10 @@ expression: "replay(\"approval-queue\")"
                 approval: Some(
                     Approval {
                         request: Action {
-                            description: Inline(
-                                "Approve command execution",
+                            description: Full(
+                                Inline(
+                                    "Approve command execution",
+                                ),
                             ),
                         },
                         reason: None,
@@ -249,8 +269,10 @@ expression: "replay(\"approval-queue\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo later",
+                    command: Full(
+                        Inline(
+                            "echo later",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -262,8 +284,10 @@ expression: "replay(\"approval-queue\")"
                 approval: Some(
                     Approval {
                         request: Action {
-                            description: Inline(
-                                "Approve command execution",
+                            description: Full(
+                                Inline(
+                                    "Approve command execution",
+                                ),
                             ),
                         },
                         reason: None,
@@ -288,8 +312,10 @@ expression: "replay(\"approval-queue\")"
                 tool: Other {
                     name: "permissions",
                     input: Some(
-                        Inline(
-                            "{\"network\":true,\"paths\":null}",
+                        Full(
+                            Inline(
+                                "{\"network\":true,\"paths\":null}",
+                            ),
                         ),
                     ),
                 },
@@ -299,13 +325,17 @@ expression: "replay(\"approval-queue\")"
                 approval: Some(
                     Approval {
                         request: Action {
-                            description: Inline(
-                                "Needs network",
+                            description: Full(
+                                Inline(
+                                    "Needs network",
+                                ),
                             ),
                         },
                         reason: Some(
-                            Inline(
-                                "Needs network",
+                            Full(
+                                Inline(
+                                    "Needs network",
+                                ),
                             ),
                         ),
                         options: [
@@ -329,8 +359,10 @@ expression: "replay(\"approval-queue\")"
                 tool: Other {
                     name: "permissions",
                     input: Some(
-                        Inline(
-                            "{\"network\":true,\"paths\":null}",
+                        Full(
+                            Inline(
+                                "{\"network\":true,\"paths\":null}",
+                            ),
                         ),
                     ),
                 },
@@ -340,13 +372,17 @@ expression: "replay(\"approval-queue\")"
                 approval: Some(
                     Approval {
                         request: Action {
-                            description: Inline(
-                                "Needs network",
+                            description: Full(
+                                Inline(
+                                    "Needs network",
+                                ),
                             ),
                         },
                         reason: Some(
-                            Inline(
-                                "Needs network",
+                            Full(
+                                Inline(
+                                    "Needs network",
+                                ),
                             ),
                         ),
                         options: [
@@ -415,8 +451,10 @@ expression: "replay(\"approval-queue\")"
                     Approval {
                         request: FileChange,
                         reason: Some(
-                            Inline(
-                                "Edit files",
+                            Full(
+                                Inline(
+                                    "Edit files",
+                                ),
                             ),
                         ),
                         options: [
@@ -444,8 +482,10 @@ expression: "replay(\"approval-queue\")"
                                 path: "a.rs",
                                 op: Modify,
                                 diff: Some(
-                                    Inline(
-                                        "@@\n-a\n+b\n",
+                                    Full(
+                                        Inline(
+                                            "@@\n-a\n+b\n",
+                                        ),
                                     ),
                                 ),
                             },
@@ -459,8 +499,10 @@ expression: "replay(\"approval-queue\")"
                     Approval {
                         request: FileChange,
                         reason: Some(
-                            Inline(
-                                "Edit files",
+                            Full(
+                                Inline(
+                                    "Edit files",
+                                ),
                             ),
                         ),
                         options: [

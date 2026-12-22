@@ -181,10 +181,10 @@ fn a_long_approval_request_wraps_inside_the_column() {
     if let ItemKind::Tool { approval, .. } = &mut asked.kind {
         *approval = Some(Approval {
             request: ApprovalRequest::Command {
-                command: TextContent::Inline(COMMAND.into()),
+                command: COMMAND.into(),
                 cwd: Some(CWD.trim_start_matches("in ").into()),
             },
-            reason: Some(TextContent::Inline(REASON.into())),
+            reason: Some(REASON.into()),
             options: vec![Decision::AllowOnce, Decision::DenyOnce],
             decision: None,
         });

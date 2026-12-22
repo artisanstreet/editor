@@ -1,5 +1,11 @@
-use crate::{BlobHash, Collection, EngineId, ItemId, RunId, Seq, TextContent, ThreadId, Timestamp};
+use crate::{
+    BlobHash, Collection, EngineId, ItemId, RunId, Seq, TextContent, ThreadId, Timestamp, ToolBody,
+};
 use serde::{Deserialize, Serialize};
+
+mod transcript;
+
+pub use transcript::ElidedItem;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sender {
@@ -203,7 +209,7 @@ pub enum ToolKind {
         targets: Vec<ItemId>,
     },
     Shell {
-        command: TextContent,
+        command: ToolBody,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -235,7 +241,7 @@ pub enum ToolKind {
         server: String,
         tool: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        input: Option<TextContent>,
+        input: Option<ToolBody>,
     },
     ViewImage {
         path: String,
@@ -244,14 +250,14 @@ pub enum ToolKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        input: Option<TextContent>,
+        input: Option<ToolBody>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         progress: Option<crate::WorkflowProgress>,
     },
     Other {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        input: Option<TextContent>,
+        input: Option<ToolBody>,
     },
 }
 
@@ -296,7 +302,7 @@ pub struct FileChange {
     pub path: String,
     pub op: FileOp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diff: Option<TextContent>,
+    pub diff: Option<ToolBody>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,7 +316,7 @@ pub enum FileOp {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Output {
-    pub text: TextContent,
+    pub text: ToolBody,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_bytes: u64,
 }
@@ -328,7 +334,7 @@ impl Output {
 pub struct Approval {
     pub request: ApprovalRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<TextContent>,
+    pub reason: Option<ToolBody>,
     pub options: Vec<Decision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Decision>,
@@ -338,13 +344,13 @@ pub struct Approval {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ApprovalRequest {
     Command {
-        command: TextContent,
+        command: ToolBody,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
     FileChange,
     Action {
-        description: TextContent,
+        description: ToolBody,
     },
 }
 

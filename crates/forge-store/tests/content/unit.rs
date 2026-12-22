@@ -125,10 +125,10 @@ fn stored_edit_counts_are_not_zeroed_when_status_changes() {
     let expected = diff::totals(&diff);
     let source = stored(&conn, &diff);
     let tool = ToolKind::Edit {
-        changes: vec![artisan_api::FileChange {
+        changes: vec![FileChange {
             path: "a".into(),
             op: artisan_api::FileOp::Modify,
-            diff: Some(TextContent::Stored(source)),
+            diff: Some(TextContent::Stored(source).into()),
         }]
         .into(),
     };
@@ -200,10 +200,10 @@ fn a_diff_first_stored_as_prose_counts_its_lines_once_an_edit_uses_it() {
     let diff = format!("@@ -1,2 +1,2 @@\n{}", "-old\n+new\n+more\n".repeat(3000));
     let source = stored(&conn, &diff);
     let tool = ToolKind::Edit {
-        changes: vec![artisan_api::FileChange {
+        changes: vec![FileChange {
             path: "a".into(),
             op: artisan_api::FileOp::Modify,
-            diff: Some(TextContent::Stored(source)),
+            diff: Some(TextContent::Stored(source).into()),
         }]
         .into(),
     };
@@ -219,4 +219,31 @@ fn a_diff_first_stored_as_prose_counts_its_lines_once_an_edit_uses_it() {
             .unwrap(),
         1
     );
+}
+#[test]
+#[should_panic(expected = "invariant: a stored item is never elided, item call")]
+fn saving_a_transcript_row_as_an_item_crashes_before_its_missing_output_is_stored() {
+    let conn = database();
+    let mut row = Item {
+        id: "call".into(),
+        thread_id: "thread".into(),
+        position: 1,
+        seq: 1,
+        run_id: None,
+        parent_id: None,
+        status: artisan_api::Status::Done,
+        created_at: 0,
+        updated_at: 0,
+        kind: artisan_api::ItemKind::Tool {
+            tool: ToolKind::WebSearch {
+                query: "sqlite".into(),
+            },
+            title: None,
+            output: Some(artisan_api::Output::from_text("ten results")),
+            exit_code: None,
+            approval: None,
+        },
+    }
+    .for_transcript();
+    normalize(&stamped(&conn), &mut row, None).unwrap();
 }

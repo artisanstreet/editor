@@ -3,7 +3,7 @@ use crate::EngineEvent;
 use crate::codex::protocol::{AsyncQuestion, Request, UserQuestion};
 use artisan_api::{
     Answer, Approval, ApprovalRequest, Decision, ErrorKind, ItemKind, NoticeKind, Question,
-    QuestionAnswer, QuestionOption, Status, TextContent, ToolKind,
+    QuestionAnswer, QuestionOption, Status, ToolBody, ToolKind,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -91,7 +91,7 @@ impl Decoder {
                 let command = request
                     .command
                     .filter(|command| !command.trim().is_empty())
-                    .map(|command| TextContent::from(display_command(&command)))
+                    .map(|command| ToolBody::from(display_command(&command)))
                     .or_else(|| {
                         existing
                             .as_ref()
@@ -103,7 +103,7 @@ impl Decoder {
                 let approval = match &command {
                     Some(command) if stdin => ApprovalRequest::Action {
                         description: command
-                            .inline()
+                            .shown()
                             .map_or_else(
                                 || "Send input to the running command".to_owned(),
                                 |command| format!("Send input to `{command}`"),

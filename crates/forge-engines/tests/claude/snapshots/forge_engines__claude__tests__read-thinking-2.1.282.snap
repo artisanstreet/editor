@@ -57,8 +57,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "1\talpha 17\n2\tbeta 42\n3\tgamma 9\n4\tdelta 31\n5\t",
+                        text: Full(
+                            Inline(
+                                "1\talpha 17\n2\tbeta 42\n3\tgamma 9\n4\tdelta 31\n5\t",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -121,8 +123,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "1\talpha 17\n2\tbeta 42\n3\tgamma 9\n4\tdelta 31\n5\t",
+                        text: Full(
+                            Inline(
+                                "1\talpha 17\n2\tbeta 42\n3\tgamma 9\n4\tdelta 31\n5\t",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

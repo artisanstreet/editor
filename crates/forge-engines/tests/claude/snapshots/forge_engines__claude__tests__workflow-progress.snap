@@ -23,8 +23,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: None,
@@ -45,8 +47,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: None,
@@ -54,8 +58,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -74,8 +80,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -122,8 +130,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -171,8 +181,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -219,8 +231,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -239,8 +253,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -287,8 +303,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -307,8 +325,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -355,8 +375,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -375,8 +397,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -423,8 +447,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -443,8 +469,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -491,8 +519,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -511,8 +541,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -564,8 +596,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -584,8 +618,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -637,8 +673,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -657,8 +695,10 @@ expression: "(events, outcome)"
                         "probe-states",
                     ),
                     input: Some(
-                        Inline(
-                            "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                        Full(
+                            Inline(
+                                "{\"script\":\"export const meta = { name: \\\"probe-states\\\", description: \\\"Probe agent states\\\", phases: [{ title: \\\"Wide\\\" }, { title: \\\"Break\\\" }] }\\nphase(\\\"Wide\\\")\\nawait parallel([1,2,3,4,5,6].map(n => () => agent(`Run the bash command: sleep ${n*2}; then reply ${n}`, { label: `wide-${n}`, phase: \\\"Wide\\\", model: \\\"haiku\\\" })))\\nphase(\\\"Break\\\")\\nawait agent(\\\"Reply ok\\\", { label: \\\"broken\\\", phase: \\\"Break\\\", model: \\\"no-such-model-xyz\\\" }).catch(e => \\\"caught\\\")\\nreturn \\\"done\\\"\"}",
+                            ),
                         ),
                     ),
                     progress: Some(
@@ -710,8 +750,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Workflow launched in background. Task ID: w0wqcfv8q",
+                        text: Full(
+                            Inline(
+                                "Workflow launched in background. Task ID: w0wqcfv8q",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

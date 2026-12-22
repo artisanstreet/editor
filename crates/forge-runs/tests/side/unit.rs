@@ -1,10 +1,10 @@
 use super::*;
-use artisan_api::{Collection, FileChange, TextContent};
+use artisan_api::{Collection, FileChange};
 
 fn shell(command: &str) -> ItemKind {
     ItemKind::Tool {
         tool: ToolKind::Shell {
-            command: TextContent::Inline(command.to_owned()),
+            command: command.into(),
             cwd: None,
             background: false,
             watch: false,

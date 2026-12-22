@@ -1,3 +1,4 @@
+pub mod activity;
 mod agent_names;
 mod browser;
 mod clock;
@@ -37,7 +38,7 @@ pub use browser::{
 pub use clock::WallClock;
 pub use content::{
     CONTENT_RANGE_BYTES, ContentId, ContentQuery, ContentRange, ContentRef, INLINE_TEXT_BYTES,
-    TextContent,
+    TextContent, ToolBody,
 };
 pub use engine::{
     AccountId, AccountStatus, Capacity, ContextWindow, EffortNote, EngineConfig, EngineId,
@@ -62,10 +63,10 @@ pub use failure::{
 pub use ids::{BlobHash, DeviceId, ItemId, ProjectId, RunId, Seq, ThreadId};
 pub use image::{Edge, ImageSize, MAX_MESSAGE_IMAGES};
 pub use item::{
-    AgentAction, Approval, ApprovalRequest, Decision, ErrorKind, FileChange, FileOp, Item,
-    ItemKind, McpServerIssue, McpServerOrigin, McpServerProblem, MessageDirection, ModelSwitch,
-    NamedModel, NoticeKind, Output, Phase, PlanStep, Question, QuestionAnswer, QuestionOption,
-    SearchMode, Sender, SenderMachine, Status, StepStatus, ToolKind,
+    AgentAction, Approval, ApprovalRequest, Decision, ElidedItem, ErrorKind, FileChange, FileOp,
+    Item, ItemKind, McpServerIssue, McpServerOrigin, McpServerProblem, MessageDirection,
+    ModelSwitch, NamedModel, NoticeKind, Output, Phase, PlanStep, Question, QuestionAnswer,
+    QuestionOption, SearchMode, Sender, SenderMachine, Status, StepStatus, ToolKind,
 };
 pub use memory::{Memory, MemoryKind, MemoryScope, MemorySummary, ReviseMemory};
 pub use model::{
