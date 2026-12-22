@@ -80,6 +80,7 @@ impl RootViews {
         if let Some(workspace) = shell.entry.workspace_mut() {
             let reduced =
                 ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+            let acted = !row_actions.is_empty();
             for action in row_actions {
                 changed |= action.dispatch(
                     &mut workspace.conversation,
@@ -88,6 +89,10 @@ impl RootViews {
                     reduced,
                     shell.core.clock().now(),
                 );
+            }
+            if acted {
+                let now = self.scroll.frame_time;
+                self.follow_tail_early(&mut workspace.conversation, ui, now);
             }
         }
         let actions = std::mem::take(&mut *self.transcript.conversation_actions.borrow_mut());

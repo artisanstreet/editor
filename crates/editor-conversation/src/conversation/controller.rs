@@ -1,4 +1,4 @@
-use super::disclosure::DisclosureState;
+use super::disclosure::{DisclosureState, Turning};
 use super::fold::{self, Row, RowKey, RunSummary};
 use super::shared::Shared;
 use super::thread::{self, AnswerRequest, ItemAnswer, ThreadView};
@@ -152,6 +152,7 @@ enum Completion {
 pub enum ScrollAction {
     End,
     Hold,
+    Stay,
     Tail,
     To(Seq),
     Row(RowKey),
@@ -1404,10 +1405,62 @@ impl Conversation {
             self.disclosures
                 .toggle(self.rows.clone(), run.clone(), open, now);
         }
+        let in_place = open
+            && self.runs.get(run).is_some_and(|summary| !summary.live())
+            && self.read_in_place(core);
+        self.disclosures.turning = if in_place {
+            Turning::InPlace
+        } else {
+            Turning::Moving
+        };
         if let Some(view) = &mut self.view {
             view.work_open.make_mut().insert(run.clone(), open);
             self.rebuild(core);
         }
+        if in_place {
+            self.scroll.push(ScrollAction::Stay);
+        }
+    }
+
+    fn read_in_place(&mut self, core: &Core) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
+        let visible = || {
+            self.visible_items
+                .iter()
+                .filter_map(|id| view.position_of(id))
+        };
+        let (Some(anchor), Some(through)) = (visible().min(), visible().max()) else {
+            return false;
+        };
+        let following = view.viewport.state().is_following();
+        if following {
+            self.viewport(core, Input::ScrolledAway { anchor, through });
+        }
+        following || self.turns_in_place()
+    }
+
+    #[must_use]
+    pub fn turns_in_place(&self) -> bool {
+        self.disclosures.turning == Turning::InPlace
+    }
+
+    #[must_use]
+    pub fn take_turned(&mut self) -> bool {
+        if self.disclosures.turning == Turning::Settled
+            || self.disclosures.moving()
+            || self
+                .work_boundaries
+                .iter()
+                .any(|boundary| boundary.demand == fold::WorkDemand::Visible)
+        {
+            return false;
+        }
+        self.disclosures.turning = Turning::Settled;
+        self.view
+            .as_ref()
+            .is_some_and(|view| !view.viewport.state().is_following())
     }
 
     pub(crate) fn toggle_item(&mut self, core: &Core, id: &ItemId, open: bool) {

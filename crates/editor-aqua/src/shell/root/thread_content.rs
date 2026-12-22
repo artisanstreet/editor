@@ -78,6 +78,9 @@ impl RootViews {
         workspace
             .conversation
             .advance_disclosure_frame(core, now, reduced_motion);
+        if workspace.conversation.take_turned() {
+            self.transcript.observations.note_turned();
+        }
         if self.media_views.media.as_ref().is_none_or(|media| {
             media.host != scope.host
                 || media.instance != scope.instance

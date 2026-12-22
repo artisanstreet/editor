@@ -1281,6 +1281,65 @@ fn closing_a_turn_before_its_steps_load_keeps_it_closed() {
     assert!(!reader.conversation().disclosures.active());
 }
 
+fn header_top(screen: &Screen) -> f32 {
+    let header = RowKey::Work("turn".into(), 0);
+    screen
+        .rows
+        .iter()
+        .find(|(key, _)| *key == header)
+        .unwrap_or_else(|| panic!("the turn's header is on screen: {screen:?}"))
+        .1
+        .y
+}
+
+fn follows_the_end(reader: &mut Reader) -> bool {
+    let view = reader.conversation().view.as_ref().unwrap();
+    view.viewport.state().is_following()
+}
+
+#[test]
+fn opening_a_turn_at_the_end_keeps_its_header_under_the_pointer() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut page = answered_turn((42..50).map(commentary).collect(), Vec::new());
+        let mut earlier = messages(1);
+        page.items.splice(0..0, earlier.items.drain(..).take(30));
+        let mut reader = Reader::open(page, motion);
+        reader.animate(30);
+        let resting = header_top(&reader.screen());
+        assert!(follows_the_end(&mut reader));
+        click_work(&mut reader);
+        let opening = reader.animate(40);
+        assert!(
+            opening
+                .iter()
+                .all(|shown| (header_top(shown) - resting).abs() < 0.6),
+            "{motion:?} {resting} {:?}",
+            opening.iter().map(header_top).collect::<Vec<_>>()
+        );
+        assert!(opening[39].maximum - opening[39].offset > 100.0);
+        assert!(!follows_the_end(&mut reader));
+        click_work(&mut reader);
+        let closing = reader.animate(40);
+        assert!(
+            (header_top(&closing[39]) - resting).abs() < 0.6,
+            "{motion:?}"
+        );
+        assert!(follows_the_end(&mut reader), "{motion:?}");
+    }
+}
+
+#[test]
+fn opening_a_turn_that_fits_keeps_following_the_conversation() {
+    let mut reader = Reader::open(
+        answered_turn(vec![commentary(42)], Vec::new()),
+        Motion::Full,
+    );
+    reader.animate(30);
+    click_work(&mut reader);
+    reader.animate(40);
+    assert!(follows_the_end(&mut reader));
+}
+
 #[test]
 fn a_new_step_makes_room_gradually_above_the_status() {
     let mut reader = Reader::open(

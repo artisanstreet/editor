@@ -271,6 +271,10 @@ impl TranscriptObservations {
         self.0.borrow_mut().reader.get_or_insert(ReaderMove::Glide);
     }
 
+    pub fn note_turned(&self) {
+        self.0.borrow_mut().reader.get_or_insert(ReaderMove::Later);
+    }
+
     pub fn invalidate_layout(&self) {
         self.0.borrow_mut().layout = None;
     }

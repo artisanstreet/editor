@@ -8,8 +8,17 @@ use web_time::Instant;
 
 type Rows = Vec<(Row, u64)>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Turning {
+    #[default]
+    Settled,
+    Moving,
+    InPlace,
+}
+
 #[derive(Debug, Default)]
 pub struct DisclosureState {
+    pub(crate) turning: Turning,
     toggle: Option<Toggle>,
     flights: BTreeMap<(RunId, usize), Flight>,
     pub(crate) disclosure_clips: HashMap<RowKey, RowClip>,
@@ -318,6 +327,10 @@ impl DisclosureState {
             at,
             shown,
         });
+    }
+
+    pub(crate) fn moving(&self) -> bool {
+        self.toggle.is_some() || !self.flights.is_empty()
     }
 
     pub(crate) fn runs(&self) -> BTreeSet<RunId> {
