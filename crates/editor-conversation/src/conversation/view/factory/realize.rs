@@ -4,6 +4,7 @@ use super::{
     message_author, plain_block, row_settles_statically, truncate,
 };
 use crate::conversation::activity;
+use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::{self, ActivityChain, PlainSection, Row, RowKey, Slot};
 use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::StoredProof;
@@ -30,6 +31,12 @@ pub(super) struct RowContext<'a> {
 pub(super) struct RowOutput {
     pub(super) batches: Vec<Arc<SelectionSourceBatch>>,
     pub(super) stored_proof: Option<StoredProof>,
+}
+
+struct Entered {
+    content: Option<Element>,
+    settling: bool,
+    gap: Option<f32>,
 }
 
 impl RowFactory {
@@ -124,10 +131,18 @@ impl RowFactory {
         };
         let mut out = RowOutput::default();
         let content = self.row_content(&cx, &mut out)?;
-        let (content, work_settling) = self.entered(&cx, content);
+        let Entered {
+            content,
+            settling,
+            gap,
+        } = self.entered(&cx, content);
         row_owner.admitted.set(content.is_some());
-        self.settle(&cx, index, work_settling);
-        let element = self.observed_frame(&cx, content, out.stored_proof);
+        self.settle(&cx, index, settling);
+        let disclosure = RowDisclosure {
+            gap: gap.or(row.disclosure.gap),
+            ..row.disclosure
+        };
+        let element = self.observed_frame(&cx, disclosure, content, out.stored_proof);
         Ok(self.commit_row(key, row_owner, element, out.batches))
     }
 
@@ -758,7 +773,7 @@ impl RowFactory {
         })
     }
 
-    fn entered(&self, cx: &RowContext<'_>, content: Option<Element>) -> (Option<Element>, bool) {
+    fn entered(&self, cx: &RowContext<'_>, content: Option<Element>) -> Entered {
         let RowContext {
             row,
             key,
@@ -779,6 +794,7 @@ impl RowFactory {
             (content, _) => content,
         };
         let mut work_settling = false;
+        let mut gap = None;
         let content = match content {
             Some(element) => {
                 let (id, standalone) = match row.model.row.semantic() {
@@ -817,11 +833,8 @@ impl RowFactory {
                         Some(element)
                     } else if let Some(entrance) = entrance {
                         work_settling = entrance.settling();
-                        Some(entrance.wrap(
-                            element,
-                            row.disclosure.gap.unwrap_or(row.model.gap),
-                            Rc::clone(&self.invalidate),
-                        ))
+                        gap = Some(entrance.gap(row.disclosure.gap.unwrap_or(row.model.gap)));
+                        Some(entrance.wrap(element, Rc::clone(&self.invalidate)))
                     } else {
                         Some(element)
                     }
@@ -831,7 +844,11 @@ impl RowFactory {
             }
             None => None,
         };
-        (content, work_settling)
+        Entered {
+            content,
+            settling: work_settling,
+            gap,
+        }
     }
 
     fn settle(&self, cx: &RowContext<'_>, index: usize, work_settling: bool) {
@@ -905,6 +922,7 @@ impl RowFactory {
     fn observed_frame(
         &self,
         cx: &RowContext<'_>,
+        disclosure: RowDisclosure,
         content: Option<Element>,
         stored_proof: Option<StoredProof>,
     ) -> Element {
@@ -968,7 +986,7 @@ impl RowFactory {
             });
             super::super::measured_row_frame(
                 &row.model,
-                row.disclosure,
+                disclosure,
                 row.held,
                 content,
                 &self.theme,
@@ -976,7 +994,7 @@ impl RowFactory {
                 painted,
             )
         } else {
-            row_frame(&row.model, row.disclosure, row.held, content, &self.theme)
+            row_frame(&row.model, disclosure, row.held, content, &self.theme)
         }
     }
 

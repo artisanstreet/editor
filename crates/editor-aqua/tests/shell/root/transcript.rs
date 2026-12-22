@@ -3,8 +3,8 @@ use aqua::Application;
 use aqua::prelude::WindowEvent;
 use aqua_core::{InputEvent, Rect, ScrollDelta};
 use artisan_api::{
-    EngineId, Event, Item, ItemKind, ItemsPage, Phase, Run, RunOutcome, RunState, Seat,
-    TextContent, Usage,
+    EngineId, Event, Item, ItemKind, ItemsPage, McpServerIssue, McpServerOrigin, McpServerProblem,
+    NoticeKind, Phase, Run, RunOutcome, RunState, Seat, TextContent, Usage,
 };
 use editor_aqua::conversation::controller::Conversation;
 use editor_aqua::conversation::fold::RowKey;
@@ -187,6 +187,26 @@ impl Reader {
         self.runtime
             .dispatch_frame_completed(&mut self.app, id, self.frame);
         screen
+    }
+
+    fn animate(&mut self, frames: u32) -> Vec<Screen> {
+        const FRAME: Duration = Duration::from_millis(16);
+        let id = window_id();
+        let start = self.runtime.clock();
+        (1..=frames)
+            .map(|frame| {
+                self.clock.advance(FRAME);
+                self.runtime.dispatch_wake(&mut self.app, id);
+                self.runtime
+                    .draw_ready(&mut self.app, start + FRAME * frame);
+                self.app.ui.ui_mut().build_frame().unwrap();
+                let screen = self.screen();
+                self.frame += 1;
+                self.runtime
+                    .dispatch_frame_completed(&mut self.app, id, self.frame);
+                screen
+            })
+            .collect()
     }
 
     fn wheel(&mut self, delta: f32) {
@@ -965,4 +985,163 @@ fn work_folding_away_under_the_reader_shows_its_summary_and_the_reply() {
         let view = reader.conversation().view.as_ref().unwrap();
         assert!(view.viewport.state().is_following(), "{motion:?}");
     }
+}
+
+fn server_warning() -> Item {
+    turn_item(
+        42,
+        ItemKind::Notice {
+            kind: NoticeKind::McpServers {
+                servers: vec![McpServerIssue {
+                    name: "elevenlabs".into(),
+                    origin: McpServerOrigin::Artisan,
+                    problem: McpServerProblem::NeedsSignIn,
+                }],
+            },
+            text: String::new().into(),
+        },
+    )
+}
+
+fn distance(screen: &Screen, above: &RowKey, below: &RowKey) -> f32 {
+    let top = |key| {
+        screen
+            .rows
+            .iter()
+            .find(|(shown, _)| shown == key)
+            .unwrap_or_else(|| panic!("{key:?} is on screen: {screen:?}"))
+            .1
+            .y
+    };
+    top(below) - top(above)
+}
+
+#[test]
+fn a_server_warning_makes_room_gradually_above_the_running_turn() {
+    let (asked, work) = (
+        RowKey::Item("step-41".into()),
+        RowKey::Work("turn".into(), 0),
+    );
+    let mut reader = Reader::open(
+        ItemsPage {
+            items: vec![turn_item(41, user_message("Check every result."))],
+            runs: vec![turn(RunState::Running)],
+            work: Vec::new(),
+            more: false,
+        },
+        Motion::Full,
+    );
+    reader.runtime.dispatch_window_event(
+        &mut reader.app,
+        window_id(),
+        &WindowEvent::Focused(window_id(), true),
+    );
+    let before = distance(&reader.screen(), &asked, &work);
+    reader.publish(server_warning());
+    let frames: Vec<f32> = reader
+        .animate(24)
+        .iter()
+        .map(|shown| distance(shown, &asked, &work))
+        .collect();
+    test_support::assert_near!(frames[0], before);
+    assert!(
+        frames.windows(2).all(|pair| pair[1] >= pair[0] - 0.05),
+        "the turn never moves back up: {frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .filter(|shown| **shown > before + 5.0 && **shown < frames[23] - 5.0)
+            .count()
+            > 4,
+        "the card opens over several frames: {frames:?}"
+    );
+}
+
+#[test]
+fn work_under_a_server_warning_opens_and_closes_gradually() {
+    use editor_aqua::conversation::adapter::{Action, ScopedAction};
+    use editor_aqua::conversation::stored::StoredConversation;
+
+    let (work, reply) = (
+        RowKey::Work("turn".into(), 0),
+        RowKey::Item("step-46".into()),
+    );
+    let mut items = vec![
+        turn_item(41, user_message("Check every result.")),
+        server_warning(),
+    ];
+    items.extend((43..46).map(|position| {
+        turn_item(
+            position,
+            ItemKind::AssistantMessage {
+                text: format!("Reading result {position} next.").into(),
+                phase: Phase::Commentary,
+            },
+        )
+    }));
+    items.push(turn_item(46, assistant_reply("The totals match.")));
+    let mut reader = Reader::open(
+        ItemsPage {
+            items,
+            runs: vec![turn(RunState::Finished {
+                outcome: RunOutcome::Done,
+                error: None,
+                ended_at: 1_700_000_000_000,
+            })],
+            work: Vec::new(),
+            more: false,
+        },
+        Motion::Full,
+    );
+    let closed = distance(&reader.screen(), &work, &reply);
+    let mut toggle = |open| {
+        let now = reader.clock.clock().now();
+        let conversation = reader
+            .app
+            .shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .conversation_mut();
+        let action = Action::ToggleWork {
+            run: "turn".into(),
+            open,
+        };
+        assert!(ScopedAction::new(conversation, action).unwrap().dispatch(
+            conversation,
+            &mut StoredConversation::default(),
+            &reader.app.shell.core,
+            false,
+            now,
+        ));
+        let window = reader.runtime.observed(window_id()).unwrap().clone();
+        let ui = reader.app.ui.ui_mut();
+        let element = reader
+            .app
+            .views
+            .build(&mut reader.app.shell, ui, &window)
+            .unwrap();
+        ui.refresh(vec![element]).unwrap();
+        reader
+            .animate(40)
+            .iter()
+            .map(|shown| distance(shown, &work, &reply))
+            .collect::<Vec<_>>()
+    };
+    let opening = toggle(true);
+    let open = opening[39];
+    let closing = toggle(false);
+    assert!(open > closed + 80.0, "{opening:?}");
+    for frames in [&opening, &closing] {
+        assert!(
+            frames
+                .iter()
+                .filter(|shown| **shown > closed + 5.0 && **shown < open - 5.0)
+                .count()
+                > 4,
+            "the steps move over several frames: {frames:?}"
+        );
+    }
+    test_support::assert_near!(closing[39], closed);
 }

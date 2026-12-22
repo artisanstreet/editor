@@ -865,6 +865,12 @@ fn opens_turn(item: &Item) -> bool {
         && !is_synthetic_user_message(item)
 }
 
+fn leading_server_warnings(rows: &[Row]) -> usize {
+    rows.iter()
+        .take_while(|row| matches!(row, Row::Notice(_, SystemNotice::McpServers(_))))
+        .count()
+}
+
 fn opens_bubble(item: &Item) -> bool {
     item.parent_id.is_none()
         && item.status != Status::Cancelled
@@ -1421,7 +1427,7 @@ fn head_every_run(
         if let Some(anchor) = row.anchor()
             && heads.contains_key(anchor)
         {
-            message_index.insert(anchor, index);
+            message_index.insert(anchor, index + leading_server_warnings(&rows[index + 1..]));
         }
     }
     let mut shifted: HashSet<RunId> = HashSet::new();
@@ -1455,7 +1461,7 @@ fn head_every_run(
         }
         first_work
             .get(&run)
-            .is_some_and(|&index| index > 0)
+            .is_some_and(|&index| index > leading_server_warnings(&rows))
             .then_some(run)
     });
     if let Some(run) = &leading_header {
