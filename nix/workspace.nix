@@ -54,6 +54,17 @@ let
       ) parts);
   };
 
+  icucore = pkgs.writeTextDir "lib/libicucore.tbd" ''
+    --- !tapi-tbd
+    tbd-version: 4
+    targets: [ arm64-macos ]
+    install-name: '/usr/lib/libicucore.A.dylib'
+    exports:
+      - targets: [ arm64-macos ]
+        symbols: [ _ubrk_close, _ubrk_first, _ubrk_next, _ubrk_open ]
+    ...
+  '';
+
   libraries =
     with pkgs;
     lib.optionals isLinux [
@@ -65,7 +76,10 @@ let
       libX11
       libxcb
     ]
-    ++ lib.optionals (!isLinux) [ apple-sdk_26 ]
+    ++ lib.optionals (!isLinux) [
+      apple-sdk_26
+      icucore
+    ]
     ++ [
       openssl
       sqlite
