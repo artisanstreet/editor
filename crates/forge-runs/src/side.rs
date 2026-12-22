@@ -496,7 +496,13 @@ impl Hub {
                 images: Vec::new(),
             },
             lease.as_ref().map(|lease| lease.path().to_path_buf()),
-            &crate::seat::choose(self.engines(), thread, None, self.store().now()),
+            &crate::seat::choose(
+                self.engines(),
+                thread,
+                None,
+                crate::seat::Occupancy::Vacant,
+                self.store().now(),
+            ),
         )
         .await
         .map_err(prepare_failed)?;

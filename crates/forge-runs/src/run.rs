@@ -439,12 +439,22 @@ async fn start(
         (None, Some(parent)) => store.latest_run(parent).await?,
         (Some(_) | None, _) => None,
     };
-    run.seat = crate::seat::choose(
-        hub.engines(),
-        thread,
-        previous.as_ref().or(inherited.as_ref()),
-        store.now(),
-    );
+    run.seat = if run.continuation == Some(artisan_api::Continuation::Background) {
+        crate::seat::kept(hub.engines(), thread, previous.as_ref())
+    } else {
+        let occupancy = if hub.holds_parked_session(&thread.id, run.engine) {
+            crate::seat::Occupancy::Parked
+        } else {
+            crate::seat::Occupancy::Vacant
+        };
+        crate::seat::choose(
+            hub.engines(),
+            thread,
+            previous.as_ref().or(inherited.as_ref()),
+            occupancy,
+            store.now(),
+        )
+    };
     let launch = LaunchSession::current(run.engine, previous.as_ref());
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
