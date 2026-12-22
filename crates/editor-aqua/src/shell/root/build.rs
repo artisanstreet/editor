@@ -428,7 +428,6 @@ impl RootViews {
                                 &project.id,
                                 theme.colors.mode,
                             ),
-                            state: crate::sidebar::list::row_state(host, thread),
                             active: true,
                             outline,
                         })
@@ -447,12 +446,8 @@ impl RootViews {
                     reduced,
                     &self.tree_emit(workspace),
                 );
-                let strip = crate::frame::strip::strip(
-                    &theme,
-                    &tabs,
-                    reduced,
-                    &self.sidebar_views.sidebar.emit(),
-                );
+                let strip =
+                    crate::frame::strip::strip(&theme, &tabs, &self.sidebar_views.sidebar.emit());
                 (tree, strip)
             });
         let (tree, tabs) = match navigation {

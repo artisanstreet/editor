@@ -5,7 +5,6 @@ use aqua_ui::tree::{NodeKind, hash_key};
 use artisan_api::{ProjectId, ThreadId};
 use editor_aqua::frame::sidebar::Event;
 use editor_aqua::frame::strip::{self, Mark, OUTLINE_CHEVRON, Tab};
-use editor_aqua::sidebar::list::RowState;
 use editor_aqua::ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
@@ -32,19 +31,13 @@ fn layout_in(width: f32, title: &'static str, outline: Option<f32>) -> Placed {
             location: Some("artisanstreet".to_owned()),
             url: None,
             mark: Mark::default(),
-            state: RowState::Idle,
             active: true,
             outline,
         };
         let emit: Rc<dyn Fn(Event)> = Rc::new(|_| {});
         Container::row()
             .width(width)
-            .children(strip::strip(
-                &ArtisanTheme::resolved(),
-                &[tab],
-                false,
-                &emit,
-            ))
+            .children(strip::strip(&ArtisanTheme::resolved(), &[tab], &emit))
             .build()
     })
     .expect("the test view lays out");
