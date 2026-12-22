@@ -1459,3 +1459,60 @@ fn the_status_leaves_gradually_below_a_reply_at_the_end() {
     assert_glides(before, &settling);
     assert!(follows_the_end(&mut reader));
 }
+
+fn text_left(reader: &Reader, words: &str) -> f32 {
+    let tree = reader.app.ui.ui().tree();
+    let node = tree
+        .traverse()
+        .into_iter()
+        .find(|node| {
+            tree.get(*node).is_some_and(|record| {
+                matches!(&record.kind, aqua_ui::tree::NodeKind::Text(text) if text.text() == words)
+            })
+        })
+        .unwrap_or_else(|| panic!("{words:?} is mounted"));
+    tree.pre_transform_rect(node).unwrap().x
+}
+
+#[test]
+fn a_card_keeps_its_words_in_place_once_it_has_arrived() {
+    for (notice, words) in [
+        (
+            server_warning(),
+            "The following MCP server needs your attention",
+        ),
+        (server_warning(), "elevenlabs"),
+        (server_warning(), "Open MCP settings"),
+        (low_disk(42), "Disk space is running low"),
+        (
+            low_disk(42),
+            "5 GiB left. Artisan Editor asked the agent to free up space.",
+        ),
+    ] {
+        let mut reader = Reader::open(
+            ItemsPage {
+                items: vec![turn_item(41, user_message("Check every result."))],
+                runs: vec![turn(RunState::Running)],
+                work: Vec::new(),
+                more: false,
+            },
+            Motion::Full,
+        );
+        reader.runtime.dispatch_window_event(
+            &mut reader.app,
+            window_id(),
+            &WindowEvent::Focused(window_id(), true),
+        );
+        reader.publish(notice);
+        let lefts: Vec<_> = (0..60)
+            .map(|_| {
+                reader.animate(1);
+                text_left(&reader, words)
+            })
+            .collect();
+        assert!(
+            lefts.iter().all(|left| (left - lefts[0]).abs() < 0.05),
+            "{words:?} stays in place: {lefts:?}"
+        );
+    }
+}
