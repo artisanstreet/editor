@@ -640,27 +640,15 @@ pub(super) fn floating_card(
     radius: f32,
     content: Element,
 ) -> Element {
-    let face = Container::column()
-        .clip(true)
-        .style(
-            Depth::Raised
-                .style(theme, PickerPalette::of(theme).shell)
-                .width(Length::Pct(100.0))
-                .radius(Length::Px(radius)),
-        )
-        .child(content)
-        .build();
-    Container::column()
-        .fill(Oklch::TRANSPARENT)
-        .style(
-            Style::new()
-                .width(Length::Px(width))
-                .radius(Length::Px(radius))
-                .shadows(Surface::Picker(Picker::Sheet).shadows(theme)),
-        )
-        .child(face)
-        .child(editor_ui::carved::face::Outline::of(theme).layer(radius))
-        .build()
+    editor_ui::popover::floating_card(
+        width,
+        radius,
+        Depth::Raised
+            .style(theme, PickerPalette::of(theme).shell)
+            .shadows(Surface::Picker(Picker::Sheet).shadows(theme)),
+        content,
+        editor_ui::carved::face::Outline::of(theme),
+    )
 }
 
 #[expect(
