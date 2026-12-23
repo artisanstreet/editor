@@ -3,7 +3,9 @@
     reason = "the option rows and their menus share the model picker's raw Aqua rows, which no kit surface provides"
 )]
 
-use super::model_menu::{PickerPalette, SHELL_RADIUS, floating_card, picker_text, to_hsla};
+use super::model_menu::{
+    PickerPalette, ROW_RADIUS, SHELL_PADDING, SHELL_RADIUS, floating_card, picker_text, to_hsla,
+};
 use super::{ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN};
 use crate::composer::{
     model_hover::ModelTarget,
@@ -27,12 +29,11 @@ pub(super) const OPTIONS_WIDTH: f32 = 216.0;
 pub(super) const OPTIONS_GAP: f32 = Space::S6.px();
 pub(super) const OPTIONS_PAGE: &str = "composer-model-options-page";
 
-const PADDING: f32 = 4.0;
+const PADDING: f32 = SHELL_PADDING;
 const CHOICES_WIDTH: f32 = 160.0;
 const ROW_HEIGHT: f32 = 32.0;
 const ROW_PADDING: f32 = 8.0;
 const ROW_GAP: f32 = 6.0;
-const ROW_RADIUS: f32 = SHELL_RADIUS - PADDING;
 const TEXT: f32 = 14.0;
 const TEXT_LINE: f32 = 20.0;
 const NOTE: f32 = 11.5;

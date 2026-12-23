@@ -95,10 +95,11 @@ impl Surface {
             | Self::Code
             | Self::Callout(_)
             | Self::Media(Media::Frame) => Corner::Fixed(Radius::Panel),
-            Self::Picker(Picker::Group) => Corner::Fixed(Radius::Row),
             Self::Dialog | Self::Card | Self::Bubble => Corner::Fixed(Radius::Shell),
             Self::Composer => Corner::Fixed(Radius::Well),
-            Self::Field | Self::Media(Media::Thumb) => Corner::Fixed(Radius::Field),
+            Self::Picker(Picker::Group) | Self::Field | Self::Media(Media::Thumb) => {
+                Corner::Fixed(Radius::Field)
+            }
             Self::Pill(_) => Corner::Full,
         }
     }
@@ -106,10 +107,10 @@ impl Surface {
     #[must_use]
     pub const fn padding(self) -> Option<Space> {
         match self {
-            Self::Menu
-            | Self::Picker(Picker::List | Picker::Sheet)
-            | Self::Inset
-            | Self::Pill(_) => Some(Space::S6),
+            Self::Menu | Self::Picker(Picker::List) | Self::Inset | Self::Pill(_) => {
+                Some(Space::S6)
+            }
+            Self::Picker(Picker::Sheet) => Some(Space::S4),
             Self::Tooltip(Tooltip::Brief)
             | Self::Dialog
             | Self::Card

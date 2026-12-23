@@ -1778,12 +1778,13 @@ fn row_inset(mounted: &Mounted, menu: &str, row: &str) -> (f32, f32) {
 }
 
 #[test]
-fn the_model_project_and_machine_menus_inset_their_rows_alike() {
+fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card() {
     use crate::composer::{
         hosts::host_choices,
         picker::{Menu, PickerState},
     };
     use artisan_api::{EngineConfig, EngineId, Model};
+    use editor_ui::tab_card::TAB_CARD_PADDING_PX;
 
     let mut fixture = ProjectsHost::with_projects(2);
     let machines = host_choices(&fixture.core);
@@ -1850,6 +1851,7 @@ fn the_model_project_and_machine_menus_inset_their_rows_alike() {
         "composer-host-menu",
         &format!("composer-host-{machine}"),
     );
+    assert!((machine_row.0 - TAB_CARD_PADDING_PX).abs() < 0.01);
     for (name, mounted, menu, row) in [
         (
             "New project",

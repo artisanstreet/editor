@@ -19,9 +19,10 @@ use editor_ui::kit::bare_button;
 use editor_ui::{
     carved::lamp::Lamp,
     kit::{
-        Hover, IconSize, Link, LinkTone, Picker, Row, Space, Spaced, Surface, Underlay, live,
+        Hover, IconSize, Link, LinkTone, Picker, Row, Spaced, Surface, Underlay, live,
         surface::Depth,
     },
+    tab_card::TAB_CARD_PADDING_PX,
     theme::{self, ArtisanTheme, Opacity},
 };
 use std::rc::Rc;
@@ -29,15 +30,16 @@ use std::sync::Arc;
 
 const SHELL_MAX_WIDTH: f32 = 232.0;
 const SHELL_MIN_WIDTH: f32 = 140.0;
-pub(super) const SHELL_PADDING: f32 = Space::S6.px();
+pub(super) const SHELL_PADDING: f32 = TAB_CARD_PADDING_PX;
 pub(super) const SHELL_RADIUS: f32 = 14.0;
+pub(super) const ROW_RADIUS: f32 = SHELL_RADIUS - SHELL_PADDING;
 
 const ENG_BAR_GAP: f32 = 4.0;
 const ENG_BAR_PADDING: f32 = 3.0;
-const ENG_BAR_RADIUS: f32 = 9.0;
+const ENG_BAR_RADIUS: f32 = ROW_RADIUS;
 const ENG_BTN_WIDTH: f32 = 36.0;
 const ENG_BTN_HEIGHT: f32 = 32.0;
-const ENG_BTN_RADIUS: f32 = 6.5;
+const ENG_BTN_RADIUS: f32 = ENG_BAR_RADIUS - ENG_BAR_PADDING;
 const ENG_BAR_HEIGHT: f32 = 2.0f32.mul_add(ENG_BAR_PADDING, ENG_BTN_HEIGHT);
 
 const ENG_BAR_SPACE: f32 = ENG_BAR_HEIGHT + ENG_BAR_GAP;
@@ -545,12 +547,12 @@ fn model_list_pane(
                         left: row_pad,
                     })
                     .column_gap(Row::MenuItem.gap().px())
-                    .radius(Length::Px(8.0))
+                    .radius(Length::Px(ROW_RADIUS))
                     .align(AlignItems::CENTER);
                 let mut button = bare_button()
                     .height(model_row_height(theme))
                     .style(row_style)
-                    .child(live::layer(Hover::Neutral, theme, 8.0, opened))
+                    .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, opened))
                     .child(glyph(icon, IconSize::Md.px(), palette.ink))
                     .child(
                         picker_text(theme, model.name.clone(), 14.0, 20.0, false, palette.ink)
