@@ -1,7 +1,9 @@
+mod edits;
 mod face;
 mod ordered;
 mod search;
 
+pub(crate) use edits::Edits;
 pub(crate) use face::Spot;
 pub use face::{FaceRows, Listed, Section};
 
@@ -417,6 +419,13 @@ impl Lists {
                 .filter(move |(_, listed)| listed.group.key == *group)
                 .map(move |(project, _)| (host, project))
         })
+    }
+
+    pub(crate) fn rows_named<'a>(
+        &'a self,
+        thread: &'a ThreadId,
+    ) -> impl Iterator<Item = &'a Rc<RowData>> {
+        self.hosts.keys().filter_map(|host| self.row(host, thread))
     }
 
     pub(crate) fn hides_threads_of(&self, host: &HostId) -> bool {

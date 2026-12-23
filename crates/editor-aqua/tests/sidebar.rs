@@ -9,6 +9,9 @@ mod drag_preview;
 #[path = "sidebar/settings_nav.rs"]
 mod settings_nav;
 
+#[path = "sidebar/thread_list.rs"]
+mod thread_list;
+
 #[path = "sidebar/geometry.rs"]
 mod geometry;
 

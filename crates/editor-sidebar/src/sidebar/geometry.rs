@@ -1,4 +1,5 @@
-use super::list::{FaceRows, HitRow, Listed, RowData, Section, Spot};
+use super::list::{Edits, FaceRows, HitRow, Listed, RowData, Section, Spot};
+use aqua_ui::collection_runtime::Change;
 use artisan_api::ProjectId;
 use editor_core::HostId;
 use editor_ui::kit::{Density, Row, Space, Surface};
@@ -143,13 +144,26 @@ impl Entries {
             .collect()
     }
 
-    pub fn shape(&self) -> u64 {
-        let mut shape = DefaultHasher::new();
-        self.rows.shape().hash(&mut shape);
-        for hit in &self.shown_hits {
-            self.hits[*hit].item.hash(&mut shape);
+    pub fn changes_since(&self, old: &Self, revised: impl Iterator<Item = usize>) -> Vec<Change> {
+        let mut edits = Edits::default();
+        if !Rc::ptr_eq(&self.rows, &old.rows) {
+            self.rows.edits_since(&old.rows, &mut edits);
         }
-        shape.finish()
+        let same_hits = self.shown_hits == old.shown_hits
+            && self.rows.is_empty() == old.rows.is_empty()
+            && (Rc::ptr_eq(&self.hits, &old.hits) || self.hits == old.hits);
+        if !same_hits {
+            let (gone, new) = (old.len() - old.rows.len(), self.len() - self.rows.len());
+            edits.replace(self.rows.len(), gone, new);
+        }
+        for index in revised {
+            edits.revise(index);
+        }
+        edits.into_changes()
+    }
+
+    pub(super) fn find(&self, row: &RowData) -> Option<usize> {
+        self.rows.find(row)
     }
 }
 

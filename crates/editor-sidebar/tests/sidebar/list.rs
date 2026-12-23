@@ -2,6 +2,7 @@
 mod allocator;
 
 use allocator::bytes_allocated;
+use aqua_ui::collection_runtime::Change;
 use artisan_api::{EngineConfig, EngineId, Project, ProjectId, RunStatus, Thread, ThreadId};
 use editor_core::HostId;
 use editor_sidebar::faces::Face;
@@ -447,6 +448,9 @@ fn any_sequence_of_changes_lists_the_same_threads_as_sorting_and_grouping_them_a
                         "seed {seed}, step {step}, {face:?}"
                     );
                 }
+                if let Some((_, then)) = held.iter().rev().nth(1) {
+                    assert_changes_cover(then, &entries, &format!("seed {seed}, step {step}"));
+                }
                 held.push((shown(&entries), entries));
             }
             if step % 25 == 0 {
@@ -454,6 +458,50 @@ fn any_sequence_of_changes_lists_the_same_threads_as_sorting_and_grouping_them_a
                     assert_eq!(shown(&entries), then, "a drawn list keeps its own rows");
                 }
             }
+        }
+    }
+}
+
+fn keys(entries: &Entries) -> Vec<u64> {
+    (0..entries.len()).map(|index| entries.key(index)).collect()
+}
+
+fn replayed(before: &Entries, after: &Entries) -> Vec<Option<u64>> {
+    let mut drawn: Vec<_> = keys(before).into_iter().map(Some).collect();
+    for change in after.changes_since(before, std::iter::empty()) {
+        match change {
+            Change::Splice {
+                at,
+                removed,
+                inserted,
+            } => {
+                drawn.splice(at..at + removed, vec![None; inserted]);
+            }
+            Change::Update { rows } => drawn[rows].fill(None),
+        }
+    }
+    drawn
+}
+
+fn assert_changes_cover(before: &Entries, after: &Entries, when: &str) {
+    let known: BTreeMap<_, _> = (0..before.len())
+        .map(|index| (before.key(index), (before.lead(index), before.at(index))))
+        .collect();
+    let drawn = replayed(before, after);
+    assert_eq!(drawn.len(), after.len(), "{when}");
+    for (index, key) in drawn.into_iter().enumerate() {
+        let Some(key) = key else { continue };
+        assert_eq!(key, after.key(index), "{when}, row {index}");
+        let (lead, entry) = known[&key];
+        assert_eq!(lead.to_bits(), after.lead(index).to_bits(), "{when}");
+        match (entry, after.at(index)) {
+            (Entry::Thread(old), Entry::Thread(new)) => assert!(Rc::ptr_eq(old, new), "{when}"),
+            (Entry::Project(old), Entry::Project(new)) => assert_eq!(
+                (&old.group, &old.host, &old.project),
+                (&new.group, &new.host, &new.project),
+                "{when}"
+            ),
+            (old, new) => panic!("{when}: {old:?} became {new:?}"),
         }
     }
 }
@@ -475,10 +523,10 @@ fn a_status_change_rebuilds_one_row_and_leaves_every_other_row_in_place() {
     let mut desk = computer("desk", 7, 182);
     let mut lists = Lists::of(&[&desk], scene(NOW));
     let before = rows(&lists);
-    let shape = lists.entries(&desk, Face::Working).shape();
     let id = ThreadId::from("thread-00090");
     for told in [true, false] {
         let before = rows(&lists);
+        let drawn = lists.entries(&desk, Face::Working);
         if told {
             desk.working.insert(id.clone());
             assert!(lists.update(
@@ -494,10 +542,15 @@ fn a_status_change_rebuilds_one_row_and_leaves_every_other_row_in_place() {
             changed_rows(&before, &rows(&lists)),
             std::slice::from_ref(&id)
         );
-        assert_eq!(
-            lists.entries(&desk, Face::Working).shape(),
-            shape,
-            "no thread moved, so the drawn list keeps its geometry"
+        assert!(
+            matches!(
+                lists
+                    .entries(&desk, Face::Working)
+                    .changes_since(&drawn, std::iter::empty())
+                    .as_slice(),
+                [Change::Update { rows }] if rows.len() == 1
+            ),
+            "no thread moved, so only the changed row is drawn again"
         );
     }
     assert_eq!(before, rows(&lists));
@@ -510,7 +563,6 @@ fn a_status_change_rebuilds_one_row_and_leaves_every_other_row_in_place() {
         std::slice::from_ref(&id)
     );
     assert_eq!(lists.inbox.iter().next().map(|row| &row.id), Some(&id));
-    assert_ne!(lists.entries(&desk, Face::Working).shape(), shape);
 
     let newest = desk.threads.get_mut(&id).unwrap();
     newest.activity_seq += 1;
@@ -544,6 +596,38 @@ fn a_pass_without_a_change_allocates_nothing() {
     });
     assert_eq!(bytes, 0);
     assert_eq!(lists.revision(), revision);
+}
+
+#[test]
+fn a_thread_that_moves_to_the_top_leaves_the_rest_of_a_long_list_alone() {
+    let mut desk = computer("desk", 1, 5_000);
+    let mut lists = Lists::of(&[&desk], scene(NOW));
+    let before = lists.entries(&desk, Face::Working);
+    let id = ThreadId::from("thread-02500");
+    let moved = desk.threads.get_mut(&id).unwrap();
+    (moved.activity_seq, moved.read_seq) = (10_000, 10_000);
+    assert!(lists.update(
+        &[&desk],
+        &BTreeSet::from([(desk.id.clone(), id)]),
+        scene(NOW)
+    ));
+    let after = lists.entries(&desk, Face::Working);
+    assert_eq!(
+        after.changes_since(&before, std::iter::empty()),
+        [
+            Change::Splice {
+                at: 1,
+                removed: 0,
+                inserted: 1
+            },
+            Change::Update { rows: 2..3 },
+            Change::Splice {
+                at: 2_501,
+                removed: 1,
+                inserted: 0
+            },
+        ]
+    );
 }
 
 #[test]

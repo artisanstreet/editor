@@ -1,3 +1,4 @@
+use crate::sidebar::view::Typing;
 use artisan_api::ThreadId;
 use editor_ui::motion::Typewriter;
 use std::collections::HashMap;
@@ -7,12 +8,6 @@ use web_time::Instant;
 pub(crate) struct Titles {
     pending: HashMap<ThreadId, Phase>,
     observe_calls: u64,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Typing {
-    pub(crate) title: String,
-    pub(crate) shown: String,
 }
 
 enum Phase {

@@ -1,13 +1,11 @@
-use super::{RowData, ordered::OrderedRows};
+use super::{RowData, edits::Edits, ordered::OrderedRows};
 use crate::sidebar::grouping::{Group, GroupKey};
 use artisan_api::{ProjectId, Seq, Timestamp};
 use editor_core::HostId;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering as Memory};
-
-static NEXT_SHAPE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
@@ -41,6 +39,14 @@ impl Section {
             .expect("invariant: a section lists at least one thread")
     }
 
+    fn len(&self) -> usize {
+        1 + self.rows.len()
+    }
+
+    fn marked_like(&self, other: &Self) -> bool {
+        self.group == other.group && self.host == other.host && self.project == other.project
+    }
+
     fn before(&self, other: &Self) -> bool {
         let (a, b) = (self.first(), other.first());
         other
@@ -58,7 +64,6 @@ pub struct FaceRows {
     sections: Vec<Rc<Section>>,
     starts: Vec<usize>,
     len: usize,
-    shape: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,10 +85,6 @@ impl FaceRows {
 
     pub const fn is_empty(&self) -> bool {
         self.len == 0
-    }
-
-    pub const fn shape(&self) -> u64 {
-        self.shape
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Rc<RowData>> {
@@ -128,6 +129,55 @@ impl FaceRows {
         Some((&self.sections[section], spot))
     }
 
+    pub(crate) fn find(&self, row: &RowData) -> Option<usize> {
+        let section = self
+            .sections
+            .iter()
+            .position(|section| section.group.key == row.group.key)?;
+        Some(self.starts[section] + 1 + self.sections[section].rows.find(row)?)
+    }
+
+    pub(crate) fn edits_since(&self, old: &Self, edits: &mut Edits) {
+        let places: HashMap<_, _> = old
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(place, section)| (&section.group.key, place))
+            .collect();
+        let came_from: Vec<_> = self
+            .sections
+            .iter()
+            .map(|section| places.get(&section.group.key).copied())
+            .collect();
+        let stays = longest_rising(&came_from);
+        let mut gone = old.sections.iter();
+        let mut left = 0;
+        for ((section, start), place) in self.sections.iter().zip(&self.starts).zip(stays) {
+            let Some(place) = place else {
+                edits.replace(*start, 0, section.len());
+                continue;
+            };
+            let removed: usize = gone
+                .by_ref()
+                .take(place - left)
+                .map(|section| section.len())
+                .sum();
+            edits.replace(*start, removed, 0);
+            left = place + 1;
+            let before = gone
+                .next()
+                .expect("invariant: a section that stays was listed before");
+            let first = *start == 0;
+            if !section.marked_like(before) || first != (place == 0) {
+                edits.revise(*start);
+            }
+            if !Rc::ptr_eq(section, before) {
+                section.rows.edits_since(&before.rows, start + 1, edits);
+            }
+        }
+        edits.replace(self.len, gone.map(|section| section.len()).sum(), 0);
+    }
+
     pub(super) fn put(
         &mut self,
         key: &GroupKey,
@@ -158,7 +208,6 @@ impl FaceRows {
             self.starts.push(self.len);
             self.len += 1 + section.rows.len();
         }
-        self.shape = NEXT_SHAPE.fetch_add(1, Memory::Relaxed);
     }
 }
 
@@ -166,4 +215,26 @@ impl PartialEq for FaceRows {
     fn eq(&self, other: &Self) -> bool {
         self.sections == other.sections
     }
+}
+
+fn longest_rising(places: &[Option<usize>]) -> Vec<Option<usize>> {
+    let mut ends: Vec<usize> = Vec::new();
+    let mut previous = vec![None; places.len()];
+    for (index, place) in places.iter().enumerate() {
+        let Some(place) = place else { continue };
+        let length = ends.partition_point(|end| places[*end] < Some(*place));
+        previous[index] = length.checked_sub(1).map(|shorter| ends[shorter]);
+        if length == ends.len() {
+            ends.push(index);
+        } else {
+            ends[length] = index;
+        }
+    }
+    let mut rising = vec![None; places.len()];
+    let mut next = ends.last().copied();
+    while let Some(index) = next {
+        rising[index] = places[index];
+        next = previous[index];
+    }
+    rising
 }

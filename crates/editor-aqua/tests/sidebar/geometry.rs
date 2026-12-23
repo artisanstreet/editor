@@ -1,4 +1,5 @@
 use super::sidebar::{Host, thread, threads};
+use aqua_ui::collection_runtime::Change;
 use artisan_api::{ItemId, Project, ProjectId, TextHit, Thread, ThreadId};
 use editor_aqua::sidebar::{
     faces::Face,
@@ -221,7 +222,7 @@ fn message_hits_follow_the_thread_matches_under_their_own_heading() {
         hit("the scene bound is 512", (4, 15)).unwrap(),
     ]
     .into();
-    let before = lists.entries(&host, Face::Working).shape();
+    let before = lists.entries(&host, Face::Working);
     assert!(lists.show_hits(Some(&hits)));
     assert!(!lists.show_hits(Some(&hits)));
     let entries = lists.entries(&host, Face::Working);
@@ -230,7 +231,14 @@ fn message_hits_follow_the_thread_matches_under_their_own_heading() {
         ["project", "thread", "heading", "hit", "hit"]
     );
     assert_ne!(entries.key(3), entries.key(4));
-    assert_ne!(entries.shape(), before);
+    assert_eq!(
+        entries.changes_since(&before, std::iter::empty()),
+        [Change::Splice {
+            at: 2,
+            removed: 0,
+            inserted: 3
+        }]
+    );
     assert_eq!(
         kinds(&lists.entries(&host, Face::Settled)),
         ["heading", "hit"]

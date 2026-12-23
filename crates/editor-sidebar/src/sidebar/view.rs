@@ -3,7 +3,8 @@ use std::rc::Rc;
 use aqua_core::{Point, Size};
 use aqua_ui::{
     collection_runtime::{
-        CollectionDescriptor, CollectionError, CollectionLayout, CollectionRole, CollectionSource,
+        Change, CollectionDescriptor, CollectionError, CollectionLayout, CollectionRole,
+        CollectionSnapshot, CollectionSource, SnapshotLineage,
     },
     element::{Container, Element, Key},
     popup::PopupOptions,
@@ -1002,9 +1003,84 @@ pub fn project_actions(
 
 pub type ThreadVisualFactory = Rc<dyn Fn(&super::list::RowData, &str) -> super::row::RowVisuals>;
 
-pub type TitleReveal = Rc<dyn Fn(&super::list::RowData) -> Option<String>>;
+#[derive(Debug, PartialEq, Eq)]
+pub struct Typing {
+    pub title: String,
+    pub shown: String,
+}
 
-#[derive(Clone, Copy)]
+pub type TypedTitles = std::collections::HashMap<ThreadId, Typing>;
+
+struct DrawnList {
+    version: CollectionSnapshot,
+    look: u64,
+    typed: Rc<TypedTitles>,
+    entries: super::geometry::Entries,
+}
+
+#[derive(Default)]
+struct DrawnPane {
+    lineage: SnapshotLineage,
+    last: Option<DrawnList>,
+}
+
+#[derive(Default)]
+pub(super) struct DrawnLists {
+    inbox: std::cell::RefCell<DrawnPane>,
+    settled: std::cell::RefCell<DrawnPane>,
+}
+
+struct Edition {
+    version: CollectionSnapshot,
+    changes: Option<(u64, Vec<Change>)>,
+}
+
+impl DrawnLists {
+    fn edition(
+        &self,
+        pane: ThreadPane,
+        look: u64,
+        lists: &super::list::Lists,
+        entries: &super::geometry::Entries,
+        typed: &Rc<TypedTitles>,
+    ) -> Edition {
+        let mut drawn = match pane {
+            ThreadPane::Inbox => &self.inbox,
+            ThreadPane::Settled => &self.settled,
+        }
+        .borrow_mut();
+        let revision = drawn.last.as_ref().map_or(0, |last| last.version.revision);
+        let changes = drawn
+            .last
+            .as_ref()
+            .filter(|last| last.look == look)
+            .map(|last| {
+                let retyped: std::collections::BTreeSet<_> = typed
+                    .keys()
+                    .chain(last.typed.keys())
+                    .flat_map(|thread| lists.rows_named(thread))
+                    .filter_map(|row| entries.find(row))
+                    .collect();
+                entries.changes_since(&last.entries, retyped.into_iter())
+            });
+        let version = drawn.lineage.at(match &changes {
+            Some(changes) if changes.is_empty() => revision,
+            Some(_) | None => revision + 1,
+        });
+        drawn.last = Some(DrawnList {
+            version,
+            look,
+            typed: Rc::clone(typed),
+            entries: entries.clone(),
+        });
+        Edition {
+            version,
+            changes: changes.map(|changes| (revision, changes)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Hash)]
 struct Computer {
     instance: HostInstance,
     offline: bool,
@@ -1035,12 +1111,13 @@ impl ProjectIcon {
 struct ThreadList {
     owner: (HostId, HostInstance),
     computers: std::collections::BTreeMap<HostId, Computer>,
-    icons: std::collections::HashMap<super::grouping::GroupKey, ProjectIcon>,
+    icons: std::collections::BTreeMap<super::grouping::GroupKey, ProjectIcon>,
     epoch: u64,
     theme: ArtisanTheme,
     viewport: ThreadViewport,
     visuals: ThreadVisualFactory,
-    titles: TitleReveal,
+    typed: Rc<TypedTitles>,
+    edition: Edition,
     press: super::row::ThreadPress,
     emit: Rc<dyn Fn(ViewAction)>,
     entries: super::geometry::Entries,
@@ -1056,11 +1133,11 @@ impl ThreadList {
         self.lead(index) + self.entries.height(index, &self.theme)
     }
 
-    fn shape(&self) -> u64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut shape = DefaultHasher::new();
-        (self.entries.shape(), self.epoch).hash(&mut shape);
-        shape.finish()
+    fn typed(&self, row: &super::list::RowData) -> Option<&str> {
+        self.typed
+            .get(&row.id)
+            .filter(|typing| row.matched.is_empty() && typing.title == row.title.as_str())
+            .map(|typing| typing.shown.as_str())
     }
 
     fn revision(&self, index: usize) -> u64 {
@@ -1077,7 +1154,7 @@ impl ThreadList {
         match self.entries.at(index) {
             Entry::Thread(row) => {
                 row.drawn().hash(&mut drawn);
-                (self.titles)(row).hash(&mut drawn);
+                self.typed(row).hash(&mut drawn);
                 self.computers
                     .get(&row.host)
                     .map(|computer| (computer.instance, computer.offline))
@@ -1149,7 +1226,7 @@ impl ThreadList {
         } else {
             self.theme
         };
-        let typed = (self.titles)(row);
+        let title = self.typed(row).unwrap_or(row.title.as_str());
         super::row::build(
             row,
             computer.instance,
@@ -1157,7 +1234,7 @@ impl ThreadList {
                 .then(|| super::row::drag(row))
                 .flatten()
                 .map(|payload| (payload, Rc::clone(&self.press))),
-            (self.visuals)(row, typed.as_deref().unwrap_or(row.title.as_str())),
+            (self.visuals)(row, title),
             &theme,
             &self.emit,
         )
@@ -1188,6 +1265,18 @@ impl CollectionSource for ThreadList {
 
     fn row_revision(&self, index: usize) -> Option<u64> {
         Some(self.revision(index))
+    }
+
+    fn snapshot(&self) -> Option<CollectionSnapshot> {
+        Some(self.edition.version)
+    }
+
+    fn changes_since(&self, revision: u64) -> Option<Vec<Change>> {
+        self.edition
+            .changes
+            .as_ref()
+            .filter(|(since, _)| *since == revision)
+            .map(|(_, changes)| changes.clone())
     }
 
     fn layout(&self, available_width: f32) -> CollectionLayout {
@@ -1246,52 +1335,76 @@ impl ThreadViewport {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each thread pane is rendered with its own entries, viewport, pane, motion policy and typed titles alongside the sidebar, core, theme and emitter"
-)]
-pub fn thread_entries_view(
+#[derive(Debug)]
+pub struct ShownThreads {
+    pub viewport: ThreadViewport,
+    pub entries: super::geometry::Entries,
+    pub pane: ThreadPane,
+    pub reduced_motion: bool,
+    pub typed: Rc<TypedTitles>,
+}
+
+pub fn thread_list(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    viewport: ThreadViewport,
-    entries: super::geometry::Entries,
-    pane: ThreadPane,
-    reduced_motion: bool,
-    titles: TitleReveal,
+    shown: ShownThreads,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Option<Element> {
-    use aqua_ui::input::{EventPhase, InputKind, InputResponse};
-
+) -> Option<CollectionDescriptor> {
+    let ShownThreads {
+        viewport,
+        entries,
+        pane,
+        reduced_motion,
+        typed,
+    } = shown;
     let host = sidebar.host_data(core)?;
+    let owner = (host.id.clone(), host.instance());
+    let epoch = sidebar.row_epoch(theme, reduced_motion);
+    let computers: std::collections::BTreeMap<_, _> = core
+        .hosts()
+        .map(|(_, host)| {
+            (
+                host.id.clone(),
+                Computer {
+                    instance: host.instance(),
+                    offline: super::machines::offline(host),
+                },
+            )
+        })
+        .collect();
+    let icons: std::collections::BTreeMap<_, ProjectIcon> = entries
+        .sections()
+        .filter_map(|section| {
+            Some((
+                section.group.key.clone(),
+                ProjectIcon::of(core.host(&section.host)?, &section.project, theme),
+            ))
+        })
+        .collect();
+    let look = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut look = DefaultHasher::new();
+        (&owner, epoch, &computers).hash(&mut look);
+        (viewport.left.to_bits(), viewport.top.to_bits()).hash(&mut look);
+        for (group, icon) in &icons {
+            (group, &icon.drawn).hash(&mut look);
+        }
+        look.finish()
+    };
+    let edition = sidebar
+        .drawn_lists
+        .edition(pane, look, &sidebar.lists, &entries, &typed);
     let list = Rc::new(ThreadList {
-        owner: (host.id.clone(), host.instance()),
-        computers: core
-            .hosts()
-            .map(|(_, host)| {
-                (
-                    host.id.clone(),
-                    Computer {
-                        instance: host.instance(),
-                        offline: super::machines::offline(host),
-                    },
-                )
-            })
-            .collect(),
-        icons: entries
-            .sections()
-            .filter_map(|section| {
-                Some((
-                    section.group.key.clone(),
-                    ProjectIcon::of(core.host(&section.host)?, &section.project, theme),
-                ))
-            })
-            .collect(),
-        epoch: sidebar.row_epoch(theme, reduced_motion),
+        owner,
+        computers,
+        icons,
+        epoch,
         theme: *theme,
         viewport,
         visuals: sidebar.thread_visual_factory(theme, reduced_motion),
-        titles,
+        typed,
+        edition,
         press: Rc::clone(&sidebar.thread_press),
         emit: sidebar.row_emit(emit),
         entries,
@@ -1308,7 +1421,6 @@ pub fn thread_entries_view(
         ROWS_BEFORE_LAYOUT,
     );
     descriptor.overscan_pixels = Some(super::geometry::READ_AHEAD);
-    descriptor.shape_epoch = Some(list.shape());
     descriptor.initial_height = Some({
         let list = Rc::clone(&list);
         Rc::new(move |index| list.height(index))
@@ -1317,9 +1429,23 @@ pub fn thread_entries_view(
         let emit = Rc::clone(&list.emit);
         Rc::new(move |viewport| emit(ViewAction::ThreadViewport { pane, viewport }))
     });
-    let wheeled = Rc::clone(&list.emit);
+    Some(descriptor)
+}
+
+pub fn thread_entries_view(
+    sidebar: &Sidebar,
+    core: &Core,
+    theme: &ArtisanTheme,
+    shown: ShownThreads,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> Option<Element> {
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse};
+
+    let pane = shown.pane;
+    let wheeled = sidebar.row_emit(Rc::clone(&emit));
+    let list = thread_list(sidebar, core, theme, shown, emit)?;
     Some(
-        Element::collection(descriptor)
+        Element::collection(list)
             .with_key(pane.scroller())
             .on_input(InputKind::Scroll, EventPhase::Bubble, move |_| {
                 wheeled(ViewAction::ThreadWheel);
@@ -1342,14 +1468,16 @@ fn working_threads(
         sidebar,
         core,
         theme,
-        ThreadViewport {
-            left: 0.0,
-            top: 0.0,
+        ShownThreads {
+            viewport: ThreadViewport {
+                left: 0.0,
+                top: 0.0,
+            },
+            entries,
+            pane: ThreadPane::Inbox,
+            reduced_motion,
+            typed: Rc::default(),
         },
-        entries,
-        ThreadPane::Inbox,
-        reduced_motion,
-        Rc::new(|_| None),
         Rc::clone(emit),
     )
 }

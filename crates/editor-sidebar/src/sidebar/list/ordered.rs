@@ -1,4 +1,4 @@
-use super::RowData;
+use super::{RowData, edits::Edits};
 use std::cmp::Ordering;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -46,6 +46,44 @@ pub(super) struct OrderedRows {
 struct Position {
     node: usize,
     offset: usize,
+}
+
+struct Cursor<'a> {
+    nodes: &'a [Rc<Node>],
+    offset: usize,
+    index: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn row(&self) -> Option<&'a Rc<RowData>> {
+        Some(&self.nodes.first()?.rows[self.offset].row)
+    }
+
+    const fn whole_node(&self) -> Option<&'a Rc<Node>> {
+        if self.offset == 0 {
+            self.nodes.first()
+        } else {
+            None
+        }
+    }
+
+    fn step(&mut self) {
+        self.offset += 1;
+        self.index += 1;
+        if self.offset == self.nodes[0].rows.len() {
+            self.nodes = &self.nodes[1..];
+            self.offset = 0;
+        }
+    }
+
+    fn skip_node(&mut self) {
+        self.index += self.nodes[0].rows.len();
+        self.nodes = &self.nodes[1..];
+    }
+
+    const fn leads(&self) -> bool {
+        self.index == 0
+    }
 }
 
 fn newest_first(a: &RowData, b: &RowData) -> Ordering {
@@ -143,6 +181,65 @@ impl OrderedRows {
         self.remove(old);
         self.insert(Rc::clone(&new));
         before != self.index(&self.position(&new))
+    }
+
+    const fn cursor(&self) -> Cursor<'_> {
+        Cursor {
+            nodes: self.nodes.as_slice(),
+            offset: 0,
+            index: 0,
+        }
+    }
+
+    pub(super) fn edits_since(&self, old: &Self, start: usize, edits: &mut Edits) {
+        let (mut old, mut new) = (old.cursor(), self.cursor());
+        loop {
+            let index = start + new.index;
+            let leads = old.leads() == new.leads();
+            if let (Some(before), Some(after)) = (old.whole_node(), new.whole_node())
+                && Rc::ptr_eq(before, after)
+            {
+                if !leads {
+                    edits.revise(index);
+                }
+                old.skip_node();
+                new.skip_node();
+                continue;
+            }
+            let order = match (old.row(), new.row()) {
+                (None, None) => return,
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(before), Some(after)) => {
+                    let order = newest_first(before, after);
+                    if order.is_eq() && !(leads && Rc::ptr_eq(before, after)) {
+                        edits.revise(index);
+                    }
+                    order
+                }
+            };
+            if order.is_le() {
+                old.step();
+            } else {
+                edits.replace(index, 0, 1);
+            }
+            if order.is_ge() {
+                new.step();
+            } else {
+                edits.replace(index, 1, 0);
+            }
+        }
+    }
+
+    pub(super) fn find(&self, row: &RowData) -> Option<usize> {
+        let node = self.node_of(row);
+        let offset = self
+            .nodes
+            .get(node)?
+            .rows
+            .binary_search_by(|known| newest_first(&known.row, row))
+            .ok()?;
+        Some(self.start(node) + offset)
     }
 
     fn node_of(&self, row: &RowData) -> usize {

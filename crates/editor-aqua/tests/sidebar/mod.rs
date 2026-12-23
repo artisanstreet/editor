@@ -986,7 +986,7 @@ fn a_rename_shows_in_the_sidebar_at_once_and_a_failure_restores_the_title() {
     );
 }
 
-fn work_project(id: &ProjectId, seq: u64, removed: bool) -> Project {
+pub(super) fn work_project(id: &ProjectId, seq: u64, removed: bool) -> Project {
     Project {
         id: id.clone(),
         path: "/work".into(),
@@ -1125,6 +1125,24 @@ fn removing_a_merged_project_asks_every_computer_only_after_confirmation() {
     );
 }
 
+pub(super) fn shown_threads(
+    sidebar: &editor_aqua::sidebar::controller::Sidebar,
+    core: &editor_aqua::core::Core,
+) -> editor_aqua::sidebar::view::ShownThreads {
+    use editor_aqua::sidebar::{faces::Face, geometry::ThreadPane, view};
+    let host = sidebar.host_data(core).expect("a computer is active");
+    view::ShownThreads {
+        viewport: view::ThreadViewport {
+            left: 0.0,
+            top: 0.0,
+        },
+        entries: sidebar.lists.entries(host, Face::Working),
+        pane: ThreadPane::Inbox,
+        reduced_motion: true,
+        typed: std::rc::Rc::default(),
+    }
+}
+
 struct DrawnList {
     app: aqua::UiApp,
     actions: std::rc::Rc<std::cell::RefCell<Vec<editor_aqua::sidebar::view::ViewAction>>>,
@@ -1161,21 +1179,12 @@ impl DrawnList {
         core: &editor_aqua::core::Core,
         actions: &std::rc::Rc<std::cell::RefCell<Vec<editor_aqua::sidebar::view::ViewAction>>>,
     ) -> aqua_ui::element::Element {
-        use editor_aqua::sidebar::{faces::Face, geometry::ThreadPane, view};
-        let host = sidebar.host_data(core).expect("a computer is active");
         let sink = std::rc::Rc::clone(actions);
-        view::thread_entries_view(
+        editor_aqua::sidebar::view::thread_entries_view(
             sidebar,
             core,
             &editor_aqua::ui::theme::ArtisanTheme::resolved(),
-            view::ThreadViewport {
-                left: 0.0,
-                top: 0.0,
-            },
-            sidebar.lists.entries(host, Face::Working),
-            ThreadPane::Inbox,
-            true,
-            std::rc::Rc::new(|_| None),
+            shown_threads(sidebar, core),
             std::rc::Rc::new(move |action| sink.borrow_mut().push(action)),
         )
         .expect("the active computer has a list")
@@ -1370,7 +1379,7 @@ fn a_project_read_that_keeps_failing_is_retried_while_nothing_else_happens() {
     }
 }
 
-fn forge_with(state: artisan_api::State) -> test_support::editor::forge::StubForge {
+pub(super) fn forge_with(state: artisan_api::State) -> test_support::editor::forge::StubForge {
     editor_aqua::core::runtime::runtime().block_on(test_support::editor::forge::StubForge::serve(
         state,
         axum::Router::new(),
@@ -1381,7 +1390,10 @@ fn stub_forge() -> test_support::editor::forge::StubForge {
     forge_with(test_support::editor::forge::empty_state())
 }
 
-fn connect_live(core: &mut editor_aqua::core::Core, config: &editor_aqua::core::HostConfig) {
+pub(super) fn connect_live(
+    core: &mut editor_aqua::core::Core,
+    config: &editor_aqua::core::HostConfig,
+) {
     test_support::editor::core::connect(core, config);
     test_support::wait::wait_until(
         "the stub Forge to go live",

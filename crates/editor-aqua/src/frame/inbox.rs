@@ -77,13 +77,7 @@ pub(crate) fn view(
         .flex_grow(1.0)
         .min_width(pct(0.0))
         .min_height(pct(0.0));
-    let typing = titles.typing(now, reduced);
-    let typed: view::TitleReveal = Rc::new(move |row| {
-        typing
-            .get(&row.id)
-            .filter(|typing| row.matched.is_empty() && typing.title == row.title.as_str())
-            .map(|typing| typing.shown.clone())
-    });
+    let typed = Rc::new(titles.typing(now, reduced));
     let panels = turn.panels(now, crate::frame::sidebar::OPEN_WIDTH);
     let panel = |side: Face, transform: aqua_core::Transform2D, opacity: f32| {
         let entries = sidebar
@@ -101,11 +95,13 @@ pub(crate) fn view(
                 sidebar,
                 core,
                 &theme,
-                viewport,
-                entries,
-                pane,
-                reduced,
-                Rc::clone(&typed),
+                view::ShownThreads {
+                    viewport,
+                    entries,
+                    pane,
+                    reduced_motion: reduced,
+                    typed: Rc::clone(&typed),
+                },
                 Rc::clone(emit),
             )
         });
