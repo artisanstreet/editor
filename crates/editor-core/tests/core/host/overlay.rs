@@ -801,27 +801,40 @@ fn reads_for_many_threads_go_out_a_few_at_a_time() {
 
 #[test]
 fn every_thread_read_while_forge_is_slow_is_marked_read_in_the_end() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
+    let (answer, answering) = tokio::sync::watch::channel(false);
+    let slow = axum::Router::new().route(
+        "/threads/{id}",
+        axum::routing::patch(
+            move |axum::extract::Path(id): axum::extract::Path<String>| {
+                let mut answering = answering.clone();
+                async move {
+                    answering
+                        .wait_for(|answering| *answering)
+                        .await
+                        .expect("the test holds the sender");
+                    let mut confirmed = thread(&id, 4, 5);
+                    confirmed.read_seq = 5;
+                    axum::Json(confirmed)
+                }
+            },
+        ),
+    );
+    let mut forge = StubbedHost::start(empty_state(), slow);
     let ids: Vec<ThreadId> = (0..200)
         .map(|index| unread(&mut forge, &format!("t{index}")))
         .collect();
     for id in &ids {
         read(&mut forge, id);
     }
-    for id in &ids {
-        let mut confirmed = thread(&id.0, 4, 5);
-        confirmed.read_seq = 5;
-        forge
-            .take("PATCH", &format!("/threads/{id}"))
-            .respond(confirmed);
-    }
+    answer.send_replace(true);
     forge.settle("every read is confirmed", |core, host| {
         core.host(host).is_some_and(|data| {
-            ids.iter().all(|id| {
-                data.threads
-                    .get(id)
-                    .is_none_or(|thread| !thread.is_unread())
-            })
+            !data.has_requests_in_flight()
+                && ids.iter().all(|id| {
+                    data.threads
+                        .get(id)
+                        .is_none_or(|thread| !thread.is_unread())
+                })
         })
     });
 }
