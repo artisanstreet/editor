@@ -23,14 +23,18 @@ use test_support::editor::ui::text_opacity;
 use test_support::items::{assistant_reply, item, user_message};
 
 fn replies(opened: &mut ThreadShell, count: u64) {
+    show_replies(opened, (0..count).map(|index| format!("Reply {index}.")));
+}
+
+fn show_replies(opened: &mut ThreadShell, texts: impl IntoIterator<Item = String>) {
     let thread = opened.thread.clone();
     let conversation = opened.workspace().conversation_mut();
-    for index in 0..count {
+    for (index, text) in (0..).zip(texts) {
         let reply = Arc::new(item(
             format!("reply-{index}"),
             thread.clone(),
             index + 1,
-            assistant_reply(format!("Reply {index}.")),
+            assistant_reply(text),
         ));
         conversation.rows.make_mut().push((
             Row::Text {
@@ -283,6 +287,67 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
                 .unregister_selection_source_in(document, source)
         );
     }
+}
+
+fn selection_work_of_leaving(lines: usize) -> (usize, usize) {
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers};
+
+    let code: Vec<_> = (0..lines)
+        .map(|line| format!("let value_{line} = {line};"))
+        .collect();
+    let mut opened = ThreadShell::open("code-host", "code-thread", Motion::Reduced);
+    show_replies(&mut opened, [format!("```rust\n{}\n```", code.join("\n"))]);
+    opened.workspace().conversation_mut().landing = None;
+    let window = opened.window("code");
+    let ThreadShell {
+        mut shell,
+        mut resources,
+        ..
+    } = opened;
+    let ui = &mut resources.ui;
+    ui.set_editing_conventions(aqua_core::EditingConventions::Mac);
+    let mut root = RootViews::default();
+    let element = root.build(&mut shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+
+    let line = ui
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| {
+            matches!(
+                ui.tree().get(*node).map(|record| &record.kind),
+                Some(aqua_ui::tree::NodeKind::Text(text)) if text.text().contains("value_0 ")
+            )
+        })
+        .expect("the first line of code is on screen");
+    assert!(ui.select_text(line, 0..3));
+    ui.handle_input(&InputEvent::KeyDown(KeyEvent {
+        key: Key::Char('a'),
+        modifiers: Modifiers::LOGO,
+        repeat: false,
+    }));
+    let copied = ui
+        .selected_text()
+        .expect("the whole code block is selected");
+    assert_eq!(copied.lines().count(), lines);
+    ui.build_frame().unwrap();
+
+    shell.core.navigate(Screen::Home);
+    let element = root.build(&mut shell, ui, &window).unwrap();
+    ui.refresh(vec![element]).unwrap();
+    ui.build_frame().unwrap();
+    assert_eq!(ui.selected_text(), None);
+    let work = ui.frame_work();
+    (work.selection_order_updates, work.selection_paints)
+}
+
+#[test]
+fn leaving_a_thread_releases_thousands_of_code_lines_in_one_pass() {
+    let long = selection_work_of_leaving(4_000);
+    assert_eq!(long.0, 1);
+    assert_eq!(long, selection_work_of_leaving(1));
 }
 
 #[test]

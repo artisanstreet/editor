@@ -58,6 +58,7 @@ pub fn retired_leaves(
     retired
 }
 
+use super::view::resources::{batch_sources, order_in, release_sources};
 use aqua_text::document::SelectionSourceId;
 use aqua_ui::collection::SelectionSourceBatch;
 use artisan_api::{ContentRef, SourceIndexFormat, TextContent};
@@ -366,20 +367,30 @@ impl StoredConversation {
             .iter()
             .map(|lease| &lease.batch)
             .chain(self.bodies.values().flat_map(|body| body.batches.values()))
-            .flat_map(|batch| {
-                batch
-                    .sources()
-                    .iter()
-                    .map(|source| (batch.document(), source.id))
-            })
+            .flat_map(|batch| batch_sources(batch))
             .collect();
-        for batch in self.retired.drain(..) {
-            for source in batch.sources() {
-                if !current.contains(&(batch.document(), source.id)) {
-                    app.unregister_selection_source_in(batch.document(), source.id);
-                }
-            }
-        }
+        let retired = std::mem::take(&mut self.retired);
+        release_sources(
+            app,
+            retired
+                .iter()
+                .flat_map(|batch| batch_sources(batch))
+                .filter(|source| !current.contains(source)),
+        );
+    }
+
+    pub(crate) fn selection_order(&self, source: SelectionSourceId) -> Option<Vec<u64>> {
+        let live: Vec<_> = self.live.iter().filter_map(Weak::upgrade).collect();
+        let cleanup = self.cleanup.borrow();
+        order_in(
+            self.bodies
+                .values()
+                .flat_map(|body| body.batches.values())
+                .chain(live.iter().map(|lease| &lease.batch))
+                .chain(cleanup.iter().map(|release| &release.batch))
+                .chain(&self.retired),
+            source,
+        )
     }
 
     pub fn bind(&self, ctx: &aqua::AppCtx<'_>, window: aqua::prelude::AquaWindowId) {
@@ -557,10 +568,9 @@ impl StoredConversation {
                 self.owner
                     .message_leaf(&leaf_key, source, ordinal, &self.vocabulary, images)
             }
-            Slot::Prose
-            | Slot::Plain(_)
-            | Slot::Text(_)
-            | Slot::Answer => self.owner.leaf(&leaf_key, source, ordinal),
+            Slot::Prose | Slot::Plain(_) | Slot::Text(_) | Slot::Answer => {
+                self.owner.leaf(&leaf_key, source, ordinal)
+            }
         }
     }
 

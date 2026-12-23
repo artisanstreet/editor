@@ -122,6 +122,10 @@ impl RowFactory {
             &self.theme,
             self.allocate.as_ref(),
             &self.loaded,
+            &|source| {
+                let rows = self.row_cache.borrow().selection_order(source);
+                rows.or_else(|| self.stored.owner.borrow().selection_order(source))
+            },
         );
         if let Err(error) = settled {
             let error = diagnostics::chain(&error);

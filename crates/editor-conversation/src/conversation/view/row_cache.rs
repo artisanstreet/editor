@@ -1,8 +1,10 @@
 use crate::conversation::fold::RowKey;
 use crate::conversation::presentation::PresentationScope;
+use aqua_ui::collection::SelectionSourceBatch;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 type SettledRows = RefCell<HashMap<RowKey, u64>>;
 
@@ -18,7 +20,7 @@ pub struct RowOwner {
         RefCell<HashMap<super::resources::ResourceKey, aqua_text::document::SelectionSourceId>>,
     pub(crate) stored_leaf: RefCell<Option<Rc<crate::conversation::stored::StoredLeafLease>>>,
     pub(crate) inline_leaf: RefCell<Option<editor_ui::markdown::presenter::LeafLease>>,
-    cleanup: Rc<RefCell<Vec<super::resources::BatchRelease>>>,
+    cleanup: Rc<RefCell<Vec<Arc<SelectionSourceBatch>>>>,
     identity: Option<(RowKey, PresentationScope)>,
 }
 
@@ -82,13 +84,19 @@ impl RowOwner {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RowCache {
     scope: Option<PresentationScope>,
     rows: HashMap<RowKey, Rc<RowOwner>>,
     order: VecDeque<RowKey>,
     live: RefCell<Vec<Weak<RowOwner>>>,
-    cleanup: Rc<RefCell<Vec<super::resources::BatchRelease>>>,
+    cleanup: Rc<RefCell<Vec<Arc<SelectionSourceBatch>>>>,
+}
+
+impl std::fmt::Debug for RowCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowCache").finish_non_exhaustive()
+    }
 }
 
 impl RowCache {
@@ -130,9 +138,20 @@ impl RowCache {
     }
 
     pub fn drain_cleanup(&self, app: &mut aqua::UiApp) {
-        for release in std::mem::take(&mut *self.cleanup.borrow_mut()) {
-            release.apply(app);
-        }
+        let released = std::mem::take(&mut *self.cleanup.borrow_mut());
+        super::resources::release_batches(app, &released);
+    }
+
+    pub(super) fn selection_order(
+        &self,
+        source: aqua_text::document::SelectionSourceId,
+    ) -> Option<Vec<u64>> {
+        self.live
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find_map(|owner| owner.batches.borrow().selection_order(source))
+            .or_else(|| super::resources::order_in(&*self.cleanup.borrow(), source))
     }
 
     pub fn commit(&mut self, key: RowKey, owner: Rc<RowOwner>) {

@@ -4,7 +4,7 @@ use super::{
 use crate::conversation::controller::Conversation;
 use crate::conversation::fold::{Slot, TextSection};
 use crate::conversation::mentions::TITLE_RECHECK;
-use aqua_text::document::{SelectionDocumentId, SelectionSourceId};
+use aqua_text::document::{SelectionDocumentId, SelectionSource, SelectionSourceId, SourceSlice};
 use artisan_api::{CatalogSkill, ItemId, ThreadId};
 use editor_core::Screen;
 use editor_ui::markdown::presenter::{HeatmapServices, ProjectedMarkdown, SelectionPlace};
@@ -288,6 +288,7 @@ struct Transcript {
     scope: PresentationScope,
     sources: Rc<Cell<u64>>,
     loaded: HashMap<BodyKey, LoadedBody>,
+    neighbour: Option<SelectionSource>,
 }
 
 fn reply_key() -> BodyKey {
@@ -317,7 +318,22 @@ impl Transcript {
             scope,
             sources: Rc::new(Cell::new(0)),
             loaded: HashMap::new(),
+            neighbour: None,
         }
+    }
+
+    fn show_neighbour(&mut self, order: u64, text: &str) {
+        let source = SelectionSource {
+            id: SelectionSourceId(u64::MAX),
+            order: vec![order],
+            text: text.into(),
+            separator: "\n\n".into(),
+            copies: Vec::new(),
+        };
+        self.app
+            .register_selection_source_in(SelectionDocumentId(1), source.clone())
+            .expect("the neighbouring message is registered");
+        self.neighbour = Some(source);
     }
 
     fn allocate(&self) -> impl Fn() -> SelectionSourceId + Clone + 'static {
@@ -351,10 +367,30 @@ impl Transcript {
             self.allocate(),
         );
         let reply = reply.to_owned();
+        let neighbour = self.neighbour.clone();
+        let mut shown: Vec<_> = rows.map(Some).collect();
+        if let Some(neighbour) = &neighbour {
+            let first = neighbour.order < vec![1];
+            shown.insert(if first { 0 } else { shown.len() }, None);
+        }
         let list = aqua_ui::collection::List::new()
-            .items(rows)
-            .key(|row| *row)
+            .items(shown)
+            .key(|row| row.unwrap_or(usize::MAX))
             .try_batched_row(move |row| {
+                let Some(row) = row else {
+                    let source = neighbour.as_ref().expect("a neighbouring message is shown");
+                    let slice = SourceSlice {
+                        source: source.id,
+                        range: 0..source.text.len(),
+                    };
+                    return Ok(aqua_ui::collection::BatchedCollectionRow {
+                        element: aqua_ui::element::ui::Text::builder()
+                            .arg(source.text.to_string())
+                            .selection_source_in(SelectionDocumentId(1), slice)
+                            .build(),
+                        batches: Vec::new(),
+                    });
+                };
                 let theme = ArtisanTheme::resolved();
                 let services = HeatmapServices::new(theme);
                 let mut markdown = owners.borrow_mut();
@@ -406,6 +442,12 @@ impl Transcript {
                 &ArtisanTheme::resolved(),
                 &allocate,
                 &self.loaded,
+                &|source| {
+                    self.neighbour
+                        .as_ref()
+                        .filter(|neighbour| neighbour.id == source)
+                        .map(|neighbour| neighbour.order.clone())
+                },
             )
             .expect("the reply's text is registered");
     }
@@ -598,6 +640,31 @@ fn dragging_past_paragraphs_that_were_jumped_over_copies_them_but_nothing_beyond
         transcript.copied(),
         Some(format!("{}\n\n", reply[3..focus].join("\n\n")))
     );
+}
+
+#[test]
+fn a_selection_that_ends_in_another_message_copies_only_the_unseen_paragraphs_between() {
+    use aqua_core::{InputEvent, PointerButton};
+    let reply = paragraphs(60);
+    for (order, copied) in [
+        (0, format!("Neighbour\n\n{}\n\n", reply[..30].join("\n\n"))),
+        (2, format!("{}\n\n", reply[30..].join("\n\n"))),
+    ] {
+        let mut transcript = Transcript::new();
+        transcript.show_neighbour(order, "Neighbour");
+        transcript.show(&reply.join("\n\n"), false, 30..31);
+        let mut ends = ["Neighbour", "Paragraph 30"];
+        if order == 2 {
+            ends.reverse();
+        }
+        let [from, to] = ends.map(|end| transcript.pointer(end));
+        transcript
+            .app
+            .handle_input(&InputEvent::PointerDown(from, PointerButton::Primary));
+        transcript.app.handle_input(&InputEvent::PointerMove(to));
+        transcript.frame();
+        assert_eq!(transcript.copied(), Some(copied));
+    }
 }
 
 #[test]

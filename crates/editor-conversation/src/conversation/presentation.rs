@@ -113,6 +113,13 @@ pub enum BodyError {
         #[source]
         source: aqua_text::document::SelectionSourceError,
     },
+    #[error(
+        "the selection in conversation document {document:?} ends in {source_id:?}, which no shown row owns"
+    )]
+    UnplacedEnd {
+        document: SelectionDocumentId,
+        source_id: SelectionSourceId,
+    },
     #[error("conversation body {key:?} has not been prepared")]
     Unprepared { key: BodyKey },
     #[error("conversation body {key:?} changed while it was rendered")]
@@ -251,42 +258,27 @@ impl SelectionOwners {
                 source,
             })?;
         if let Some(previous) = self.bodies.insert(key, ids.clone()) {
-            for source in previous.difference(&ids) {
-                app.unregister_selection_source_in(self.document, *source);
-            }
+            app.unregister_selection_sources_in(self.document, previous.difference(&ids).copied());
         }
         Ok(prepared.element)
     }
 
     pub fn retain(&mut self, app: &mut UiApp, mut retained: impl FnMut(&BodyKey) -> bool) {
+        let mut released = Vec::new();
         self.bodies.retain(|key, sources| {
-            if retained(key) {
-                return true;
+            let kept = retained(key);
+            if !kept {
+                released.extend(std::mem::take(sources));
             }
-            for source in sources.iter() {
-                app.unregister_selection_source_in(self.document, *source);
-            }
-            false
+            kept
         });
+        app.unregister_selection_sources_in(self.document, released);
     }
 
     pub fn clear(&mut self, app: &mut UiApp) {
-        for sources in std::mem::take(&mut self.bodies).into_values() {
-            for source in sources {
-                app.unregister_selection_source_in(self.document, source);
-            }
-        }
+        let released = std::mem::take(&mut self.bodies);
+        app.unregister_selection_sources_in(self.document, released.into_values().flatten());
         self.scope = None;
-    }
-}
-
-fn release_sources(
-    app: &mut UiApp,
-    document: SelectionDocumentId,
-    ids: impl IntoIterator<Item = SelectionSourceId>,
-) {
-    for id in ids {
-        app.unregister_selection_source_in(document, id);
     }
 }
 
@@ -311,6 +303,10 @@ fn text_source(
         separator,
         copies: Vec::new(),
     }
+}
+
+fn end_order() -> Vec<u64> {
+    vec![u64::MAX]
 }
 
 fn no_text() -> CopiedText {
@@ -363,6 +359,13 @@ impl RowSelection {
         let mut order = self.order.clone();
         order.push(row as u64);
         order
+    }
+
+    fn order_of(&self, source: SelectionSourceId) -> Option<Vec<u64>> {
+        self.ids
+            .iter()
+            .find(|(_, ids)| ids.contains(&source))
+            .map(|(row, _)| self.row_order(*row))
     }
 
     fn keep_sources(&mut self, row: usize, count: usize) {
@@ -476,16 +479,26 @@ impl RowSelection {
             .collect()
     }
 
-    fn dismiss_retired(&mut self, app: &mut UiApp, document: SelectionDocumentId) {
+    #[must_use]
+    fn take_retired(
+        &mut self,
+        app: &mut UiApp,
+        document: SelectionDocumentId,
+    ) -> Vec<SelectionSourceId> {
         for owner in self.dismissed.drain(..) {
             app.release_selection_batch_owner(document, owner);
         }
-        release_sources(app, document, self.retired.drain(..));
+        std::mem::take(&mut self.retired)
     }
 
-    fn dismiss_all(&mut self, app: &mut UiApp, document: SelectionDocumentId) {
+    #[must_use]
+    fn take_all(
+        &mut self,
+        app: &mut UiApp,
+        document: SelectionDocumentId,
+    ) -> Vec<SelectionSourceId> {
         self.keep_rows(0);
-        self.dismiss_retired(app, document);
+        self.take_retired(app, document)
     }
 }
 
@@ -509,10 +522,25 @@ fn text_hash(text: Option<&str>) -> u64 {
     hasher.finish()
 }
 
-fn gap_mark(index: usize) -> CopiedText {
-    CopiedText {
-        separator: Arc::from(""),
-        text: format!("\u{10ffff}{index}\u{10ffff}").into(),
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct SourcePlace {
+    order: Vec<u64>,
+    source: SelectionSourceId,
+}
+
+struct SelectedSpan {
+    start: SourcePlace,
+    end: SourcePlace,
+    end_offset: usize,
+}
+
+impl SelectedSpan {
+    fn covers(&self, stand_in: &SelectionSource) -> bool {
+        let place = SourcePlace {
+            order: stand_in.order.clone(),
+            source: stand_in.id,
+        };
+        self.start <= place && (place < self.end || (place == self.end && self.end_offset > 0))
     }
 }
 
@@ -785,12 +813,12 @@ impl MarkdownOwners {
     pub fn rebind(&mut self, app: &mut UiApp, scope: Option<PresentationScope>) {
         if self.scope != scope {
             let document = self.selection.document();
-            for body in self.bodies.values_mut() {
+            let mut released: Vec<_> = self.end.take().into_iter().collect();
+            for mut body in std::mem::take(&mut self.bodies).into_values() {
                 body.presenter.release(&body.id);
-                body.rows.dismiss_all(app, document);
+                released.extend(body.rows.take_all(app, document));
             }
-            self.bodies.clear();
-            release_sources(app, document, self.end.take());
+            app.unregister_selection_sources_in(document, released);
             self.spanned = None;
             self.media.clear();
             self.selection.rebind(app, scope.clone());
@@ -845,7 +873,8 @@ impl MarkdownOwners {
             .or_insert_with(|| MarkdownBody::empty(request.id, &self.wake));
         if body.id != request.id {
             body.presenter.release(&body.id);
-            body.rows.dismiss_all(app, document);
+            let released = body.rows.take_all(app, document);
+            app.unregister_selection_sources_in(document, released);
             request.id.clone_into(&mut body.id);
             body.projected.clear();
             body.prepared_item_seq = None;
@@ -1198,15 +1227,17 @@ impl MarkdownOwners {
 
     pub fn retain(&mut self, app: &mut UiApp, mut retained: impl FnMut(&BodyKey) -> bool) {
         let document = self.selection.document();
+        let mut released = Vec::new();
         self.bodies.retain(|key, body| {
             if retained(key) {
                 true
             } else {
                 body.presenter.release(&body.id);
-                body.rows.dismiss_all(app, document);
+                released.extend(body.rows.take_all(app, document));
                 false
             }
         });
+        app.unregister_selection_sources_in(document, released);
         self.media.retain(|key, _| retained(key));
         self.selection
             .retain(app, |key| self.bodies.contains_key(key));
@@ -1250,6 +1281,7 @@ impl MarkdownOwners {
         theme: &ArtisanTheme,
         allocate: &dyn Fn() -> SelectionSourceId,
         loaded: &HashMap<BodyKey, LoadedBody>,
+        order_elsewhere: &dyn Fn(SelectionSourceId) -> Option<Vec<u64>>,
     ) -> Result<(), BodyError> {
         let document = self.selection.document();
         let selected = app.selected_text();
@@ -1270,8 +1302,13 @@ impl MarkdownOwners {
                         source,
                     })?,
             );
-            body.rows.dismiss_retired(app, document);
         }
+        let retired: Vec<_> = self
+            .bodies
+            .values_mut()
+            .flat_map(|body| body.rows.take_retired(app, document))
+            .collect();
+        app.unregister_selection_sources_in(document, retired);
         sources.extend(self.ends(allocate));
         let selected = if sources.is_empty() {
             selected
@@ -1283,7 +1320,7 @@ impl MarkdownOwners {
             .as_deref()
             .is_some_and(|text| text.contains('\n') || !self.shows_several_texts())
         {
-            self.fill_selected_gaps(app, theme, allocate, selected.as_deref())
+            self.fill_selected_gaps(app, theme, allocate, selected.as_deref(), order_elsewhere)
         } else {
             self.spanned = None;
             let silenced: Vec<_> = self
@@ -1321,7 +1358,7 @@ impl MarkdownOwners {
         let end = self
             .end
             .is_none()
-            .then(|| text_source(*self.end.insert(allocate()), vec![u64::MAX], no_text()));
+            .then(|| text_source(*self.end.insert(allocate()), end_order(), no_text()));
         start.into_iter().chain(end).collect()
     }
 
@@ -1331,6 +1368,7 @@ impl MarkdownOwners {
         theme: &ArtisanTheme,
         allocate: &dyn Fn() -> SelectionSourceId,
         selected: Option<&str>,
+        order_elsewhere: &dyn Fn(SelectionSourceId) -> Option<Vec<u64>>,
     ) -> Result<(), BodyError> {
         let document = self.selection.document();
         let gaps: Vec<_> = self
@@ -1355,26 +1393,19 @@ impl MarkdownOwners {
             return Ok(());
         }
         let gaps = asked.gaps;
-        let mut marks: Vec<_> = self
+        let span = self.selected_span(app, order_elsewhere)?;
+        let mut texts: Vec<_> = self
             .bodies
             .values_mut()
             .flat_map(|body| body.rows.silence_textless(allocate))
             .collect();
-        for (index, Gap { key, rows, .. }) in gaps.iter().enumerate() {
-            marks.push(self.gap_body(key).rows.stand_in(
-                rows.start,
-                gap_mark(index),
-                StandIn::Copied,
-                allocate,
-            ));
-        }
-        register(app, document, marks)?;
-        let marked = app.selected_text().unwrap_or_default();
-        let mut texts = Vec::with_capacity(gaps.len());
         let mut failure = None;
-        for (index, Gap { key, rows, .. }) in gaps.iter().enumerate() {
+        for Gap { key, rows, .. } in &gaps {
             let body = self.gap_body(key);
-            let (text, kind) = if marked.contains(gap_mark(index).text.as_ref()) {
+            let mut stand_in = body
+                .rows
+                .stand_in(rows.start, no_text(), StandIn::Silent, allocate);
+            if span.as_ref().is_some_and(|span| span.covers(&stand_in)) {
                 let text = body
                     .copied_rows(theme, document, rows.clone())
                     .unwrap_or_else(|source| {
@@ -1384,11 +1415,11 @@ impl MarkdownOwners {
                         });
                         no_text()
                     });
-                (text, StandIn::Copied)
-            } else {
-                (no_text(), StandIn::Silent)
-            };
-            texts.push(body.rows.stand_in(rows.start, text, kind, allocate));
+                stand_in = body
+                    .rows
+                    .stand_in(rows.start, text, StandIn::Copied, allocate);
+            }
+            texts.push(stand_in);
         }
         register(app, document, texts)?;
         self.spanned = Some(SpannedGaps {
@@ -1396,6 +1427,43 @@ impl MarkdownOwners {
             gaps,
         });
         failure.map_or(Ok(()), Err)
+    }
+
+    fn selected_span(
+        &self,
+        app: &UiApp,
+        order_elsewhere: &dyn Fn(SelectionSourceId) -> Option<Vec<u64>>,
+    ) -> Result<Option<SelectedSpan>, BodyError> {
+        let document = self.selection.document();
+        let Some(selection) = app
+            .source_selection()
+            .filter(|selection| selection.document == document)
+        else {
+            return Ok(None);
+        };
+        let place = |source| {
+            self.order_of(source)
+                .or_else(|| order_elsewhere(source))
+                .map(|order| SourcePlace { order, source })
+                .ok_or(BodyError::UnplacedEnd {
+                    document,
+                    source_id: source,
+                })
+        };
+        Ok(Some(SelectedSpan {
+            start: place(selection.start.source)?,
+            end: place(selection.end.source)?,
+            end_offset: selection.end.offset,
+        }))
+    }
+
+    fn order_of(&self, source: SelectionSourceId) -> Option<Vec<u64>> {
+        if self.end == Some(source) {
+            return Some(end_order());
+        }
+        self.bodies
+            .values()
+            .find_map(|body| body.rows.order_of(source))
     }
 
     fn gap_body(&mut self, key: &BodyKey) -> &mut MarkdownBody {
