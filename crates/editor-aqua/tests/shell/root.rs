@@ -683,7 +683,12 @@ fn assert_stable_prepend(
     }
     if let Some(initial) = initial_label {
         assert_ne!(initial, <[(String, f32); 0]>::default());
-        assert!(bounds(ui, tail).is_none(), "the old tail was virtualized");
+        assert!(ui.scroll_collection_to("conversation-transcript", aqua_core::Point::ZERO));
+        ui.build_frame().unwrap();
+        assert!(
+            bounds(ui, tail).is_none(),
+            "the tail unmounts once the reader is far above it"
+        );
         assert!(editor_aqua::conversation::scroll::enter_tail(ui));
         ui.build_frame().unwrap();
         assert_eq!(

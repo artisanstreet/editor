@@ -14,6 +14,7 @@ Group "Artisan Editor" [focused]
   Button "Usage"
     Label "Usage"
   Group "Working threads"
+    List
   Button "Test" [collapsed]
     Label "Test"
   ComboBox "No model" [collapsed]
