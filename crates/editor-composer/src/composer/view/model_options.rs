@@ -20,13 +20,13 @@ use aqua_ui::{
 };
 use editor_assets::AssetId;
 use editor_ui::{
-    kit::{Divider, Hover, IconSize, Space, bare_button, live},
+    kit::{Divider, Hover, IconSize, bare_button, live},
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
 
 pub(super) const OPTIONS_WIDTH: f32 = 216.0;
-pub(super) const OPTIONS_GAP: f32 = Space::S6.px();
+pub(super) const OPTIONS_GAP: f32 = 1.0;
 pub(super) const OPTIONS_PAGE: &str = "composer-model-options-page";
 
 const PADDING: f32 = SHELL_PADDING;

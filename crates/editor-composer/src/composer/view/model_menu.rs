@@ -35,7 +35,7 @@ pub(super) const SHELL_RADIUS: f32 = 14.0;
 pub(super) const ROW_RADIUS: f32 = SHELL_RADIUS - SHELL_PADDING;
 
 const ENG_BAR_GAP: f32 = 4.0;
-const ENG_BAR_PADDING: f32 = 3.0;
+const ENG_BAR_PADDING: f32 = TAB_CARD_PADDING_PX;
 const ENG_BAR_RADIUS: f32 = ROW_RADIUS;
 const ENG_BTN_WIDTH: f32 = 36.0;
 const ENG_BTN_HEIGHT: f32 = 32.0;
