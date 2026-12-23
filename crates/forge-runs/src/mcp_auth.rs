@@ -1,8 +1,10 @@
 use crate::error::ErrorClass;
-use artisan_api::{MCP_AUTH_KEY, McpAuthStatus, McpMutation, McpServer, McpSignInStarted};
+use artisan_api::{
+    CallbackIssuer, MCP_AUTH_KEY, McpAuthStatus, McpMutation, McpServer, McpSignInStarted,
+};
 use forge_engines::mcp_oauth::{
-    self, Client, Discovery, Pkce, Probe, ProbeError, RegistrationError, Revocation, TokenError,
-    Tokens,
+    self, CallbackIssuerError, Client, Discovery, Pkce, Probe, ProbeError, RegistrationError,
+    Revocation, TokenError, Tokens,
 };
 use forge_store::{
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, ReadSecretError, ReadSettingError,
@@ -228,6 +230,12 @@ pub enum McpSignInFinishError {
     Expired,
     #[error("{server} was signed out while signing in; nothing was saved.")]
     SignedOut { server: String },
+    #[error("Couldn't trust the answer for signing in to {server}")]
+    Callback {
+        server: String,
+        #[source]
+        source: CallbackIssuerError,
+    },
     #[error("Couldn't sign in to {server}")]
     Exchange {
         server: String,
@@ -455,6 +463,7 @@ impl Mcp {
         &self,
         state: &str,
         code: &str,
+        issuer: &CallbackIssuer,
     ) -> Result<String, McpSignInFinishError> {
         let flow = self
             .flows_lock()
@@ -469,6 +478,12 @@ impl Mcp {
                 server: flow.server,
             });
         }
+        flow.discovery
+            .check_callback(&flow.server, issuer)
+            .map_err(|source| McpSignInFinishError::Callback {
+                server: flow.server.clone(),
+                source,
+            })?;
         let tokens = mcp_oauth::exchange(
             &self.http,
             &flow.server,

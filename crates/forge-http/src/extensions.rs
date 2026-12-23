@@ -73,7 +73,7 @@ pub(crate) async fn mcp_sign_in_finish(
     Ok(Json(
         app.hub
             .mcp()
-            .sign_in_finish(&finish.state, &finish.code)
+            .sign_in_finish(&finish.state, &finish.code, &finish.issuer)
             .await?,
     ))
 }
