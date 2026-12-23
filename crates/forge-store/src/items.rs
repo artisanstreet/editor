@@ -7,8 +7,8 @@ use crate::{
     content, fresh_item, read,
 };
 use artisan_api::{
-    CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, Run, RunId, RunStatus,
-    SendMessage, Seq, Status, Thread, ThreadId,
+    CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, RowsPage, RowsView, Run,
+    RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
 };
 use rusqlite::{OptionalExtension as _, params};
 
@@ -961,7 +961,7 @@ impl Store {
     ) -> Result<ItemsPage, TranscriptPageError> {
         let thread = thread_id.clone();
         let parent = parent.cloned();
-        self.read(move |conn| read::scoped_items_page(conn, &thread, &query, Some(parent.as_ref())))
+        self.read(move |conn| read::scoped_items_page(conn, &thread, &query, parent.as_ref()))
             .await
             .map_err(|cause| TranscriptPageError {
                 thread: thread_id.clone(),
@@ -1003,6 +1003,56 @@ impl Store {
                 thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn transcript_row_page(
+        &self,
+        thread_id: &ThreadId,
+        query: ItemsQuery,
+        view: RowsView,
+    ) -> Result<RowsPage, TranscriptRowsError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| {
+            read::rows_page(conn, &thread, read::RowsOf::Transcript, &query, view)
+        })
+        .await
+        .map_err(|cause| TranscriptRowsError {
+            thread: thread_id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn work_row_page(
+        &self,
+        thread_id: &ThreadId,
+        query: ItemsQuery,
+        view: RowsView,
+    ) -> Result<RowsPage, WorkPageError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| read::rows_page(conn, &thread, read::RowsOf::Work, &query, view))
+            .await
+            .map_err(|cause| WorkPageError {
+                thread: thread_id.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn agent_row_page(
+        &self,
+        thread_id: &ThreadId,
+        agent: &ItemId,
+        query: ItemsQuery,
+        view: RowsView,
+    ) -> Result<RowsPage, TranscriptPageError> {
+        let (thread, agent) = (thread_id.clone(), agent.clone());
+        self.read(move |conn| {
+            read::rows_page(conn, &thread, read::RowsOf::Agent(&agent), &query, view)
+        })
+        .await
+        .map_err(|cause| TranscriptPageError {
+            thread: thread_id.clone(),
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn work_page(
@@ -1216,41 +1266,7 @@ impl Tx<'_> {
                 });
             }
             let mut kind = new.kind;
-            if let (
-                ItemKind::Agent {
-                    label,
-                    prompt,
-                    agent_id,
-                    context_used,
-                    model,
-                    ..
-                },
-                ItemKind::Agent {
-                    label: old_label,
-                    prompt: old_prompt,
-                    agent_id: old_agent_id,
-                    context_used: old_context,
-                    model: old_model,
-                    ..
-                },
-            ) = (&mut kind, &old.kind)
-            {
-                for (slot, old) in [
-                    (label, old_label),
-                    (agent_id, old_agent_id),
-                    (model, old_model),
-                ] {
-                    if slot.is_none() {
-                        slot.clone_from(old);
-                    }
-                }
-                if prompt.is_none() {
-                    prompt.clone_from(old_prompt);
-                }
-                if context_used.is_none() {
-                    *context_used = *old_context;
-                }
-            }
+            keep_agent_details(&mut kind, &old.kind);
             let item = Item {
                 id: old.id.clone(),
                 thread_id: old.thread_id.clone(),
@@ -1263,12 +1279,13 @@ impl Tx<'_> {
                 updated_at: old.updated_at,
                 kind,
             };
-            self.save_item(item, Some(old))?
+            let item = self.save_item(item, Some(old))?;
+            self.set_native_id(&item.id, native_id.as_deref())?;
+            item
         } else {
             let created_at = self.created_at();
-            self.save_item(fresh_item(new, created_at), None)?
+            self.save_native_item(fresh_item(new, created_at), None, native_id.as_deref())?
         };
-        self.set_native_id(&item.id, native_id.as_deref())?;
         Ok(item)
     }
 
@@ -1319,5 +1336,43 @@ impl Tx<'_> {
             self.accept_command(thread, item.seq, acceptance.remember_config, message.draft)?;
         }
         Ok((item, created, engine))
+    }
+}
+
+fn keep_agent_details(kind: &mut ItemKind, old: &ItemKind) {
+    if let (
+        ItemKind::Agent {
+            label,
+            prompt,
+            agent_id,
+            context_used,
+            model,
+            ..
+        },
+        ItemKind::Agent {
+            label: old_label,
+            prompt: old_prompt,
+            agent_id: old_agent_id,
+            context_used: old_context,
+            model: old_model,
+            ..
+        },
+    ) = (kind, old)
+    {
+        for (slot, old) in [
+            (label, old_label),
+            (agent_id, old_agent_id),
+            (model, old_model),
+        ] {
+            if slot.is_none() {
+                slot.clone_from(old);
+            }
+        }
+        if prompt.is_none() {
+            prompt.clone_from(old_prompt);
+        }
+        if context_used.is_none() {
+            *context_used = *old_context;
+        }
     }
 }

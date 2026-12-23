@@ -1,5 +1,6 @@
 mod account_settings;
 pub mod admin;
+mod blob_owners;
 mod blobs;
 mod changes;
 mod collection;
@@ -8,9 +9,11 @@ pub mod daemon;
 mod data_lock;
 pub mod discovery;
 mod encoded;
+mod entries;
 mod environment;
 mod error;
 mod feed;
+mod item_row;
 mod items;
 pub mod memories;
 mod pairing;
@@ -100,7 +103,7 @@ pub use retention::RemoveInactiveError;
 pub use rollbacks::DismissRollbackError;
 pub use schema::{
     BackupError, CopiedAhead, CopyAheadError, CopyError, Delay, FinishUpgradeError, HeldCopy,
-    MigrationFailure, QuestionPart, RollbackError, SchemaError, Shape,
+    MigrationFailure, QuestionPart, RollbackError, SchemaError, Shape, SpaceError,
 };
 pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
@@ -148,6 +151,7 @@ const SCAN_SLOTS: usize = 2;
 const READERS_KEPT: usize = READ_SLOTS + SCAN_SLOTS;
 const WRITER_CACHE_KIB: i64 = 32 * 1024;
 const WAL_BACKSTOP_PAGES: i64 = 16 * 1024;
+const WAL_BACKSTOP_BYTES: u64 = WAL_BACKSTOP_PAGES.unsigned_abs() * 4096;
 const CHECKPOINT_AFTER_COMMITS: u64 = 512;
 const CHECKPOINT_AFTER: Duration = Duration::from_secs(15);
 const CHECKPOINT_RETRY: Duration = Duration::from_secs(1);
@@ -365,6 +369,7 @@ struct Inner {
 #[derive(Default)]
 struct Threads {
     recall: Option<recall::Builder>,
+    entries: Option<entries::rebuild::Rebuilder>,
     writer: Option<std::thread::JoinHandle<()>>,
     checkpointer: Option<std::thread::JoinHandle<()>>,
     readers: Option<std::thread::JoinHandle<()>>,
@@ -381,6 +386,9 @@ impl Threads {
             if let Some(recall) = self.recall.take() {
                 recall.stop_without_waiting();
             }
+            if let Some(entries) = self.entries.take() {
+                entries.stop_without_waiting();
+            }
             drop(self.writer.take());
             drop(self.checkpointer.take());
             drop(self.readers.take());
@@ -390,6 +398,11 @@ impl Threads {
             recall
                 .stop()
                 .map_err(|_panic| ShutdownError::RecallBuilderPanicked)?;
+        }
+        if let Some(entries) = self.entries.take() {
+            entries
+                .stop()
+                .map_err(|_panic| ShutdownError::EntryRebuilderPanicked)?;
         }
         for (thread, panicked) in [
             (self.writer.take(), ShutdownError::WriterPanicked),
@@ -580,6 +593,8 @@ pub enum ShutdownError {
     ReadersPanicked,
     #[error("the Forge store's recall index builder panicked")]
     RecallBuilderPanicked,
+    #[error("the transcript entry rebuilder panicked")]
+    EntryRebuilderPanicked,
 }
 
 error::operation_error!(SynchronizeError(StorageError), "catch up from seq {cursor}", cursor: Seq);
@@ -792,6 +807,28 @@ fn recall_builder(
     }
 }
 
+fn entry_rebuilder(
+    conn: &Connection,
+    jobs: &mpsc::Sender<Job>,
+    database: &Path,
+) -> Result<Option<entries::rebuild::Rebuilder>, OpenStoreError> {
+    let standing = entries::rebuild::standing(conn).map_err(|source| OpenStoreError::Database {
+        database: database.to_owned(),
+        source,
+    })?;
+    match standing {
+        entries::rebuild::Standing::Current => Ok(None),
+        entries::rebuild::Standing::Outdated => {
+            entries::rebuild::Rebuilder::spawn(jobs.clone(), retained::folder(database).to_owned())
+                .map(Some)
+                .map_err(|source| OpenStoreError::Spawn {
+                    thread: "entry rebuilder",
+                    source,
+                })
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PendingInputs {
     pub items: Vec<Item>,
@@ -1001,6 +1038,7 @@ impl Store {
         let (jobs, queue) = mpsc::channel::<Job>(WRITE_QUEUE_CAPACITY);
         let (builder, recall_index) =
             recall_builder(writer.connection(), &jobs, &database, recall_pacing)?;
+        threads.entries = entry_rebuilder(writer.connection(), &jobs, &database)?;
         threads.writer = Some(
             std::thread::Builder::new()
                 .name("forge-store-writer".into())

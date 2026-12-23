@@ -1,7 +1,8 @@
+use crate::query::Query;
 use crate::routes::App;
 use artisan_api::{DeviceId, Envelope, Event, LiveTarget, Seq, ThreadId};
 use axum::body::{Body, Bytes};
-use axum::extract::{Extension, Query, State};
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::sse::{Event as SseEvent, Sse};
 use axum::response::{IntoResponse as _, Response};
@@ -289,9 +290,9 @@ impl Since {
     pub(crate) fn from_events_path(path: &str) -> Option<Self> {
         let uri: axum::http::Uri = path.parse().ok()?;
         (uri.path() == "/events")
-            .then(|| Query::<Self>::try_from_uri(&uri).ok())
+            .then(|| axum::extract::Query::<Self>::try_from_uri(&uri).ok())
             .flatten()
-            .map(|Query(since)| since)
+            .map(|axum::extract::Query(since)| since)
     }
 }
 

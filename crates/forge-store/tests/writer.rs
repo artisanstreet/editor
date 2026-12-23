@@ -201,7 +201,7 @@ async fn a_failed_item_save_says_which_step_of_saving_it_failed() {
     refusal.store(ALLOW, Ordering::SeqCst);
 
     assert_eq!(failed_step(checking), "state/thread_exists.sql");
-    assert_eq!(failed_step(saving), "items/save.sql");
+    assert_eq!(failed_step(saving), "items/insert.sql");
     store
         .upsert_item(reply)
         .await

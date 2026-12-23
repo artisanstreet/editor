@@ -1,4 +1,5 @@
 use crate::events;
+use crate::query::Query;
 use crate::repository::{Icon, IconSource};
 use artisan_api::{
     Answer, ApiError, BlobHash, BlobRef, ContentId, CreateProject, CreateThread, DirEntry,
@@ -7,7 +8,7 @@ use artisan_api::{
     UpdateThread,
 };
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State as AppState};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Request, State as AppState};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -16,7 +17,7 @@ use axum::{Json, Router};
 use forge_runs::Hub;
 use forge_runs::failure as wire;
 use forge_store::ImageVariant;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -340,6 +341,8 @@ impl Missing {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Rejected {
+    #[error("read the parameters of the address")]
+    Query(#[source] axum::extract::rejection::QueryRejection),
     #[error("{path} is not a directory on this host")]
     NotADirectory { path: String },
     #[error("invalid source identity or range limit for {content}")]
@@ -371,6 +374,10 @@ impl Rejected {
             SettingValueError as Value,
         };
         match self {
+            Self::Query(rejection) => Failure::Resource(ResourceFailure::InvalidQuery {
+                detail: std::error::Error::source(rejection)
+                    .map_or_else(|| rejection.body_text(), diagnostics::chain),
+            }),
             Self::NotADirectory { path } => {
                 Failure::Project(ProjectFailure::NotADirectory { path: path.clone() })
             }
@@ -850,6 +857,7 @@ struct WireMode {
     compact: bool,
     #[serde(default)]
     desktop_approval: bool,
+    rows: Option<artisan_api::RowsView>,
 }
 
 fn strip_wire_runs(runs: &mut [artisan_api::Run]) {
@@ -1292,7 +1300,29 @@ async fn mark_unread(
         .ok_or_else(|| Missing::Thread(id).into())
 }
 
-fn wire_page(mut page: ItemsPage, compact: bool) -> Json<ItemsPage> {
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WirePage {
+    Items(ItemsPage),
+    Rows(artisan_api::RowsPage),
+}
+
+impl WirePage {
+    fn for_wire(mut self, compact: bool) -> Self {
+        if let Self::Items(page) = &mut self {
+            clean_antigravity_replies(page);
+        }
+        if compact {
+            strip_wire_runs(match &mut self {
+                Self::Items(page) => &mut page.runs,
+                Self::Rows(page) => &mut page.runs,
+            });
+        }
+        self
+    }
+}
+
+fn clean_antigravity_replies(page: &mut ItemsPage) {
     for item in &mut page.items {
         if let artisan_api::ItemKind::AssistantMessage {
             text: artisan_api::TextContent::Inline(text),
@@ -1305,13 +1335,9 @@ fn wire_page(mut page: ItemsPage, compact: bool) -> Json<ItemsPage> {
                 .iter()
                 .any(|run| run.id == *id && run.engine == EngineId::Antigravity)
         {
-            forge_engines::antigravity::clean_saved_reply(text);
+            artisan_api::antigravity::clean_saved_reply(text);
         }
     }
-    if compact {
-        strip_wire_runs(&mut page.runs);
-    }
-    Json(page)
 }
 
 async fn items(
@@ -1319,13 +1345,13 @@ async fn items(
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<ItemsPage>> {
+) -> Result<Json<WirePage>> {
     let page = app
         .hub
         .store()
         .transcript_page(&ThreadId(id), None, query)
         .await?;
-    Ok(wire_page(page, wire.compact))
+    Ok(Json(WirePage::Items(page).for_wire(wire.compact)))
 }
 
 async fn transcript(
@@ -1333,7 +1359,7 @@ async fn transcript(
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<Option<ItemsPage>>> {
+) -> Result<Json<Option<WirePage>>> {
     let id = ThreadId(id);
     let store = app.hub.store();
     if let Some(since) = wire.resume
@@ -1343,8 +1369,11 @@ async fn transcript(
     {
         return Ok(Json(None));
     }
-    let page = store.transcript_rows(&id, query).await?;
-    Ok(Json(Some(wire_page(page, wire.compact).0)))
+    let page = match wire.rows {
+        None => WirePage::Items(store.transcript_rows(&id, query).await?),
+        Some(view) => WirePage::Rows(store.transcript_row_page(&id, query, view).await?),
+    };
+    Ok(Json(Some(page.for_wire(wire.compact))))
 }
 
 async fn text_search(
@@ -1359,9 +1388,13 @@ async fn work(
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<ItemsPage>> {
-    let page = app.hub.store().work_page(&ThreadId(id), query).await?;
-    Ok(wire_page(page, wire.compact))
+) -> Result<Json<WirePage>> {
+    let (id, store) = (ThreadId(id), app.hub.store());
+    let page = match wire.rows {
+        None => WirePage::Items(store.work_page(&id, query).await?),
+        Some(view) => WirePage::Rows(store.work_row_page(&id, query, view).await?),
+    };
+    Ok(Json(page.for_wire(wire.compact)))
 }
 
 async fn agent_items(
@@ -1369,7 +1402,7 @@ async fn agent_items(
     Path((thread, agent)): Path<(ThreadId, ItemId)>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<ItemsPage>> {
+) -> Result<Json<WirePage>> {
     let owner = app
         .hub
         .store()
@@ -1379,12 +1412,12 @@ async fn agent_items(
     if owner.thread_id != thread || !matches!(owner.kind, artisan_api::ItemKind::Agent { .. }) {
         return Err(Missing::AgentInThread { thread, agent }.into());
     }
-    let page = app
-        .hub
-        .store()
-        .transcript_page(&thread, Some(&agent), query)
-        .await?;
-    Ok(wire_page(page, wire.compact))
+    let store = app.hub.store();
+    let page = match wire.rows {
+        None => WirePage::Items(store.transcript_page(&thread, Some(&agent), query).await?),
+        Some(view) => WirePage::Rows(store.agent_row_page(&thread, &agent, query, view).await?),
+    };
+    Ok(Json(page.for_wire(wire.compact)))
 }
 
 async fn inspector(

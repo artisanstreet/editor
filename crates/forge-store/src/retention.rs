@@ -138,6 +138,7 @@ impl Tx<'_> {
         let Some(thread) = read::thread(self, id)? else {
             return Ok(None);
         };
+        crate::entries::remove_thread(self, id)?;
         for statement in REMOVE
             .split(';')
             .map(str::trim)

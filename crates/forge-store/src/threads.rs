@@ -556,7 +556,7 @@ impl Store {
     ) -> Result<artisan_api::InspectorSummary, InspectorError> {
         let id = thread.clone();
         let thread = thread.clone();
-        self.scan(move |conn| read::inspector(conn, &id, known_outline))
+        self.read(move |conn| read::inspector(conn, &id, known_outline))
             .await
             .map_err(|cause| InspectorError {
                 thread,

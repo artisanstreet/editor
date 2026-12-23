@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 mod backup;
+mod entries;
 mod frozen;
+mod space;
 
 #[cfg(test)]
 pub(crate) use backup::safeguarded::{migrate, migrate_to};
@@ -15,6 +17,8 @@ pub use backup::{
     RollbackError, Shape,
 };
 pub(crate) use backup::{Cleared, Rollback, Upgrading, copy_ahead};
+pub use space::SpaceError;
+pub(crate) use space::available;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Upgrade {
@@ -53,6 +57,22 @@ pub enum MigrationFailure {
         #[source]
         source: frozen::OutlineError,
     },
+    #[error("give every item of thread {thread} a position of its own")]
+    Positions {
+        thread: artisan_api::ThreadId,
+        #[source]
+        source: StorageError,
+    },
+    #[error("place the items of thread {thread} in its transcript")]
+    Place {
+        thread: artisan_api::ThreadId,
+        #[source]
+        source: StorageError,
+    },
+    #[error("item {item} of thread {thread} has no place in its transcript")]
+    Unplaced { thread: String, item: String },
+    #[error(transparent)]
+    Space(SpaceError),
     #[error(transparent)]
     Content(#[from] ContentError),
     #[error(transparent)]
@@ -189,6 +209,13 @@ const MIGRATIONS: &[&[Step]] = &[
     &[sql!("migrations/v42.sql")],
     &[sql!("migrations/v43.sql")],
     &[sql!("migrations/v44.sql")],
+    &[
+        Step::Rust(entries::require_space),
+        Step::Rust(entries::separate_positions),
+        sql!("migrations/v45_a.sql"),
+        Step::Rust(entries::place),
+        sql!("migrations/v45_b.sql"),
+    ],
 ];
 
 pub(crate) const fn version() -> usize {
@@ -791,3 +818,7 @@ mod outline_revision_migration_tests;
 #[cfg(test)]
 #[path = "../tests/schema/claims_migration.rs"]
 mod claims_migration_tests;
+
+#[cfg(test)]
+#[path = "../tests/schema/entries_migration.rs"]
+mod entries_migration_tests;

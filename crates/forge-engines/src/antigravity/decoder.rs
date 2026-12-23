@@ -59,7 +59,7 @@ pub(super) struct Decoder {
     plans: u64,
     compactions: u64,
     text: Option<Text>,
-    reply: super::reply::Reply,
+    reply: artisan_api::antigravity::Reply,
     thinking: bool,
     plan: Option<String>,
     compacting: Option<Compacting>,

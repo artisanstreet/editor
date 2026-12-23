@@ -1,5 +1,6 @@
 pub mod activity;
 mod agent_names;
+pub mod antigravity;
 mod browser;
 mod clock;
 mod content;
@@ -19,6 +20,7 @@ pub mod platform;
 mod reassembly;
 mod request;
 mod resource;
+mod rows;
 mod search;
 mod secret;
 mod settings;
@@ -88,6 +90,7 @@ pub use request::{
     WorkSpan, WriteDraft,
 };
 pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
+pub use rows::{PageRow, RowsPage, RowsView, WorkChain};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{

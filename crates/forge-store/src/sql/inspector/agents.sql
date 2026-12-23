@@ -10,10 +10,11 @@ SELECT json_object('id',id,'label',COALESCE(json_extract(body,'$.kind.label'),''
                     WHERE t.id=?1 AND json_extract(items.body,'$.kind.thread') IS NULL))),
             'background',json(CASE WHEN COALESCE(json_extract(body,'$.kind.background'),0)
                 OR (SELECT r.status FROM runs r WHERE r.id=items.run_id)!='running'
-                THEN 'true' ELSE 'false' END)) FROM items
+                THEN 'true' ELSE 'false' END)) FROM items INDEXED BY items_live_by_thread
          WHERE thread_id=?1 AND kind_type='agent'
             AND status IN ('running','awaiting_user')
-            AND COALESCE(json_extract(body,'$.kind.agent_id'),'') NOT IN (
-                SELECT json_extract(body,'$.session_id') FROM runs
-                WHERE thread_id=?1 AND json_extract(body,'$.session_id') IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM runs r INDEXED BY runs_session WHERE r.thread_id=?1
+                    AND json_extract(r.body, '$.session_id') IS NOT NULL
+                    AND json_extract(r.body, '$.session_id')=COALESCE(json_extract(items.body,'$.kind.agent_id'),'')
             ) ORDER BY position DESC

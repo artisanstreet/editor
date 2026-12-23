@@ -1,1 +1,1 @@
-SELECT body FROM items WHERE id=?1
+SELECT body, id, thread_id, position FROM items WHERE id=?1

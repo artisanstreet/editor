@@ -2,6 +2,7 @@ use crate::changes::{Publisher, Publishing};
 use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
+use crate::item_row::{self, Placement, StoredRow};
 use crate::read::{self, tag, to_body, to_value};
 use crate::{
     CONTINUE_AFTER_RESTART_KEY, CreateThreadError, MAX_RESTART_CONTINUATIONS, RunMoved,
@@ -9,7 +10,7 @@ use crate::{
 };
 use artisan_api::{
     Continuation, CreateProject, CreateThread, Envelope, Event, Item, ItemId, ItemKind, Project,
-    Run, RunId, RunOutcome, RunStatus, Seq, Status, Thread, ThreadId, Timestamp, UpdateThread,
+    Run, RunOutcome, RunStatus, Seq, Status, Thread, ThreadId, Timestamp, UpdateThread,
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
@@ -649,21 +650,33 @@ impl Tx<'_> {
 
     pub(crate) fn save_item(
         &mut self,
-        mut item: Item,
+        item: Item,
         old: Option<Item>,
     ) -> Result<Item, WriteFailure> {
+        self.save_native_item(item, old, None)
+    }
+
+    pub(crate) fn save_native_item(
+        &mut self,
+        mut item: Item,
+        old: Option<Item>,
+        native_id: Option<&str>,
+    ) -> Result<Item, WriteFailure> {
         crate::content::normalize(&self.stamped(), &mut item, old.as_ref())?;
-        let new = old.is_none();
         let question = item.status == Status::AwaitingUser
             && old
                 .as_ref()
                 .is_none_or(|prior| prior.status != Status::AwaitingUser);
-        if let Some(old) = old {
+        let previous = if let Some(old) = old {
+            item.thread_id = old.thread_id.clone();
+            item.position = old.position;
             item.seq = old.seq;
             item.updated_at = old.updated_at;
             if item == old {
                 return Ok(old);
             }
+            let row = StoredRow::read(self, &old.id)?;
+            Some(item_row::Stored { item: old, row })
         } else {
             let exists: bool = self
                 .sql
@@ -676,10 +689,11 @@ impl Tx<'_> {
                     thread: item.thread_id,
                 });
             }
-        }
+            None
+        };
         item.seq = self.next_seq();
         item.updated_at = self.updated_at();
-        if new {
+        if previous.is_none() {
             item.position = item.seq;
         }
         let edits = match &item.kind {
@@ -698,33 +712,21 @@ impl Tx<'_> {
             | ItemKind::Error { .. } => None,
         };
         let outline = read::outline_entry(self, &item)?;
-        let place_before = crate::work_spans::stored(self, &item.id)?;
-        self.sql
-            .prepare_cached(include_str!("sql/items/save.sql"))
-            .at("items/save.sql")?
-            .execute(params![
-                item.id.as_str(),
-                item.thread_id.as_str(),
-                item.position,
-                item.seq,
-                item.run_id.as_ref().map(RunId::as_str),
-                tag(&item.status),
-                to_body(&item)?,
-                edits.as_ref().map(|stats| stats.added),
-                edits.as_ref().map(|stats| stats.removed),
-                item.parent_id.as_ref().map(ItemId::as_str),
-                item.folds_into_work(),
-                outline,
-            ])
-            .at("items/save.sql")?;
-        crate::work_spans::moved(
+        let placement = Placement::of(&item, outline, edits);
+        item_row::save(
             self,
-            &item.thread_id,
-            item.position,
-            &place_before,
-            &crate::work_spans::Place::of(&item),
+            crate::entries::number(self, &item.thread_id)?,
+            &item,
+            &placement,
+            native_id,
+            previous.as_ref(),
         )?;
         crate::content::own(self, &item)?;
+        crate::blob_owners::own(
+            self,
+            &item,
+            previous.as_ref().map(|previous| &previous.item),
+        )?;
         crate::recall::index(self, &item)?;
         if question {
             self.attention.push(crate::Attention::Question {

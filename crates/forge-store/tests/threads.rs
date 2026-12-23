@@ -579,13 +579,52 @@ async fn resuming_a_workspace_skips_unchanged_threads_and_rejects_a_future_check
         .unwrap();
     assert!(events.iter().any(|change| matches!(&change.event,
         artisan_api::Event::Project { project } if project.id == second.id)));
+    store
+        .upsert_item(forge_store::NewItem {
+            id: artisan_api::ItemId::new(),
+            thread_id: shown.id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: artisan_api::Status::Done,
+            kind: artisan_api::ItemKind::AssistantMessage {
+                text: "Hello".into(),
+                phase: artisan_api::Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+    let after_message = store.head();
     assert!(
         !store
-            .transcript_unchanged(&shown.id, first.seq)
+            .transcript_unchanged(&shown.id, before.head)
             .await
             .unwrap()
     );
-    let future = metadata.head + 1;
+    store
+        .update_thread(
+            &shown.id,
+            UpdateThread {
+                title: Some("A new title".into()),
+                ..UpdateThread::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .transcript_unchanged(&shown.id, after_message)
+            .await
+            .unwrap(),
+        "a title is not part of the transcript"
+    );
+    assert!(
+        !store
+            .transcript_unchanged(&ThreadId::new(), after_message)
+            .await
+            .unwrap()
+    );
+    let future = store.head() + 1;
     assert!(!store.transcript_unchanged(&shown.id, future).await.unwrap());
     assert!(
         store

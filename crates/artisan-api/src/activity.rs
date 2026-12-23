@@ -5,8 +5,10 @@ pub use call::{App, MemoryCall, TOOL_SEARCH, Target, tool_search_query};
 pub(crate) use call::drawn_other_input;
 
 use crate::{Collection, FileChange, FileOp, Item, ItemKind, NoticeKind, SearchMode, ToolKind};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActivityCategory {
     Command,
     FileCreate,
@@ -30,7 +32,8 @@ pub enum ActivityCategory {
     Goal(GoalEvent),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GoalEvent {
     Set,
     Updated,
@@ -145,6 +148,22 @@ pub fn category(item: &Item) -> Option<ActivityCategory> {
         | ItemKind::Compaction { .. }
         | ItemKind::Notice { .. }
         | ItemKind::Error { .. } => None,
+    }
+}
+
+#[must_use]
+pub fn chain_member(item: &Item) -> Option<ActivityCategory> {
+    match item.kind {
+        ItemKind::Agent { .. } => None,
+        ItemKind::UserMessage { .. }
+        | ItemKind::AssistantMessage { .. }
+        | ItemKind::Tool { .. }
+        | ItemKind::Question { .. }
+        | ItemKind::Plan { .. }
+        | ItemKind::Image { .. }
+        | ItemKind::Compaction { .. }
+        | ItemKind::Notice { .. }
+        | ItemKind::Error { .. } => category(item),
     }
 }
 

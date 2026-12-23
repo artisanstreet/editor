@@ -1996,9 +1996,6 @@ fn background_notifications_never_stream_as_the_assistants_words() {
     let notice = "USER_INTERVENTION: Wait for the build!\nuser\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-13T07:03:54Z sender=build/task-467 priority=MESSAGE_PRIORITY_HIGH content=Task finished\nCommand output:\nCompiling aqua\n</SYSTEM_MESSAGE>";
     let reply = format!("Waiting for the build.\n{notice}\nBuild passed.");
     let expected = "Waiting for the build.\n\nBuild passed.";
-    let mut saved = reply.clone();
-    super::clean_saved_reply(&mut saved);
-    assert_eq!(saved, expected);
     for split in 0..=reply.len() {
         let mut turn = Turn::prompt();
         let (first, second) = reply.split_at(split);

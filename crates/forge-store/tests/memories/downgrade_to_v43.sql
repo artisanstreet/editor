@@ -1,3 +1,21 @@
+DROP TABLE entries;
+DROP TABLE thread_numbers;
+DROP TABLE entries_projection;
+DROP TABLE blob_owners;
+DROP TRIGGER blob_owner_item_delete;
+DROP TRIGGER blob_owner_draft_insert;
+DROP TRIGGER blob_owner_draft_update;
+DROP TRIGGER blob_owner_draft_delete;
+DROP INDEX runs_thread_seq;
+DROP INDEX runs_session;
+DROP INDEX runs_by_thread;
+DROP TRIGGER items_position_taken_insert;
+DROP TRIGGER items_position_taken_update;
+CREATE INDEX items_thread_parent_position ON items(thread_id,parent_id,position);
+CREATE INDEX items_transcript_rows ON items(thread_id,position) WHERE parent_id IS NULL AND work=0;
+CREATE INDEX items_work_spans ON items(thread_id,position,run_id,kind_type,parent_id,work) WHERE parent_id IS NULL AND work=1;
+CREATE INDEX items_agent_message_target ON items(thread_id,json_extract(body,'$.kind.tool.target'),position)
+ WHERE parent_id IS NULL AND json_extract(body,'$.kind.tool.kind')='agent_message';
 DROP TABLE daemon_checkpoints;
 DROP TABLE memory_revisions;
 PRAGMA user_version=43;

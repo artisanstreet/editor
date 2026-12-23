@@ -3,14 +3,12 @@ mod summary;
 pub use summary::SummaryError;
 mod decoder;
 mod protocol;
-mod reply;
 #[cfg(test)]
 #[path = "../tests/antigravity/unit.rs"]
 mod tests;
 mod wake;
 
 pub use protocol::FrameError;
-pub use reply::clean_saved_reply;
 
 use crate::process::{self, EngineProcess, ReadError, SendError, SpawnError, StderrWritten};
 use crate::rpc::RpcError;

@@ -18,6 +18,7 @@ mod handshakes;
 mod memories;
 mod punch;
 mod push;
+mod query;
 mod relay;
 mod repository;
 mod routes;

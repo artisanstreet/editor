@@ -1,9 +1,11 @@
 use crate::content::ContentError;
+use crate::entries::cursor::{self, AgentSources, Direction, Entry, Merged, TopLevelSources};
+use crate::entries::{NumberedThread, POSITION_MASK, VERSION};
 use crate::error::AtStep as _;
 use crate::error::StorageError;
 use artisan_api::{
     EditTotals, Envelope, Event, Item, ItemId, ItemsPage, ItemsQuery, Project, ProjectId, Run,
-    RunId, Seq, Thread, ThreadEdits, ThreadId, WorkSpan,
+    RunId, Seq, Thread, ThreadEdits, ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -101,10 +103,16 @@ pub(crate) fn thread(conn: &Connection, id: &ThreadId) -> Result<Option<Thread>>
     )
 }
 
-fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
-    let body: String = row.get(0)?;
-    serde_json::from_str(&body).map_err(|error| {
+pub(crate) fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+    let body = row.get_ref(0)?.as_str()?;
+    let item: Item = serde_json::from_str(body).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    Ok(Item {
+        id: ItemId(row.get(1)?),
+        thread_id: ThreadId(row.get(2)?),
+        position: row.get(3)?,
+        ..item
     })
 }
 pub(crate) fn items(
@@ -597,119 +605,98 @@ pub(crate) fn items_page(
     thread_id: &ThreadId,
     query: &ItemsQuery,
 ) -> Result<ItemsPage> {
-    scoped_items_page(conn, thread_id, query, None)
-}
-
-#[expect(
-    clippy::option_option,
-    reason = "None is every item, Some(None) the root transcript, Some(Some) one agent's work"
-)]
-pub(crate) fn scoped_items_page(
-    conn: &Connection,
-    thread_id: &ThreadId,
-    query: &ItemsQuery,
-    parent: Option<Option<&ItemId>>,
-) -> Result<ItemsPage> {
-    const PAGE_BYTES: usize = 8 * 1024 * 1024;
     let snapshot =
         rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
             .at("begin a read snapshot")?;
-    let limit = query
-        .limit
-        .map_or(DEFAULT_PAGE, |limit| {
-            usize::try_from(limit).unwrap_or(MAX_PAGE)
-        })
-        .clamp(1, MAX_PAGE);
-    let after = query.after.unwrap_or(0);
-    let before = query
-        .before
-        .map_or(i64::MAX, |before| i64::try_from(before).unwrap_or(i64::MAX));
-    let fetch = limit + 1;
-    let (step, sql) = match (parent, query.after.is_some()) {
-        (Some(Some(_)), true) => (
-            "items/page/children_forward.sql",
-            include_str!("sql/items/page/children_forward.sql"),
-        ),
-        (Some(Some(_)), false) => (
-            "items/page/children_backward.sql",
-            include_str!("sql/items/page/children_backward.sql"),
-        ),
-        (Some(None), true) => (
-            "items/page/top_level_forward.sql",
-            include_str!("sql/items/page/top_level_forward.sql"),
-        ),
-        (Some(None), false) => (
-            "items/page/top_level_backward.sql",
-            include_str!("sql/items/page/top_level_backward.sql"),
-        ),
-        (None, true) => (
+    let limit = page_limit(query);
+    let (after, before) = page_bounds(query);
+    let (step, sql) = match direction(query) {
+        Direction::Later => (
             "items/page/all_forward.sql",
             include_str!("sql/items/page/all_forward.sql"),
         ),
-        (None, false) => (
+        Direction::Earlier => (
             "items/page/all_backward.sql",
             include_str!("sql/items/page/all_backward.sql"),
         ),
     };
     let mut statement = conn.prepare_cached(sql).at(step)?;
-    let mut rows = if let Some(Some(parent)) = parent {
-        statement
-            .query(params![
-                thread_id.as_str(),
-                after,
-                before,
-                fetch,
-                parent.as_str()
-            ])
-            .at(step)?
-    } else {
-        statement
-            .query(params![thread_id.as_str(), after, before, fetch])
-            .at(step)?
-    };
-    let mut items: Vec<Item> = Vec::new();
-    let mut bytes = 0usize;
-    let mut byte_limited = false;
-    while let Some(row) = rows.next().at(step)? {
-        let body: String = row.get(0).at(step)?;
-        if bytes.saturating_add(body.len()) > PAGE_BYTES {
-            byte_limited = true;
-            break;
-        }
-        bytes = bytes.saturating_add(body.len());
-        items.push(from_body(&body)?);
-    }
+    let mut rows = statement
+        .query(params![thread_id.as_str(), after, before, limit + 1])
+        .at(step)?;
+    let read = read_budgeted(step, &mut rows, &mut Budget::new(limit))?;
     drop(rows);
     drop(statement);
-    if query.after.is_none() {
+    let page = full_page(conn, direction(query), read)?;
+    snapshot.commit().at("finish an items read snapshot")?;
+    Ok(page)
+}
+
+fn full_page(
+    conn: &Connection,
+    direction: Direction,
+    (mut items, more): (Vec<Item>, bool),
+) -> Result<ItemsPage> {
+    if direction == Direction::Earlier {
         items.reverse();
     }
-    let overflow = items.len() > limit;
-    let more = overflow || byte_limited;
-    if overflow {
-        if query.after.is_some() {
-            items.truncate(limit);
-        } else {
-            items.remove(0);
-        }
-    }
-    let ids: std::collections::BTreeSet<_> = items
-        .iter()
-        .filter_map(|item| item.run_id.as_ref())
-        .collect();
-    let runs = many(
-        conn,
-        "runs/by_ids.sql",
-        include_str!("sql/runs/by_ids.sql"),
-        [to_body(&ids)?],
-    )?;
-    snapshot.commit().at("runs/by_ids.sql")?;
     Ok(ItemsPage {
+        runs: page_runs(conn, &items)?,
         items,
-        runs,
         more,
         work: Vec::new(),
     })
+}
+
+pub(crate) fn scoped_items_page(
+    conn: &Connection,
+    thread_id: &ThreadId,
+    query: &ItemsQuery,
+    agent: Option<&ItemId>,
+) -> Result<ItemsPage> {
+    let snapshot =
+        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
+            .at("begin a read snapshot")?;
+    let direction = direction(query);
+    let mut budget = Budget::new(page_limit(query));
+    let read = match crate::entries::numbered(conn, thread_id)? {
+        None => (Vec::new(), false),
+        Some(thread) => {
+            if let Some(agent) = agent {
+                let mut sources = AgentSources::new(conn, direction)?;
+                let mut entries =
+                    sources.open(direction, thread, agent, page_bounds(query), cursor::entry)?;
+                full_items(conn, thread, &mut entries, &mut budget)?
+            } else {
+                let mut sources = TopLevelSources::new(conn, direction)?;
+                let mut entries = sources.open(direction, thread, page_bounds(query))?;
+                full_items(conn, thread, &mut entries, &mut budget)?
+            }
+        }
+    };
+    let page = full_page(conn, direction, read)?;
+    snapshot.commit().at("finish an items read snapshot")?;
+    Ok(page)
+}
+
+fn full_items<const SOURCES: usize>(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    entries: &mut Merged<'_, Entry, SOURCES>,
+    budget: &mut Budget,
+) -> Result<(Vec<Item>, bool)> {
+    let mut items = Vec::new();
+    while let Some(entry) = entries.next()? {
+        if budget.items == 0 {
+            return Ok((items, true));
+        }
+        let (item, bytes) = entry.full(conn, thread)?;
+        if !budget.admit(bytes) {
+            return Ok((items, true));
+        }
+        items.push(item);
+    }
+    Ok((items, false))
 }
 
 fn page_limit(query: &ItemsQuery) -> usize {
@@ -760,14 +747,6 @@ impl Budget {
     }
 }
 
-fn read_page(
-    step: &'static str,
-    rows: &mut rusqlite::Rows<'_>,
-    limit: usize,
-) -> Result<(Vec<Item>, bool)> {
-    read_budgeted(step, rows, &mut Budget::new(limit))
-}
-
 fn read_budgeted(
     step: &'static str,
     rows: &mut rusqlite::Rows<'_>,
@@ -784,16 +763,15 @@ fn read_budgeted(
         if !budget.admit(body.len()) {
             return Ok((items, true));
         }
-        items.push(from_body(body)?);
+        items.push(item_row(row).at(step)?);
     }
     Ok((items, false))
 }
 
-fn page_runs(conn: &Connection, items: &[Item], work: &[WorkSpan]) -> Result<Vec<Run>> {
+fn page_runs(conn: &Connection, items: &[Item]) -> Result<Vec<Run>> {
     let ids: std::collections::BTreeSet<_> = items
         .iter()
         .filter_map(|item| item.run_id.as_ref())
-        .chain(work.iter().filter_map(|span| span.run_id.as_ref()))
         .collect();
     many(
         conn,
@@ -803,8 +781,18 @@ fn page_runs(conn: &Connection, items: &[Item], work: &[WorkSpan]) -> Result<Vec
     )
 }
 
+mod rows;
 mod transcript;
+pub(crate) use rows::{RowsOf, rows_page};
 pub(crate) use transcript::transcript_page;
+
+const fn direction(query: &ItemsQuery) -> Direction {
+    if query.after.is_some() {
+        Direction::Later
+    } else {
+        Direction::Earlier
+    }
+}
 
 pub(crate) fn work_page(
     conn: &Connection,
@@ -814,26 +802,24 @@ pub(crate) fn work_page(
     let snapshot =
         rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
             .at("begin a read snapshot")?;
-    let limit = page_limit(query);
-    let (after, before) = page_bounds(query);
-    let mut statement = conn
-        .prepare_cached(include_str!("sql/transcript/work_page.sql"))
-        .at("transcript/work_page.sql")?;
-    let mut rows = statement
-        .query(params![thread_id.as_str(), after, before])
-        .at("transcript/work_page.sql")?;
-    let (mut items, more) = read_page("transcript/work_page.sql", &mut rows, limit)?;
-    drop(rows);
-    drop(statement);
-    items.reverse();
-    let runs = page_runs(conn, &items, &[])?;
-    snapshot.commit().at("transcript/work_page.sql")?;
-    Ok(ItemsPage {
-        items,
-        runs,
-        more,
-        work: Vec::new(),
-    })
+    let Some(thread) = crate::entries::numbered(conn, thread_id)? else {
+        return Ok(ItemsPage {
+            items: Vec::new(),
+            runs: Vec::new(),
+            more: false,
+            work: Vec::new(),
+        });
+    };
+    let read = transcript::work_bodies(
+        conn,
+        thread,
+        Direction::Earlier,
+        page_bounds(query),
+        &mut Budget::new(page_limit(query)),
+    )?;
+    let page = full_page(conn, Direction::Earlier, read)?;
+    snapshot.commit().at("finish a work read snapshot")?;
+    Ok(page)
 }
 
 pub(crate) fn changes_since(
@@ -862,7 +848,9 @@ pub(crate) fn changes_since(
                     row.get::<_, Seq>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<Seq>>(5)?,
                 ))
             },
         )
@@ -870,7 +858,7 @@ pub(crate) fn changes_since(
     let mut envelopes = Vec::new();
     let mut bytes = 0usize;
     for row in rows {
-        let (seq, table, body, key) = row.at("state/changes_since.sql")?;
+        let (seq, table, body, id, thread, position) = row.at("state/changes_since.sql")?;
         let Some(body) = body else {
             return Ok(None);
         };
@@ -878,6 +866,23 @@ pub(crate) fn changes_since(
         if envelopes.len() == limit || bytes > 16 * 1024 * 1024 {
             return Ok(None);
         }
+        let of_item = || match (&thread, position) {
+            (Some(thread), Some(position)) => (ThreadId::from(thread.as_str()), position),
+            (None, _) | (_, None) => {
+                unreachable!(
+                    "invariant: the {table} change at seq {seq} carries its thread and position"
+                )
+            }
+        };
+        let item = || -> Result<Item> {
+            let (thread_id, position) = of_item();
+            Ok(Item {
+                id: ItemId::from(id.as_str()),
+                thread_id,
+                position,
+                ..from_body(&body)?
+            })
+        };
         let event = match table.as_str() {
             "project" => Event::Project {
                 project: from_body(&body)?,
@@ -889,26 +894,17 @@ pub(crate) fn changes_since(
                 thread_id: from_body(&body)?,
             },
             "item" => {
-                envelopes.push(item_change(conn, from_body(&body)?)?);
+                envelopes.push(item_change(conn, item()?)?);
                 continue;
             }
-            "item_state" => {
-                #[derive(serde::Deserialize)]
-                struct ItemState {
-                    id: ItemId,
-                    thread_id: ThreadId,
-                    status: artisan_api::Status,
-                }
-                let state: ItemState = from_body(&body)?;
-                Event::ItemState {
-                    id: state.id,
-                    thread_id: state.thread_id,
-                    status: state.status,
-                    holds_the_turn: Some(false),
-                }
-            }
+            "item_state" => Event::ItemState {
+                id: ItemId::from(id.as_str()),
+                thread_id: of_item().0,
+                status: from_body(&body)?,
+                holds_the_turn: Some(false),
+            },
             "running_item_state" => {
-                let item: Item = from_body(&body)?;
+                let item = item()?;
                 Event::ItemState {
                     holds_the_turn: Some(item.holds_the_turn()),
                     id: item.id,
@@ -920,9 +916,7 @@ pub(crate) fn changes_since(
                 run: from_body(&body)?,
             },
             "setting" => Event::Setting {
-                key: key.unwrap_or_else(|| {
-                    panic!("invariant: the setting change at seq {seq} carries its key")
-                }),
+                key: id,
                 value: from_body(&body)?,
             },
             other => {
@@ -965,8 +959,6 @@ fn thread_edits(conn: &Connection, thread: &ThreadId) -> Result<ThreadEdits> {
         .at("inspector/edit_totals.sql")?;
     Ok(totals.map_or(ThreadEdits::Unedited, ThreadEdits::Edited))
 }
-
-const OUTLINE_ENTRIES: u32 = 1024;
 
 pub(crate) fn inspector(
     conn: &Connection,
@@ -1088,10 +1080,20 @@ fn current_goal(
     conn: &Connection,
     thread: &ThreadId,
 ) -> Result<Option<artisan_api::ThreadGoal>, ContentError> {
+    let Some(thread) = crate::entries::numbered(conn, thread)? else {
+        return Ok(None);
+    };
+    let keys = thread.everything();
     let Some((state, objective)) = conn
         .query_row(
             include_str!("sql/inspector/goal.sql"),
-            [thread.as_str()],
+            params![
+                thread.id.as_str(),
+                keys.after,
+                keys.before,
+                POSITION_MASK,
+                VERSION
+            ],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()
@@ -1164,8 +1166,8 @@ fn outline(conn: &Connection, thread: &ThreadId) -> Result<Vec<artisan_api::Outl
     let mut statement = conn
         .prepare_cached(include_str!("sql/inspector/outline.sql"))
         .at("inspector/outline.sql")?;
-    let mut entries: Vec<artisan_api::OutlineEntry> = statement
-        .query_map(params![thread.as_str(), OUTLINE_ENTRIES], |row| {
+    let entries: Vec<artisan_api::OutlineEntry> = statement
+        .query_map([thread.as_str()], |row| {
             Ok(artisan_api::OutlineEntry {
                 id: ItemId(row.get(0)?),
                 position: row.get(1)?,
@@ -1175,7 +1177,6 @@ fn outline(conn: &Connection, thread: &ThreadId) -> Result<Vec<artisan_api::Outl
         .at("inspector/outline.sql")?
         .collect::<rusqlite::Result<_>>()
         .at("inspector/outline.sql")?;
-    entries.reverse();
     Ok(entries)
 }
 

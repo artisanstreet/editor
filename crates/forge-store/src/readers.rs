@@ -5,30 +5,48 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
-const TRANSCRIPT_STATEMENTS: [(&str, &str); 12] = [
+const TRANSCRIPT_STATEMENTS: [(&str, &str); 19] = [
+    ("entries/number.sql", include_str!("sql/entries/number.sql")),
     (
-        "transcript/rows_backward.sql",
-        include_str!("sql/transcript/rows_backward.sql"),
+        "entries/lane_backward.sql",
+        include_str!("sql/entries/lane_backward.sql"),
     ),
     (
-        "transcript/rows_forward.sql",
-        include_str!("sql/transcript/rows_forward.sql"),
+        "entries/lane_forward.sql",
+        include_str!("sql/entries/lane_forward.sql"),
     ),
     (
-        "transcript/work_rows.sql",
-        include_str!("sql/transcript/work_rows.sql"),
+        "entries/shape_backward.sql",
+        include_str!("sql/entries/shape_backward.sql"),
     ),
     (
-        "transcript/work_forward.sql",
-        include_str!("sql/transcript/work_forward.sql"),
+        "entries/shape_forward.sql",
+        include_str!("sql/entries/shape_forward.sql"),
     ),
     (
-        "transcript/work_page.sql",
-        include_str!("sql/transcript/work_page.sql"),
+        "entries/bodies_backward.sql",
+        include_str!("sql/entries/bodies_backward.sql"),
+    ),
+    (
+        "entries/bodies_forward.sql",
+        include_str!("sql/entries/bodies_forward.sql"),
+    ),
+    ("entries/body.sql", include_str!("sql/entries/body.sql")),
+    (
+        "transcript/spans_backward.sql",
+        include_str!("sql/transcript/spans_backward.sql"),
+    ),
+    (
+        "transcript/spans_forward.sql",
+        include_str!("sql/transcript/spans_forward.sql"),
     ),
     (
         "transcript/answered_continuation.sql",
         include_str!("sql/transcript/answered_continuation.sql"),
+    ),
+    (
+        "work_spans/members.sql",
+        include_str!("sql/work_spans/members.sql"),
     ),
     (
         "state/transcript_unchanged.sql",
@@ -36,6 +54,7 @@ const TRANSCRIPT_STATEMENTS: [(&str, &str); 12] = [
     ),
     ("state/thread.sql", include_str!("sql/state/thread.sql")),
     ("runs/latest.sql", include_str!("sql/runs/latest.sql")),
+    ("runs/in_thread.sql", include_str!("sql/runs/in_thread.sql")),
     ("runs/by_id.sql", include_str!("sql/runs/by_id.sql")),
     ("runs/by_ids.sql", include_str!("sql/runs/by_ids.sql")),
     ("items/by_id.sql", include_str!("sql/items/by_id.sql")),

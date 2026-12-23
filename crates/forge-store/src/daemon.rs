@@ -46,17 +46,13 @@ fn observations(
     let mut statement = conn.prepare_cached(sql).at(step)?;
     let rows = statement
         .query_map(params, |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Seq>(1)?))
+            Ok(Observation {
+                item: read::item_row(row)?,
+                input_cutoff: row.get(4)?,
+            })
         })
         .at(step)?;
-    rows.map(|row| {
-        let (body, input_cutoff) = row.at(step)?;
-        Ok(Observation {
-            item: read::from_body(&body)?,
-            input_cutoff,
-        })
-    })
-    .collect()
+    rows.collect::<rusqlite::Result<_>>().at(step)
 }
 
 pub(crate) fn delegated(
@@ -233,7 +229,7 @@ impl Store {
         let id = thread.clone();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a worker snapshot")?;
-            let mut workers: Vec<Item> = read::many(
+            let mut workers: Vec<Item> = read::items(
                 &tx,
                 "daemon/working.sql",
                 include_str!("sql/daemon/working.sql"),
@@ -265,7 +261,7 @@ impl Store {
     pub async fn repair_checks(&self, id: &ThreadId) -> Result<Vec<Item>, RepairChecksError> {
         let thread = id.clone();
         self.read(move |conn| {
-            read::many(
+            read::items(
                 conn,
                 "daemon/repair_checks.sql",
                 include_str!("sql/daemon/repair_checks.sql"),
@@ -287,7 +283,7 @@ impl Store {
     ) -> Result<Vec<Item>, UpdatesError> {
         let thread = id.clone();
         self.read(move |conn| {
-            read::many(
+            read::items(
                 conn,
                 "daemon/updates.sql",
                 include_str!("sql/daemon/updates.sql"),

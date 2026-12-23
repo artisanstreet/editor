@@ -247,6 +247,8 @@ pub enum ResourceFailure {
     InvalidContent { content: ContentId },
     #[error("A range of {limit} is outside {min}..{max}.")]
     RangeLimit { limit: u64, min: u64, max: u64 },
+    #[error("The parameters of this address don't read: {detail}.")]
+    InvalidQuery { detail: String },
     #[error("Offset {offset} is past the end of {content}, which has {total}.")]
     OffsetPastEnd {
         content: ContentId,
@@ -529,6 +531,7 @@ impl ResourceFailure {
             | Self::FileNotFound { .. } => ErrorCode::NotFound,
             Self::InvalidContent { .. }
             | Self::RangeLimit { .. }
+            | Self::InvalidQuery { .. }
             | Self::OffsetPastEnd { .. }
             | Self::TooLarge { .. }
             | Self::RecordIdentity

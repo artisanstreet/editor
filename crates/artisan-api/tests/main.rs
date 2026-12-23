@@ -5,6 +5,8 @@ mod failure;
 mod model;
 #[path = "request.rs"]
 mod request;
+#[path = "rows.rs"]
+mod rows;
 #[path = "secret.rs"]
 mod secret;
 #[path = "settings.rs"]

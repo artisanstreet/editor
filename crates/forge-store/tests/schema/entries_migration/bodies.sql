@@ -1,0 +1,1 @@
+SELECT id, CAST(body AS BLOB) FROM items ORDER BY id

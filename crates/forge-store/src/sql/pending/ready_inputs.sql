@@ -1,5 +1,5 @@
 WITH ready_inputs AS NOT MATERIALIZED (
-    SELECT pending.thread_id, pending.position, pending.seq, pending.body
+    SELECT pending.id, pending.thread_id, pending.position, pending.seq, pending.body
     FROM items pending INDEXED BY items_pending_input
     WHERE pending.status = 'running' AND pending.kind_type = 'user_message'
       AND (pending.thread_id NOT GLOB 'daemon-*' OR NOT EXISTS (

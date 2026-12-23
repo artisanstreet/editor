@@ -626,11 +626,17 @@ impl Editor {
     }
 
     pub fn damage_items(&self, thread: &str) {
+        use rusqlite::fallible_iterator::FallibleIterator as _;
         let database = self.directory.path().join("forge-0").join("forge.sqlite3");
-        let damaged = rusqlite::Connection::open(&database)
-            .and_then(|connection| connection.execute(include_str!("damage_items.sql"), [thread]))
-            .expect("damage the scenario Forge's items");
-        assert!(damaged > 0, "{thread} has no items");
+        let connection =
+            rusqlite::Connection::open(&database).expect("open the scenario Forge's store");
+        let mut damage = rusqlite::Batch::new(&connection, include_str!("damage_items.sql"));
+        while let Some(mut statement) = damage.next().expect("read the damage to the store") {
+            let damaged = statement
+                .execute([thread])
+                .expect("damage the scenario Forge's items");
+            assert!(damaged > 0, "{thread} has no items");
+        }
     }
 
     fn pump(&mut self) {
