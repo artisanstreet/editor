@@ -961,6 +961,7 @@ pub(crate) async fn call(
                 scope: Scope,
             }
             let search: Search = args(arguments)?;
+            let continued = search.cursor.is_some();
             let page = store
                 .recall_search(
                     search.scope.recall(hub.store().now())?,
@@ -976,7 +977,7 @@ pub(crate) async fn call(
                 if page.hits.is_empty() {
                     "No matches.".to_owned()
                 } else {
-                    format::search(&page, search.cursor.is_some())
+                    format::search(&page, continued)
                 },
             ))
         }

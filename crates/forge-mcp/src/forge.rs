@@ -137,7 +137,7 @@ impl ForgeError {
             Self::MarkUnread(error) => error::write(&error.cause),
             Self::MutateMcp(error) => error::setting(&error.cause),
             Self::RecallGrep(error) => error::grep(&error.cause),
-            Self::RecallSearch(error) => error::content(&error.cause),
+            Self::RecallSearch(error) => error::recall_search(&error.cause),
             Self::RecallTouching(error) => error::content(&error.cause),
             Self::SetDefaultModel(error) => error::setting(&error.cause),
             Self::SetSetting(error) => error::setting(&error.cause),

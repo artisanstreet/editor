@@ -89,7 +89,7 @@ pub use read::{Carried, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure, WAITIN
 pub use recall::{
     GrepCursor, GrepCursorError, GrepFailure, GrepField, GrepMatch, GrepPage, GrepQuery, Pacing,
     PrepareIndexError, RecallGrepError, RecallIndex, RecallKind, RecallScope, RecallSearchError,
-    RecallTouchingError, RetryPace, SearchCursor, SearchHit, SearchPage, Touch,
+    RecallTouchingError, RetryPace, SearchCursor, SearchFailure, SearchHit, SearchPage, Touch,
 };
 pub use resources::{
     CollectSnapshotsError, KeptAtViewError, PendingSnapshot, ResourceFailure,

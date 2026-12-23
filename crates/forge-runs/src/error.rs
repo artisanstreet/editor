@@ -1,6 +1,7 @@
 use forge_store::{
     AnswerFailure, ContentError, CreateProjectFailure, CreateThreadError, GrepFailure,
-    InputFailure, SendRejected, SettingFailure, SpawnFailure, UpdateThreadFailure, WriteFailure,
+    InputFailure, SearchFailure, SendRejected, SettingFailure, SpawnFailure, UpdateThreadFailure,
+    WriteFailure,
 };
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +154,14 @@ pub(crate) const fn spawn(failure: &SpawnFailure) -> ErrorClass {
         SpawnFailure::AtCapacity { .. } | SpawnFailure::Accepted { .. } => ErrorClass::Conflict,
         SpawnFailure::Thread(thread) => create_thread(thread),
         SpawnFailure::Input(input) => self::input(input),
+    }
+}
+
+#[must_use]
+pub const fn recall_search(failure: &SearchFailure) -> ErrorClass {
+    match failure {
+        SearchFailure::CursorOfAnotherQuery { .. } => ErrorClass::BadRequest,
+        SearchFailure::Content(content) => self::content(content),
     }
 }
 

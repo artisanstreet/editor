@@ -81,6 +81,7 @@ impl Pacing {
             row_started: started,
             slowest_row: Duration::ZERO,
             work_ended: started,
+            writes: None,
         }
     }
 }
@@ -93,9 +94,23 @@ pub(crate) struct Budget {
     row_started: Instant,
     slowest_row: Duration,
     work_ended: Instant,
+    writes: Option<mpsc::Sender<Job>>,
 }
 
 impl Budget {
+    fn giving_way_to(self, writes: mpsc::Sender<Job>) -> Self {
+        Self {
+            writes: Some(writes),
+            ..self
+        }
+    }
+
+    fn write_waits(&self) -> bool {
+        self.writes
+            .as_ref()
+            .is_some_and(|writes| writes.capacity() < writes.max_capacity())
+    }
+
     fn start_rows(&mut self) {
         self.row_started = self.clock.now();
     }
@@ -124,7 +139,7 @@ enum WriteLock {
 
 enum StepEnd {
     RowsRunOut,
-    OutOfTime,
+    GaveWay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,8 +336,8 @@ pub(crate) fn build_batch(
     let mut through = after;
     budget.start_rows();
     let end = loop {
-        if read_rows > 0 && !budget.another_row_fits() {
-            break StepEnd::OutOfTime;
+        if read_rows > 0 && (budget.write_waits() || !budget.another_row_fits()) {
+            break StepEnd::GaveWay;
         }
         let Some(row) = rows.next().at("recall/items.sql").map_err(read)? else {
             break StepEnd::RowsRunOut;
@@ -411,8 +426,9 @@ enum Reply {
 fn batch(jobs: &mpsc::Sender<Job>, pacing: &Pacing, commit_reserve: Duration) -> Reply {
     let (reply, outcome) = oneshot::channel();
     let pacing = pacing.clone();
+    let writes = jobs.clone();
     let job: Job = Box::new(move |writer: &mut Writer| {
-        let mut budget = pacing.budget(commit_reserve);
+        let mut budget = pacing.budget(commit_reserve).giving_way_to(writes);
         let attempt =
             writer.transact_waiting_at_most(pacing.step, |tx| build_batch(tx, &mut budget));
         let answer = match attempt {
@@ -555,3 +571,7 @@ fn build(
     }
     RecallIndex::Incomplete
 }
+
+#[cfg(test)]
+#[path = "../../tests/recall/build/unit.rs"]
+mod tests;
