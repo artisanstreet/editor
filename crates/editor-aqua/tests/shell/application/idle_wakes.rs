@@ -204,7 +204,7 @@ fn the_remote_folder_list_replaces_loading_without_another_input() {
     harness.app.ui.ui_mut().build_frame().unwrap();
     let shell = &mut harness.app.shell;
     let sidebar = &mut shell.entry.workspace_mut().unwrap().sidebar;
-    *sidebar = Sidebar::new(true);
+    *sidebar = Sidebar::new();
     sidebar.sync(&shell.core, 0);
     sidebar.add_project(&shell.core);
     harness.aqua.dispatch_wake(&mut harness.app, harness.id);

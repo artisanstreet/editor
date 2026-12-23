@@ -17,6 +17,8 @@ use artisan_api::{ProjectId, StepStatus, TextContent, daemon::Avatar};
 use editor_assets::AssetId;
 use std::rc::Rc;
 
+pub(crate) const ASSISTANT: &str = "artisan-daemon-card";
+
 pub(crate) fn assistant(
     theme: &ArtisanTheme,
     core: &Core,
@@ -145,7 +147,7 @@ pub(crate) fn assistant(
         .child(cards.build())
         .build()
         .with_key("daemon-card-scroll");
-    Some(frame(list, AlignItems::START, "artisan-daemon-card"))
+    Some(frame(list, AlignItems::START, ASSISTANT))
 }
 
 fn result_link(

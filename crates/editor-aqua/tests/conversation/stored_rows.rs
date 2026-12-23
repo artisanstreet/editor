@@ -372,6 +372,7 @@ fn a_mounted_notice_replaces_the_loading_row_when_its_page_arrives() {
         core.drain_with(|core, event| {
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(&core);
         conversation
             .view
             .as_ref()

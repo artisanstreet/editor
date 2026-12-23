@@ -2,16 +2,52 @@ use artisan_api::{
     DirListing, EngineConfig, EngineId, Project, ProjectId, RunStatus, Thread, ThreadId,
 };
 use editor_aqua::sidebar::geometry::{
-    HistoryPane, PageDirection, PageLoad, PageState, PaneDistances, page_direction,
+    Entries, Entry, OlderThreads, PageDirection, PageLoad, PageState, PaneDistances, page_direction,
 };
-use editor_aqua::sidebar::list::{AgeGroup, HostSnapshot, RowState, lists};
+use editor_aqua::sidebar::list::{HostSnapshot, Lists, RowData, RowState, Scene};
 use editor_aqua::sidebar::picker::FolderPicker;
 
-struct Host {
-    project: Project,
-    threads: Vec<Thread>,
-    waiting: Vec<ThreadId>,
-    working: Vec<ThreadId>,
+pub(super) struct Host {
+    pub(super) id: editor_core::HostId,
+    pub(super) projects: Vec<Project>,
+    pub(super) repository: Option<&'static str>,
+    pub(super) threads: Vec<Thread>,
+    pub(super) waiting: Vec<ThreadId>,
+    pub(super) working: Vec<ThreadId>,
+}
+
+impl Host {
+    pub(super) fn new(project: Project, threads: Vec<Thread>) -> Self {
+        Self {
+            id: editor_core::HostId(project.path.clone()),
+            projects: vec![project],
+            repository: Some("https://github.com/owner/repository/"),
+            threads,
+            waiting: Vec::new(),
+            working: Vec::new(),
+        }
+    }
+
+    fn listed(&self, open: Option<&ThreadId>, now: i64) -> Lists {
+        Lists::of(
+            &[self],
+            Scene {
+                selected: open.map(|thread| (&self.id, thread)),
+                query: "",
+                now,
+            },
+        )
+    }
+}
+
+pub(super) fn threads(entries: &Entries) -> Vec<&RowData> {
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Thread(row) => Some(row.as_ref()),
+            Entry::Project(_) | Entry::Heading(_) | Entry::Hit(_) => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -29,23 +65,27 @@ fn check_thread_visuals(selected: bool) {
     use aqua::{UiApp, prelude::DisplayItem};
     use aqua_text::{RunId, SharedFonts, SharedRuns};
     use aqua_ui::element::Container;
-    use editor_aqua::sidebar::{controller::Sidebar, list::RowData};
+    use editor_aqua::sidebar::{controller::Sidebar, list::Title};
     use editor_aqua::ui::theme::ArtisanTheme;
 
-    let sidebar = Sidebar::new(true);
+    let sidebar = Sidebar::new();
     let row = RowData {
         host: editor_core::HostId("test".into()),
-        group: editor_sidebar::grouping::GroupKey::folder(
-            &editor_core::HostId("test".into()),
-            &ProjectId::scratch(),
-        ),
-        repository: None,
+        group: std::rc::Rc::new(editor_sidebar::grouping::Group {
+            key: editor_sidebar::grouping::GroupKey::folder(
+                &editor_core::HostId("test".into()),
+                &ProjectId::scratch(),
+            ),
+            label: "project".into(),
+            remote: false,
+        }),
+        remote: false,
         engine: EngineId::Claude,
         activity: (0, 0),
-        face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),
-        title: "A long conversation title that should be shortened for the sidebar".into(),
-        subtitle: "project".into(),
+        title: Title::Named(
+            "A long conversation title that should be shortened for the sidebar".into(),
+        ),
         project: ProjectId::new(),
         state: RowState::Working,
         selected,
@@ -53,7 +93,7 @@ fn check_thread_visuals(selected: bool) {
         matched: Vec::new(),
     };
     let factory = sidebar.thread_visual_factory(&ArtisanTheme::resolved(), false);
-    let visuals = factory(&row, None, editor_ui::project_mark::Forge::Folder);
+    let visuals = factory(&row, row.title.as_str());
     let runs = SharedRuns::new();
     let fonts = SharedFonts::new();
     editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
@@ -91,7 +131,7 @@ fn check_thread_visuals(selected: bool) {
     );
     assert_eq!(
         layout.source_len(),
-        row.title.len(),
+        row.title.as_str().len(),
         "truncation should preserve the full title (selected = {selected})"
     );
     drop(registry);
@@ -115,11 +155,7 @@ fn check_thread_visuals(selected: bool) {
     ] {
         let mut theme = ArtisanTheme::resolved();
         theme.interaction.motion = policy;
-        let reduced = sidebar.thread_visual_factory(&theme, host_reduced)(
-            &row,
-            None,
-            editor_ui::project_mark::Forge::Folder,
-        );
+        let reduced = sidebar.thread_visual_factory(&theme, host_reduced)(&row, row.title.as_str());
         let dot = reduced.dot.expect("reduced motion keeps the working dot");
         let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
         app.set_viewport(90.0, 100.0, 1.0);
@@ -145,7 +181,7 @@ fn dispatch_reports_visible_changes_and_ignores_idempotent_actions() {
 
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let mut sidebar = Sidebar::new(true);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&core, 0);
     assert!(!dispatch(&mut sidebar, &mut core, ViewAction::DismissError));
     assert!(!dispatch(
@@ -156,44 +192,21 @@ fn dispatch_reports_visible_changes_and_ignores_idempotent_actions() {
     assert!(!sidebar.drain(&mut core, 0));
 }
 
-#[test]
-fn history_motion_runs_to_its_end_and_reports_one_final_rebuild() {
-    use editor_aqua::sidebar::controller::Sidebar;
-    use std::time::{Duration, Instant};
-
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let mut sidebar = Sidebar::new(true);
-    let start = Instant::now();
-    assert!(!sidebar.advance_motion(start, false));
-    sidebar.toggle_history(&mut core);
-    assert!(sidebar.history_visible());
-    assert!(sidebar.advance_motion(start + Duration::from_millis(100), false));
-    assert!(sidebar.history_fraction > 0.0 && sidebar.history_fraction < 1.0);
-    assert!(sidebar.advance_motion(start + Duration::from_secs(2), false));
-    test_support::assert_near!(sidebar.history_fraction, 1.0);
-    assert!(sidebar.advance_motion(start + Duration::from_secs(3), false));
-    assert!(!sidebar.advance_motion(start + Duration::from_secs(4), false));
-    sidebar.toggle_history(&mut core);
-    assert!(sidebar.advance_motion(start + Duration::from_secs(10), true));
-    test_support::assert_near!(sidebar.history_fraction, 0.0);
-    assert!(sidebar.advance_motion(start + Duration::from_secs(11), true));
-    assert!(!sidebar.advance_motion(start + Duration::from_secs(12), true));
-    assert!(!sidebar.history_visible());
-}
-
 impl HostSnapshot for Host {
-    fn host_id(&self) -> editor_core::HostId {
-        editor_core::HostId(self.project.path.clone())
+    fn host_id(&self) -> &editor_core::HostId {
+        &self.id
     }
-    fn threads(&self) -> Vec<&Thread> {
-        self.threads.iter().collect()
+    fn threads(&self) -> impl Iterator<Item = &Thread> {
+        self.threads.iter()
+    }
+    fn thread(&self, id: &ThreadId) -> Option<&Thread> {
+        self.threads.iter().find(|thread| thread.id == *id)
     }
     fn project(&self, id: &ProjectId) -> Option<&Project> {
-        (&self.project.id == id).then_some(&self.project)
+        self.projects.iter().find(|project| project.id == *id)
     }
     fn repository_url(&self, _: &ProjectId) -> Option<&str> {
-        Some("https://github.com/owner/repository/")
+        self.repository
     }
     fn is_waiting(&self, id: &ThreadId) -> bool {
         self.waiting.contains(id)
@@ -206,7 +219,7 @@ impl HostSnapshot for Host {
     }
 }
 
-fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
+pub(super) fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
     Thread {
         id: ThreadId::new(),
         project_id: project.clone(),
@@ -230,11 +243,7 @@ fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
 
 #[test]
 fn project_threads_merge_across_forges_without_losing_ownership() {
-    use editor_aqua::sidebar::{
-        faces::Face,
-        geometry::{Entry, ThreadLayout, entry_keys, face_entries},
-        list::Lists,
-    };
+    use editor_aqua::sidebar::faces::Face;
     let forge = |path: &str, seq, age| {
         let project = Project {
             id: ProjectId::new(),
@@ -248,53 +257,39 @@ fn project_threads_merge_across_forges_without_losing_ownership() {
         work.id = ThreadId::from("shared-id");
         let mut done = thread(&project.id, seq - 1, age + 10);
         done.settled_seq = done.activity_seq;
-        Host {
-            project,
-            threads: vec![work, done],
-            waiting: vec![],
-            working: vec![],
-        }
+        Host::new(project, vec![work, done])
     };
     let desktop = forge("/desktop", 800, 200);
     let mini = forge("/mini", 10, 100);
-    let selected = mini.host_id();
-    let combined = Lists::combined(
-        [&desktop, &mini].into_iter(),
-        Some((&selected, &mini.threads[0].id)),
-        1_000_000_000,
-    );
-    let working = face_entries(&combined.for_face(&desktop, Face::Working));
-    let [
-        Entry::Project { label, .. },
-        Entry::Thread(newest, ThreadLayout::Grouped),
-        Entry::Gap(_),
-        Entry::Thread(older, ThreadLayout::Grouped),
-    ] = working.as_slice()
-    else {
-        panic!("expected one repository and both machines' rows: {working:?}");
+    let scene = |query| Scene {
+        selected: Some((&mini.id, &mini.threads[0].id)),
+        query,
+        now: 1_000_000_000,
     };
-    assert_eq!(label, "owner/repository");
-    assert_eq!(newest.host, selected);
-    assert!(newest.selected);
-    assert_eq!(older.host, desktop.host_id());
-    assert!(!older.selected);
-    let keys = entry_keys(&working);
-    assert_ne!(keys[1], keys[3]);
+    let combined = Lists::of(&[&desktop, &mini], scene(""));
+    let working = combined.entries(&desktop, Face::Working);
+    let labels: Vec<_> = working
+        .sections()
+        .map(|section| section.group.label.as_str())
+        .collect();
+    assert_eq!(labels, ["owner/repository"], "one repository, one group");
+    let rows = threads(&working);
+    let [newest, older] = rows.as_slice() else {
+        panic!("expected both machines' rows: {rows:?}");
+    };
+    assert_eq!((&newest.host, newest.selected), (&mini.id, true));
+    assert_eq!((&older.host, older.selected), (&desktop.id, false));
+    assert_ne!(working.key(1), working.key(2));
+    assert_eq!(threads(&combined.entries(&mini, Face::Working)), rows);
+    assert_eq!(threads(&combined.entries(&desktop, Face::Settled)).len(), 2);
+    let filtered = Lists::of(&[&desktop, &mini], scene("thread 800"));
+    let found = filtered.entries(&mini, Face::Working);
     assert_eq!(
-        working,
-        face_entries(&combined.for_face(&mini, Face::Working))
-    );
-    let settled = face_entries(&combined.for_face(&desktop, Face::Settled));
-    assert_eq!(
-        settled
+        threads(&found)
             .iter()
-            .filter(|entry| matches!(entry, Entry::Thread(..)))
-            .count(),
-        2
-    );
-    let filtered = combined.searched("thread 800");
-    assert!(
-        matches!(face_entries(&filtered.for_face(&mini,Face::Working)).as_slice(),[Entry::Project {..},Entry::Thread(row,_)] if row.host == desktop.host_id())
+            .map(|row| &row.host)
+            .collect::<Vec<_>>(),
+        [&desktop.id]
     );
 }
 
@@ -368,15 +363,10 @@ fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
 }
 
 #[test]
-fn projection_prioritizes_live_state_and_preserves_history_age() {
-    let project = Project {
-        id: ProjectId::new(),
-        path: "/work".into(),
-        name: "work".into(),
-        seq: 0,
-        created_at: 0,
-        removed: false,
-    };
+fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
+    use editor_aqua::sidebar::faces::Face;
+
+    let project = work_project(&ProjectId::new(), 0, false);
     let day = 86_400_000;
     let mut waiting = thread(&project.id, 5, day * 2);
     waiting.parked_until = Some(1_000_000_001);
@@ -385,27 +375,33 @@ fn projection_prioritizes_live_state_and_preserves_history_age() {
     settled.settled_seq = 4;
     let older = thread(&project.id, 3, day * 2);
     let live = waiting.id.clone();
-    let host = Host {
-        project,
-        threads: vec![older, settled, waiting],
-        waiting: vec![live.clone()],
-        working: vec![live],
+    let mut host = Host::new(project, vec![older, settled.clone(), waiting]);
+    host.waiting.push(live.clone());
+    host.working.push(live.clone());
+    let lists = host.listed(None, 1_000_000_000);
+    let working = lists.entries(&host, Face::Working);
+    let [row] = threads(&working)[..] else {
+        panic!("the older idle thread is not listed: {working:?}");
     };
-    let result = lists(&host, None, 1_000_000_000);
-    assert_eq!(result.inbox.len(), 1);
-    assert_eq!(result.inbox[0].state, RowState::Waiting);
-    assert_eq!(result.inbox[0].subtitle, "owner/repository");
-    assert_eq!(result.history.len(), 2);
-    assert_eq!(result.history[0].age, AgeGroup::LastDay);
-    assert_eq!(result.history[1].age, AgeGroup::LastThreeDays);
-    assert_eq!(result.next_tick, Some(1_000_000_000 + day));
+    assert_eq!((&row.id, row.state), (&live, RowState::Waiting));
+    assert_eq!(row.group.label, "owner/repository");
+    let done = lists.entries(&host, Face::Settled);
+    assert_eq!(
+        threads(&done).iter().map(|row| &row.id).collect::<Vec<_>>(),
+        [&settled.id]
+    );
+    assert_eq!(
+        lists.next_tick(),
+        None,
+        "none of these rows moves with time"
+    );
 }
 
 mod grouping;
 mod picker;
 
 #[test]
-fn paging_retries_only_after_scroll_and_closed_history_stops_older_loading() {
+fn paging_retries_only_after_scroll_and_hidden_threads_stop_older_loading() {
     let mut distances = PaneDistances {
         viewport_height: 400.0,
         above: 700.0,
@@ -415,12 +411,12 @@ fn paging_retries_only_after_scroll_and_closed_history_stops_older_loading() {
         load: PageLoad::Failed { scrolled: false },
         at_latest: true,
         has_older: true,
-        history: HistoryPane::Open,
+        older: OlderThreads::Shown,
     };
     assert_eq!(page_direction(distances, state), None);
     state.load = PageLoad::Failed { scrolled: true };
     assert_eq!(page_direction(distances, state), Some(PageDirection::Older));
-    state.history = HistoryPane::Closed;
+    state.older = OlderThreads::Hidden;
     assert_eq!(page_direction(distances, state), None);
     state.at_latest = false;
     distances.above = 0.0;
@@ -448,7 +444,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         project: None,
     });
     let first = core.host(&id).unwrap().instance();
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&core, 0);
     sidebar.add_project(&core);
     picker::legacy(&forge);
@@ -689,129 +685,47 @@ fn rail_hover_does_not_restart_an_active_animation() {
     );
 }
 
-mod spacer {
-    use editor_aqua::sidebar::geometry::{Entry, history_spacer};
-    use editor_aqua::ui::theme::ArtisanTheme;
-
-    fn column() -> Vec<Entry> {
-        vec![
-            Entry::Gap(10.0),
-            Entry::Spacer,
-            Entry::History,
-            Entry::Gap(2.0),
-            Entry::Gap(30.0),
-        ]
-    }
-
-    #[test]
-    fn closed_history_fills_the_space_above_the_footer() {
-        let spacer = history_spacer(&ArtisanTheme::resolved(), &column(), 500.0, 0.0);
-        assert!(
-            (spacer - (500.0 - 10.0 - Entry::History.height(&ArtisanTheme::resolved()))).abs()
-                < 1e-4
-        );
-    }
-
-    #[test]
-    fn open_history_leaves_room_for_the_rows_below() {
-        let spacer = history_spacer(&ArtisanTheme::resolved(), &column(), 500.0, 1.0);
-        assert!(
-            (spacer - (500.0 - 10.0 - Entry::History.height(&ArtisanTheme::resolved()) - 32.0))
-                .abs()
-                < 1e-4
-        );
-    }
-
-    #[test]
-    fn fraction_interpolates_between_closed_and_open() {
-        let closed = history_spacer(&ArtisanTheme::resolved(), &column(), 500.0, 0.0);
-        let open = history_spacer(&ArtisanTheme::resolved(), &column(), 500.0, 1.0);
-        let half = history_spacer(&ArtisanTheme::resolved(), &column(), 500.0, 0.5);
-        assert!((half - f32::midpoint(closed, open)).abs() < 1e-4);
-    }
-}
-
 #[test]
-fn settlement_moves_to_history_and_new_activity_returns_to_inbox() {
-    let project = Project {
-        id: ProjectId::new(),
-        path: "/work".into(),
-        name: "work".into(),
-        seq: 0,
-        created_at: 0,
-        removed: false,
-    };
+fn settling_moves_a_thread_to_the_settled_list_and_new_activity_returns_it() {
+    use editor_aqua::sidebar::faces::Face;
+
+    let project = work_project(&ProjectId::new(), 0, false);
     let record = thread(&project.id, 4, 0);
     let id = record.id.clone();
-    let mut host = Host {
-        project,
-        threads: vec![record],
-        waiting: vec![],
-        working: vec![],
+    let mut host = Host::new(project, vec![record]);
+    let shown = |host: &Host, open: Option<&ThreadId>, face| {
+        threads(&host.listed(open, 1_000_000_000).entries(host, face))
+            .into_iter()
+            .map(|row| (row.state, row.selected, row.settleable))
+            .collect::<Vec<_>>()
     };
-    let initial = lists(&host, Some(&id), 1_000_000_000);
-    assert!(initial.inbox[0].settleable);
+    assert_eq!(
+        shown(&host, Some(&id), Face::Working),
+        [(RowState::Idle, true, true)]
+    );
     host.threads[0].parked_until = Some(1_000_000_100);
-    let parked = lists(&host, None, 1_000_000_000);
-    assert_eq!(parked.inbox[0].state, RowState::Parked);
-    assert!(parked.inbox[0].settleable);
+    assert_eq!(
+        shown(&host, None, Face::Working),
+        [(RowState::Parked, false, true)]
+    );
     host.threads[0].parked_until = None;
-    host.threads[0].activity_at = 0;
-    let older = lists(&host, None, 1_000_000_000);
-    assert!(older.history[0].rows[0].settleable);
-    host.threads[0].activity_at = 1_000_000_000;
     host.threads[0].settled_seq = 4;
-    let settled = lists(&host, Some(&id), 1_000_000_000);
+    assert_eq!(shown(&host, Some(&id), Face::Working), []);
     assert_eq!(
-        settled.inbox,
-        <[editor_sidebar::list::RowData; 0]>::default()
+        shown(&host, Some(&id), Face::Settled),
+        [(RowState::Idle, true, false)]
     );
-    assert!(settled.history[0].rows[0].selected);
     host.threads[0].activity_seq = 5;
-    let resumed = lists(&host, Some(&id), 1_000_000_000);
-    assert_eq!(resumed.inbox[0].id, id);
     assert_eq!(
-        resumed.history,
-        <[editor_sidebar::list::HistoryGroup; 0]>::default()
+        shown(&host, Some(&id), Face::Working),
+        [(RowState::Failed, true, true)]
     );
+    assert_eq!(shown(&host, Some(&id), Face::Settled), []);
     host.working.push(id);
-    assert!(!lists(&host, None, 1_000_000_000).inbox[0].settleable);
-}
-
-#[test]
-fn scrolling_history_to_its_end_loads_older_threads_after_the_inbox_reports_its_own_position() {
-    use editor_aqua::sidebar::geometry::{PaneViewports, ThreadPane};
-
-    let state = PageState {
-        load: PageLoad::Ready,
-        at_latest: true,
-        has_older: true,
-        history: HistoryPane::Open,
-    };
-    let mut viewports = PaneViewports::default();
-    viewports.report(
-        ThreadPane::History,
-        PaneDistances {
-            viewport_height: 300.0,
-            above: 900.0,
-            below: 0.0,
-        },
-    );
-    viewports.report(
-        ThreadPane::Inbox,
-        PaneDistances {
-            viewport_height: 400.0,
-            above: 0.0,
-            below: 2000.0,
-        },
-    );
     assert_eq!(
-        viewports.direction(state),
-        Some(PageDirection::Older),
-        "the inbox's position must not replace where History was scrolled"
+        shown(&host, None, Face::Working),
+        [(RowState::Working, false, false)]
     );
-    viewports.forget(ThreadPane::History);
-    assert_eq!(viewports.direction(state), None);
 }
 
 #[test]
@@ -833,7 +747,7 @@ fn message_search_results_do_not_follow_a_switch_to_another_host() {
         host: first.id.clone(),
         project: None,
     });
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&core, 0);
     sidebar.search.borrow_mut().set_text("needle");
     sidebar.search_text(&core);
@@ -914,7 +828,7 @@ fn a_rename_failure_from_an_earlier_visit_to_the_same_host_is_not_shown_after_re
     };
     visit(&mut core, &first);
     let instance = core.host(&first.id).unwrap().instance();
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&core, 0);
     let thread = known_thread(&mut core, &first_forge, &first.id);
     sidebar.rename = Some(editor_aqua::sidebar::controller::ThreadTarget {
@@ -1009,14 +923,14 @@ fn a_rename_shows_in_the_sidebar_at_once_and_a_failure_restores_the_title() {
         host: config.id.clone(),
         project: None,
     });
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     let row_title = |sidebar: &Sidebar| {
         sidebar
             .lists
             .inbox
             .iter()
             .find(|row| row.id == id)
-            .map(|row| row.title.clone())
+            .map(|row| row.title.as_str().to_owned())
     };
     test_support::wait::wait_until(
         "the thread's row",
@@ -1123,7 +1037,7 @@ fn removing_a_merged_project_asks_every_computer_only_after_confirmation() {
         host: configs[0].id.clone(),
         project: None,
     });
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     let listed = |sidebar: &Sidebar| {
         sidebar
             .lists
@@ -1141,9 +1055,11 @@ fn removing_a_merged_project_asks_every_computer_only_after_confirmation() {
             listed(&sidebar).len() == 2
         },
     );
-    let group = sidebar.lists.inbox[0].group.clone();
+    let inbox = sidebar.lists.inbox.iter();
+    let groups: Vec<_> = inbox.map(|row| row.group.key.clone()).collect();
+    let group = groups[0].clone();
     assert_eq!(
-        sidebar.lists.inbox[1].group, group,
+        groups[1], group,
         "the two computers' folders show as one project"
     );
     dispatch(
@@ -1209,11 +1125,260 @@ fn removing_a_merged_project_asks_every_computer_only_after_confirmation() {
     );
 }
 
-fn stub_forge() -> test_support::editor::forge::StubForge {
+struct DrawnList {
+    app: aqua::UiApp,
+    actions: std::rc::Rc<std::cell::RefCell<Vec<editor_aqua::sidebar::view::ViewAction>>>,
+}
+
+impl DrawnList {
+    fn draw(
+        sidebar: &mut editor_aqua::sidebar::controller::Sidebar,
+        core: &mut editor_aqua::core::Core,
+    ) -> Self {
+        let actions = std::rc::Rc::default();
+        let view = Self::view(sidebar, core, &actions);
+        let drawn = Self {
+            app: test_support::editor::ui::mounted(280.0, 700.0, view),
+            actions,
+        };
+        drawn.deliver(sidebar, core);
+        drawn
+    }
+
+    fn draw_again(
+        &mut self,
+        sidebar: &mut editor_aqua::sidebar::controller::Sidebar,
+        core: &mut editor_aqua::core::Core,
+    ) {
+        let view = Self::view(sidebar, core, &self.actions);
+        self.app.refresh(vec![view]).expect("refresh the list");
+        self.app.layout().expect("lay out the refreshed list");
+        self.deliver(sidebar, core);
+    }
+
+    fn view(
+        sidebar: &editor_aqua::sidebar::controller::Sidebar,
+        core: &editor_aqua::core::Core,
+        actions: &std::rc::Rc<std::cell::RefCell<Vec<editor_aqua::sidebar::view::ViewAction>>>,
+    ) -> aqua_ui::element::Element {
+        use editor_aqua::sidebar::{faces::Face, geometry::ThreadPane, view};
+        let host = sidebar.host_data(core).expect("a computer is active");
+        let sink = std::rc::Rc::clone(actions);
+        view::thread_entries_view(
+            sidebar,
+            core,
+            &editor_aqua::ui::theme::ArtisanTheme::resolved(),
+            view::ThreadViewport {
+                left: 0.0,
+                top: 0.0,
+            },
+            sidebar.lists.entries(host, Face::Working),
+            ThreadPane::Inbox,
+            true,
+            std::rc::Rc::new(|_| None),
+            std::rc::Rc::new(move |action| sink.borrow_mut().push(action)),
+        )
+        .expect("the active computer has a list")
+    }
+
+    fn deliver(
+        &self,
+        sidebar: &mut editor_aqua::sidebar::controller::Sidebar,
+        core: &mut editor_aqua::core::Core,
+    ) {
+        for action in self.actions.take() {
+            editor_aqua::sidebar::view::dispatch(sidebar, core, action);
+        }
+    }
+}
+
+#[test]
+fn opening_a_thread_on_another_computer_keeps_older_threads_loading() {
+    use artisan_api::{ThreadCursor, ThreadsPage};
+    use editor_aqua::core::Screen;
+    use editor_aqua::sidebar::controller::Sidebar;
+    use test_support::editor::core::stub_host;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
+    let cursor = |activity_seq| {
+        Some(ThreadCursor {
+            activity_seq,
+            id: ThreadId("cursor".into()),
+        })
+    };
+    let work = ProjectId::new();
+    let listed = [thread(&work, 100, 0), thread(&work, 101, 0)];
+    let forges = [(&listed[0], None), (&listed[1], cursor(50))].map(|(thread, threads_next)| {
+        forge_with(artisan_api::State {
+            projects: vec![work_project(&work, 1, false)],
+            threads: vec![thread.clone()],
+            threads_next,
+            ..test_support::editor::forge::empty_state()
+        })
+    });
+    let configs = [
+        stub_host("desk", "Desk", &forges[0]),
+        stub_host("mini", "Mini", &forges[1]),
+    ];
+    for config in &configs {
+        connect_live(&mut core, config);
+    }
+    core.navigate(Screen::Thread {
+        host: configs[0].id.clone(),
+        thread: listed[0].id.clone(),
+    });
+    let mut sidebar = Sidebar::new();
+    sidebar.sync(&core, 0);
+    assert_eq!(sidebar.lists.inbox.iter().count(), 2);
+    let mut drawn = DrawnList::draw(&mut sidebar, &mut core);
+    let page = forges[1].take("GET", "/threads");
+
+    core.navigate(Screen::Thread {
+        host: configs[1].id.clone(),
+        thread: listed[1].id.clone(),
+    });
+    sidebar.drain(&mut core, 0);
+    drawn.draw_again(&mut sidebar, &mut core);
+    let mut settled = thread(&work, 40, 0);
+    settled.settled_seq = settled.activity_seq;
+    page.respond(ThreadsPage {
+        threads: vec![settled],
+        runs: Vec::new(),
+        next: cursor(40),
+        newer: false,
+    });
+    test_support::wait::wait_until(
+        "the page after the one that arrived",
+        std::time::Duration::from_secs(10),
+        || {
+            core.drain_with(|_, _| {});
+            sidebar.drain(&mut core, 0);
+            forges[1].asked("GET", "/threads")
+        },
+    );
+}
+
+struct OneProject {
+    core: editor_aqua::core::Core,
+    sidebar: editor_aqua::sidebar::controller::Sidebar,
+    forge: test_support::editor::forge::StubForge,
+    clock: std::sync::Arc<test_support::clock::ManualClock>,
+    host: editor_aqua::core::HostId,
+    project: ProjectId,
+    _directory: tempfile::TempDir,
+}
+
+impl OneProject {
+    fn drawn() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let clock = test_support::clock::ManualClock::starting_at(0);
+        let mut core = test_support::editor::core::test_core_with_clock(
+            &directory.path().join("editor"),
+            clock.clock(),
+        );
+        let project = ProjectId::new();
+        let forge = forge_with(artisan_api::State {
+            projects: vec![work_project(&project, 1, false)],
+            threads: vec![thread(&project, 100, 0)],
+            ..test_support::editor::forge::empty_state()
+        });
+        let config = test_support::editor::core::stub_host("desk", "Desk", &forge);
+        connect_live(&mut core, &config);
+        core.navigate(editor_aqua::core::Screen::NewThread {
+            host: config.id.clone(),
+            project: None,
+        });
+        let mut sidebar = editor_aqua::sidebar::controller::Sidebar::new();
+        sidebar.sync(&core, 0);
+        DrawnList::draw(&mut sidebar, &mut core);
+        Self {
+            core,
+            sidebar,
+            forge,
+            clock,
+            host: config.id,
+            project,
+            _directory: directory,
+        }
+    }
+
+    fn drain(&mut self) -> bool {
+        self.core.drain_with(|_, _| {});
+        let now = self.core.clock().timestamp();
+        self.sidebar.drain(&mut self.core, now)
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        test_support::wait::wait_until(what, std::time::Duration::from_secs(10), || {
+            self.drain();
+            done(self)
+        });
+    }
+
+    fn host(&self) -> &editor_aqua::core::HostData {
+        self.core.host(&self.host).expect("the computer is listed")
+    }
+}
+
+#[test]
+fn a_project_that_changes_reads_its_icon_again_without_scrolling() {
+    let mut drawn = OneProject::drawn();
+    let icon = format!("/projects/{}/icon", drawn.project);
+    drawn
+        .forge
+        .take("GET", &icon)
+        .respond(serde_json::Value::Null);
+    drawn.until("the first icon answer", |drawn| {
+        drawn
+            .host()
+            .project_icon_standing(&drawn.project)
+            .answered()
+    });
+    assert!(!drawn.forge.asked("GET", &icon));
+    drawn.forge.publish(artisan_api::Event::Project {
+        project: work_project(&drawn.project, 102, false),
+    });
+    drawn.until("the icon read again", |drawn| {
+        drawn.forge.asked("GET", &icon)
+    });
+}
+
+#[test]
+fn a_project_read_that_keeps_failing_is_retried_while_nothing_else_happens() {
+    for read in ["repository", "icon"] {
+        let mut drawn = OneProject::drawn();
+        let path = format!("/projects/{}/{read}", drawn.project);
+        for retry in [5_000, 10_000, 15_000] {
+            drawn.forge.take("GET", &path).fail(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the database is busy",
+            );
+            test_support::wait::wait_until(
+                "a frame that schedules the retry",
+                std::time::Duration::from_secs(10),
+                || drawn.drain() && drawn.sidebar.next_tick() == Some(retry),
+            );
+            drawn.drain();
+            assert!(!drawn.forge.asked("GET", &path), "{read} waits for {retry}");
+            drawn.clock.advance(std::time::Duration::from_secs(5));
+            drawn.until("the read sent again", |drawn| {
+                drawn.forge.asked("GET", &path)
+            });
+        }
+    }
+}
+
+fn forge_with(state: artisan_api::State) -> test_support::editor::forge::StubForge {
     editor_aqua::core::runtime::runtime().block_on(test_support::editor::forge::StubForge::serve(
-        test_support::editor::forge::empty_state(),
+        state,
         axum::Router::new(),
     ))
+}
+
+fn stub_forge() -> test_support::editor::forge::StubForge {
+    forge_with(test_support::editor::forge::empty_state())
 }
 
 fn connect_live(core: &mut editor_aqua::core::Core, config: &editor_aqua::core::HostConfig) {

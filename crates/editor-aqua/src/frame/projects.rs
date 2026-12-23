@@ -9,6 +9,12 @@ pub(crate) struct Titles {
     observe_calls: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Typing {
+    pub(crate) title: String,
+    pub(crate) shown: String,
+}
+
 enum Phase {
     Waiting,
     Typing(Typewriter),
@@ -41,6 +47,26 @@ impl Titles {
             }
         });
         refresh
+    }
+
+    pub(crate) fn typing(&self, now: Instant, reduced: bool) -> HashMap<ThreadId, Typing> {
+        self.pending
+            .iter()
+            .filter_map(|(id, phase)| match phase {
+                Phase::Typing(typing) if !reduced => {
+                    let mut shown = typing.text().to_owned();
+                    typing.reveal(&mut shown, now);
+                    Some((
+                        id.clone(),
+                        Typing {
+                            title: typing.text().to_owned(),
+                            shown,
+                        },
+                    ))
+                }
+                Phase::Typing(_) | Phase::Waiting => None,
+            })
+            .collect()
     }
 
     pub(crate) fn reveal(&self, id: &ThreadId, text: &mut String, now: Instant, reduced: bool) {

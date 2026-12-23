@@ -222,6 +222,7 @@ fn a_reset_forgets_the_parked_threads_of_its_host() {
     assert_eq!(conversation.parked.len(), 1);
 
     conversation.host_event(&core, &HostEvent::Reset, false);
+    conversation.finish_events(&core);
 
     assert!(conversation.parked.is_empty());
 }

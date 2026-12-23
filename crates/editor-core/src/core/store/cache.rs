@@ -134,7 +134,7 @@ impl Core {
                 host: recent.host.clone(),
                 thread: recent.thread.clone(),
             });
-            self.events.push(super::CoreEvent::ScreenChanged);
+            self.screen_changed();
         }
         self.cache.recent.replace(Some(Arc::new(recent)));
     }

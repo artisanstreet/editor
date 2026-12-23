@@ -45,6 +45,8 @@ const STANDARD: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
 const GENTLE: CubicBezier = CubicBezier::new(0.45, 0.0, 0.55, 1.0);
 
 pub const SCREEN: &str = "lost-screen";
+pub(crate) const COVER: &str = "lost-cover";
+pub(crate) const BODY: &str = "workspace-body";
 pub const WORDMARK: &str = "lost-wordmark";
 pub const GEAR: &str = "lost-settings";
 pub const FIX: &str = "lost-fix";
@@ -69,6 +71,14 @@ pub enum Reach {
 pub struct Workspace {
     pub(crate) opacity: f32,
     pub(crate) scale: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Uncovered,
+    Leaving,
+    Alone,
+    Returning,
 }
 
 impl Phase {
@@ -120,8 +130,13 @@ impl Phase {
     }
 
     #[must_use]
-    pub(crate) const fn covers(self) -> bool {
-        matches!(self, Self::Away { .. } | Self::Returning { .. })
+    pub(crate) fn standing(self, now: Instant, reduced: bool) -> Standing {
+        match self {
+            Self::Connected | Self::Suspect { .. } => Standing::Uncovered,
+            Self::Away { .. } if self.workspace(now, reduced).is_some() => Standing::Leaving,
+            Self::Away { .. } => Standing::Alone,
+            Self::Returning { .. } => Standing::Returning,
+        }
     }
 
     #[must_use]
@@ -247,6 +262,7 @@ struct Presentation {
 #[derive(Debug, Default)]
 pub struct LostScreen {
     presented: Option<Presentation>,
+    built: Option<Standing>,
     ever_live: bool,
     settings: Rc<Cell<bool>>,
     fix: Rc<RefCell<Option<(HostId, Fix)>>>,
@@ -348,6 +364,16 @@ impl LostScreen {
 
     pub(crate) const fn reset(&mut self) {
         self.presented = None;
+        self.built = None;
+    }
+
+    pub(crate) const fn build(&mut self, standing: Standing) {
+        self.built = Some(standing);
+    }
+
+    #[must_use]
+    pub(crate) const fn built(&self) -> Option<Standing> {
+        self.built
     }
 
     #[must_use]
@@ -355,19 +381,21 @@ impl LostScreen {
         self.presented.map_or(Phase::Connected, |view| view.phase)
     }
 
-    pub fn dispatch(&mut self, core: &mut Core) {
+    pub fn dispatch(&mut self, core: &mut Core) -> bool {
         if self.settings.replace(false) {
             core.navigate(Screen::Settings(SettingsPage::General));
         }
-        let fix = self.fix.borrow_mut().take();
+        let Some((host, fix)) = self.fix.borrow_mut().take() else {
+            return false;
+        };
         match fix {
-            Some((host, Fix::UpdateForge)) => {
+            Fix::UpdateForge => {
                 if let Some(host) = core.host_mut(&host) {
                     host.update_forge();
                 }
             }
-            Some((_, Fix::UpdateEditor)) => self.update_editor(core),
-            Some((host, Fix::PairAgain)) => {
+            Fix::UpdateEditor => self.update_editor(core),
+            Fix::PairAgain => {
                 self.pairing = None;
                 match core.pair_again(&host) {
                     Ok(PairAgain::Pairing) => {}
@@ -384,8 +412,8 @@ impl LostScreen {
                     }
                 }
             }
-            None => {}
         }
+        true
     }
 
     #[cfg(target_os = "ios")]
@@ -490,7 +518,7 @@ impl LostScreen {
         if gear > 0.0 {
             layer = layer.child(self.gear(cover.theme, gear));
         }
-        layer.build().debug_selector(SCREEN)
+        layer.build().with_key(COVER).debug_selector(SCREEN)
     }
 
     fn gear(&self, theme: &ArtisanTheme, shown: f32) -> Element {

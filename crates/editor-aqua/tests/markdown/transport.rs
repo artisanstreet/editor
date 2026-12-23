@@ -319,6 +319,7 @@ fn stored_conversation_transaction(
         core.drain_with(|core, event| {
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(core);
         conversation.drain(core);
         assert!(Instant::now() < deadline, "stored item delivery deadline");
         std::thread::yield_now();
@@ -537,6 +538,7 @@ fn stored_conversation_transaction(
         core.drain_with(|core, event| {
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(core);
         assert!(Instant::now() < deadline, "stored item update deadline");
         std::thread::yield_now();
     }

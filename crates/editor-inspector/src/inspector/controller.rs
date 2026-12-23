@@ -77,19 +77,19 @@ impl Inspector {
                     self.sync_summary(core);
                     true
                 }
-                HostEvent::ThreadSummaryChanged { thread_id } if thread_id == thread => {
+                HostEvent::ThreadSummaryChanged { thread_id, .. } if thread_id == thread => {
                     self.sync_summary(core);
                     true
                 }
-                HostEvent::Changed | HostEvent::ThreadChanged { .. } => true,
-                HostEvent::ImagesChanged
+                HostEvent::Changed(_)
+                | HostEvent::ThreadChanged { .. }
+                | HostEvent::ImagesChanged
                 | HostEvent::EngineInstall { .. }
                 | HostEvent::ThreadSummaryChanged { .. }
                 | HostEvent::WslDistro { .. }
                 | HostEvent::Item(_)
                 | HostEvent::Live { .. }
-                | HostEvent::EditorCall { .. }
-                | HostEvent::Snapshot(_) => changed,
+                | HostEvent::EditorCall { .. } => changed,
             },
             CoreEvent::ScreenChanged
             | CoreEvent::HostsChanged

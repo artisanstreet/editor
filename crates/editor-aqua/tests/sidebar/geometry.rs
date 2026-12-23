@@ -1,192 +1,195 @@
-use artisan_api::{ProjectId, ThreadId};
+use super::sidebar::{Host, thread, threads};
+use artisan_api::{ItemId, Project, ProjectId, TextHit, Thread, ThreadId};
 use editor_aqua::sidebar::{
-    geometry::{Entry, ThreadLayout, entries, entry_keys},
-    list::{AgeGroup, HistoryGroup, Lists, RowData, RowState},
+    faces::Face,
+    geometry::{Entries, Entry},
+    list::{HitRow, Lists, Scene},
 };
 
-fn row(project: &ProjectId, title: &str) -> RowData {
-    RowData {
-        host: editor_core::HostId("test".into()),
-        group: editor_sidebar::grouping::GroupKey::folder(
-            &editor_core::HostId("test".into()),
-            project,
-        ),
-        repository: None,
-        engine: artisan_api::EngineId::Claude,
-        activity: (0, 0),
-        face: editor_sidebar::faces::Face::Working,
-        id: ThreadId::new(),
-        title: title.to_owned(),
-        subtitle: "Shared project label".to_owned(),
-        project: project.clone(),
-        state: RowState::Idle,
-        selected: false,
-        settleable: true,
-        matched: Vec::new(),
+const NOW: i64 = 1_000_000_000;
+
+fn project(name: &str) -> Project {
+    Project {
+        id: ProjectId::from(name),
+        path: format!("/work/{name}"),
+        name: name.to_owned(),
+        seq: 0,
+        created_at: 0,
+        removed: false,
     }
 }
 
-#[test]
-fn inbox_groups_by_project_identity_preserving_activity_order_and_history() {
-    let a = ProjectId::new();
-    let b = ProjectId::new();
-    let scratch = ProjectId::scratch();
-    let a1 = row(&a, "newest a");
-    let b1 = row(&b, "newest b");
-    let a2 = row(&a, "older a");
-    let scratch1 = row(&scratch, "no project");
-    let b2 = row(&b, "older b");
-    let history = row(&a, "settled");
-    let lists = Lists {
-        inbox: vec![
-            a1.clone(),
-            b1.clone(),
-            a2.clone(),
-            scratch1.clone(),
-            b2.clone(),
-        ],
-        history: vec![HistoryGroup {
-            age: AgeGroup::LastThreeDays,
-            rows: vec![history.clone()],
-        }],
-        hits: Vec::new(),
-        next_tick: None,
-    };
-    let closed = entries(&lists, false);
-    let projects: Vec<_> = closed
+fn titled(project: &str, seq: u64, title: &str) -> Thread {
+    Thread {
+        title: Some(title.to_owned()),
+        ..thread(&ProjectId::from(project), seq, 0)
+    }
+}
+
+fn host(projects: &[&str], threads: Vec<Thread>) -> Host {
+    let mut host = Host::new(project(projects[0]), threads);
+    host.projects = projects.iter().map(|name| project(name)).collect();
+    host
+}
+
+fn listed(host: &Host, query: &str) -> Lists {
+    Lists::of(
+        &[host],
+        Scene {
+            selected: None,
+            query,
+            now: NOW,
+        },
+    )
+}
+
+fn kinds(entries: &Entries) -> Vec<&'static str> {
+    entries
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::Project { id, .. } => Some(id.clone()),
-            Entry::Thread(..)
-            | Entry::Hit(_)
-            | Entry::History
-            | Entry::Heading(_)
-            | Entry::Gap(_)
-            | Entry::Spacer => None,
+        .map(|entry| match entry {
+            Entry::Project(_) => "project",
+            Entry::Thread(_) => "thread",
+            Entry::Heading(_) => "heading",
+            Entry::Hit(_) => "hit",
         })
-        .collect();
-    assert_eq!(projects, vec![a, b, scratch]);
-    let threads: Vec<_> = closed
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Thread(row, ThreadLayout::Grouped) => Some(row.id.clone()),
-            Entry::Thread(..)
-            | Entry::Hit(_)
-            | Entry::Project { .. }
-            | Entry::History
-            | Entry::Heading(_)
-            | Entry::Gap(_)
-            | Entry::Spacer => None,
-        })
-        .collect();
-    assert_eq!(threads, vec![a1.id, a2.id, b1.id, b2.id, scratch1.id]);
-    let keys = entry_keys(&closed);
-    assert_eq!(
-        keys.len(),
-        keys.iter().collect::<std::collections::HashSet<_>>().len()
-    );
-    let open = entries(&lists, true);
-    let history_entries: Vec<_> = open
-        .iter()
-        .skip_while(|entry| !matches!(entry, Entry::History))
-        .filter_map(|entry| match entry {
-            Entry::Thread(row, ThreadLayout::Standalone) => Some(row.id.clone()),
-            Entry::Thread(..)
-            | Entry::Hit(_)
-            | Entry::Project { .. }
-            | Entry::History
-            | Entry::Heading(_)
-            | Entry::Gap(_)
-            | Entry::Spacer => None,
-        })
-        .collect();
-    assert_eq!(history_entries, vec![history.id]);
+        .collect()
 }
 
 #[test]
-fn a_search_ranks_fuzzy_matches_from_inbox_and_history_and_marks_what_matched() {
-    let project = ProjectId::from("editor");
-    let lists = || Lists {
-        inbox: vec![
-            row(&project, "Subagent status and breadcrumb title bugs"),
-            row(&project, "Installer binary"),
+fn projects_follow_their_latest_activity_and_only_gaps_separate_their_threads() {
+    let mut settled = titled("a", 1, "settled");
+    settled.settled_seq = 1;
+    let mut host = host(
+        &["a", "b", "scratch"],
+        vec![
+            titled("b", 2, "older b"),
+            titled("scratch", 3, "no project"),
+            titled("a", 4, "older a"),
+            titled("b", 5, "newest b"),
+            titled("a", 6, "newest a"),
+            settled,
         ],
-        history: vec![HistoryGroup {
-            age: AgeGroup::LastDay,
-            rows: vec![
-                row(&project, "Gradient BUTTON variants"),
-                row(&project, "Status line wording"),
-            ],
-        }],
-        hits: Vec::new(),
-        next_tick: Some(7),
+    );
+    host.repository = None;
+    let lists = listed(&host, "");
+    let entries = lists.entries(&host, Face::Working);
+    let titles: Vec<_> = threads(&entries)
+        .into_iter()
+        .map(|row| row.title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        ["newest a", "older a", "newest b", "older b", "no project"]
+    );
+    assert_eq!(
+        kinds(&entries),
+        [
+            "project", "thread", "thread", "project", "thread", "thread", "project", "thread"
+        ]
+    );
+    let leads: Vec<_> = (0..entries.len())
+        .map(|index| entries.lead(index))
+        .collect();
+    let [first, headed, spaced, grouped, ..] = leads[..] else {
+        panic!("eight entries have eight leads: {leads:?}");
     };
-    let found = |query: &str| {
-        let found = lists().searched(query);
-        assert_eq!(found.history, <[HistoryGroup; 0]>::default());
-        found
-            .inbox
+    test_support::assert_near!(first, 0.0);
+    test_support::assert_near!(headed, 0.0);
+    assert!(0.0 < spaced && spaced < grouped, "{leads:?}");
+    assert_eq!(leads[3..6], [grouped, headed, spaced]);
+    assert_eq!(
+        kinds(&lists.entries(&host, Face::Settled)),
+        ["project", "thread"]
+    );
+}
+
+#[test]
+fn a_search_finds_fuzzy_matches_in_every_thread_and_marks_what_matched() {
+    let mut old = titled("editor", 3, "Gradient BUTTON variants");
+    old.activity_at = 0;
+    let mut settled = titled("editor", 4, "Status line wording");
+    settled.settled_seq = 4;
+    let host = host(
+        &["editor"],
+        vec![
+            titled("editor", 1, "Subagent status and breadcrumb title bugs"),
+            titled("editor", 2, "Installer binary"),
+            old,
+            settled,
+        ],
+    );
+    let found = |query: &str, face| {
+        threads(&listed(&host, query).entries(&host, face))
             .into_iter()
             .map(|row| {
-                let marks: Vec<String> = row
+                let title = row.title.as_str();
+                let marks: Vec<_> = row
                     .matched
                     .iter()
                     .map(|range| {
-                        row.title
+                        title
                             .get(range.clone())
                             .expect("the test text slices on a char boundary")
                             .to_owned()
                     })
                     .collect();
-                (row.title, marks)
+                (title.to_owned(), marks)
             })
             .collect::<Vec<_>>()
     };
-    let titles = |query: &str| {
-        found(query)
+    let titles = |query: &str, face| {
+        found(query, face)
             .into_iter()
             .map(|row| row.0)
             .collect::<Vec<_>>()
     };
 
-    let unfiltered = lists().searched("  ");
-    assert_eq!((unfiltered.inbox.len(), unfiltered.history.len()), (2, 1));
     assert_eq!(
-        found("status"),
+        titles("  ", Face::Working),
         [
-            ("Status line wording".to_owned(), vec!["Status".to_owned()]),
-            (
-                "Subagent status and breadcrumb title bugs".to_owned(),
-                vec!["status".to_owned()]
-            ),
-        ]
+            "Installer binary",
+            "Subagent status and breadcrumb title bugs"
+        ],
+        "a blank search is no search"
     );
     assert_eq!(
-        found("button grad"),
+        found("status", Face::Working),
         [(
-            "Gradient BUTTON variants".to_owned(),
-            vec!["Grad".to_owned(), "BUTTON".to_owned()]
+            "Subagent status and breadcrumb title bugs".to_owned(),
+            vec!["status".to_owned()]
         )]
     );
     assert_eq!(
-        titles("sbgt brd"),
+        found("status", Face::Settled),
+        [("Status line wording".to_owned(), vec!["Status".to_owned()])]
+    );
+    assert_eq!(
+        found("button grad", Face::Working),
+        [(
+            "Gradient BUTTON variants".to_owned(),
+            vec!["Grad".to_owned(), "BUTTON".to_owned()]
+        )],
+        "an old thread that is not listed is still found"
+    );
+    assert_eq!(
+        titles("sbgt brd", Face::Working),
         ["Subagent status and breadcrumb title bugs"]
     );
-    assert_eq!(titles("shared label").len(), 4);
-    assert_eq!(titles("nothing here"), Vec::<String>::new());
+    assert_eq!(
+        titles("owner repository", Face::Working).len(),
+        3,
+        "a project name finds its threads"
+    );
+    assert_eq!(titles("nothing here", Face::Working), Vec::<String>::new());
 }
 
 #[test]
 fn message_hits_follow_the_thread_matches_under_their_own_heading() {
-    use artisan_api::{ItemId, TextHit};
-    use editor_aqua::sidebar::list::HitRow;
-
-    let project = ProjectId::from("editor");
     let hit = |snippet: &str, matched: (u32, u32)| {
         HitRow::of(&TextHit {
             thread_id: ThreadId::new(),
             thread_title: Some("Scene bound fix".into()),
-            project_id: project.clone(),
+            project_id: ProjectId::from("editor"),
             item_id: ItemId::new(),
             position: 7,
             created_at: 0,
@@ -201,77 +204,35 @@ fn message_hits_follow_the_thread_matches_under_their_own_heading() {
     assert_eq!(found.title, "Scene bound fix");
     assert_eq!(hit("short", (2, 40)), None);
 
-    let lists = Lists {
-        inbox: vec![row(&project, "Scene bound fix")],
-        history: Vec::new(),
-        hits: vec![found, hit("the scene bound is 512", (4, 15)).unwrap()],
-        next_tick: None,
+    let mut settled = titled("editor", 2, "Done");
+    settled.settled_seq = 2;
+    let settled_hit = HitRow {
+        thread: settled.id.clone(),
+        ..found.clone()
     };
-    let listed = entries(&lists, true);
-    let kinds: Vec<&str> = listed
-        .iter()
-        .map(|entry| match entry {
-            Entry::Project { .. } => "project",
-            Entry::Thread(..) => "thread",
-            Entry::Heading(_) => "heading",
-            Entry::Hit(_) => "hit",
-            Entry::Gap(_) => "gap",
-            Entry::History | Entry::Spacer => "history",
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        ["project", "thread", "gap", "heading", "hit", "gap", "hit"]
+    let host = host(
+        &["editor"],
+        vec![titled("editor", 1, "Scene bound fix"), settled],
     );
-    let keys = entry_keys(&listed);
-    assert_ne!(keys[4], keys[6]);
-}
-
-#[test]
-fn gaps_and_the_history_spacer_lead_the_next_row_instead_of_listing_empty_items() {
-    use editor_aqua::sidebar::geometry::{Listed, listed};
-    let column = [
-        Entry::Heading("Today"),
-        Entry::Gap(2.0),
-        Entry::Heading("Yesterday"),
-        Entry::Gap(12.0),
-        Entry::Gap(2.0),
-        Entry::Heading("Earlier"),
-        Entry::Spacer,
-        Entry::History,
-        Entry::Gap(2.0),
-        Entry::Heading("Older"),
-    ];
-    let rows = listed(&column);
+    let mut lists = listed(&host, "scene bound");
+    let hits: std::rc::Rc<[HitRow]> = [
+        found,
+        settled_hit,
+        hit("the scene bound is 512", (4, 15)).unwrap(),
+    ]
+    .into();
+    let before = lists.entries(&host, Face::Working).shape();
+    assert!(lists.show_hits(Some(&hits)));
+    assert!(!lists.show_hits(Some(&hits)));
+    let entries = lists.entries(&host, Face::Working);
     assert_eq!(
-        rows,
-        [
-            Listed {
-                entry: 0,
-                gap: 0.0,
-                spaced: false
-            },
-            Listed {
-                entry: 2,
-                gap: 2.0,
-                spaced: false
-            },
-            Listed {
-                entry: 5,
-                gap: 14.0,
-                spaced: false
-            },
-            Listed {
-                entry: 7,
-                gap: 0.0,
-                spaced: true
-            },
-            Listed {
-                entry: 9,
-                gap: 2.0,
-                spaced: false
-            },
-        ]
+        kinds(&entries),
+        ["project", "thread", "heading", "hit", "hit"]
     );
-    assert!((rows[3].lead(40.0) - 40.0).abs() < 1e-4);
+    assert_ne!(entries.key(3), entries.key(4));
+    assert_ne!(entries.shape(), before);
+    assert_eq!(
+        kinds(&lists.entries(&host, Face::Settled)),
+        ["heading", "hit"]
+    );
 }

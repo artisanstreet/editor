@@ -1,4 +1,4 @@
-use super::{HostCompletion, HostData, HostEvent, HostMessage};
+use super::{HostCompletion, HostData, HostMessage, ThreadChange};
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{client::CallError, hosts::HostId};
 use artisan_api::{Permissions, Seq, Thread, ThreadId, UpdateThread};
@@ -6,8 +6,6 @@ use futures::future::BoxFuture;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use tokio_util::sync::CancellationToken;
 
-const CONFIRMED: usize = 128;
-const READING: usize = 128;
 const READS_AT_ONCE: usize = 4;
 const READ_ATTEMPTS: u32 = 5;
 const READ_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -360,7 +358,7 @@ impl Patched {
 #[derive(Default)]
 pub(super) struct ThreadOverlay {
     patched: HashMap<ThreadId, Patched>,
-    confirmed: VecDeque<Thread>,
+    confirmed: HashMap<ThreadId, Thread>,
     parked_reads: VecDeque<ThreadId>,
     tickets: u64,
 }
@@ -378,35 +376,24 @@ impl ThreadOverlay {
 
     pub(super) fn stale(&self, forge: &Thread) -> bool {
         self.confirmed
-            .iter()
-            .any(|confirmed| confirmed.id == forge.id && confirmed.seq > forge.seq)
+            .get(&forge.id)
+            .is_some_and(|confirmed| confirmed.seq > forge.seq)
     }
 
     pub(super) fn caught_up(&mut self, forge: &Thread) {
-        self.confirmed
-            .retain(|confirmed| confirmed.id != forge.id || confirmed.seq > forge.seq);
+        if !self.stale(forge) {
+            self.confirmed.remove(&forge.id);
+        }
     }
 
-    pub(super) fn freshest(&self, forge: Thread) -> Thread {
-        self.confirmed
-            .iter()
-            .find(|confirmed| confirmed.id == forge.id && confirmed.seq > forge.seq)
-            .cloned()
-            .unwrap_or(forge)
+    pub(super) fn freshest(&mut self, forge: Thread) -> Thread {
+        self.caught_up(&forge);
+        self.confirmed.get(&forge.id).cloned().unwrap_or(forge)
     }
 
     fn confirm(&mut self, saved: Thread) {
-        if self
-            .confirmed
-            .iter()
-            .any(|confirmed| confirmed.id == saved.id && confirmed.seq >= saved.seq)
-        {
-            return;
-        }
-        self.confirmed.retain(|confirmed| confirmed.id != saved.id);
-        self.confirmed.push_back(saved);
-        while self.confirmed.len() > CONFIRMED {
-            self.confirmed.pop_front();
+        if !self.stale(&saved) {
+            self.confirmed.insert(saved.id.clone(), saved);
         }
     }
 
@@ -419,7 +406,7 @@ impl ThreadOverlay {
     }
 
     fn forget(&mut self, id: &ThreadId) -> Vec<(ThreadEdit, EditReport)> {
-        self.confirmed.retain(|confirmed| &confirmed.id != id);
+        self.confirmed.remove(id);
         self.parked_reads.retain(|parked| parked != id);
         let Some(patched) = self.patched.remove(id) else {
             return Vec::new();
@@ -446,13 +433,6 @@ impl ThreadOverlay {
 
     pub(super) fn editing(&self) -> bool {
         !self.patched.is_empty()
-    }
-
-    fn reading(&self) -> usize {
-        self.patched
-            .values()
-            .filter(|patched| patched.lanes.contains_key(&Field::Reading))
-            .count()
     }
 
     fn reads_in_flight(&self) -> usize {
@@ -563,17 +543,6 @@ impl HostData {
             .patched
             .get(id)
             .is_some_and(|patched| patched.lanes.contains_key(&Field::Permissions))
-    }
-
-    pub(super) fn reads_pending(&self, id: &ThreadId) -> bool {
-        self.thread_overlay
-            .patched
-            .get(id)
-            .is_some_and(|patched| patched.lanes.contains_key(&Field::Reading))
-    }
-
-    pub(super) fn read_lanes_full(&self) -> bool {
-        self.thread_overlay.reading() >= READING
     }
 
     pub(super) fn acknowledge(&mut self, id: &ThreadId, seq: Seq) {
@@ -718,6 +687,7 @@ impl HostData {
         }
         let shown = self.thread_overlay.patched[id].shown();
         self.show_thread(shown);
+        self.pending_events.thread(id, ThreadChange::Editing);
     }
 
     fn advance(&mut self, id: &ThreadId, field: Field) {
@@ -859,6 +829,7 @@ impl HostData {
         });
         if missing {
             self.forget_thread(id);
+            self.pending_events.thread(id, ThreadChange::Presence);
         } else {
             if !lane_done {
                 self.advance(id, field);
@@ -866,10 +837,7 @@ impl HostData {
             let rollback = left_window.filter(|_| result.is_err() && lane_done);
             self.show_settled(id, rollback);
         }
-        self.pending_events.push(HostEvent::ThreadChanged {
-            thread_id: id.clone(),
-        });
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.thread(id, ThreadChange::Editing);
         if sending.pending.writes_permissions() {
             self.permission_written(id, false);
         }
@@ -926,6 +894,8 @@ impl HostData {
             return;
         }
         let old = self.store_thread(shown);
+        self.pending_events
+            .thread_replaced(old.as_ref(), &self.threads[id]);
         if let Some(window) = rollback {
             self.rejoin_page(id, &window);
         }
@@ -935,9 +905,8 @@ impl HostData {
     pub(super) fn show_thread(&mut self, shown: Thread) {
         let id = shown.id.clone();
         let old = self.store_thread(shown);
-        self.place_thread(&id, old.as_ref());
         self.pending_events
-            .push(HostEvent::ThreadChanged { thread_id: id });
-        self.pending_events.push(HostEvent::Changed);
+            .thread_replaced(old.as_ref(), &self.threads[&id]);
+        self.place_thread(&id, old.as_ref());
     }
 }

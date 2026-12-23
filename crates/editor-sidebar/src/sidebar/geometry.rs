@@ -1,214 +1,156 @@
-use super::list::{FaceLists, HitRow, Lists, RowData};
-use editor_ui::kit::{Density, Divider, Row, Space, Surface};
+use super::list::{FaceRows, HitRow, Listed, RowData, Section, Spot};
+use artisan_api::ProjectId;
+use editor_core::HostId;
+use editor_ui::kit::{Density, Row, Space, Surface};
 use editor_ui::theme::ArtisanTheme;
+use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+use std::rc::Rc;
 
 pub(crate) const RAIL_WIDTH: f32 = 48.0;
 pub(crate) const READ_AHEAD: f32 = 600.0;
 pub(crate) const LIST: Surface = Surface::Inset;
 pub(crate) const HEADING: Row = Row::ListHeading;
 pub const TOGGLE: Row = Row::ListItem(Density::Regular);
+pub(crate) const THREAD: Row = Row::ListItem(Density::Regular);
+pub(crate) const HIT: Row = Row::ListItem(Density::Tall);
 const GROUP_GAP: Space = Space::S12;
 const ROW_GAP: Space = Space::S2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThreadLayout {
-    Grouped,
-    Standalone,
-}
-
-impl ThreadLayout {
-    pub(crate) const fn row(self) -> Row {
-        match self {
-            Self::Grouped => Row::ListItem(Density::Regular),
-            Self::Standalone => Row::ListItem(Density::Tall),
-        }
-    }
-
-    pub(crate) fn height(self, theme: &ArtisanTheme) -> f32 {
-        self.row().height(theme)
-    }
-}
-
-pub fn history_height(theme: &ArtisanTheme) -> f32 {
-    Divider::Rule.height(theme) + TOGGLE.height(theme)
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Entry {
-    Thread(RowData, ThreadLayout),
-    Hit(HitRow),
-    Project {
-        group: super::grouping::GroupKey,
-        host: editor_core::HostId,
-        id: artisan_api::ProjectId,
-        label: String,
-    },
-    History,
+#[derive(Clone, Copy, Debug)]
+pub enum Entry<'a> {
+    Project(&'a Section),
+    Thread(&'a Rc<RowData>),
     Heading(&'static str),
-    Gap(f32),
-    Spacer,
+    Hit(&'a HitRow),
 }
 
-impl Entry {
-    pub fn height(&self, theme: &ArtisanTheme) -> f32 {
-        match self {
-            Self::Thread(_, layout) => layout.height(theme),
-            Self::Hit(_) => ThreadLayout::Standalone.height(theme),
-            Self::Project { .. } | Self::Heading(_) => HEADING.height(theme),
-            Self::History => history_height(theme),
-            Self::Gap(height) => *height,
-            Self::Spacer => 0.0,
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Title,
+    First(Row),
+    Next(Row),
+}
+
+#[derive(Clone, Debug)]
+pub struct Entries {
+    rows: Rc<FaceRows>,
+    hits: Rc<[HitRow]>,
+    shown_hits: Vec<usize>,
+}
+
+impl Entries {
+    pub(super) const fn new(
+        rows: Rc<FaceRows>,
+        hits: Rc<[HitRow]>,
+        shown_hits: Vec<usize>,
+    ) -> Self {
+        Self {
+            rows,
+            hits,
+            shown_hits,
         }
     }
-}
 
-fn append_project_groups(entries: &mut Vec<Entry>, rows: &[RowData]) {
-    let mut groups: Vec<(&super::grouping::GroupKey, Vec<&RowData>)> = Vec::new();
-    for row in rows {
-        match groups
-            .iter_mut()
-            .find(|(project, _)| *project == &row.group)
-        {
-            Some((_, rows)) => rows.push(row),
-            None => groups.push((&row.group, vec![row])),
+    pub fn len(&self) -> usize {
+        match self.shown_hits.len() {
+            0 => self.rows.len(),
+            hits => self.rows.len() + 1 + hits,
         }
     }
-    for (index, (_, rows)) in groups.into_iter().enumerate() {
-        if index > 0 {
-            entries.push(Entry::Gap(GROUP_GAP.px()));
-        }
-        let marked = rows
-            .iter()
-            .find(|row| row.repository.is_some())
-            .unwrap_or(&rows[0]);
-        entries.push(Entry::Project {
-            group: marked.group.clone(),
-            host: marked.host.clone(),
-            id: marked.project.clone(),
-            label: marked.subtitle.clone(),
-        });
-        for (index, row) in rows.into_iter().enumerate() {
-            if index > 0 {
-                entries.push(Entry::Gap(ROW_GAP.px()));
-            }
-            entries.push(Entry::Thread(row.clone(), ThreadLayout::Grouped));
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn sections(&self) -> impl Iterator<Item = &Section> {
+        self.rows.sections()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Entry<'_>> {
+        (0..self.len()).map(|index| self.at(index))
+    }
+
+    pub fn at(&self, index: usize) -> Entry<'_> {
+        match self.rows.get(index) {
+            Some(Listed::Project(section)) => Entry::Project(section),
+            Some(Listed::Thread(row)) => Entry::Thread(row),
+            None => (index - self.rows.len())
+                .checked_sub(1)
+                .map_or(Entry::Heading("In messages"), |hit| {
+                    Entry::Hit(&self.hits[self.shown_hits[hit]])
+                }),
         }
     }
-}
 
-fn append_hits(entries: &mut Vec<Entry>, hits: &[HitRow]) {
-    if !hits.is_empty() {
-        if !entries.is_empty() {
-            entries.push(Entry::Gap(GROUP_GAP.px()));
-        }
-        entries.push(Entry::Heading("In messages"));
-        for (index, hit) in hits.iter().enumerate() {
-            if index > 0 {
-                entries.push(Entry::Gap(ROW_GAP.px()));
-            }
-            entries.push(Entry::Hit(hit.clone()));
-        }
-    }
-}
-
-pub fn face_entries(lists: &FaceLists) -> Vec<Entry> {
-    let mut entries = Vec::new();
-    append_project_groups(&mut entries, &lists.inbox);
-    append_hits(&mut entries, &lists.hits);
-    entries
-}
-
-pub fn entries(lists: &Lists, history_visible: bool) -> Vec<Entry> {
-    let mut entries = Vec::new();
-    append_project_groups(&mut entries, &lists.inbox);
-    append_hits(&mut entries, &lists.hits);
-    if !lists.history.is_empty() {
-        entries.push(Entry::Spacer);
-        entries.push(Entry::History);
-        if history_visible {
-            entries.push(Entry::Gap(ROW_GAP.px()));
-            for (index, group) in lists.history.iter().enumerate() {
-                if index > 0 {
-                    entries.push(Entry::Gap(GROUP_GAP.px()));
-                }
-                if let Some(label) = group.age.label() {
-                    entries.push(Entry::Heading(label));
-                }
-                for (index, row) in group.rows.iter().enumerate() {
-                    if index > 0 {
-                        entries.push(Entry::Gap(ROW_GAP.px()));
-                    }
-                    entries.push(Entry::Thread(row.clone(), ThreadLayout::Standalone));
-                }
-            }
-        }
-    }
-    entries
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Listed {
-    pub entry: usize,
-    pub gap: f32,
-    pub spaced: bool,
-}
-
-impl Listed {
-    pub fn lead(self, spacer: f32) -> f32 {
-        if self.spaced {
-            self.gap + spacer
+    fn step(&self, index: usize) -> Step {
+        let (row, first) = match self.rows.spot(index) {
+            Some((_, Spot::Project)) => return Step::Title,
+            Some((_, Spot::Thread(row))) => (THREAD, row == 0),
+            None => match (index - self.rows.len()).checked_sub(1) {
+                None => return Step::Title,
+                Some(hit) => (HIT, hit == 0),
+            },
+        };
+        if first {
+            Step::First(row)
         } else {
-            self.gap
+            Step::Next(row)
         }
     }
-}
 
-pub fn listed(entries: &[Entry]) -> Vec<Listed> {
-    let mut lead = Listed::default();
-    entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| match entry {
-            Entry::Gap(height) => {
-                lead.gap += height;
-                None
+    pub fn lead(&self, index: usize) -> f32 {
+        match self.step(index) {
+            Step::Title if index > 0 => GROUP_GAP.px(),
+            Step::Title | Step::First(_) => 0.0,
+            Step::Next(_) => ROW_GAP.px(),
+        }
+    }
+
+    pub fn height(&self, index: usize, theme: &ArtisanTheme) -> f32 {
+        match self.step(index) {
+            Step::Title => HEADING,
+            Step::First(row) | Step::Next(row) => row,
+        }
+        .height(theme)
+    }
+
+    pub fn key(&self, index: usize) -> u64 {
+        self.rows.key(index).unwrap_or_else(|| {
+            let mut key = DefaultHasher::new();
+            match self.at(index) {
+                Entry::Hit(hit) => ("hit", &hit.item).hash(&mut key),
+                Entry::Heading(label) => ("heading", label).hash(&mut key),
+                Entry::Thread(_) | Entry::Project(_) => {
+                    unreachable!("invariant: listed row {index} has a key")
+                }
             }
-            Entry::Spacer => {
-                lead.spaced = true;
-                None
-            }
-            Entry::Thread(..)
-            | Entry::Hit(_)
-            | Entry::Project { .. }
-            | Entry::History
-            | Entry::Heading(_) => Some(Listed {
-                entry: index,
-                ..std::mem::take(&mut lead)
-            }),
+            key.finish()
         })
-        .collect()
-}
-
-pub fn history_spacer(
-    theme: &ArtisanTheme,
-    entries: &[Entry],
-    viewport_height: f32,
-    fraction: f32,
-) -> f32 {
-    let mut after_history = false;
-    let mut before = 0.0;
-    let mut after = 0.0;
-    for entry in entries {
-        if after_history {
-            after += entry.height(theme);
-        } else {
-            before += entry.height(theme);
-        }
-        after_history |= matches!(entry, Entry::History);
     }
-    let closed = (viewport_height - before).max(12.0);
-    let open = (viewport_height - before - after).max(12.0);
-    (open - closed).mul_add(fraction, closed)
+
+    pub(super) fn projects(&self, shown: Range<usize>) -> BTreeSet<(HostId, ProjectId)> {
+        (shown.start..shown.end.min(self.len()))
+            .filter_map(|index| match self.at(index) {
+                Entry::Thread(row) => Some((&row.host, &row.project)),
+                Entry::Project(section) => Some((&section.host, &section.project)),
+                Entry::Hit(_) | Entry::Heading(_) => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|(host, project)| (host.clone(), project.clone()))
+            .collect()
+    }
+
+    pub fn shape(&self) -> u64 {
+        let mut shape = DefaultHasher::new();
+        self.rows.shape().hash(&mut shape);
+        for hit in &self.shown_hits {
+            self.hits[*hit].item.hash(&mut shape);
+        }
+        shape.finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,10 +167,9 @@ pub enum PageLoad {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HistoryPane {
-    Empty,
-    Open,
-    Closed,
+pub enum OlderThreads {
+    Shown,
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,13 +177,12 @@ pub struct PageState {
     pub load: PageLoad,
     pub at_latest: bool,
     pub has_older: bool,
-    pub history: HistoryPane,
+    pub older: OlderThreads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadPane {
     Inbox,
-    History,
     Settled,
 }
 
@@ -250,7 +190,6 @@ impl ThreadPane {
     pub(crate) const fn scroller(self) -> &'static str {
         match self {
             Self::Inbox => "sidebar-threads",
-            Self::History => "sidebar-history-threads",
             Self::Settled => "sidebar-settled-threads",
         }
     }
@@ -263,44 +202,31 @@ pub struct PaneDistances {
     pub below: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PaneViewports {
-    inbox: Option<PaneDistances>,
-    history: Option<PaneDistances>,
-    settled: Option<PaneDistances>,
+#[derive(Clone, Debug)]
+pub(crate) struct PaneViewport {
+    pub(crate) distances: PaneDistances,
+    pub(crate) shown: Range<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PaneViewports {
+    inbox: Option<PaneViewport>,
+    settled: Option<PaneViewport>,
 }
 
 impl PaneViewports {
-    const fn slot(&mut self, pane: ThreadPane) -> &mut Option<PaneDistances> {
-        match pane {
+    pub(crate) fn report(&mut self, pane: ThreadPane, viewport: PaneViewport) {
+        *match pane {
             ThreadPane::Inbox => &mut self.inbox,
-            ThreadPane::History => &mut self.history,
             ThreadPane::Settled => &mut self.settled,
+        } = Some(viewport);
+    }
+
+    pub(crate) const fn on(&self, pane: ThreadPane) -> Option<&PaneViewport> {
+        match pane {
+            ThreadPane::Inbox => self.inbox.as_ref(),
+            ThreadPane::Settled => self.settled.as_ref(),
         }
-    }
-
-    pub const fn report(&mut self, pane: ThreadPane, distances: PaneDistances) {
-        *self.slot(pane) = Some(distances);
-    }
-
-    pub const fn forget(&mut self, pane: ThreadPane) {
-        *self.slot(pane) = None;
-    }
-
-    pub(crate) fn direction_on(&self, pane: ThreadPane, state: PageState) -> Option<PageDirection> {
-        let distances = match pane {
-            ThreadPane::Inbox => self.inbox,
-            ThreadPane::History => self.history,
-            ThreadPane::Settled => self.settled,
-        };
-        page_direction(distances?, state)
-    }
-
-    pub fn direction(&self, state: PageState) -> Option<PageDirection> {
-        self.inbox
-            .into_iter()
-            .chain(self.history)
-            .find_map(|distances| page_direction(distances, state))
     }
 }
 
@@ -309,9 +235,9 @@ pub fn page_direction(distances: PaneDistances, state: PageState) -> Option<Page
         PageLoad::Ready | PageLoad::Failed { scrolled: true } => true,
         PageLoad::Pending | PageLoad::Failed { scrolled: false } => false,
     };
-    let older_shown = match state.history {
-        HistoryPane::Empty | HistoryPane::Open => true,
-        HistoryPane::Closed => false,
+    let older_shown = match state.older {
+        OlderThreads::Shown => true,
+        OlderThreads::Hidden => false,
     };
     if distances.viewport_height <= 0.0 || !settled {
         None
@@ -322,49 +248,4 @@ pub fn page_direction(distances: PaneDistances, state: PageState) -> Option<Page
     } else {
         None
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Splice {
-    start: usize,
-    removed: usize,
-    inserted: usize,
-}
-
-pub fn entry_keys(entries: &[Entry]) -> Vec<String> {
-    let mut keys = vec![String::new(); entries.len()];
-    let mut below = String::from("end");
-    for (index, entry) in entries.iter().enumerate().rev() {
-        keys[index] = match entry {
-            Entry::Thread(row, _) => format!("thread:{}:{}", row.host, row.id),
-            Entry::Hit(hit) => format!("hit:{}", hit.item),
-            Entry::Project { group, .. } => format!("project:{group}"),
-            Entry::History => "history".into(),
-            Entry::Spacer => "spacer".into(),
-            Entry::Heading(label) => format!("heading:{label}"),
-            Entry::Gap(height) => format!("gap:{height}:{below}"),
-        };
-        below.clone_from(&keys[index]);
-    }
-    keys
-}
-
-pub(crate) fn history_fraction(
-    open: bool,
-    from: f32,
-    elapsed_seconds: f64,
-    reduced_motion: bool,
-) -> (f32, bool) {
-    let duration = if open { 0.4 } else { 0.35 };
-    let progress = if reduced_motion {
-        1.0
-    } else {
-        (elapsed_seconds / duration).min(1.0)
-    };
-    let target = if open { 1.0 } else { 0.0 };
-    let fraction = (target - from).mul_add(
-        editor_ui::motion::MotionCurve::SmoothOut.sample_f32(progress),
-        from,
-    );
-    (fraction, progress >= 1.0)
 }

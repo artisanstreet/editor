@@ -115,6 +115,7 @@ fn reset_rejects_queued_pages_and_preserves_the_new_tail_until_it_loads() {
         );
 
         conversation.host_event(&core, &HostEvent::Reset, false);
+        conversation.finish_events(&core);
 
         assert_ne!(conversation.generation, previous.generation);
         assert!(!conversation.drain(&mut core));
@@ -168,6 +169,7 @@ fn reset_rejects_queued_work_even_when_the_new_span_reuses_its_position() {
         },
     );
     conversation.host_event(&core, &HostEvent::Reset, false);
+    conversation.finish_events(&core);
     conversation.work_reading = Some(10);
     conversation.work_task = Some(AbortOnDropHandle::new(
         runtime().spawn(std::future::pending()),
@@ -217,6 +219,7 @@ fn reset_restarts_pending_agent_context_without_accepting_its_old_completion() {
     );
 
     conversation.host_event(&core, &HostEvent::Reset, false);
+    conversation.finish_events(&core);
 
     assert_ne!(conversation.generation, previous.generation);
     assert_eq!(conversation.agent, Some(ItemId("agent".into())));
@@ -244,6 +247,7 @@ fn the_landing_lock_holds_until_the_first_page_arrives() {
         Some(Landing::Settling { .. })
     ));
     conversation.host_event(&core, &HostEvent::Reset, false);
+    conversation.finish_events(&core);
     assert_eq!(conversation.landing, Some(Landing::Loading));
     clock.advance(an_hour);
     assert!(!conversation.expire_landing());

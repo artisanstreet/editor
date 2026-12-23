@@ -2,7 +2,7 @@ use super::search::Layout;
 use crate::core::Core;
 use crate::sidebar::{
     controller::{SearchGap, Sidebar, TextSearchStatus},
-    geometry::ThreadPane,
+    geometry::{Entries, ThreadPane},
     view::{self, ViewAction},
 };
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, Space, Spaced};
@@ -77,36 +77,38 @@ pub(crate) fn view(
         .flex_grow(1.0)
         .min_width(pct(0.0))
         .min_height(pct(0.0));
+    let typing = titles.typing(now, reduced);
+    let typed: view::TitleReveal = Rc::new(move |row| {
+        typing
+            .get(&row.id)
+            .filter(|typing| row.matched.is_empty() && typing.title == row.title.as_str())
+            .map(|typing| typing.shown.clone())
+    });
     let panels = turn.panels(now, crate::frame::sidebar::OPEN_WIDTH);
     let panel = |side: Face, transform: aqua_core::Transform2D, opacity: f32| {
-        let lists = sidebar
+        let entries = sidebar
             .host_data(core)
-            .map_or_default(|host| sidebar.lists.for_face(host, side));
-        let mut entries = crate::sidebar::geometry::face_entries(&lists);
-        for entry in &mut entries {
-            if let crate::sidebar::geometry::Entry::Thread(row, _) = entry
-                && row.matched.is_empty()
-            {
-                titles.reveal(&row.id, &mut row.title, now, reduced);
-            }
-        }
-        let no_results = no_search_results(sidebar, core, entries.is_empty());
-        let notices = face_states(sidebar, core, &theme, entries.is_empty(), emit);
+            .map(|host| sidebar.lists.entries(host, side));
+        let empty = entries.as_ref().is_none_or(Entries::is_empty);
+        let no_results = no_search_results(sidebar, core, empty);
+        let notices = face_states(sidebar, core, &theme, empty, emit);
         let pane = match side {
             Face::Working => ThreadPane::Inbox,
             Face::Settled => ThreadPane::Settled,
         };
-        let visuals = sidebar.thread_visual_factory(&theme, reduced);
-        let list = view::thread_entries_view(
-            sidebar,
-            core,
-            &theme,
-            viewport,
-            entries,
-            pane,
-            visuals,
-            Rc::clone(emit),
-        );
+        let list = entries.and_then(|entries| {
+            view::thread_entries_view(
+                sidebar,
+                core,
+                &theme,
+                viewport,
+                entries,
+                pane,
+                reduced,
+                Rc::clone(&typed),
+                Rc::clone(emit),
+            )
+        });
         let layer = Container::column()
             .styles([grow
                 .clone()
@@ -224,9 +226,7 @@ pub fn states(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
-    let lists = &sidebar.lists;
-    let empty = lists.inbox.is_empty() && lists.history.is_empty() && lists.hits.is_empty();
-    face_states(sidebar, core, theme, empty, emit)
+    face_states(sidebar, core, theme, sidebar.lists.is_empty(), emit)
 }
 
 #[must_use]
@@ -331,21 +331,6 @@ fn notices_and_guidance(
         states.push(guidance(theme, "Loading threads…".to_owned()));
     }
     states
-}
-
-pub fn history_height(
-    theme: &ArtisanTheme,
-    viewport: f32,
-    inbox: f32,
-    history: f32,
-    fraction: f32,
-) -> f32 {
-    let available = (viewport - crate::sidebar::geometry::history_height(theme)).max(0.0);
-    (available - inbox)
-        .max(available * 0.5)
-        .min(available)
-        .min(history)
-        * fraction.clamp(0.0, 1.0)
 }
 
 pub(super) fn avatar(

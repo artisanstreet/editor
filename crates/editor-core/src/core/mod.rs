@@ -43,11 +43,11 @@ pub use display::Display;
 pub use host::{
     Adoption, Attention, Badge, BlobImage, BrowserPairing, BrowserRemoval, CatalogMark,
     CatalogRead, DEFAULT_ENGINE_CONFIG_KEY, EditReport, EditThreadError, ForgeLocation, HandBack,
-    HostData, HostEvent, HostInstance, HostSettingError, HostSettings, HostSwitch, LiveSnapshot,
-    LoadThreadError, LocalSend, MCP_SERVERS_KEY, McpServersError, NewThread, Outage, PostGate,
-    ProjectionLoad, Restaged, SendAttempt, SendReceipt, SendSettlement, Staging, ThreadEdit,
-    ThreadPage, ThreadPageDirection, ThreadSummary, ThreadUnavailable, WslMachine, WslRecovery,
-    WslStatus,
+    HostChange, HostData, HostEvent, HostInstance, HostSettingError, HostSettings, HostSwitch,
+    LiveSnapshot, LoadThreadError, LocalSend, MCP_SERVERS_KEY, McpServersError, NewThread, Outage,
+    PostGate, ProjectionLoad, Restaged, SendAttempt, SendReceipt, SendSettlement, Staging,
+    SummaryChange, ThreadChange, ThreadEdit, ThreadHold, ThreadPage, ThreadPageDirection,
+    ThreadSummary, ThreadUnavailable, WslMachine, WslRecovery, WslStatus,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use hosts::IdentityError;

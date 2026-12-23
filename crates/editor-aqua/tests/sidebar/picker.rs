@@ -33,7 +33,7 @@ fn open(core: &mut Core, forge: &StubForge) -> Sidebar {
         host: config.id,
         project: None,
     });
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(core, 0);
     sidebar.add_project(core);
     sidebar

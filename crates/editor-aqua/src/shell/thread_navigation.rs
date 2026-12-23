@@ -42,9 +42,9 @@ pub(crate) fn active_marker(
     viewport: CollectionViewport,
 ) -> Option<usize> {
     let (host, thread) = conversation.open.as_ref()?;
-    let summary = core.host(host)?.thread_summary(thread)?.value.as_ref()?;
+    let outline = &core.host(host)?.thread_summary(thread)?.outline;
     Some(active_index(
-        &summary.outline,
+        outline,
         reading_position(conversation, viewport),
     ))
 }
@@ -533,8 +533,7 @@ impl ThreadNavigation {
             return None;
         }
         let (host, thread) = conversation.open.as_ref()?;
-        let summary = core.host(host)?.thread_summary(thread)?.value.as_ref()?;
-        Some(&summary.outline)
+        Some(&core.host(host)?.thread_summary(thread)?.outline)
     }
 
     pub(crate) fn sync(&mut self, ui: &mut aqua::UiApp, now: Instant) -> Frame {

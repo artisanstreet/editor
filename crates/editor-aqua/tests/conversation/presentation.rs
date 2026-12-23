@@ -316,6 +316,7 @@ fn exercise_mounted_live_reveal(stored_saved: bool) {
                     if host == &config.id && thread_id == &thread && actual == &target);
                 conversation.core_event(core, &event, false);
             });
+            conversation.finish_events(core);
             delivered
         });
     };
@@ -1098,6 +1099,7 @@ fn running_inline_reply_without_live_stream_realizes_from_its_text() {
             delivered |= matches!(&event, CoreEvent::Host { event: HostEvent::Item(item), .. } if item.id == id);
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(&core);
         delivered
     });
     let index = conversation
@@ -1174,6 +1176,7 @@ fn stored_reply_that_is_still_loading_does_not_request_reveal_frames() {
             delivered |= matches!(&event, CoreEvent::Host { event: HostEvent::Item(item), .. } if item.id == id);
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(&core);
         delivered
     });
     let index = conversation

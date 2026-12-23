@@ -1,9 +1,8 @@
 use artisan_api::Thread;
 
-use editor_core::hosts::HostId;
 use editor_core::screen::DraggedThread;
 
-use super::list::{RowData, RowState};
+use super::list::{RowData, RowState, Title};
 use editor_ui::kit::{IconSize, TextRole, control::link::gradient_label};
 
 const STATE_DOT: f32 = 6.0;
@@ -43,16 +42,15 @@ pub fn opens_aqua_keyboard_menu(event: &aqua_core::KeyEvent) -> bool {
     }
 }
 
-pub(crate) fn drag(host: HostId, thread: &Thread) -> Option<DraggedThread> {
-    let title = thread
-        .title
-        .as_ref()
-        .filter(|title| artisan_mentions::valid_thread_title(title))?;
-    Some(DraggedThread {
-        host,
-        thread: thread.id.clone(),
-        title: title.clone(),
-    })
+pub(crate) fn drag(row: &RowData) -> Option<DraggedThread> {
+    match &row.title {
+        Title::Named(title) if artisan_mentions::valid_thread_title(title) => Some(DraggedThread {
+            host: row.host.clone(),
+            thread: row.id.clone(),
+            title: title.clone(),
+        }),
+        Title::Named(_) | Title::Untitled => None,
+    }
 }
 
 const fn state_label(state: RowState) -> &'static str {
@@ -74,8 +72,6 @@ pub(crate) fn rename_value(text: &str) -> Option<String> {
 #[derive(Debug)]
 pub struct RowVisuals {
     pub title: aqua_ui::element::Element,
-    pub subtitle: aqua_ui::element::Element,
-    pub project_mark: aqua_ui::element::Element,
     pub engine: aqua_ui::element::Element,
     pub dot: Option<aqua_ui::element::Element>,
 }
@@ -203,7 +199,7 @@ pub(crate) fn hit(
     RowItem::new(
         selector,
         *theme,
-        super::geometry::ThreadLayout::Standalone.row(),
+        super::geometry::HIT,
         super::geometry::LIST,
         format!("{} in {}", data.snippet, data.title),
     )
@@ -219,20 +215,20 @@ pub(crate) fn visual_factory(
 ) -> super::view::ThreadVisualFactory {
     use aqua_ui::element::Container;
     let theme = *theme;
-    std::rc::Rc::new(move |data, image, forge| {
+    std::rc::Rc::new(move |data, title| {
         let selector = format!("sidebar-thread-{}", data.id);
         let title_selector = format!("{selector}-title");
         let title = match (data.matched.as_slice(), data.selected) {
-            ([], true) => gradient_label(&theme, &data.title).debug_selector(title_selector),
+            ([], true) => gradient_label(&theme, title).debug_selector(title_selector),
             ([], false) => truncate(
-                data.title.clone(),
+                title.to_owned(),
                 TextRole::Label,
                 theme.colors.text.to_reference_text_color(),
                 title_selector,
             ),
             (matched, selected) => marked_text(
                 &theme,
-                &data.title,
+                title,
                 matched,
                 TextRole::Label,
                 if selected {
@@ -243,18 +239,6 @@ pub(crate) fn visual_factory(
                 title_selector,
             ),
         };
-        let subtitle = truncate(
-            data.subtitle.clone(),
-            TextRole::Caption,
-            theme.colors.text_muted.to_reference_text_color(),
-            format!("{selector}-subtitle"),
-        );
-        let project_mark = editor_ui::project_mark::project_mark(
-            image,
-            &forge,
-            IconSize::Sm,
-            theme.colors.text_muted.to_reference_paint(),
-        );
         let (engine_icon, engine_tint) = editor_ui::engine::engine_glyph(&theme, data.engine);
         let engine = IconSize::Sm
             .glyph(engine_icon, engine_tint.to_reference_paint())
@@ -280,15 +264,6 @@ pub(crate) fn visual_factory(
                 .width(aqua_ui::style::Length::Pct(100.0))
                 .child(title)
                 .build(),
-            subtitle: Container::new()
-                .style(
-                    aqua_ui::style::Style::new()
-                        .flex_grow(1.0)
-                        .min_width(aqua_ui::style::Length::Pct(0.0)),
-                )
-                .child(subtitle)
-                .build(),
-            project_mark,
             engine,
             dot,
         }
@@ -298,7 +273,6 @@ pub(crate) fn visual_factory(
 fn thread_item(
     data: &RowData,
     visuals: RowVisuals,
-    layout: super::geometry::ThreadLayout,
     theme: &editor_ui::theme::ArtisanTheme,
 ) -> editor_ui::kit::RowItem {
     use aqua_ui::{
@@ -306,46 +280,28 @@ fn thread_item(
         element::Container,
         style::{Length, Style},
     };
-    use editor_ui::kit::{RowItem, Space, Spaced};
+    use editor_ui::kit::RowItem;
 
-    let body_style = Style::new().flex_grow(1.0).min_width(Length::Pct(0.0));
-    let body = match layout {
-        super::geometry::ThreadLayout::Grouped => Container::new()
-            .style(body_style.align(AlignItems::CENTER))
-            .child(
-                Container::new()
-                    .width(ENGINE_SLOT)
-                    .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
-                    .child(visuals.engine)
-                    .build(),
-            )
-            .child(
-                Container::new()
-                    .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
-                    .child(visuals.title)
-                    .build(),
-            ),
-        super::geometry::ThreadLayout::Standalone => Container::column()
-            .style(body_style)
-            .child(visuals.title)
-            .child(
-                Container::new()
-                    .width(Length::Pct(100.0))
-                    .spaced(Space::S4)
-                    .style(
-                        Style::new()
-                            .align(AlignItems::CENTER)
-                            .min_width(Length::Pct(0.0)),
-                    )
-                    .child(visuals.project_mark)
-                    .child(visuals.subtitle)
-                    .build(),
-            ),
-    };
-    let key = format!("sidebar-thread-{}", data.id);
-    let row = layout.row();
-    let item = RowItem::new(key, *theme, row, super::geometry::LIST, data.title.clone())
-        .body(body.build());
+    let grow = Style::new().flex_grow(1.0).min_width(Length::Pct(0.0));
+    let body = Container::new()
+        .style(grow.clone().align(AlignItems::CENTER))
+        .child(
+            Container::new()
+                .width(ENGINE_SLOT)
+                .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
+                .child(visuals.engine)
+                .build(),
+        )
+        .child(Container::new().style(grow).child(visuals.title).build())
+        .build();
+    let item = RowItem::new(
+        format!("sidebar-thread-{}", data.id),
+        *theme,
+        super::geometry::THREAD,
+        super::geometry::LIST,
+        data.title.as_str(),
+    )
+    .body(body);
     match visuals.dot {
         Some(dot) => item.trailing(dot),
         None => item,
@@ -370,17 +326,11 @@ pub(super) enum Press {
 
 pub(super) type ThreadPress = std::rc::Rc<std::cell::RefCell<Press>>;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a thread row is built from its data, owning host instance, drag payload, visuals, layout, theme and emitter; the row wires pointer, drag, keyboard menu and context menu input on one element"
-)]
 pub(super) fn build(
     data: &RowData,
-    host: HostId,
     instance: editor_core::HostInstance,
     drag: Option<(DraggedThread, ThreadPress)>,
     visuals: RowVisuals,
-    layout: super::geometry::ThreadLayout,
     theme: &editor_ui::theme::ArtisanTheme,
     emit: &std::rc::Rc<dyn Fn(super::view::ViewAction)>,
 ) -> aqua_ui::element::Element {
@@ -388,27 +338,27 @@ pub(super) fn build(
     use aqua_core::{InputEvent, PointerButton};
     use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 
-    let open_host = host.clone();
+    let open_host = data.host.clone();
     let open_thread = data.id.clone();
     let open = std::rc::Rc::clone(emit);
-    let item = thread_item(data, visuals, layout, theme).on_activate(move || {
+    let item = thread_item(data, visuals, theme).on_activate(move || {
         open(ViewAction::OpenThread {
             host: open_host.clone(),
             instance,
             thread: open_thread.clone(),
         });
     });
-    let pointer_host = host.clone();
+    let pointer_host = data.host.clone();
     let pointer_thread = data.id.clone();
     let pointer_emit = std::rc::Rc::clone(emit);
-    let key_host = host;
+    let key_host = data.host.clone();
     let key_thread = data.id.clone();
     let key_emit = std::rc::Rc::clone(emit);
     item.build()
         .aria_selected(data.selected)
         .aria_description(format!(
             "{}; {}; Thread actions: Shift+F10",
-            data.subtitle,
+            data.group.label,
             state_label(data.state)
         ))
         .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {

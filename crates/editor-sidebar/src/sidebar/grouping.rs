@@ -31,6 +31,14 @@ impl std::fmt::Display for GroupKey {
 pub struct Group {
     pub key: GroupKey,
     pub label: String,
+    pub remote: bool,
+}
+
+impl Group {
+    pub(crate) fn alone(member: &Member) -> Self {
+        let cluster = Cluster::of(member.clone());
+        cluster.named(cluster.label())
+    }
 }
 
 #[derive(Debug)]
@@ -75,17 +83,11 @@ impl Cluster {
         self.members.push(member);
     }
 
-    fn accepts(&self, member: &Member) -> bool {
-        match (&self.identity, &member.repository) {
-            (Identity::Repository { remote, .. }, Some(url)) => *remote == remote_key(url),
-            (Identity::Folder { .. }, Some(_)) => false,
-            (Identity::Repository { .. } | Identity::Folder { .. }, None) => {
-                self.names.contains(&folded(&member.name))
-                    && !self.members.iter().any(|known| {
-                        known.host == member.host && folder(&known.path) != folder(&member.path)
-                    })
-            }
-        }
+    fn has_room_for(&self, member: &Member) -> bool {
+        !self
+            .members
+            .iter()
+            .any(|known| known.host == member.host && folder(&known.path) != folder(&member.path))
     }
 
     fn key(&self) -> GroupKey {
@@ -95,6 +97,14 @@ impl Cluster {
                 let first = &self.members[0];
                 GroupKey::folder(&first.host, &first.project)
             }
+        }
+    }
+
+    fn named(&self, label: String) -> Group {
+        Group {
+            key: self.key(),
+            label,
+            remote: matches!(self.identity, Identity::Repository { .. }),
         }
     }
 
@@ -127,10 +137,36 @@ pub fn groups(mut members: Vec<Member>) -> BTreeMap<(HostId, ProjectId), Group> 
     });
     members.dedup();
     let mut clusters: Vec<Cluster> = Vec::new();
+    let mut remotes: HashMap<String, usize> = HashMap::new();
+    let mut named: HashMap<String, BTreeSet<usize>> = HashMap::new();
     for member in members {
-        match clusters.iter_mut().find(|cluster| cluster.accepts(&member)) {
-            Some(cluster) => cluster.admit(member),
-            None => clusters.push(Cluster::of(member)),
+        let home = member.repository.as_deref().map_or_else(
+            || {
+                named
+                    .get(&folded(&member.name))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .find(|cluster| clusters[*cluster].has_room_for(&member))
+            },
+            |url| remotes.get(&remote_key(url)).copied(),
+        );
+        let cluster = if let Some(cluster) = home {
+            clusters[cluster].admit(member);
+            cluster
+        } else {
+            clusters.push(Cluster::of(member));
+            clusters.len() - 1
+        };
+        if let Identity::Repository { remote, .. } = &clusters[cluster].identity {
+            remotes.entry(remote.clone()).or_insert(cluster);
+        }
+        for name in &clusters[cluster].names {
+            if let Some(clusters) = named.get_mut(name) {
+                clusters.insert(cluster);
+            } else {
+                named.insert(name.clone(), BTreeSet::from([cluster]));
+            }
         }
     }
     let mut shown: HashMap<String, usize> = HashMap::new();
@@ -141,14 +177,11 @@ pub fn groups(mut members: Vec<Member>) -> BTreeMap<(HostId, ProjectId), Group> 
         .into_iter()
         .flat_map(|cluster| {
             let label = cluster.label();
-            let group = Group {
-                key: cluster.key(),
-                label: if shown[&folded(&label)] > 1 {
-                    cluster.full_label()
-                } else {
-                    label
-                },
-            };
+            let group = cluster.named(if shown[&folded(&label)] > 1 {
+                cluster.full_label()
+            } else {
+                label
+            });
             cluster
                 .members
                 .into_iter()
@@ -238,17 +271,18 @@ pub fn conversations(core: &editor_core::Core) -> Vec<Conversation<'_>> {
             .projects
             .get(&project)
             .expect("invariant: the conversation project is in the same snapshot");
+        let label = group
+            .label
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .expect("invariant: splitting a label yields at least one part")
+            .to_owned();
         let candidate = Conversation {
             host: data,
             id: &project.id,
-            label: group
-                .label
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .expect("invariant: splitting a label yields at least one part")
-                .to_owned(),
             group,
+            label,
         };
         let target = chosen.entry(candidate.group.key.clone());
         match target {

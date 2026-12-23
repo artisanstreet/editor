@@ -105,9 +105,7 @@ impl RootViews {
         if moving {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
-        if gone {
-            self.noted.note(Cause::ConversationInvalidated, true);
-        }
+        self.noted.note(Cause::ConversationInvalidated, gone);
         if self.sync_navigation(ui, ctx, window, now) {
             crate::core::diagnostics::rebuild_stats::record_event("inv_nav_wake");
             let rebuild = self.refresh_navigation(shell, ui, ctx, window);
@@ -200,7 +198,6 @@ impl RootViews {
             ctx.request_animation_deadline(window, ctx.now() + reveal::POLL);
         }
         if revealing == reveal::Progress::Acted {
-            self.transcript.conversation_invalidated.set(true);
             ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
         }
         revealing
@@ -212,7 +209,7 @@ impl RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
+    ) {
         self.sync_context(shell, ui, ctx, window);
         let reduced = Self::reduced(ui);
         let now = shell.core.clock().now();
@@ -253,7 +250,7 @@ impl RootViews {
         let turning = Self::turn_downloads(shell, ctx, window, now, reduced);
         let sidebar_resizing = self.sidebar_views.sidebar.resizing();
         let revealing = self.tick_reveal(shell, ui, ctx, window);
-        let sidebar_events = self.sidebar_views.sidebar.take_events(now, reduced);
+        self.take_sidebar_events(now, reduced);
         let clock = self.tick_work_clock(shell, ctx, window, now);
         let cache_expired = self.tick_cache_expiry(shell, ctx, window);
         let sidebar_moved = self.sidebar_views.sidebar.tick(now, reduced);
@@ -273,7 +270,6 @@ impl RootViews {
             (Cause::LayoutMotion, row_motion),
             (Cause::Reveals, text_motion),
             (Cause::RevealActed, revealing == reveal::Progress::Acted),
-            (Cause::SidebarEvents, sidebar_events),
             (Cause::WorkClock, clock),
             (Cause::CacheExpiry, cache_expired || sliding),
             (sidebar, sidebar_moved),
@@ -281,12 +277,11 @@ impl RootViews {
             (Cause::Introduction, introducing),
             (Cause::SpeechDownload, turning),
         ];
-        let mut changed = false;
         for (cause, fired) in causes {
             if fired {
                 crate::core::diagnostics::rebuild_stats::record_event(cause.label());
             }
-            changed |= self.noted.note(cause, fired);
+            self.noted.note(cause, fired);
         }
         self.apply_account_effects(shell, ctx, window, reduced);
         if self.sidebar_views.sidebar.menu().open() && sidebar_moved {
@@ -305,6 +300,5 @@ impl RootViews {
             }
         }
         self.schedule_sidebar(ctx, window, now);
-        changed
     }
 }

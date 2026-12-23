@@ -289,6 +289,7 @@ mod reply {
             core.drain_with(|core, event| {
                 conversation.core_event(core, &event, false);
             });
+            conversation.finish_events(&core);
             conversation.drain(&mut core);
             assert!(
                 Instant::now() < deadline,

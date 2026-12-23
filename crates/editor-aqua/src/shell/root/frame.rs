@@ -12,13 +12,13 @@ impl RootViews {
         ui: &UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
+    ) {
         if let Some(workspace) = shell.entry.workspace_mut()
             && workspace.conversation.is_landing()
             && let Some(rows) = &self.transcript.rows
             && let Some(viewport) = self.scroll.transcript_viewport
             && let Some(clip) = crate::shell::wheel::keyed_node(ui, "conversation-transcript")
-                .and_then(|node| ui.tree().visual_rect(node))
+                .and_then(|node| ui.tree().pre_transform_rect(node))
         {
             match self.transcript.observations.confirm_layout(
                 &mut workspace.conversation,
@@ -30,14 +30,12 @@ impl RootViews {
             ) {
                 Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
                 Ok(false) => {
-                    return self
-                        .noted
+                    self.noted
                         .note(Cause::Landed, !workspace.conversation.is_landing());
                 }
                 Err(error) => tracing::warn!(%error, "could not confirm transcript layout"),
             }
         }
-        false
     }
 
     #[expect(
@@ -58,7 +56,7 @@ impl RootViews {
             )
         )]
         frame: u64,
-    ) -> bool {
+    ) {
         let lap_start = crate::shell::stopwatch::Stopwatch::start();
         let early_reveals = {
             let _tm = crate::shell::application::Tm::new("fc.reveals");
@@ -97,7 +95,7 @@ impl RootViews {
         self.navigation_views.composer_glide.measure(ui);
         aqua_core::checkpoint::reach();
         self.sync_edges(shell, ui, ctx, window);
-        let dispatched = self.dispatch_conversation(shell, ui, ctx, window);
+        self.dispatch_conversation(shell, ui, ctx, window);
         let sidebar = self.sync_sidebar(shell, ui, ctx, window);
         let previous_end = crate::conversation::adapter::transcript_end(self.composer_height);
         let composer_resized = if let Some(height) = self.composer_measurement.take()
@@ -110,25 +108,24 @@ impl RootViews {
         } else {
             false
         };
-        let action_changed = self.noted.note(Cause::Dispatch, dispatched)
-            | self.noted.note(Cause::Sidebar, sidebar)
-            | self.noted.note(Cause::ComposerHeight, composer_resized);
+        self.noted.note(Cause::SidebarActions, sidebar);
+        self.noted.note(Cause::ComposerHeight, composer_resized);
         let Some(rows) = &self.transcript.rows else {
-            return action_changed;
+            return;
         };
         let Some(workspace) = shell.entry.workspace_mut() else {
-            return action_changed;
+            return;
         };
         let Some(reveals) = early_reveals else {
-            return action_changed;
+            return;
         };
-        let mut changed = self.noted.note(Cause::Reveals, reveals.frontier_changed);
+        self.noted.note(Cause::Reveals, reveals.frontier_changed);
         let reveal_active = reveals.changed || reveals.animating;
         let retry = self.pending_stall.observe(
             reveals.pending && !reveals.changed && !reveals.animating,
             ui.tree().invalidation_epoch(),
         );
-        if changed || reveal_active || retry {
+        if reveals.frontier_changed || reveal_active || retry {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         aqua_core::checkpoint::reach();
@@ -145,7 +142,7 @@ impl RootViews {
         #[cfg(feature = "qualification")]
         self.qualification_paint.begin_frame(rows.scope(), frame);
         if let Some(clip) = crate::shell::wheel::keyed_node(ui, "conversation-transcript")
-            .and_then(|node| ui.tree().visual_rect(node))
+            .and_then(|node| ui.tree().pre_transform_rect(node))
         {
             let active = ctx
                 .window_state(window)
@@ -248,7 +245,7 @@ impl RootViews {
                     &shell.core,
                     event.viewport,
                 );
-                changed |= self.noted.note(Cause::Viewport, rebuild);
+                self.noted.note(Cause::Viewport, rebuild);
                 self.scroll.transcript_viewport = Some(event.viewport);
             }
             if !relayout
@@ -277,24 +274,24 @@ impl RootViews {
                         if confirm {
                             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
                         }
-                        changed |= self
-                            .noted
+                        self.noted
                             .note(Cause::Rows, previous != workspace.conversation.rows_epoch());
-                        changed |= was_following
-                            != workspace
-                                .conversation
-                                .view
-                                .as_ref()
-                                .is_some_and(|view| view.viewport.state().is_following());
+                        let follows = workspace
+                            .conversation
+                            .view
+                            .as_ref()
+                            .is_some_and(|view| view.viewport.state().is_following());
+                        self.noted.note(Cause::Following, was_following != follows);
                     }
                     Err(error) => {
                         tracing::warn!(%error, "could not observe transcript viewport");
                     }
                 }
             }
-            if landing_before && workspace.conversation.landing.is_none() {
-                changed |= self.noted.note(Cause::Landed, true);
-            }
+            self.noted.note(
+                Cause::Landed,
+                landing_before && workspace.conversation.landing.is_none(),
+            );
             let reveal_settled = !reveals.pending && !reveals.animating;
             let watch = read_watch::ReadWatch::of(
                 &workspace.conversation,
@@ -328,14 +325,14 @@ impl RootViews {
             &mut workspace.conversation,
             events.heights,
         );
-        changed |= self.noted.note(
+        self.noted.note(
             Cause::Projections,
             projected
                 || (!landing_before
                     && rows.publish_projections(&mut workspace.conversation, &shell.core)),
         );
         let after_layout = rows.after_layout(ui);
-        changed |= self.noted.note(Cause::AfterLayout, after_layout.rebuild);
+        self.noted.note(Cause::AfterLayout, after_layout.rebuild);
         if after_layout.rebuild
             || rows.motion_active(ui)
             || workspace.conversation.disclosures.active()
@@ -343,6 +340,5 @@ impl RootViews {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         self.sync_scroll(&mut workspace.conversation, ui, ctx, window);
-        changed | action_changed
     }
 }

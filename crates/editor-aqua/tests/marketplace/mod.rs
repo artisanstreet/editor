@@ -909,7 +909,11 @@ fn shown_enabled(
 type Controller = editor_aqua::marketplace::controller::MarketplaceController;
 
 fn pump(controller: &mut Controller, core: &mut editor_aqua::core::Core) {
-    core.drain_with(|core, event| controller.core_event(core, &event));
+    let mut moved = false;
+    core.drain_with(|_, event| moved |= controller.follows(&event));
+    if moved {
+        controller.sync(core);
+    }
     controller.drain(core);
 }
 

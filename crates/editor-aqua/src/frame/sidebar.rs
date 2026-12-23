@@ -275,7 +275,6 @@ impl Sidebar {
     pub(crate) fn inbox<'a>(
         &self,
         core: &'a crate::core::Core,
-        height: f32,
         now: Instant,
     ) -> super::inbox::Pane<'a> {
         if self.blend(now) < 0.0
@@ -289,7 +288,7 @@ impl Sidebar {
         } else {
             (crate::frame::view::TREE_LEFT, 0.0)
         };
-        super::inbox::Pane::List(crate::sidebar::view::ThreadViewport { height, left, top })
+        super::inbox::Pane::List(crate::sidebar::view::ThreadViewport { left, top })
     }
 
     pub(crate) fn take_search_focus(&mut self) -> bool {

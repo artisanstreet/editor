@@ -8,7 +8,7 @@ use crate::core::{
     client::ForgeFault,
     config_file::{ReadConfigError, UpdateConfigError},
     delivery::{AdmissionOrder, Delivery},
-    host::{HostData, HostEvent, HostInstance},
+    host::{HostData, HostEvent, HostInstance, ThreadChange},
     hosts::{EditorFiles, HostConfig, HostId, HostKind, HostsFile},
     mcp_sign_in::{McpEvent, McpSignIn, McpSignIns},
     runtime::runtime,
@@ -29,7 +29,7 @@ use artisan_account::relay_client::{Redial, RelayClose};
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     num::NonZeroUsize,
     time::Duration,
 };
@@ -179,6 +179,15 @@ pub(crate) enum Effect {
     Host(HostId, HostInstance, HostEvent),
 }
 
+impl Effect {
+    const fn moves_lists(&self) -> bool {
+        match self {
+            Self::Host(_, _, event) => event.moves_lists(),
+            Self::Core(_) | Self::Account(_) | Self::Mcp(_) => true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Effects {
     queue: std::rc::Rc<std::cell::RefCell<VecDeque<Effect>>>,
@@ -196,7 +205,7 @@ impl Effects {
         }
     }
     fn enqueue(&self, effect: Effect) {
-        if !matches!(&effect, Effect::Host(_, _, HostEvent::Live { .. })) {
+        if effect.moves_lists() {
             self.state_revision
                 .set(self.state_revision.get().wrapping_add(1));
         }
@@ -252,6 +261,7 @@ pub struct Core {
     back: Vec<Screen>,
     before_daemon: Option<Vec<Screen>>,
     pending_screen: Option<Screen>,
+    visited: Vec<super::host::ThreadHold>,
     gate: EntryGate,
     account: Account,
     image_assets: Option<aqua::images::ImageAssets>,
@@ -512,6 +522,7 @@ impl Core {
             back: Vec::new(),
             before_daemon: None,
             pending_screen: None,
+            visited: Vec::new(),
             gate,
             account,
             image_assets: None,
@@ -745,11 +756,12 @@ impl Core {
             data.ensure_thread(thread);
         }
         self.show(target);
-        self.events.push(CoreEvent::ScreenChanged);
+        self.screen_changed();
         true
     }
 
     pub fn load_daemon_projects(&mut self) {
+        let now = self.clock().now();
         for host in self
             .hosts
             .values_mut()
@@ -762,7 +774,7 @@ impl Core {
                 .map(|project| project.id.clone())
                 .collect::<Vec<_>>();
             for id in projects {
-                if !host.repository_checked(&id) {
+                if host.repository_standing(&id).wants_read(now) {
                     host.load_repository(&id, false);
                 }
                 host.load_project_icon(&id);
@@ -832,6 +844,25 @@ impl Core {
             };
             host.set_demand(demand);
         });
+    }
+
+    fn screen_changed(&mut self) {
+        self.hold_visited_threads();
+        self.events.push(CoreEvent::ScreenChanged);
+    }
+
+    fn hold_visited_threads(&mut self) {
+        let visited: BTreeSet<_> = self
+            .back
+            .iter()
+            .chain(self.before_daemon.iter().flatten())
+            .chain([&self.screen])
+            .filter_map(|screen| screen.host().zip(screen.thread()))
+            .collect();
+        self.visited = visited
+            .into_iter()
+            .filter_map(|(host, thread)| Some(self.hosts.get_mut(host)?.hold_thread(thread)))
+            .collect();
     }
 
     fn show(&mut self, screen: Screen) -> Screen {
@@ -952,10 +983,7 @@ impl Core {
         }
         let previous = self.show(screen);
         self.back.push(previous);
-        if self.back.len() > 50 {
-            self.back.remove(0);
-        }
-        self.events.push(CoreEvent::ScreenChanged);
+        self.screen_changed();
     }
     pub fn show_behind_settings(&mut self, screen: Screen) {
         if !matches!(self.screen, Screen::Settings(_)) {
@@ -975,7 +1003,7 @@ impl Core {
             Some(index) => self.back[index] = screen,
             None => self.back.insert(0, screen),
         }
-        self.events.push(CoreEvent::ScreenChanged);
+        self.screen_changed();
     }
     fn screen_behind_settings(&self) -> Option<&Screen> {
         self.back
@@ -1006,7 +1034,7 @@ impl Core {
         self.back.clear();
         let landing = self.landing(Screen::Home);
         self.show(landing);
-        self.events.push(CoreEvent::ScreenChanged);
+        self.screen_changed();
     }
     pub fn go_back(&mut self) {
         if let Some(screen) = self.back.pop() {
@@ -1017,7 +1045,7 @@ impl Core {
             {
                 host.ensure_thread(thread);
             }
-            self.events.push(CoreEvent::ScreenChanged);
+            self.screen_changed();
         }
     }
     pub fn set_setting(
@@ -1509,6 +1537,7 @@ impl Core {
         if self.hosts.insert(id.clone(), host).is_some() {
             self.mcp_sign_ins.end_host(&id);
         }
+        self.hold_visited_threads();
         self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
     }
@@ -1592,7 +1621,7 @@ impl Core {
         if !elsewhere(&self.screen) {
             let landing = self.landing(Screen::Home);
             self.show(landing);
-            self.events.push(CoreEvent::ScreenChanged);
+            self.screen_changed();
         }
     }
     fn reconcile(&mut self) {
@@ -1791,6 +1820,7 @@ impl Core {
             for event in host.take_telemetry() {
                 self.telemetry.record(event);
             }
+            let snapshot = host.take_unsaved_snapshot();
             let choices = host.take_choices();
             if !choices.is_empty()
                 && self
@@ -1812,6 +1842,9 @@ impl Core {
                 }
                 preferences.acknowledge(&previous);
                 self.account.publish_fleet(preferences, false);
+            }
+            if let Some(snapshot) = snapshot {
+                self.save_snapshot(id, std::sync::Arc::new(snapshot));
             }
         }
         self.dispatch_events(receive);
@@ -1869,16 +1902,17 @@ impl Core {
                             ),
                         }
                     }
-                    if let HostEvent::ThreadChanged { thread_id } = &event {
+                    if let HostEvent::ThreadChanged {
+                        thread_id,
+                        change: ThreadChange::Presence | ThreadChange::Archived,
+                    } = &event
+                    {
                         self.check_cached_thread(&id, thread_id);
-                    }
-                    if let HostEvent::Snapshot(snapshot) = &event {
-                        self.save_snapshot(&id, std::sync::Arc::clone(snapshot));
                     }
                     if let HostEvent::EditorCall { id: call_id, call } = &event {
                         self.editor_call(&id, call_id.clone(), call.clone());
                     }
-                    if matches!(event, HostEvent::Changed)
+                    if matches!(event, HostEvent::Changed(_))
                         && let Some(host) = self.hosts.get_mut(&id)
                     {
                         let live = host.is_live();

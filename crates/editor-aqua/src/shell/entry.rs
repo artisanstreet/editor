@@ -420,10 +420,23 @@ impl Entry {
         }
     }
 
-    pub(crate) fn finish_events(&mut self, core: &mut Core, ui: &mut aqua::UiApp) {
-        if let Some(workspace) = self.workspace_mut() {
-            workspace.finish_events(core, ui);
+    pub(crate) fn finish_events(
+        &mut self,
+        core: &mut Core,
+        ui: &mut aqua::UiApp,
+    ) -> Option<NotificationEffects> {
+        if self.setup.visible() {
+            if matches!(
+                self.setup.page,
+                setup::Page::Engines | setup::Page::Accounts
+            ) {
+                self.controller.finish_setup_events(core);
+            } else {
+                self.controller.finish_events(core);
+            }
         }
+        self.workspace_mut()
+            .and_then(|workspace| workspace.finish_events(core, ui))
     }
 
     pub fn handle_event(
@@ -433,12 +446,7 @@ impl Entry {
         window_active: bool,
         ui: &mut aqua::UiApp,
     ) -> Option<NotificationEffects> {
-        if matches!(
-            self.setup.page,
-            setup::Page::Engines | setup::Page::Accounts
-        ) {
-            self.controller.setup_event(core, event);
-        } else if self.setup.visible() {
+        if self.setup.visible() {
             self.controller.core_event(core, event);
         }
         let ready = core.entry_gate().open().then_some(core.entry_gate());

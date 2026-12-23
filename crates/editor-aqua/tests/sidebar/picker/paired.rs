@@ -36,7 +36,7 @@ fn register_home(interface: Interface) {
         host: config.id.clone(),
         project: None,
     });
-    let sidebar = Sidebar::new(false);
+    let sidebar = Sidebar::new();
     let mut sidebar = match interface {
         Interface::Browser => sidebar,
         Interface::System => {

@@ -220,6 +220,7 @@ pub struct SettingsController {
     completion: OwnedDelivery<HostCompletion>,
     tasks: Vec<runtime::AbortOnDropHandle<()>>,
     active_instance: Option<HostInstance>,
+    unsynced: bool,
     pub display_rate: super::display::DisplayRate,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) speech: super::speech_view::SpeechCache,
@@ -310,6 +311,7 @@ impl Default for SettingsController {
             completion,
             tasks: Vec::new(),
             active_instance: None,
+            unsynced: false,
             display_rate: super::display::DisplayRate::Unknown,
             #[cfg(not(target_arch = "wasm32"))]
             speech: super::speech_view::SpeechCache::default(),
@@ -537,7 +539,12 @@ impl SettingsController {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass that starts the loads every settings page needs"
+    )]
     pub fn sync(&mut self, core: &mut Core) {
+        self.unsynced = false;
         if !self.shows(core, SettingsPage::RemoteDesktops)
             || core.settings().preferences().remote_desktops.keyboard
                 != artisan_api::desktop::LayoutKeys::Custom
@@ -697,16 +704,25 @@ impl SettingsController {
         core.reload_settings();
     }
 
-    pub fn setup_event(&mut self, core: &mut Core, event: &editor_core::CoreEvent) {
+    pub fn finish_events(&mut self, core: &mut Core) {
+        if self.unsynced {
+            self.sync(core);
+        }
+    }
+
+    pub fn finish_setup_events(&mut self, core: &mut Core) {
+        if !self.unsynced {
+            return;
+        }
         let instance = self.active_instance;
         let field = self.engines.api_key.take();
-        self.core_event(core, event);
+        self.sync(core);
         if instance == self.active_instance {
             self.engines.api_key = field;
         }
     }
 
-    pub fn core_event(&mut self, core: &mut Core, event: &editor_core::CoreEvent) {
+    pub fn core_event(&mut self, core: &Core, event: &editor_core::CoreEvent) {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(
             event,
@@ -726,26 +742,61 @@ impl SettingsController {
             self.engines.errors.clear();
         }
         match event {
-            editor_core::CoreEvent::Host {
-                event:
-                    editor_core::HostEvent::ThreadChanged { .. }
-                    | editor_core::HostEvent::Reset
-                    | editor_core::HostEvent::Changed,
-                ..
-            }
-            | editor_core::CoreEvent::HostsChanged
-            | editor_core::CoreEvent::ScreenChanged => {
+            editor_core::CoreEvent::Host { event, .. } => self.host_event(event),
+            editor_core::CoreEvent::HostsChanged | editor_core::CoreEvent::ScreenChanged => {
                 self.archive.invalidate();
                 self.memory.invalidate();
+                self.unsynced = true;
             }
-            editor_core::CoreEvent::Host { .. }
-            | editor_core::CoreEvent::SettingsChanged
+            editor_core::CoreEvent::SettingsChanged
             | editor_core::CoreEvent::AccessChanged
             | editor_core::CoreEvent::McpSignInChanged
-            | editor_core::CoreEvent::OpenUrl(_)
-            | editor_core::CoreEvent::Account(_) => {}
+            | editor_core::CoreEvent::Account(_) => self.unsynced = true,
+            editor_core::CoreEvent::OpenUrl(_) => {}
         }
-        self.sync(core);
+    }
+
+    fn host_event(&mut self, event: &editor_core::HostEvent) {
+        use editor_core::{HostEvent, ThreadChange};
+        match event {
+            HostEvent::Reset | HostEvent::Changed(_) => {
+                self.archive.invalidate();
+                self.memory.invalidate();
+                self.unsynced = true;
+            }
+            HostEvent::ThreadChanged { change, .. } => match change {
+                ThreadChange::Presence
+                | ThreadChange::Title
+                | ThreadChange::Project
+                | ThreadChange::Archived
+                | ThreadChange::Lineage => {
+                    self.archive.invalidate();
+                    self.memory.invalidate();
+                    self.unsynced = true;
+                }
+                ThreadChange::Activity | ThreadChange::Run => {
+                    self.memory.invalidate();
+                    self.unsynced = true;
+                }
+                ThreadChange::Config
+                | ThreadChange::Reading
+                | ThreadChange::Parked
+                | ThreadChange::BackgroundWork
+                | ThreadChange::Usage
+                | ThreadChange::Waiting
+                | ThreadChange::Tools
+                | ThreadChange::Suggestion
+                | ThreadChange::Sending
+                | ThreadChange::Editing => {}
+            },
+            HostEvent::EngineInstall { .. } => self.unsynced = true,
+            HostEvent::Item(_)
+            | HostEvent::Live { .. }
+            | HostEvent::ThreadSummaryChanged { .. }
+            | HostEvent::ImagesChanged
+            | HostEvent::WslDistro { .. }
+            | HostEvent::EditorCall { .. } => {}
+        }
     }
 
     fn memory_host(&self, core: &Core) -> bool {

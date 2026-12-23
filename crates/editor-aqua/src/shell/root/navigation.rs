@@ -1,5 +1,6 @@
 use super::RootViews;
 use crate::shell::host::Shell;
+use crate::shell::refresh::Cause;
 use aqua::prelude::AquaWindowId;
 use aqua::{AppCtx, UiApp};
 
@@ -38,6 +39,7 @@ impl RootViews {
                                 host.id.clone(),
                                 host.instance(),
                             );
+                            self.noted.note(Cause::ActivityDialog, true);
                         }
                     } else {
                         workspace.settings.show_daemon_activity(core, &thread);
@@ -57,11 +59,15 @@ impl RootViews {
                 Command::Threads => {
                     core.close_settings();
                     self.sidebar_views.sidebar.show_list(now, reduced);
+                    self.noted.note(Cause::SidebarForm, true);
                 }
                 Command::New if core.daemon_enabled() => core.navigate(crate::core::Screen::Home),
                 Command::New => workspace.sidebar.new_thread(core, None),
                 Command::Project(project) => workspace.sidebar.new_thread(core, Some(project)),
-                Command::Agent(agent) => workspace.conversation.open_agent(core, agent),
+                Command::Agent(agent) => {
+                    workspace.conversation.open_agent(core, agent);
+                    self.noted.note(Cause::ConversationInvalidated, true);
+                }
                 Command::Outline => {
                     self.navigation_views.navigation.toggle(now, reduced);
                     outlined = true;
@@ -69,6 +75,7 @@ impl RootViews {
                 Command::OpenUrl(url) => {
                     if let Err(error) = crate::shell::open_url(&url) {
                         shell.failures.link(url, &error);
+                        self.noted.note(Cause::ActionFailures, true);
                     }
                 }
                 Command::Settle {
@@ -110,12 +117,9 @@ impl RootViews {
         else {
             return outlined;
         };
-        let projects = host.projects.keys().cloned().collect::<Vec<_>>();
-        for project in &projects {
-            host.load_project_icon(project);
-            if !host.repository_checked(project) || open_project.as_ref() == Some(project) {
-                host.load_repository(project, false);
-            }
+        if let Some(project) = open_project {
+            host.load_project_icon(&project);
+            host.load_repository(&project, false);
         }
         outlined
     }

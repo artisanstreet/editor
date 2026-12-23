@@ -19,8 +19,8 @@ pub const SHEET_PADDING: f32 = Space::S12.px();
 pub(crate) const PHONE_PADDING: f32 = Space::S4.px();
 pub const SIDEBAR: &str = "artisan-frame-sidebar";
 pub const MENU: &str = "artisan-frame-menu";
-const DRAWER: &str = "artisan-frame-drawer";
-const PAGE: &str = "artisan-frame-page";
+pub(crate) const DRAWER: &str = "artisan-frame-drawer";
+pub(crate) const PAGE: &str = "artisan-frame-page";
 const PAGE_SHEET: &str = "artisan-frame-page-sheet";
 const DRAWER_DIM: f32 = 0.5;
 const TREE_GAP: f32 = Space::S24.px();
@@ -151,7 +151,7 @@ pub(crate) fn menu_button(theme: &ArtisanTheme, emit: Rc<dyn Fn(Event)>) -> Elem
         .build()
 }
 
-fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32) -> Element {
+pub(crate) fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32) -> Element {
     let cover = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let width = sidebar.width;
     let on_duo = sidebar.on_duo;

@@ -1,5 +1,9 @@
 #[path = "root/computers.rs"]
 mod computers;
+#[path = "root/project_icons.rs"]
+mod project_icons;
+#[path = "root/refreshes.rs"]
+mod refreshes;
 #[path = "root/touch.rs"]
 mod touch;
 #[path = "root/transcript.rs"]
@@ -10,6 +14,7 @@ use editor_aqua::conversation::fold::{Row, Slot};
 use editor_aqua::conversation::presentation::BodyKey;
 use editor_aqua::core::Screen;
 use editor_aqua::shell::application::SectionViews;
+use editor_aqua::shell::refresh::{Outcome, Section};
 use editor_aqua::shell::root::RootViews;
 use std::sync::Arc;
 use test_support::clock::ManualClock;
@@ -138,9 +143,10 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
             resources.ui.build_frame().unwrap();
             test_support::assert_near!(transcript_opacity(&mut resources.ui), 0.0);
         }
-        assert!(
-            !root.refresh_transcript(&mut shell, &mut resources.ui, &window),
-            "a landing transition must rebuild the outer frame, not only the inner list"
+        assert_eq!(
+            root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+            Outcome::Structural(Section::Page),
+            "a landing transition must rebuild the page, not only the inner list"
         );
         let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
         resources.ui.refresh(vec![element]).unwrap();
@@ -150,8 +156,9 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
             1.0,
             "the next rebuilt scene must expose loaded rows"
         );
-        assert!(
-            root.refresh_transcript(&mut shell, &mut resources.ui, &window),
+        assert_eq!(
+            root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+            Outcome::Refreshed,
             "visible transcripts must still allow ordinary subtree refreshes"
         );
         resources.ui.build_frame().unwrap();
@@ -279,7 +286,34 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
 }
 
 #[test]
-fn tail_controls_force_full_refresh_only_when_visibility_changes() {
+fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
+    use editor_aqua::core::{EditorFiles, SettingsPage};
+    use editor_aqua::shell::application::{NotificationStart, ShellApplication};
+    let mut opened = ThreadShell::open("settings-host", "settings-thread", Motion::Reduced);
+    opened
+        .shell
+        .core
+        .navigate(Screen::Settings(SettingsPage::General));
+    let mut runtime = headless(opened.window("settings"));
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.notifications_start = NotificationStart::Disabled;
+    app.shell = opened.shell;
+    app.initial = None;
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui.ui_mut().build_frame().unwrap();
+    runtime.dispatch_frame_completed(&mut app, window_id(), 1);
+    app.ui.ui_mut().build_frame().unwrap();
+    assert!(keyed(app.ui.ui(), "settings-dialog").is_some());
+}
+
+#[test]
+fn tail_controls_rebuild_the_page_only_when_visibility_changes() {
     let mut opened = ThreadShell::open("root-host", "root-thread", Motion::Reduced);
     opened.workspace().conversation_mut().landing = None;
     replies(&mut opened, 40);
@@ -295,7 +329,10 @@ fn tail_controls_force_full_refresh_only_when_visibility_changes() {
     resources.ui.layout().unwrap();
     let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("jump-latest"));
     assert!(resources.ui.tree().sole_node_with_key(key).is_none());
-    assert!(root.refresh_transcript(&mut shell, &mut resources.ui, &window));
+    assert_eq!(
+        root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+        Outcome::Refreshed
+    );
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.conversation_mut().viewport(
         &shell.core,
@@ -304,7 +341,10 @@ fn tail_controls_force_full_refresh_only_when_visibility_changes() {
             through: 20,
         },
     );
-    assert!(!root.refresh_transcript(&mut shell, &mut resources.ui, &window));
+    assert_eq!(
+        root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+        Outcome::Structural(Section::Page)
+    );
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
     resources.ui.refresh(vec![element]).unwrap();
     resources.ui.layout().unwrap();
@@ -317,13 +357,19 @@ fn tail_controls_force_full_refresh_only_when_visibility_changes() {
             through: 21,
         },
     );
-    assert!(root.refresh_transcript(&mut shell, &mut resources.ui, &window));
+    assert_eq!(
+        root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+        Outcome::Refreshed
+    );
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.conversation_mut().viewport(
         &shell.core,
         editor_aqua::conversation::viewport::Input::BottomReached,
     );
-    assert!(!root.refresh_transcript(&mut shell, &mut resources.ui, &window));
+    assert_eq!(
+        root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+        Outcome::Structural(Section::Page)
+    );
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
     resources.ui.refresh(vec![element]).unwrap();
     resources.ui.layout().unwrap();
@@ -1511,7 +1557,7 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
     use artisan_api::{
         EngineConfig, EngineId, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
     };
-    use editor_aqua::shell::refresh::Refresh;
+    use editor_aqua::shell::refresh::Invalidation;
     use std::time::Duration;
     use test_support::editor::ui::painted_texts;
 
@@ -1525,7 +1571,7 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
         shell: &'a mut editor_aqua::shell::host::Shell,
         ui: &'a mut aqua::UiApp,
         mode: Drive,
-        changed: bool,
+        changed: Invalidation,
     }
 
     impl aqua::Application for Driver<'_> {
@@ -1642,18 +1688,21 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
         shell: &mut shell,
         ui: &mut resources.ui,
         mode: Drive::Wake,
-        changed: false,
+        changed: Invalidation::default(),
     };
     runtime.dispatch_wake(&mut driver, window_id());
-    assert!(!driver.changed, "arming a warm watch must not rebuild");
+    assert!(
+        driver.changed.is_empty(),
+        "arming a warm watch must not rebuild"
+    );
 
     clock.advance(Duration::from_secs(300));
     driver.mode = Drive::Animate;
     runtime.dispatch_wake(&mut driver, window_id());
-    assert!(driver.changed, "crossing cache TTL must trigger a rebuild");
-    assert_eq!(
-        driver.root.take_invalidation().refresh(),
-        Refresh::Workspace
+    let refresh = driver.changed.refresh();
+    assert!(
+        refresh.covers(Section::Page) && !refresh.covers(Section::Workspace),
+        "crossing cache TTL must rebuild the page and no more: {refresh:?}"
     );
 
     rebuild(&mut root, &mut shell, &mut resources.ui, &window);
@@ -1676,10 +1725,14 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
         shell: &mut shell,
         ui: &mut resources.ui,
         mode: Drive::Wake,
-        changed: false,
+        changed: Invalidation::default(),
     };
     runtime.dispatch_wake(&mut driver, window_id());
-    assert!(driver.changed, "dismissing the warning must rebuild");
+    let refresh = driver.changed.refresh();
+    assert!(
+        refresh.covers(Section::Page) && !refresh.covers(Section::Workspace),
+        "dismissing the warning must rebuild the page and no more: {refresh:?}"
+    );
     let warned = |root: &mut RootViews,
                   shell: &mut editor_aqua::shell::host::Shell,
                   ui: &mut aqua::UiApp| {

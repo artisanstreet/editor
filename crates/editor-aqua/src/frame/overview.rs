@@ -27,7 +27,7 @@ use std::rc::Rc;
 mod assistant;
 pub mod links;
 pub mod progress;
-pub(crate) use assistant::{assistant, compact_activity};
+pub(crate) use assistant::{ASSISTANT, assistant, compact_activity};
 
 const SURFACE: Surface = Surface::Inset;
 const WIDTH: f32 = 320.0;
@@ -37,6 +37,8 @@ const BACKGROUND_HEADING: &str = "In the background";
 pub const AGENTS_KEY: &str = "artisan-overview-agents";
 pub const AGENTS_EDGE_TOP: &str = "artisan-overview-agents-edge-top";
 pub const AGENTS_EDGE_BOTTOM: &str = "artisan-overview-agents-edge-bottom";
+pub(crate) const OVERVIEW: &str = "artisan-thread-overview";
+pub(crate) const INSPECTOR: &str = "artisan-thread-inspector";
 pub const TOGGLE: &str = "artisan-thread-details-toggle";
 const OUTER_WIDTH: f32 = 2.0f32.mul_add(Inset::Frame.px(), WIDTH);
 
@@ -309,7 +311,7 @@ pub fn card(
             .build(theme, vec![content])
             .style(Style::new().max_height(Length::Px(panel.height))),
         AlignItems::START,
-        "artisan-thread-overview",
+        OVERVIEW,
     ))
 }
 
@@ -354,7 +356,7 @@ pub(crate) fn panel(theme: &ArtisanTheme, inspector: Element) -> Element {
             .build(theme, vec![inspector])
             .style(Style::new().min_height(Length::Pct(0.0))),
         AlignItems::STRETCH,
-        "artisan-thread-inspector",
+        INSPECTOR,
     )
 }
 

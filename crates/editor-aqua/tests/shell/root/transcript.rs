@@ -24,17 +24,17 @@ use test_support::wait::{LIVENESS, wait_until};
 const LIST: &str = "conversation-transcript";
 const HISTORY: &str = "/threads/thread/transcript";
 
-struct Reader {
-    app: ShellApplication<RootViews>,
-    runtime: aqua::Aqua,
+pub(super) struct Reader {
+    pub(super) app: ShellApplication<RootViews>,
+    pub(super) runtime: aqua::Aqua,
     clock: std::sync::Arc<ManualClock>,
-    forge: StubForge,
+    pub(super) forge: StubForge,
     frame: u64,
-    _directory: tempfile::TempDir,
+    pub(super) directory: tempfile::TempDir,
 }
 
 #[derive(Debug)]
-struct Screen {
+pub(super) struct Screen {
     clip: Rect,
     offset: f32,
     maximum: f32,
@@ -66,23 +66,36 @@ impl Screen {
 }
 
 impl Reader {
-    fn open(page: ItemsPage, motion: Motion) -> Self {
+    pub(super) fn open(page: ItemsPage, motion: Motion) -> Self {
         Self::at_scale(page, motion, 1.0)
     }
 
     fn at_scale(page: ItemsPage, motion: Motion, scale: f32) -> Self {
+        Self::on_thread("thread", 1120.0, page, motion, scale)
+    }
+
+    pub(super) fn beside_a_panel(thread: &str, mut page: ItemsPage) -> Self {
+        for item in &mut page.items {
+            item.thread_id = thread.into();
+        }
+        Self::on_thread(thread, 1600.0, page, Motion::Reduced, 1.0)
+    }
+
+    fn on_thread(thread: &str, width: f32, page: ItemsPage, motion: Motion, scale: f32) -> Self {
         let clock = ManualClock::starting_at(1_700_000_000_000);
-        let mut opened = ThreadShell::open_at("host", "thread", motion, clock.clock());
-        let mut window = wide(&mut opened, 1120.0);
+        let mut opened = ThreadShell::open_at("host", thread, motion, clock.clock());
+        let mut window = wide(&mut opened, width);
         window.scale_factor = f64::from(scale);
         opened
             .resources
             .ui
             .tree_mut()
             .set_layout_pixel_scale(Some(scale));
-        opened.resources.ui.set_viewport(1120.0, 700.0, scale);
+        opened.resources.ui.set_viewport(width, 700.0, scale);
         let forge = opened.forge.take().unwrap();
-        forge.take("GET", HISTORY).respond(page);
+        forge
+            .take("GET", &format!("/threads/{thread}/transcript"))
+            .respond(page);
         wait_until("the latest messages", LIVENESS, || {
             opened
                 .shell
@@ -110,7 +123,7 @@ impl Reader {
             clock,
             forge,
             frame: 0,
-            _directory: opened.directory,
+            directory: opened.directory,
         };
         for _ in 0..12 {
             reader.draw(Duration::from_millis(120));
@@ -130,7 +143,7 @@ impl Reader {
         reader
     }
 
-    fn conversation(&mut self) -> &mut Conversation {
+    pub(super) fn conversation(&mut self) -> &mut Conversation {
         self.app
             .shell
             .entry
@@ -169,12 +182,22 @@ impl Reader {
         }
     }
 
-    fn draw(&mut self, elapsed: Duration) -> Screen {
+    pub(super) fn draw(&mut self, elapsed: Duration) -> Screen {
         self.clock.advance(elapsed);
         self.draw_at(self.runtime.clock() + elapsed)
     }
 
+    pub(super) fn present(&mut self, elapsed: Duration) {
+        self.clock.advance(elapsed);
+        self.present_at(self.runtime.clock() + elapsed);
+    }
+
     fn draw_at(&mut self, now: aqua::Instant) -> Screen {
+        self.present_at(now);
+        self.screen()
+    }
+
+    fn present_at(&mut self, now: aqua::Instant) {
         let id = window_id();
         let window = self.runtime.observed(id).unwrap().clone();
         self.runtime.dispatch_wake(&mut self.app, id);
@@ -182,11 +205,9 @@ impl Reader {
         self.app.prepare_accessibility(&window, now);
         self.app.build_scene(&window, now);
         self.runtime.flush_output(&mut self.app, id);
-        let screen = self.screen();
         self.frame += 1;
         self.runtime
             .dispatch_frame_completed(&mut self.app, id, self.frame);
-        screen
     }
 
     fn wheel(&mut self, delta: f32) {
@@ -303,7 +324,7 @@ fn is_summary(key: &RowKey) -> bool {
     matches!(key, RowKey::Work(run, 0) if run.0 == "turn")
 }
 
-fn messages(first: u64) -> ItemsPage {
+pub(super) fn messages(first: u64) -> ItemsPage {
     ItemsPage {
         items: (first..first + 40).map(|i| {
             let kind = if i % 2 == 0 {

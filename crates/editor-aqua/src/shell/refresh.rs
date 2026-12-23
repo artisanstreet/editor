@@ -1,240 +1,527 @@
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Refresh {
-    #[default]
-    None,
-    Sidebar,
-    SidebarFrame,
-    Transcript,
-    Sections,
-    FrameSections,
+use crate::core::{HostChange, SummaryChange, ThreadChange};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Section {
     Workspace,
+    Page,
+    SidebarFrame,
+    Header,
+    Title,
+    Transcript,
+    Composer,
+    SidePanel,
+    Sidebar,
+    Settings,
+    Palette,
+    Preview,
+    Dialogs,
+    Cover,
 }
 
-impl Refresh {
-    #[must_use]
-    pub const fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Workspace, _) | (_, Self::Workspace) => Self::Workspace,
-            (Self::None, next) | (next, Self::None) => next,
-            (Self::Sidebar, Self::Sidebar) => Self::Sidebar,
-            (Self::SidebarFrame, Self::Sidebar | Self::SidebarFrame)
-            | (Self::Sidebar, Self::SidebarFrame) => Self::SidebarFrame,
-            (Self::FrameSections | Self::SidebarFrame, _)
-            | (_, Self::FrameSections | Self::SidebarFrame) => Self::FrameSections,
-            (Self::Transcript, Self::Transcript) => Self::Transcript,
-            _ => Self::Sections,
+impl Section {
+    pub const ALL: [Self; 14] = [
+        Self::Workspace,
+        Self::Page,
+        Self::SidebarFrame,
+        Self::Header,
+        Self::Title,
+        Self::Transcript,
+        Self::Composer,
+        Self::SidePanel,
+        Self::Sidebar,
+        Self::Settings,
+        Self::Palette,
+        Self::Preview,
+        Self::Dialogs,
+        Self::Cover,
+    ];
+
+    const fn bit(self) -> u16 {
+        1 << self as u16
+    }
+
+    const fn extent(self) -> u16 {
+        match self {
+            Self::Workspace => u16::MAX,
+            Self::Page => {
+                Self::Page.bit()
+                    | Self::Transcript.bit()
+                    | Self::Composer.bit()
+                    | Self::SidePanel.bit()
+            }
+            Self::SidebarFrame => Self::SidebarFrame.bit() | Self::Sidebar.bit(),
+            Self::Header => Self::Header.bit() | Self::Title.bit(),
+            Self::Title
+            | Self::Transcript
+            | Self::Composer
+            | Self::SidePanel
+            | Self::Sidebar
+            | Self::Settings
+            | Self::Palette
+            | Self::Preview
+            | Self::Dialogs
+            | Self::Cover => self.bit(),
         }
+    }
+
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.extent() & other.bit() != 0
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Refreshed,
+    NotMounted,
+    Structural(Section),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Refresh(u16);
+
+impl std::fmt::Debug for Refresh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.sections()).finish()
+    }
+}
+
+impl Refresh {
+    pub const NOTHING: Self = Self(0);
+
+    #[must_use]
+    pub const fn of(sections: &[Section]) -> Self {
+        let mut extent = 0;
+        let mut index = 0;
+        while index < sections.len() {
+            extent |= sections[index].extent();
+            index += 1;
+        }
+        Self(extent)
+    }
+
+    #[must_use]
+    pub const fn merge(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[must_use]
+    pub const fn covers(self, section: Section) -> bool {
+        self.0 & section.bit() != 0
+    }
+
+    pub fn sections(self) -> impl Iterator<Item = Section> {
+        Section::ALL.into_iter().filter(move |section| {
+            self.covers(*section)
+                && !Section::ALL.into_iter().any(|wider| {
+                    wider != *section && self.covers(wider) && wider.contains(*section)
+                })
+        })
+    }
+
+    #[must_use]
+    pub fn apply(self, mut refresh: impl FnMut(Section) -> Outcome) -> Self {
+        let mut wanted = self;
+        let mut attempted = Self::NOTHING;
+        let mut refreshed = Self::NOTHING;
+        while let Some(section) = wanted
+            .sections()
+            .find(|section| !attempted.covers(*section))
+        {
+            attempted.0 |= section.extent();
+            match refresh(section) {
+                Outcome::Refreshed => refreshed.0 |= section.extent(),
+                Outcome::NotMounted => {}
+                Outcome::Structural(wider) => {
+                    assert!(
+                        wider != section && wider.contains(section),
+                        "invariant: {section:?} can only escalate to a section around it, not {wider:?}"
+                    );
+                    wanted.0 |= wider.extent();
+                }
+            }
+        }
+        refreshed
+    }
+}
+
+const WINDOW: &[Section] = &[Section::Workspace];
+const TRANSCRIPT: &[Section] = &[Section::Transcript];
+const THREAD: &[Section] = &[Section::Page, Section::Header];
+const PROJECT_MARKS: &[Section] = &[
+    Section::Sidebar,
+    Section::Header,
+    Section::Page,
+    Section::Settings,
+];
+const NONE: &[Section] = &[];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cause {
-    Sections,
-    Titlebar,
-    ViewEvents,
-    CodeActions,
-    QuestionSource,
-    Inspector,
-    MediaAssets,
-    EntryActions,
-    WorkspaceActions,
-    LiveText,
-    ThreadItems,
-    TitleReveal,
-    ListedThreads,
-    OpenThread,
-    HostState,
-    EntryState,
-    ConversationState,
-    ConversationImages,
-    ComposerState,
-    QuestionPages,
-    SidebarState,
-    ScreenState,
-    MarkdownMedia,
-    PaletteState,
-    FileReveals,
-    ComposerImage,
+    OpenThread(ThreadChange),
+    ListedThread(ThreadChange),
+    MentionedThread(ThreadChange),
+    ManagedThread(ThreadChange),
+    AssistantThread(ThreadChange),
+    ThreadSummary(SummaryChange),
+    Host(HostChange),
     Unmounted,
-    ViewsFrame,
-    ComposerStrip,
-    UsageClock,
-    CodeFrame,
-    SidebarMotion,
-    SidebarTick,
-    LandingExpiry,
-    CacheExpiry,
-    RevealActed,
-    SidebarEvents,
-    WorkClock,
-    SidebarAnimation,
-    SidebarResize,
-    SidebarSettled,
+    Network,
+    Screen,
+    Hosts,
+    HostReset,
+    Account,
+    EditorSettings,
+    WindowGeometry,
+    WindowAppearance,
+    EntryActions,
+    EntryState,
+    Daemon,
+    Desktop,
+    SidebarForm,
     Signing,
     Introduction,
-    SpeechDownload,
-    AfterLayout,
-    LayoutMotion,
-    ComposerHeight,
     ConnectionAnimation,
-    ImagePreview,
-    ConversationInvalidated,
+    LiveText,
+    ThreadItems,
+    AssistantItems,
+    ConversationState,
+    MarkdownMedia,
     RowsInvalidated,
     RowSources,
     StoredRows,
-    Disclosure,
-    Dispatch,
-    ConversationInput,
-    PaletteInput,
-    SidebarInput,
-    Landed,
-    Navigation,
-    Projections,
-    Reveals,
-    Rows,
-    Sidebar,
+    RowActions,
     Viewport,
+    Rows,
+    Following,
+    Reveals,
+    Projections,
+    AfterLayout,
+    LayoutMotion,
+    Disclosure,
+    WorkClock,
+    CodeFrame,
+    ComposerHeight,
+    Landed,
+    LandingExpiry,
+    MediaAssets,
+    ConversationImages,
+    HostImages,
+    ConversationInvalidated,
+    Navigation,
+    RevealActed,
+    SidePanel,
+    CacheExpiry,
+    PageState,
+    PageActions,
+    UsageClock,
+    ComposerState,
+    ComposerStrip,
+    QuestionPages,
+    QuestionSource,
+    ImagePreview,
+    Inspector,
+    PaletteState,
+    PaletteInput,
+    ActionFailures,
+    ActivityDialog,
+    SettingsState,
+    SettingsActions,
+    SettingsPane,
+    SpeechDownload,
+    McpSignIn,
+    WslDistro,
+    DisplayRate,
+    Titlebar,
+    TitleReveal,
+    TitleRevealed,
+    SidebarState,
+    SidebarTick,
+    SidebarMotion,
+    SidebarAnimation,
+    SidebarResize,
+    SidebarActions,
+    SidebarPicker,
+    SidebarEvents,
+    SidebarSettled,
+    Avatar,
+    EngineInstall,
+    Gallery,
+}
+
+const fn open_thread(change: ThreadChange) -> &'static [Section] {
+    match change {
+        ThreadChange::Presence
+        | ThreadChange::Project
+        | ThreadChange::Archived
+        | ThreadChange::Parked
+        | ThreadChange::Lineage
+        | ThreadChange::Run => &[Section::Page, Section::Header, Section::Sidebar],
+        ThreadChange::Title | ThreadChange::Activity | ThreadChange::Reading => {
+            &[Section::Header, Section::Sidebar]
+        }
+        ThreadChange::Waiting | ThreadChange::BackgroundWork => &[
+            Section::Transcript,
+            Section::Composer,
+            Section::SidePanel,
+            Section::Header,
+            Section::Sidebar,
+        ],
+        ThreadChange::Config => &[Section::Composer, Section::SidePanel, Section::Sidebar],
+        ThreadChange::Usage => &[Section::SidePanel],
+        ThreadChange::Tools | ThreadChange::Suggestion | ThreadChange::Editing => {
+            &[Section::Composer]
+        }
+        ThreadChange::Sending => &[Section::Transcript, Section::Composer],
+    }
+}
+
+const fn thread_summary(change: SummaryChange) -> &'static [Section] {
+    match change {
+        SummaryChange::Work => &[Section::SidePanel],
+        SummaryChange::Questions => &[Section::SidePanel, Section::Composer],
+        SummaryChange::Outline => THREAD,
+        SummaryChange::Problem => &[Section::Page],
+    }
+}
+
+const fn host(change: HostChange) -> &'static [Section] {
+    match change {
+        HostChange::Connection | HostChange::Metadata | HostChange::Wsl => WINDOW,
+        HostChange::Settings | HostChange::Projects => &[
+            Section::SidebarFrame,
+            Section::Page,
+            Section::Header,
+            Section::Settings,
+            Section::Dialogs,
+        ],
+        HostChange::ForgeUpdate => &[
+            Section::SidebarFrame,
+            Section::Page,
+            Section::Header,
+            Section::Settings,
+            Section::Cover,
+        ],
+        HostChange::Activity => &[Section::SidebarFrame, Section::Page, Section::Dialogs],
+        HostChange::Repository | HostChange::Icons => PROJECT_MARKS,
+        HostChange::Threads => &[Section::Sidebar, Section::Settings],
+        HostChange::Engines | HostChange::EngineUsage => {
+            &[Section::Page, Section::SidebarFrame, Section::Settings]
+        }
+        HostChange::Skills | HostChange::Prompt | HostChange::Browsers => {
+            &[Section::Page, Section::Settings]
+        }
+        HostChange::Preferences => &[Section::Composer, Section::Settings],
+        HostChange::Rollback => &[Section::SidebarFrame, Section::Settings],
+    }
+}
+
+const fn shown_when(moves: bool, sections: &'static [Section]) -> &'static [Section] {
+    if moves { sections } else { NONE }
 }
 
 impl Cause {
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Sections => "sections",
-            Self::Titlebar => "titlebar",
-            Self::ViewEvents => "view_events",
-            Self::CodeActions => "code_actions",
-            Self::QuestionSource => "question_source",
-            Self::Inspector => "inspector",
-            Self::MediaAssets => "media_assets",
-            Self::EntryActions => "entry_actions",
-            Self::WorkspaceActions => "workspace_actions",
-            Self::LiveText => "live_text",
-            Self::ThreadItems => "thread_items",
-            Self::TitleReveal => "title_reveal",
-            Self::ListedThreads => "listed_threads",
-            Self::OpenThread => "open_thread",
-            Self::HostState => "host_state",
-            Self::EntryState => "entry_state",
-            Self::ConversationState => "conversation_state",
-            Self::ConversationImages => "conversation_images",
-            Self::ComposerState => "composer_state",
-            Self::QuestionPages => "question_pages",
-            Self::SidebarState => "sidebar_state",
-            Self::ScreenState => "screen_state",
-            Self::MarkdownMedia => "markdown_media",
-            Self::PaletteState => "palette_state",
-            Self::FileReveals => "file_reveals",
-            Self::ComposerImage => "composer_image",
+            Self::OpenThread(_) => "open_thread",
+            Self::ListedThread(_) => "listed_thread",
+            Self::MentionedThread(_) => "mentioned_thread",
+            Self::ManagedThread(_) => "managed_thread",
+            Self::AssistantThread(_) => "assistant_thread",
+            Self::ThreadSummary(_) => "thread_summary",
+            Self::Host(_) => "host_state",
             Self::Unmounted => "unmounted",
-            Self::ViewsFrame => "views_frame",
-            Self::ComposerStrip => "composer_strip",
-            Self::UsageClock => "usage_clock",
-            Self::CodeFrame => "code_frame",
-            Self::SidebarMotion => "sidebar_motion",
-            Self::SidebarTick => "sidebar_tick",
-            Self::LandingExpiry => "landing_expiry",
-            Self::CacheExpiry => "cache_expiry",
-            Self::RevealActed => "anim_reveal",
-            Self::SidebarEvents => "anim_events",
-            Self::WorkClock => "anim_clock",
-            Self::SidebarAnimation => "anim_sidebar",
-            Self::SidebarResize => "anim_sidebar_resize",
-            Self::SidebarSettled => "anim_sidebar_settled",
+            Self::Network => "network",
+            Self::Screen => "screen",
+            Self::Hosts => "hosts",
+            Self::HostReset => "host_reset",
+            Self::Account => "account",
+            Self::EditorSettings => "editor_settings",
+            Self::WindowGeometry => "window_geometry",
+            Self::WindowAppearance => "window_appearance",
+            Self::EntryActions => "entry_actions",
+            Self::EntryState => "entry_state",
+            Self::Daemon => "daemon",
+            Self::Desktop => "desktop",
+            Self::SidebarForm => "sidebar_form",
             Self::Signing => "anim_signing",
             Self::Introduction => "anim_introduction",
-            Self::SpeechDownload => "anim_speech_download",
-            Self::AfterLayout => "after_layout",
-            Self::LayoutMotion => "layout_motion",
-            Self::ComposerHeight => "composer_height",
             Self::ConnectionAnimation => "connection_anim",
-            Self::ImagePreview => "conv_image_preview",
-            Self::ConversationInvalidated => "conv_invalidated",
+            Self::LiveText => "live_text",
+            Self::ThreadItems => "thread_items",
+            Self::AssistantItems => "assistant_items",
+            Self::ConversationState => "conversation_state",
+            Self::MarkdownMedia => "markdown_media",
             Self::RowsInvalidated => "conv_rows_invalidated",
             Self::RowSources => "conv_row_sources",
             Self::StoredRows => "conv_stored",
-            Self::Disclosure => "disclosure",
-            Self::Dispatch => "dispatch",
-            Self::ConversationInput => "in_conversation",
-            Self::PaletteInput => "in_palette",
-            Self::SidebarInput => "in_sidebar",
-            Self::Landed => "landed",
-            Self::Navigation => "navigation",
-            Self::Projections => "projections",
-            Self::Reveals => "reveals",
-            Self::Rows => "rows",
-            Self::Sidebar => "sidebar",
+            Self::RowActions => "row_actions",
             Self::Viewport => "viewport",
+            Self::Rows => "rows",
+            Self::Following => "following",
+            Self::Reveals => "reveals",
+            Self::Projections => "projections",
+            Self::AfterLayout => "after_layout",
+            Self::LayoutMotion => "layout_motion",
+            Self::Disclosure => "disclosure",
+            Self::WorkClock => "anim_clock",
+            Self::CodeFrame => "code_frame",
+            Self::ComposerHeight => "composer_height",
+            Self::Landed => "landed",
+            Self::LandingExpiry => "landing_expiry",
+            Self::MediaAssets => "media_assets",
+            Self::ConversationImages => "conversation_images",
+            Self::HostImages => "host_images",
+            Self::ConversationInvalidated => "conv_invalidated",
+            Self::Navigation => "navigation",
+            Self::RevealActed => "anim_reveal",
+            Self::SidePanel => "side_panel",
+            Self::CacheExpiry => "cache_expiry",
+            Self::PageState => "page_state",
+            Self::PageActions => "page_actions",
+            Self::UsageClock => "usage_clock",
+            Self::ComposerState => "composer_state",
+            Self::ComposerStrip => "composer_strip",
+            Self::QuestionPages => "question_pages",
+            Self::QuestionSource => "question_source",
+            Self::ImagePreview => "conv_image_preview",
+            Self::Inspector => "inspector",
+            Self::PaletteState => "palette_state",
+            Self::PaletteInput => "in_palette",
+            Self::ActionFailures => "action_failures",
+            Self::ActivityDialog => "activity_dialog",
+            Self::SettingsState => "settings_state",
+            Self::SettingsActions => "settings_actions",
+            Self::SettingsPane => "settings_pane",
+            Self::SpeechDownload => "anim_speech_download",
+            Self::McpSignIn => "mcp_sign_in",
+            Self::WslDistro => "wsl_distro",
+            Self::DisplayRate => "display_rate",
+            Self::Titlebar => "titlebar",
+            Self::TitleReveal => "title_reveal",
+            Self::TitleRevealed => "title_revealed",
+            Self::SidebarState => "sidebar_state",
+            Self::SidebarTick => "sidebar_tick",
+            Self::SidebarMotion => "sidebar_motion",
+            Self::SidebarAnimation => "anim_sidebar",
+            Self::SidebarResize => "anim_sidebar_resize",
+            Self::SidebarActions => "sidebar_actions",
+            Self::SidebarPicker => "sidebar_picker",
+            Self::SidebarEvents => "anim_events",
+            Self::SidebarSettled => "anim_sidebar_settled",
+            Self::Avatar => "avatar",
+            Self::EngineInstall => "engine_install",
+            Self::Gallery => "gallery",
         }
     }
 
     #[must_use]
-    pub const fn refresh(self) -> Refresh {
+    pub const fn sections(self) -> &'static [Section] {
         match self {
-            Self::Sections
-            | Self::Titlebar
-            | Self::ViewEvents
-            | Self::CodeActions
-            | Self::QuestionSource
-            | Self::Inspector
-            | Self::MediaAssets
+            Self::OpenThread(change) => open_thread(change),
+            Self::ListedThread(change) => shown_when(change.moves_lists(), &[Section::Sidebar]),
+            Self::MentionedThread(change) => shown_when(
+                change.moves_lists(),
+                &[Section::Sidebar, Section::Transcript],
+            ),
+            Self::ManagedThread(change) => shown_when(change.moves_lists(), &[Section::Settings]),
+            Self::AssistantThread(change) => shown_when(
+                change.moves_lists(),
+                &[
+                    Section::Sidebar,
+                    Section::Page,
+                    Section::Header,
+                    Section::Dialogs,
+                ],
+            ),
+            Self::ThreadSummary(change) => thread_summary(change),
+            Self::Host(change) => host(change),
+            Self::Unmounted
+            | Self::Network
+            | Self::Screen
+            | Self::Hosts
+            | Self::HostReset
+            | Self::Account
+            | Self::EditorSettings
+            | Self::WindowGeometry
+            | Self::WindowAppearance
             | Self::EntryActions
-            | Self::WorkspaceActions
-            | Self::OpenThread
-            | Self::HostState
             | Self::EntryState
-            | Self::ConversationImages
-            | Self::ComposerState
-            | Self::QuestionPages
-            | Self::ScreenState
-            | Self::MarkdownMedia
-            | Self::PaletteState
-            | Self::FileReveals
-            | Self::ComposerImage
-            | Self::Unmounted
-            | Self::ComposerStrip
-            | Self::UsageClock
-            | Self::CacheExpiry
-            | Self::CodeFrame
-            | Self::RevealActed
-            | Self::SidebarEvents
-            | Self::SidebarSettled
+            | Self::Daemon
+            | Self::Desktop
+            | Self::SidebarForm
             | Self::Signing
             | Self::Introduction
-            | Self::SpeechDownload
-            | Self::ComposerHeight
-            | Self::ConnectionAnimation
-            | Self::ImagePreview
-            | Self::ConversationInvalidated
-            | Self::Dispatch
-            | Self::ConversationInput
-            | Self::PaletteInput
-            | Self::SidebarInput
-            | Self::TitleReveal
-            | Self::Navigation
-            | Self::Projections
-            | Self::Sidebar => Refresh::Workspace,
-            Self::ViewsFrame => Refresh::None,
-            Self::SidebarTick | Self::SidebarState => Refresh::Sidebar,
-            Self::ListedThreads => Refresh::Sections,
-            Self::LandingExpiry
-            | Self::WorkClock
-            | Self::AfterLayout
-            | Self::LayoutMotion
-            | Self::Disclosure
-            | Self::Landed
-            | Self::Reveals
-            | Self::Rows
-            | Self::LiveText
+            | Self::Gallery => WINDOW,
+            Self::LiveText
             | Self::ThreadItems
             | Self::ConversationState
+            | Self::MarkdownMedia
             | Self::RowsInvalidated
             | Self::RowSources
             | Self::StoredRows
-            | Self::Viewport => Refresh::Transcript,
-            Self::SidebarAnimation | Self::SidebarResize | Self::SidebarMotion => {
-                Refresh::SidebarFrame
+            | Self::RowActions
+            | Self::Viewport
+            | Self::Rows
+            | Self::Following
+            | Self::Reveals
+            | Self::Projections
+            | Self::AfterLayout
+            | Self::LayoutMotion
+            | Self::Disclosure
+            | Self::WorkClock
+            | Self::CodeFrame
+            | Self::ComposerHeight
+            | Self::Landed
+            | Self::LandingExpiry => TRANSCRIPT,
+            Self::MediaAssets | Self::ConversationImages => {
+                &[Section::Transcript, Section::Preview]
             }
+            Self::HostImages => &[Section::Transcript, Section::Composer, Section::Preview],
+            Self::ConversationInvalidated
+            | Self::Navigation
+            | Self::RevealActed
+            | Self::SidePanel => THREAD,
+            Self::CacheExpiry | Self::PageState | Self::PageActions | Self::UsageClock => {
+                &[Section::Page]
+            }
+            Self::ComposerState
+            | Self::ComposerStrip
+            | Self::QuestionPages
+            | Self::QuestionSource => &[Section::Composer],
+            Self::ImagePreview => &[Section::Preview],
+            Self::ConnectionAnimation => &[Section::Cover],
+            Self::Inspector | Self::AssistantItems => &[Section::SidePanel, Section::Dialogs],
+            Self::PaletteState | Self::PaletteInput => &[Section::Palette],
+            Self::ActionFailures | Self::SidebarPicker => &[Section::Dialogs],
+            Self::ActivityDialog | Self::SidebarActions => {
+                &[Section::SidebarFrame, Section::Dialogs]
+            }
+            Self::SettingsState
+            | Self::SettingsActions
+            | Self::SettingsPane
+            | Self::SpeechDownload
+            | Self::McpSignIn
+            | Self::WslDistro
+            | Self::DisplayRate => &[Section::Settings],
+            Self::Titlebar => &[Section::Header],
+            Self::TitleReveal => &[Section::Sidebar, Section::Title],
+            Self::TitleRevealed => &[Section::Sidebar, Section::Header],
+            Self::SidebarState | Self::SidebarTick => &[Section::Sidebar],
+            Self::SidebarMotion | Self::SidebarAnimation | Self::SidebarResize => {
+                &[Section::SidebarFrame]
+            }
+            Self::SidebarEvents | Self::SidebarSettled => {
+                &[Section::SidebarFrame, Section::Page, Section::Header]
+            }
+            Self::Avatar => &[Section::SidebarFrame, Section::Settings],
+            Self::EngineInstall => &[Section::Page, Section::Settings],
         }
     }
 }
@@ -244,38 +531,37 @@ pub struct Invalidation {
     causes: Vec<Cause>,
 }
 
+impl From<Cause> for Invalidation {
+    fn from(cause: Cause) -> Self {
+        Self {
+            causes: vec![cause],
+        }
+    }
+}
+
 impl Invalidation {
-    pub fn note(&mut self, cause: Cause, changed: bool) -> bool {
+    pub fn note(&mut self, cause: Cause, changed: bool) {
         if changed && !self.causes.contains(&cause) {
             self.causes.push(cause);
         }
-        changed
     }
 
-    pub(crate) fn extend(&mut self, other: Self) {
+    pub fn extend(&mut self, other: Self) {
         for cause in other.causes {
             self.note(cause, true);
         }
     }
 
     #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.causes.is_empty()
     }
 
     #[must_use]
     pub fn refresh(&self) -> Refresh {
-        match self.causes.iter().fold(Refresh::None, |refresh, cause| {
-            refresh.merge(cause.refresh())
-        }) {
-            Refresh::None => Refresh::Workspace,
-            refresh @ (Refresh::Sidebar
-            | Refresh::SidebarFrame
-            | Refresh::Transcript
-            | Refresh::Sections
-            | Refresh::FrameSections
-            | Refresh::Workspace) => refresh,
-        }
+        self.causes.iter().fold(Refresh::NOTHING, |refresh, cause| {
+            refresh.merge(Refresh::of(cause.sections()))
+        })
     }
 
     #[must_use]

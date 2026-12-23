@@ -260,6 +260,7 @@ pub(crate) fn deliver(
             delivered |= done(&event);
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(core);
         delivered
     });
 }

@@ -1,5 +1,6 @@
 use crate::frame::seam::outline::{EDGE, LIFT};
 use crate::shell::application::BuildError;
+use crate::shell::lost::{self, Standing};
 use crate::ui::kit::surface::frame;
 use crate::ui::kit::{Corners, Radius, Space, Spaced, TextRole, concentric};
 use crate::ui::theme::ArtisanTheme;
@@ -112,23 +113,30 @@ pub(crate) fn conversation_virtual(
     ))
 }
 
-fn measured_composer(
-    workspace: &crate::shell::workspace::Workspace,
-    core: &crate::core::Core,
-    theme: &ArtisanTheme,
-    mut parts: ComposerParts,
-) -> Result<Element, BuildError> {
-    let composer_measurement = std::rc::Rc::clone(&parts.measurement);
-    let above_composer = parts.above.take();
-    let shift = parts.shift;
-    let owner = workspace.composer.as_ref().ok_or(BuildError::NoComposer)?;
+pub(crate) const COMPOSER_CARD: &str = "composer-card";
+
+fn composer_host<'a>(
+    owner: &crate::composer::view::ComposerOwner,
+    core: &'a crate::core::Core,
+) -> Result<&'a crate::core::HostData, BuildError> {
     let (host_id, instance) = {
         let composer = owner.controller.borrow();
         (composer.target.host().clone(), composer.host_instance())
     };
-    let host = instance
+    instance
         .and_then(|instance| core.host_if_instance(&host_id, instance))
-        .ok_or(BuildError::ComposerHostGone { host: host_id })?;
+        .ok_or(BuildError::ComposerHostGone { host: host_id })
+}
+
+pub(crate) fn composer_card(
+    workspace: &crate::shell::workspace::Workspace,
+    core: &crate::core::Core,
+    theme: &ArtisanTheme,
+    parts: ComposerParts,
+) -> Result<Element, BuildError> {
+    let measurement = parts.measurement;
+    let owner = workspace.composer.as_ref().ok_or(BuildError::NoComposer)?;
+    let host = composer_host(owner, core)?;
     let placeholder = {
         let composer = owner.controller.borrow();
         let question = workspace
@@ -163,21 +171,35 @@ fn measured_composer(
                 && rect.h.is_finite()
                 && rect.h >= 0.0
             {
-                composer_measurement.set(Some(rect.h));
+                measurement.set(Some(rect.h));
             }
         })
         .build()
         .exclude_from_hit_testing();
-    let card = Container::new()
+    Ok(Container::new()
         .width(Length::Pct(100.0))
         .child(card)
         .child(measure)
-        .build();
+        .build()
+        .with_key(COMPOSER_CARD))
+}
+
+fn measured_composer(
+    workspace: &crate::shell::workspace::Workspace,
+    core: &crate::core::Core,
+    theme: &ArtisanTheme,
+    mut parts: ComposerParts,
+) -> Result<Element, BuildError> {
+    let above = parts.above.take();
+    let shift = parts.shift;
+    let owner = workspace.composer.as_ref().ok_or(BuildError::NoComposer)?;
+    let host = composer_host(owner, core)?;
+    let card = composer_card(workspace, core, theme, parts)?;
     let mut column = Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().transform(aqua_core::Transform2D::translate(0.0, shift)));
-    if let Some(above) = above_composer {
+    if let Some(above) = above {
         column = column.child(above);
     }
     if core.daemon_enabled()
@@ -188,7 +210,7 @@ fn measured_composer(
             host,
             worker,
             theme,
-            &workspace.sidebar_emit(false),
+            &workspace.sidebar_emit(),
         ));
     }
     Ok(column
@@ -254,8 +276,8 @@ pub(crate) fn under_cover(
     body: Element,
     transform: aqua_core::Transform2D,
     opacity: f32,
-    cover: Option<Element>,
-    interactive: bool,
+    standing: Standing,
+    cover: impl FnOnce() -> Element,
 ) -> Element {
     let body = Container::row()
         .style(
@@ -265,18 +287,26 @@ pub(crate) fn under_cover(
                 .transform(transform),
         )
         .child(body)
-        .build();
-    let body = if interactive {
-        body
-    } else {
-        body.exclude_from_hit_testing().aria_hidden()
+        .build()
+        .with_key(lost::BODY);
+    let (body, cover) = match standing {
+        Standing::Uncovered => (body, None),
+        Standing::Returning => (body, Some(veil(cover()))),
+        Standing::Leaving | Standing::Alone => (
+            body.exclude_from_hit_testing().aria_hidden(),
+            Some(veil(cover())),
+        ),
     };
     Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .child(body)
-        .children(cover.map(|cover| cover.exclude_from_hit_testing().aria_hidden()))
+        .children(cover)
         .build()
+}
+
+pub(crate) fn veil(cover: Element) -> Element {
+    cover.exclude_from_hit_testing().aria_hidden()
 }
 
 pub(crate) fn conversation_edge_style(edge: crate::ui::scroll_edge::Edge) -> Style {

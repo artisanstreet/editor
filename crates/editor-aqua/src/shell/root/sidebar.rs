@@ -1,5 +1,6 @@
 use super::{RootViews, reveal};
 use crate::shell::host::Shell;
+use crate::shell::refresh::Cause;
 use aqua::prelude::AquaWindowId;
 use aqua::{AppCtx, UiApp};
 use aqua_ui::element::Element;
@@ -121,7 +122,7 @@ impl RootViews {
             &shell.core,
             &shell.preferences.theme(),
             now,
-            &workspace.sidebar_emit(false),
+            &workspace.sidebar_emit(),
         ) {
             tracing::warn!(error = %diagnostics::chain(&error), "could not synchronize sidebar overlays");
         }
@@ -151,6 +152,30 @@ impl RootViews {
         changed
     }
 
+    pub(super) fn take_sidebar_events(&mut self, now: web_time::Instant, reduced: bool) {
+        let layout = |sidebar: &crate::frame::sidebar::Sidebar| {
+            (sidebar.open(), sidebar.list_page(), sidebar.searching())
+        };
+        let before = layout(&self.sidebar_views.sidebar);
+        let menu = self.sidebar_views.sidebar.menu().open();
+        if !self.sidebar_views.sidebar.take_events(now, reduced) {
+            return;
+        }
+        let sidebar = &self.sidebar_views.sidebar;
+        let cause = if before == layout(sidebar) {
+            if menu == sidebar.menu().open() {
+                Cause::SidebarAnimation
+            } else {
+                Cause::SidebarActions
+            }
+        } else if sidebar.duo().is_some() || sidebar.form().phone() {
+            Cause::SidebarForm
+        } else {
+            Cause::SidebarEvents
+        };
+        self.noted.note(cause, true);
+    }
+
     pub(super) fn schedule_sidebar(
         &self,
         ctx: &mut AppCtx<'_>,
@@ -171,7 +196,7 @@ impl RootViews {
         workspace: &crate::shell::workspace::Workspace,
     ) -> Rc<dyn Fn(crate::sidebar::view::ViewAction)> {
         use crate::sidebar::view::ViewAction;
-        let emit = workspace.sidebar_emit(false);
+        let emit = workspace.sidebar_emit();
         if !self.sidebar_views.sidebar.searching() && !self.sidebar_views.sidebar.form().phone() {
             return emit;
         }
@@ -235,7 +260,7 @@ impl RootViews {
             &workspace.sidebar,
             &field,
             now,
-            workspace.sidebar_emit(false),
+            workspace.sidebar_emit(),
         );
         let indicator = self.search_indicator(workspace, theme, now).0;
         if popout {
@@ -266,7 +291,7 @@ impl RootViews {
             _ if workspace.sidebar.search.borrow().text().trim().is_empty() => Icon::Search,
             TextSearchStatus::Idle | TextSearchStatus::Failed(_) => Icon::Clear,
         };
-        let emit = workspace.sidebar_emit(false);
+        let emit = workspace.sidebar_emit();
         self.sidebar_views.search_motion.borrow_mut().indicator(
             theme,
             icon,

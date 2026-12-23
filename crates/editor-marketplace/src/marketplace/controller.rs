@@ -242,19 +242,19 @@ impl MarketplaceController {
             .map(|index| format!("marketplace-entry-{index}"))
     }
 
-    pub fn core_event(&mut self, core: &mut Core, event: &CoreEvent) {
+    pub fn follows(&self, event: &CoreEvent) -> bool {
         match event {
-            CoreEvent::ScreenChanged | CoreEvent::HostsChanged => self.sync(core),
+            CoreEvent::ScreenChanged | CoreEvent::HostsChanged => true,
             CoreEvent::Host {
                 host,
-                event: HostEvent::Changed | HostEvent::Reset,
-            } if self.page.shown && self.page.host.as_ref() == Some(host) => self.sync(core),
+                event: HostEvent::Changed(_) | HostEvent::Reset,
+            } => self.page.shown && self.page.host.as_ref() == Some(host),
             CoreEvent::SettingsChanged
             | CoreEvent::AccessChanged
             | CoreEvent::McpSignInChanged
             | CoreEvent::OpenUrl(_)
             | CoreEvent::Account(_)
-            | CoreEvent::Host { .. } => {}
+            | CoreEvent::Host { .. } => false,
         }
     }
 

@@ -1,6 +1,6 @@
 use artisan_api::{Event, Thread, ThreadId, ThreadsPage};
 use axum::http::StatusCode;
-use editor_core::{CoreEvent, HostEvent, ThreadPageDirection};
+use editor_core::ThreadPageDirection;
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::{HeldRequest, empty_state};
 
@@ -114,6 +114,35 @@ fn a_page_that_started_before_newer_events_does_not_roll_them_back() {
         "the page's older copy does not replace the newer event"
     );
     assert_eq!(title(&forge, "deleted"), None);
+}
+
+#[test]
+fn a_page_that_loads_while_every_thread_keeps_changing_still_arrives() {
+    let mut forge = forge();
+    let loading = start_loading(&mut forge, false, ThreadPageDirection::Latest);
+    let changed: Vec<_> = (0..700)
+        .map(|index| {
+            let mut renamed = thread(&format!("t{index}"), 9_000 + index, 9_000, false);
+            renamed.title = Some("renamed while loading".into());
+            Event::Thread { thread: renamed }
+        })
+        .collect();
+    publish_and_apply(&mut forge, changed);
+    loading.respond(page(vec![
+        thread("t0", 1, 1, false),
+        thread("quiet", 1, 1, false),
+    ]));
+    settle(&mut forge, false);
+    assert!(
+        forge.host().thread_page(false).error().is_none(),
+        "a busy computer still gets its thread list"
+    );
+    assert_eq!(
+        title(&forge, "t0").as_deref(),
+        Some("renamed while loading"),
+        "the page's older copy does not replace the newer event"
+    );
+    assert!(ids(&forge, false).contains(&"quiet".to_owned()));
 }
 
 #[test]
@@ -367,25 +396,13 @@ fn scrolling_far_back_keeps_a_bounded_window_and_reloads_newer_threads() {
     );
 }
 
-fn fail_lookup(forge: &mut StubbedHost, lookup: HeldRequest, id: &ThreadId) {
+fn fail_lookup(forge: &mut StubbedHost, lookup: HeldRequest) {
+    let others = ["a", "b", "c", "after"].map(|id| ThreadId(id.into()));
+    for other in &others {
+        forge.host_mut().ensure_thread(other);
+    }
     lookup.fail(StatusCode::SERVICE_UNAVAILABLE, "internal", "unreachable");
-    test_support::wait::wait_until(
-        "the thread lookup to settle",
-        test_support::wait::LIVENESS,
-        || {
-            let mut settled = false;
-            forge.core.drain_with(|_, event| {
-                settled |= matches!(
-                    event,
-                    CoreEvent::Host {
-                        event: HostEvent::ThreadChanged { thread_id },
-                        ..
-                    } if thread_id == *id
-                );
-            });
-            settled
-        },
-    );
+    forge.take("GET", "/threads/after");
 }
 
 #[test]
@@ -397,7 +414,7 @@ fn a_failed_lookup_does_not_hide_a_thread_already_loaded_by_the_sidebar() {
     start_loading(&mut forge, false, ThreadPageDirection::Latest)
         .respond(page(vec![thread("chat", 1, 1, false)]));
     settle(&mut forge, false);
-    fail_lookup(&mut forge, lookup, &id);
+    fail_lookup(&mut forge, lookup);
     assert_eq!(title(&forge, "chat").as_deref(), Some("chat"));
     assert!(forge.host().thread_unavailable(&id).is_none());
 }
@@ -406,15 +423,60 @@ fn a_failed_lookup_does_not_hide_a_thread_already_loaded_by_the_sidebar() {
 fn a_sidebar_page_restores_a_thread_after_a_failed_lookup() {
     let mut forge = forge();
     let id = ThreadId("chat".into());
+    let _shown = forge.host_mut().hold_thread(&id);
     forge.host_mut().ensure_thread(&id);
     let lookup = forge.take("GET", "/threads/chat");
-    fail_lookup(&mut forge, lookup, &id);
+    fail_lookup(&mut forge, lookup);
     assert!(forge.host().thread_unavailable(&id).is_some());
     start_loading(&mut forge, false, ThreadPageDirection::Latest)
         .respond(page(vec![thread("chat", 1, 1, false)]));
     settle(&mut forge, false);
     assert_eq!(title(&forge, "chat").as_deref(), Some("chat"));
     assert!(forge.host().thread_unavailable(&id).is_none());
+}
+
+fn visit(forge: &mut StubbedHost, id: &str) {
+    forge.core.navigate(editor_core::Screen::Thread {
+        host: forge.host.clone(),
+        thread: ThreadId(id.into()),
+    });
+    if title(forge, id).is_none() {
+        forge
+            .take("GET", &format!("/threads/{id}"))
+            .respond(thread(id, 1, 1, true));
+    }
+    forge.settle("the visited thread arrives", |core, host| {
+        core.host(host)
+            .is_some_and(|data| data.threads.contains_key(&ThreadId(id.into())))
+    });
+}
+
+#[test]
+fn every_thread_the_user_can_go_back_to_stays_loaded_and_the_rest_is_released() {
+    let mut forge = forge();
+    let visited: Vec<_> = (0..40).map(|index| format!("old-{index}")).collect();
+    for id in &visited {
+        visit(&mut forge, id);
+    }
+    start_loading(&mut forge, false, ThreadPageDirection::Latest).respond(page(Vec::new()));
+    settle(&mut forge, false);
+    assert!(
+        visited.iter().all(|id| title(&forge, id).is_some()),
+        "going back shows the title at once"
+    );
+    for _ in 1..visited.len() {
+        forge.core.go_back();
+    }
+    start_loading(&mut forge, false, ThreadPageDirection::Latest).respond(page(Vec::new()));
+    settle(&mut forge, false);
+    assert_eq!(
+        visited
+            .iter()
+            .filter(|id| title(&forge, id).is_some())
+            .collect::<Vec<_>>(),
+        [&visited[0]],
+        "only the open thread is still held"
+    );
 }
 
 fn opened(refusal: serde_json::Value) -> editor_core::ThreadUnavailable {

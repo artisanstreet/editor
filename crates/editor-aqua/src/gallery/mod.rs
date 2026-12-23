@@ -8,7 +8,7 @@ use self::panel::{Actions, SharedState};
 use crate::core::Screen;
 use crate::shell::application::{BuildError, SectionViews};
 use crate::shell::host::Shell;
-use crate::shell::refresh::{Cause, Invalidation};
+use crate::shell::refresh::{Cause, Invalidation, Outcome, Section};
 use crate::shell::root::RootViews;
 use crate::shell::workspace::SidePanel;
 use aqua::prelude::{AquaWindowId, FrameReason, InputEvent, ObservedWindowState};
@@ -416,14 +416,6 @@ fn picker(shell: &mut Shell, menu: crate::composer::picker::Menu) -> bool {
 }
 
 impl SectionViews for GalleryViews {
-    fn take_invalidation(&mut self) -> Invalidation {
-        let mut invalidation = self.root.take_invalidation();
-        if self.dirty.replace(false) {
-            invalidation.note(Cause::ViewEvents, true);
-        }
-        invalidation
-    }
-
     fn advance_glides(&mut self, shell: &mut Shell, ui: &mut UiApp, now: aqua::Instant) -> bool {
         self.root.advance_glides(shell, ui, now)
     }
@@ -432,7 +424,7 @@ impl SectionViews for GalleryViews {
         self.root.glide_active()
     }
 
-    fn open_composer_images(&mut self, shell: &mut Shell, ui: &mut UiApp) -> bool {
+    fn open_composer_images(&mut self, shell: &mut Shell, ui: &mut UiApp) -> Invalidation {
         self.root.open_composer_images(shell, ui)
     }
 
@@ -442,13 +434,14 @@ impl SectionViews for GalleryViews {
         ui: &UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
-        let root = self.root.take_events(shell, ui, ctx, window);
-        let gallery = self.apply(shell);
-        if gallery {
+    ) -> Invalidation {
+        let mut causes = self.root.take_events(shell, ui, ctx, window);
+        let applied = self.apply(shell);
+        if applied {
             ctx.request_frame(window, FrameReason::INPUT);
         }
-        root | gallery
+        causes.note(Cause::Gallery, applied | self.dirty.replace(false));
+        causes
     }
 
     fn animate(
@@ -457,7 +450,7 @@ impl SectionViews for GalleryViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
+    ) -> Invalidation {
         self.root.animate(shell, ui, ctx, window)
     }
 
@@ -529,7 +522,7 @@ impl SectionViews for GalleryViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
         sequence: u64,
-    ) -> bool {
+    ) -> Invalidation {
         if self.enabled
             && self.showing_shimmers()
             && let Some(seconds) = shimmer::motion(ui)
@@ -554,7 +547,7 @@ impl SectionViews for GalleryViews {
         window: AquaWindowId,
         input: &InputEvent,
         consumed: bool,
-    ) -> bool {
+    ) -> Invalidation {
         self.root.input(shell, ui, ctx, window, input, consumed)
     }
 
@@ -564,7 +557,7 @@ impl SectionViews for GalleryViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
+    ) -> Invalidation {
         self.root.wake(shell, ui, ctx, window)
     }
 
@@ -572,26 +565,14 @@ impl SectionViews for GalleryViews {
         self.root.resize_needs_rebuild(shell, window)
     }
 
-    fn refresh_transcript(
+    fn refresh(
         &mut self,
         shell: &mut Shell,
         ui: &mut UiApp,
         window: &ObservedWindowState,
-    ) -> bool {
-        self.root.refresh_transcript(shell, ui, window)
-    }
-
-    fn refresh_sidebar_frame(
-        &self,
-        shell: &Shell,
-        ui: &mut UiApp,
-        window: &ObservedWindowState,
-    ) -> bool {
-        self.root.refresh_sidebar_frame(shell, ui, window)
-    }
-
-    fn refresh_sidebar(&self, shell: &Shell, ui: &mut UiApp, window: &ObservedWindowState) -> bool {
-        self.root.refresh_sidebar(shell, ui, window)
+        section: Section,
+    ) -> Outcome {
+        self.root.refresh(shell, ui, window, section)
     }
 }
 

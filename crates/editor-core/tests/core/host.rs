@@ -1,5 +1,5 @@
 use artisan_api::{ProjectId, ProjectRepository};
-use editor_core::{CoreEvent, HostEvent};
+use editor_core::{CoreEvent, HostChange, HostEvent};
 use std::time::Duration;
 use test_support::clock::ManualClock;
 use test_support::editor::core::StubbedHost;
@@ -35,7 +35,7 @@ fn next_read(forge: &mut StubbedHost, clock: &ManualClock, changed: &mut bool) -
             if matches!(
                 event,
                 CoreEvent::Host {
-                    event: HostEvent::Changed,
+                    event: HostEvent::Changed(HostChange::Repository),
                     ..
                 }
             ) {
@@ -87,6 +87,79 @@ fn rereading_an_unchanged_repository_leaves_the_window_alone() {
             "{shown}"
         );
     }
+}
+
+fn numbered(index: usize) -> ProjectId {
+    ProjectId(format!("project-{index}"))
+}
+
+fn repository_path(index: usize) -> String {
+    format!("/projects/project-{index}/repository")
+}
+
+fn asking_for_repositories(projects: usize) -> StubbedHost {
+    let mut state = empty_state();
+    state
+        .projects
+        .extend((0..projects).map(|index| artisan_api::Project {
+            id: numbered(index),
+            path: format!("/work/project-{index}"),
+            ..project()
+        }));
+    let mut stubbed = StubbedHost::start(state, axum::Router::new());
+    for index in 0..projects {
+        stubbed.host_mut().load_repository(&numbered(index), false);
+    }
+    stubbed
+}
+
+#[test]
+fn repositories_still_waiting_when_the_connection_drops_are_read_once_it_is_back() {
+    let mut stubbed = asking_for_repositories(6);
+    let reads: Vec<_> = (0..4)
+        .map(|index| stubbed.take("GET", &repository_path(index)))
+        .collect();
+    stubbed.forge.stop_streaming();
+    stubbed.settle("the connection to drop", |core, host| {
+        core.host(host).is_some_and(|host| !host.is_live())
+    });
+    for read in reads {
+        read.fail(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "internal",
+            "busy",
+        );
+    }
+    stubbed.settle("the interrupted reads", |core, host| {
+        core.host(host)
+            .is_some_and(|host| !host.has_requests_in_flight())
+    });
+    stubbed.forge.resume_streaming();
+    for index in 4..6 {
+        stubbed.take("GET", &repository_path(index));
+    }
+}
+
+#[test]
+fn every_requested_repository_is_read_although_few_are_read_at_a_time() {
+    const PROJECTS: usize = 11;
+    let mut stubbed = asking_for_repositories(PROJECTS);
+    for index in 0..PROJECTS {
+        let read = stubbed.take("GET", &repository_path(index));
+        if index % 2 == 0 {
+            read.respond(Some(branch("main")));
+        } else {
+            read.fail(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "internal",
+                "busy",
+            );
+        }
+    }
+    stubbed.settle("the last repository", |core, host| {
+        core.host(host)
+            .is_some_and(|host| host.repository(&numbered(PROJECTS - 1)).is_some())
+    });
 }
 
 #[test]

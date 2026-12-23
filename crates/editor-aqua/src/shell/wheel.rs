@@ -80,13 +80,6 @@ pub fn repaint(ui: &mut UiApp, key: &str) -> bool {
 }
 
 #[must_use]
-pub(crate) fn viewport_height(ui: &UiApp, key: &str) -> Option<f32> {
-    keyed_node(ui, key)
-        .and_then(|node| ui.tree().rect(node))
-        .map(|rect| rect.h)
-}
-
-#[must_use]
 pub fn kept_offset(ui: &UiApp, key: &str) -> Point {
     keyed_node(ui, key)
         .and_then(|node| ui.tree().scroll_offset(node))

@@ -4,6 +4,7 @@ use aqua_ui::element::Element;
 use editor_aqua::core::{Core, EditorFiles};
 use editor_aqua::shell::application::{BuildError, SectionViews, ShellApplication};
 use editor_aqua::shell::host::{Shell, ShellResources};
+use editor_aqua::shell::refresh::Invalidation;
 use editor_ui::text::editor::{Editor, Mode};
 use editor_ui::text::mount::EditorController;
 use editor_ui::theme::ArtisanTheme;
@@ -35,12 +36,18 @@ impl SectionViews for Message {
         _: AquaWindowId,
         _: &InputEvent,
         _: bool,
-    ) -> bool {
-        false
+    ) -> Invalidation {
+        Invalidation::default()
     }
 
-    fn wake(&mut self, _: &mut Shell, _: &mut UiApp, _: &mut AppCtx<'_>, _: AquaWindowId) -> bool {
-        false
+    fn wake(
+        &mut self,
+        _: &mut Shell,
+        _: &mut UiApp,
+        _: &mut AppCtx<'_>,
+        _: AquaWindowId,
+    ) -> Invalidation {
+        Invalidation::default()
     }
 }
 

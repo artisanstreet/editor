@@ -272,7 +272,7 @@ pub(crate) fn build(
     use editor_core::Screen;
     use editor_ui::kit::{HitArea, Hover, IconButtonSize, Radius, Space, Spaced, live};
 
-    let items = destinations(sidebar.screen(core));
+    let items = destinations(core.workspace_screen());
     let edge = IconButtonSize::Md.edge();
     let mut destinations = Container::column()
         .spaced(Space::S4)

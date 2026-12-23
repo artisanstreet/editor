@@ -27,6 +27,7 @@ pub const RADIUS: Radius = Radius::Panel;
 const MIN_WIDTH: f32 = 96.0;
 const MAX_WIDTH: f32 = 720.0;
 const PULSE_MS: u32 = 1_600;
+pub(crate) const TITLE: &str = "artisan-thread-title";
 pub(crate) const OUTLINE_HEADER: &str = "artisan-thread-outline-header";
 pub const OUTLINE_CHEVRON: &str = "artisan-thread-outline-chevron";
 const OUTLINE_EDGE: IconSize = IconSize::Md;
@@ -218,10 +219,21 @@ fn location(
 }
 
 fn words(text: Text, color: Oklch, fill: bool) -> Element {
-    frame(text.hsl_color(color.to_reference_text_color()), fill)
+    frame(line(text.hsl_color(color.to_reference_text_color())), fill)
 }
 
-fn frame(text: Text, fill: bool) -> Element {
+pub(crate) fn title_text(title: String) -> Element {
+    line(Text::new(title)).with_key(TITLE)
+}
+
+fn line(text: Text) -> Element {
+    text.wrap(false)
+        .overflow(OverflowMode::EndEllipsis)
+        .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
+        .build()
+}
+
+fn frame(label: Element, fill: bool) -> Element {
     Container::row()
         .style(
             Style::new()
@@ -230,12 +242,7 @@ fn frame(text: Text, fill: bool) -> Element {
                 .min_width(Length::Pct(0.0))
                 .clip(true),
         )
-        .child(
-            text.wrap(false)
-                .overflow(OverflowMode::EndEllipsis)
-                .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
-                .build(),
-        )
+        .child(label)
         .build()
 }
 
@@ -251,7 +258,7 @@ fn thread(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)
     let pulsing = tab.state == RowState::Working && !reduced;
     if tab.trail.is_empty() {
         title(
-            frame(Text::new(tab.title.clone()), tab.outline.is_none()),
+            frame(title_text(tab.title.clone()), tab.outline.is_none()),
             pulsing,
         )
     } else {

@@ -210,6 +210,7 @@ fn forge_item(conversation: &mut Conversation, core: &mut Core, item: Item) {
         },
         false,
     );
+    conversation.finish_events(core);
 }
 
 #[test]

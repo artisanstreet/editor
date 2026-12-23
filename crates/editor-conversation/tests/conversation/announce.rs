@@ -303,6 +303,7 @@ impl FinishedReply {
         wait_until("the running reply to land", LIVENESS, || {
             stub.core
                 .drain_with(|core, event| conversation.core_event(core, &event, true));
+            conversation.finish_events(&stub.core);
             conversation.drain(&mut stub.core);
             conversation.settle == SettleWatch::Running
         });
@@ -315,6 +316,7 @@ impl FinishedReply {
         wait_until("the finished reply to land", LIVENESS, || {
             stub.core
                 .drain_with(|core, event| conversation.core_event(core, &event, true));
+            conversation.finish_events(&stub.core);
             conversation.drain(&mut stub.core);
             conversation.reply_tail.is_some()
         });

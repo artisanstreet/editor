@@ -2,7 +2,7 @@ use artisan_api::{EngineId, Item, ItemsPage, Run, RunId, RunState, ThreadId, Tim
 use editor_aqua::conversation::adapter::RowSnapshots;
 use editor_aqua::conversation::fold::RunSummary;
 use editor_aqua::core::{ConnectionStatus, HostConfig, HostId, HostKind, Screen, SettingsPage};
-use editor_aqua::core::{CoreEvent, HostEvent};
+use editor_aqua::core::{CoreEvent, HostEvent, ThreadChange};
 use editor_aqua::shell::application::SectionViews as _;
 use editor_aqua::shell::lost::{
     self, Cover, EXPLAIN_AFTER, GRACE, LEAVE, LostScreen, Phase, Reach, SETTLE,
@@ -401,6 +401,7 @@ fn pump(opened: &mut ThreadShell) {
     shell.core.drain_with(|core, event| {
         workspace.conversation_mut().core_event(core, &event, false);
     });
+    workspace.conversation_mut().finish_events(&shell.core);
 }
 
 fn turn(opened: &mut ThreadShell) -> Option<RunSummary> {
@@ -484,15 +485,19 @@ fn a_turn_that_loses_its_forge_stops_its_clock_at_the_drop_and_keeps_that_time()
     let host = opened.host.id.clone();
     let event = CoreEvent::Host {
         host,
-        event: HostEvent::ThreadChanged { thread_id: thread },
+        event: HostEvent::ThreadChanged {
+            thread_id: thread,
+            change: ThreadChange::Run,
+        },
     };
     let ThreadShell { shell, .. } = &mut opened;
-    shell
+    let conversation = shell
         .entry
         .workspace_mut()
         .expect("a signed-in shell on a thread shows a workspace")
-        .conversation_mut()
-        .core_event(&mut shell.core, &event, false);
+        .conversation_mut();
+    conversation.core_event(&mut shell.core, &event, false);
+    conversation.finish_events(&shell.core);
     assert_eq!(
         turn(&mut opened).and_then(|run| run.ended_at),
         Some(dropped),
@@ -760,4 +765,140 @@ fn a_forge_being_started_again_names_its_computer_on_one_shimmering_line() {
             "the line shimmers"
         );
     }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one first connection followed from the cover to the last fade"
+)]
+fn a_first_connection_lands_the_thread_while_the_window_still_fades_in() {
+    use editor_aqua::core::EditorFiles;
+    use editor_aqua::shell::application::{NotificationStart, ShellApplication};
+    use editor_aqua::shell::rebuild_stats::take_tally;
+    use test_support::clock::ManualClock;
+    use test_support::editor::shell::headless;
+    use test_support::wait::{LIVENESS, wait_until};
+
+    const FRAME: Duration = Duration::from_millis(16);
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let forge = editor_aqua::core::runtime::runtime().block_on(
+        test_support::editor::forge::StubForge::serve(empty_state(), axum::Router::new()),
+    );
+    let config = test_support::editor::core::stub_host("studio", "Forge", &forge);
+    let mut opened = ThreadShell::open_on_at(config, "first", Motion::Full, clock.clock());
+    let host = opened.host.id.clone();
+    let window = opened.window("first");
+    let mut runtime = headless(window.clone());
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.notifications_start = NotificationStart::Disabled;
+    app.shell = opened.shell;
+    app.initial = None;
+    let ui = app.ui.ui_mut();
+    let element = app
+        .views
+        .build(&mut app.shell, ui, &window)
+        .expect("build the window before the first connection");
+    ui.mount(|_| element).expect("mount the window");
+    ui.build_frame().expect("lay out the window");
+    app.mounted = true;
+    assert!(app.ui.ui().find_debug_selector(lost::SCREEN).is_some());
+
+    let reply = |index: u64| {
+        test_support::items::item(
+            format!("reply-{index}"),
+            "first",
+            index,
+            test_support::items::assistant_reply(format!("Reply {index}.")),
+        )
+    };
+    wait_until("the thread to load", LIVENESS, || {
+        if let Some(request) = forge.try_take("GET", "/threads/first/transcript") {
+            request.respond(ItemsPage {
+                items: (1..60).map(reply).collect(),
+                runs: Vec::new(),
+                work: Vec::new(),
+                more: false,
+            });
+        }
+        runtime.dispatch_wake(&mut app, window.id);
+        app.shell
+            .core
+            .host(&host)
+            .is_some_and(editor_aqua::core::HostData::is_live)
+            && !conversation(&mut app).rows.is_empty()
+    });
+    let start = runtime.clock();
+    let mut frame = 0;
+    let mut draw = |app: &mut ShellApplication<RootViews>, runtime: &mut aqua::Aqua| {
+        clock.advance(FRAME);
+        runtime.dispatch_wake(app, window.id);
+        runtime.draw_ready(app, start + FRAME * (frame + 1));
+        app.ui.ui_mut().build_frame().expect("lay out the frame");
+        frame += 1;
+        runtime.dispatch_frame_completed(app, window.id, u64::from(frame));
+    };
+    let landed = (0..12).position(|_| {
+        draw(&mut app, &mut runtime);
+        !conversation(&mut app).is_landing()
+    });
+    assert!(
+        landed.is_some(),
+        "the thread waited for the window to finish growing"
+    );
+    let faded = body_opacity(&app);
+    assert!(faded < 1.0, "the window is still fading in, at {faded}");
+
+    for _ in 0..4 {
+        draw(&mut app, &mut runtime);
+    }
+    let opening = take_tally();
+    assert!(
+        opening.rebuilds <= 3,
+        "connecting and landing the thread rebuilt the window {} times for {:?}",
+        opening.rebuilds,
+        opening.reasons
+    );
+    let before = body_opacity(&app);
+    for _ in 0..4 {
+        draw(&mut app, &mut runtime);
+    }
+    let tally = take_tally();
+    let after = body_opacity(&app);
+    assert!(
+        after > before,
+        "the window keeps fading in: landed after {landed:?} frames at {faded}, then {before} and {after}"
+    );
+    assert_eq!(
+        tally.rebuilds, 0,
+        "a fading window was rebuilt for {:?}",
+        tally.reasons
+    );
+}
+
+fn body_opacity(app: &editor_aqua::shell::application::ShellApplication<RootViews>) -> f32 {
+    let ui = app.ui.ui();
+    ui.tree()
+        .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+            "workspace-body",
+        )))
+        .and_then(|node| ui.tree().get(node))
+        .and_then(|record| record.paint().opacity)
+        .expect("the window's body has an opacity")
+}
+
+fn conversation(
+    app: &mut editor_aqua::shell::application::ShellApplication<RootViews>,
+) -> &mut editor_aqua::conversation::controller::Conversation {
+    app.shell
+        .entry
+        .workspace_mut()
+        .expect("a signed-in shell on a thread shows a workspace")
+        .conversation_mut()
 }

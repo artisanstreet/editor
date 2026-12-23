@@ -1,10 +1,9 @@
-use super::{HostData, HostEvent, by_thread};
+use super::{HostData, by_thread};
 use artisan_api::{
     Envelope, Event, ItemId, PendingItem, Project, Run, Seq, Thread, ThreadCursor, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ThreadSnapshot {
@@ -35,8 +34,10 @@ impl Checkpoint {
         !matches!(self, Self::Empty)
     }
 
-    pub(super) const fn dirty(&self) -> bool {
-        matches!(self, Self::Changed(_))
+    pub(super) const fn outdated(&mut self) {
+        if let Self::Saved(seq) = *self {
+            *self = Self::Changed(seq);
+        }
     }
 
     const fn cursor(&self) -> Option<Seq> {
@@ -81,13 +82,16 @@ impl HostData {
         self.checkpoint.cursor()
     }
 
-    pub(super) fn publish_snapshot(&mut self) {
-        let Some(head) = self.checkpoint.cursor() else {
-            return;
+    pub(crate) fn take_unsaved_snapshot(&mut self) -> Option<ThreadSnapshot> {
+        let Checkpoint::Changed(head) = self.checkpoint else {
+            return None;
         };
+        if self.admitted() != 0 {
+            return None;
+        }
         self.checkpoint = Checkpoint::Saved(head);
         let page = self.thread_page(false);
-        let snapshot = ThreadSnapshot {
+        Some(ThreadSnapshot {
             cursor: page.at_latest().then_some(head),
             projects: self.projects.values().cloned().collect(),
             threads: self
@@ -109,9 +113,7 @@ impl HostData {
                 .collect(),
             waiting: pending(&self.waiting),
             holders: pending(&self.turn_holders),
-        };
-        self.pending_events
-            .push(HostEvent::Snapshot(Arc::new(snapshot)));
+        })
     }
 
     pub(super) fn restore_snapshot(&mut self, snapshot: ThreadSnapshot) {

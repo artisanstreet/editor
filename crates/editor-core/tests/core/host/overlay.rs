@@ -437,6 +437,39 @@ fn a_confirmed_archive_is_not_undone_by_a_late_echo_after_its_row_is_pruned() {
 }
 
 #[test]
+fn a_late_echo_does_not_undo_an_archive_however_many_threads_were_archived_after_it() {
+    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
+    for index in 0..200 {
+        let id = format!("t{index}");
+        let seq = 10 * (index + 1);
+        publish_and_apply(
+            &mut forge,
+            vec![Event::Thread {
+                thread: thread(&id, seq, seq),
+            }],
+        );
+        let outcome = edit(&mut forge, &id, ThreadEdit::Archive);
+        let mut archived = thread(&id, seq + 5, seq);
+        archived.archived = true;
+        forge
+            .take("PATCH", &format!("/threads/{id}"))
+            .respond(archived);
+        assert_eq!(reported(&mut forge, &outcome), Ok(()));
+    }
+    publish_and_apply(
+        &mut forge,
+        vec![Event::Thread {
+            thread: thread("t0", 11, 10),
+        }],
+    );
+    assert_eq!(
+        inbox(&forge),
+        Vec::<String>::new(),
+        "an echo from before the first archive does not bring its row back"
+    );
+}
+
+#[test]
 fn a_new_thread_stays_through_older_pages_until_forge_lists_it() {
     let mut forge = paged_history();
     let sent = new_thread(&forge, "new");
@@ -767,6 +800,33 @@ fn reads_for_many_threads_go_out_a_few_at_a_time() {
 }
 
 #[test]
+fn every_thread_read_while_forge_is_slow_is_marked_read_in_the_end() {
+    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
+    let ids: Vec<ThreadId> = (0..200)
+        .map(|index| unread(&mut forge, &format!("t{index}")))
+        .collect();
+    for id in &ids {
+        read(&mut forge, id);
+    }
+    for id in &ids {
+        let mut confirmed = thread(&id.0, 4, 5);
+        confirmed.read_seq = 5;
+        forge
+            .take("PATCH", &format!("/threads/{id}"))
+            .respond(confirmed);
+    }
+    forge.settle("every read is confirmed", |core, host| {
+        core.host(host).is_some_and(|data| {
+            ids.iter().all(|id| {
+                data.threads
+                    .get(id)
+                    .is_none_or(|thread| !thread.is_unread())
+            })
+        })
+    });
+}
+
+#[test]
 fn an_edit_reply_before_the_lookup_does_not_bring_back_a_thread_deleted_while_disconnected() {
     let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
     publish_and_apply(
@@ -775,6 +835,7 @@ fn an_edit_reply_before_the_lookup_does_not_bring_back_a_thread_deleted_while_di
             thread: thread("chat", 3, 3),
         }],
     );
+    let _open = forge.host_mut().hold_thread(&ThreadId("chat".into()));
     let renamed = edit(&mut forge, "chat", ThreadEdit::Rename("named".into()));
     let rename = forge.take("PATCH", "/threads/chat");
     forge.forge.publish(Event::Reset);
@@ -803,6 +864,7 @@ fn an_edit_reply_before_the_lookup_shows_once_the_lookup_finds_the_thread() {
             thread: thread("chat", 3, 3),
         }],
     );
+    let _open = forge.host_mut().hold_thread(&ThreadId("chat".into()));
     let renamed = edit(&mut forge, "chat", ThreadEdit::Rename("named".into()));
     let rename = forge.take("PATCH", "/threads/chat");
     forge.forge.publish(Event::Reset);

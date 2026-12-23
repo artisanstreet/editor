@@ -1,4 +1,4 @@
-use super::{HostCompletion, HostData, HostEvent, HostMessage};
+use super::{HostChange, HostCompletion, HostData, HostEvent, HostMessage};
 use crate::core::ConnectionStatus;
 use crate::core::client::{ForgeFault, Outdated};
 use crate::core::hosts::{self, HostKind};
@@ -241,7 +241,7 @@ impl HostData {
         } else {
             self.wsl_awake = None;
         }
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.changed(HostChange::Wsl);
         let sender = self.delivery.sender().map(HostMessage::completion);
         let recover = match remedy {
             Remedy::Start => {

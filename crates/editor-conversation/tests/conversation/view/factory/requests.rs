@@ -112,6 +112,7 @@ impl Approving {
             self.core.drain_with(|core, event| {
                 self.conversation.core_event(core, &event, false);
             });
+            self.conversation.finish_events(&self.core);
             self.conversation
                 .open
                 .as_ref()

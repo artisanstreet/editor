@@ -1,4 +1,3 @@
-use editor_aqua::frame::inbox::history_height;
 use editor_aqua::ui::theme::ArtisanTheme;
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::{TlsServer, empty_state};
@@ -140,8 +139,8 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
     use artisan_api::{EngineConfig, EngineId, Project, ProjectId, Thread, ThreadId};
     use editor_aqua::sidebar::{
         faces::Face,
-        geometry::{Entry, ThreadLayout, entry_keys, face_entries},
-        list::lists,
+        geometry::Entry,
+        list::{Lists, Scene},
     };
 
     let mut forge = live_forge();
@@ -221,33 +220,39 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
             },
         );
     }
-    let lists = lists(host, None, 1_000_000_000);
-    let shown = |face| {
-        let entries = face_entries(&lists.for_face(host, face));
-        let keys = entry_keys(&entries);
-        assert_eq!(
-            keys.len(),
-            keys.iter().collect::<std::collections::HashSet<_>>().len()
-        );
+    let search = |query| {
+        Lists::of(
+            &[&*host],
+            Scene {
+                selected: None,
+                query,
+                now: 1_000_000_000,
+            },
+        )
+    };
+    let shown = |lists: &Lists, face| {
+        let entries = lists.entries(host, face);
+        let keys: std::collections::HashSet<_> =
+            (0..entries.len()).map(|index| entries.key(index)).collect();
+        assert_eq!(keys.len(), entries.len());
         entries
-            .into_iter()
-            .filter_map(|entry| match entry {
-                Entry::Project { label, .. } => Some(label),
-                Entry::Thread(row, ThreadLayout::Grouped) => Some(row.title),
-                Entry::Gap(_) | Entry::Spacer => None,
-                entry
-                @ (Entry::Thread(..) | Entry::Hit(_) | Entry::History | Entry::Heading(_)) => {
-                    panic!("unexpected ungrouped sidebar entry {entry:?}")
+            .iter()
+            .map(|entry| match entry {
+                Entry::Project(section) => section.group.label.clone(),
+                Entry::Thread(row) => row.title.as_str().to_owned(),
+                Entry::Hit(_) | Entry::Heading(_) => {
+                    panic!("unexpected message result {entry:?}")
                 }
             })
             .collect::<Vec<_>>()
     };
+    let lists = search("");
     assert_eq!(
-        shown(Face::Working),
+        shown(&lists, Face::Working),
         ["recent", "New work", "quiet", "Another working project"]
     );
     assert_eq!(
-        shown(Face::Settled),
+        shown(&lists, Face::Settled),
         [
             "recent",
             "Settled on the recent project",
@@ -255,56 +260,9 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
             "Settled on the quiet project"
         ]
     );
-    let results = lists.searched("unfinished");
-    let results = face_entries(&results.for_face(host, Face::Working));
-    assert!(
-        results.iter().any(
-            |entry| matches!(entry, Entry::Thread(row, _) if row.title == "Old unfinished work")
-        )
-    );
-}
-
-#[test]
-fn open_history_fills_the_space_the_inbox_leaves_without_overflowing() {
-    let open = history_height(&ArtisanTheme::resolved(), 800.0, 250.0, 900.0, 1.0);
-    assert!(open > 0.0, "history gets the free space");
-    assert!(open + 250.0 <= 800.0, "inbox and history fit the viewport");
-    test_support::assert_near!(
-        history_height(&ArtisanTheme::resolved(), 800.0, 250.0, 200.0, 1.0),
-        200.0,
-        "a short history is only as tall as its rows"
-    );
-}
-
-#[test]
-fn a_crowded_inbox_still_leaves_history_visible_room() {
-    let crowded = history_height(&ArtisanTheme::resolved(), 800.0, 1000.0, 900.0, 1.0);
-    assert!(crowded > 0.0 && crowded < 800.0, "got {crowded}");
-    test_support::assert_near!(
-        history_height(&ArtisanTheme::resolved(), 30.0, 1000.0, 900.0, 1.0),
-        0.0,
-        "no room, no history"
-    );
-}
-
-#[test]
-fn the_open_fraction_scales_the_height_and_clamps() {
-    let open = history_height(&ArtisanTheme::resolved(), 800.0, 250.0, 900.0, 1.0);
-    test_support::assert_near!(
-        history_height(&ArtisanTheme::resolved(), 800.0, 250.0, 900.0, 0.5),
-        open / 2.0
-    );
-    test_support::assert_near!(
-        history_height(&ArtisanTheme::resolved(), 800.0, 250.0, 900.0, 0.0),
-        0.0
-    );
-    test_support::assert_near!(
-        history_height(&ArtisanTheme::resolved(), 800.0, 250.0, 900.0, 2.0),
-        open
-    );
-    test_support::assert_near!(
-        history_height(&ArtisanTheme::resolved(), 800.0, 250.0, 900.0, -1.0),
-        0.0
+    assert_eq!(
+        shown(&search("unfinished"), Face::Working),
+        ["recent", "Old unfinished work"]
     );
 }
 
@@ -419,7 +377,7 @@ fn a_failed_message_search_says_so_and_retries() {
         view::{ViewAction, dispatch},
     };
     let mut forge = live_forge();
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&forge.core, 0);
     sidebar.search.borrow_mut().set_text("needle");
     sidebar.search_text(&forge.core);
@@ -463,7 +421,7 @@ fn an_empty_inbox_stays_blank_after_sync_and_clearing_search() {
         view::{ViewAction, dispatch},
     };
     let mut forge = forge_before_its_state();
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&forge.core, 0);
     let (_app, texts, _) = rendered(&sidebar, &forge.core);
     assert!(
@@ -515,7 +473,7 @@ fn a_failed_project_icon_offers_try_again_which_downloads_it_again() {
     forge
         .core
         .set_image_assets(aqua::images::ImageAssets::default());
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&forge.core, 0);
     forge.host_mut().load_project_icon(&project);
     forge
@@ -573,7 +531,7 @@ fn a_sidebar_error_stays_until_dismissed() {
         view::{ViewAction, dispatch},
     };
     let mut forge = live_forge();
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&forge.core, 0);
     sidebar.error = Some(editor_aqua::core::Problem::new(
         "Couldn't rename the thread.",
@@ -613,7 +571,7 @@ fn message_search_says_older_messages_may_be_missing_while_forge_indexes() {
     use editor_aqua::sidebar::controller::Sidebar;
     const INDEXING: &str = "Forge is still indexing older messages, so some may be missing.";
     let mut forge = live_forge();
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&forge.core, 0);
     sidebar.search.borrow_mut().set_text("kestrel");
     let mut search = |coverage| {
