@@ -28,6 +28,7 @@ fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
         .port();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let client = ForgeClient {
+        name: ForgeName::Unnamed,
         http: reqwest::Client::new(),
         transport: Transport::Direct(format!("https://127.0.0.1:{closed_port}")),
         initial_state: Arc::new(std::sync::Mutex::new(InitialState::Pending(rx))),

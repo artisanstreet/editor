@@ -93,7 +93,7 @@ fn the_loading_screen_closes_a_command_palette_left_open_over_the_workspace() {
 
 #[test]
 fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_retry() {
-    const HEADLINE: &str = "Couldn't load earlier messages. Forge ran into a problem.";
+    const HEADLINE: &str = "Couldn't load earlier messages. Forge on Forge ran into a problem.";
     let mut scenario =
         Scenario::replaying(EngineId::Claude, "reply").thread("thread-a", "Greeting");
     for turn in 1..=150 {

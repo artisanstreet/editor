@@ -24,6 +24,7 @@ fn file_links_escape_markup_in_the_name_and_keep_the_path_one_link() {
 
 fn refused(error: ApiError) -> CallError {
     CallError {
+        forge: editor_core::client::ForgeName::Unnamed,
         method: reqwest::Method::POST,
         path: "/threads/t1/continue".to_owned(),
         failure: Box::new(CallFailure::Answer(ResponseError::Refused {

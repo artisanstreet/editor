@@ -66,6 +66,14 @@ impl HeldRequest {
         self.send(([(header::CONTENT_TYPE, content_type)], bytes).into_response());
     }
 
+    pub fn break_connection(self) {
+        let cut = Body::from_stream(futures::stream::iter([
+            Ok(Bytes::from_static(b"{")),
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        ]));
+        self.send(Response::new(cut));
+    }
+
     pub fn fail(self, status: StatusCode, code: &str, message: &str) {
         self.respond_with(
             status,
@@ -198,6 +206,7 @@ pub struct StubForge {
 
 pub fn inconsistent(path: &str, check: &'static str) -> editor_core::client::CallError {
     editor_core::client::CallError {
+        forge: editor_core::client::ForgeName::Unnamed,
         method: Method::GET,
         path: path.to_owned(),
         failure: Box::new(editor_core::client::CallFailure::Inconsistent { check }),

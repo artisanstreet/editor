@@ -1068,11 +1068,9 @@ fn host_setting_failures(
         let retry = Rc::clone(emit);
         let dismiss = Rc::clone(emit);
         let retried = target.clone();
-        let problem = failure.cause.problem(&format!(
-            "Couldn't save “{}” on {}.",
-            setting_label(target.key),
-            host.name,
-        ));
+        let problem = failure
+            .cause
+            .problem(&format!("Couldn't save “{}”.", setting_label(target.key)));
         let key = target.key;
         stack = stack.child(
             ui::problem(theme, format!("settings-error-{key}"), &problem)

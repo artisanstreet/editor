@@ -90,12 +90,12 @@ impl EditThreadError {
             ThreadEdit::Permissions(_) => "Couldn't change this thread's permissions.",
         };
         let reason = match self {
-            Self::Unknown { .. } => "This thread isn't on this Forge.",
-            Self::Removed { .. } => "The thread was deleted.",
+            Self::Unknown { .. } => "This thread isn't on this Forge.".to_owned(),
+            Self::Removed { .. } => "The thread was deleted.".to_owned(),
             Self::CreationFailed { .. } => {
-                "The thread couldn't be created. Send the message again."
+                "The thread couldn't be created. Send the message again.".to_owned()
             }
-            Self::Refused { source, .. } => source.fault().sentence(),
+            Self::Refused { source, .. } => source.sentence(),
         };
         crate::core::Problem::caused_by(format!("{headline} {reason}"), self)
     }

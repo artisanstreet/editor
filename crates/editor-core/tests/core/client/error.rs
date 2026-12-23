@@ -1,10 +1,11 @@
 use artisan_api::{ApiError, AuthFailure, ErrorCode, Failure, ThreadFailure, ThreadId};
-use editor_core::client::{CallError, CallFailure, ForgeFault, Outdated, ResponseError};
+use editor_core::client::{CallError, CallFailure, ForgeFault, ForgeName, Outdated, ResponseError};
 use editor_core::{HostId, LoadThreadError, ThreadUnavailable};
 use std::sync::Arc;
 
 fn call(failure: CallFailure) -> CallError {
     CallError {
+        forge: ForgeName::Unnamed,
         method: reqwest::Method::GET,
         path: "/threads/missing".to_owned(),
         failure: Box::new(failure),

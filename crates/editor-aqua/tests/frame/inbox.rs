@@ -439,7 +439,7 @@ fn a_failed_message_search_says_so_and_retries() {
     assert!(
         texts
             .iter()
-            .any(|text| text == "Couldn't search messages. Forge ran into a problem."),
+            .any(|text| text == "Couldn't search messages. Forge on Stub ran into a problem."),
         "the failure is not shown as an empty result: {texts:?}"
     );
     assert!(

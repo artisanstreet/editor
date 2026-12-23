@@ -1,4 +1,5 @@
 use artisan_api::{ApiError, ErrorCode, Failure};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NewClientError {
@@ -17,9 +18,35 @@ pub enum NewClientError {
     },
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ComputerName(String);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForgeName {
+    Unnamed,
+    On(Arc<ComputerName>),
+}
+
+impl ForgeName {
+    #[must_use]
+    pub(crate) fn on(computer: &str) -> Self {
+        Self::On(Arc::new(ComputerName(computer.to_owned())))
+    }
+}
+
+impl std::fmt::Display for ForgeName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unnamed => f.write_str("Forge"),
+            Self::On(computer) => write!(f, "Forge on {}", computer.0),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{method} {path}")]
 pub struct CallError {
+    pub forge: ForgeName,
     pub method: reqwest::Method,
     pub path: String,
     #[source]
@@ -220,6 +247,17 @@ impl CallError {
     }
 
     #[must_use]
+    pub fn sentence(&self) -> String {
+        self.fault().sentence(&self.forge)
+    }
+
+    #[must_use]
+    pub(crate) fn lost_the_connection(&self) -> bool {
+        self.went_unanswered()
+            || matches!(*self.failure, CallFailure::Read(ReadBodyError::Chunk(_)))
+    }
+
+    #[must_use]
     pub fn went_unanswered(&self) -> bool {
         matches!(
             self.fault(),
@@ -291,20 +329,20 @@ impl ForgeFault {
     }
 
     #[must_use]
-    pub(crate) const fn sentence(self) -> &'static str {
+    pub(crate) fn sentence(self, forge: &ForgeName) -> String {
         match self {
-            Self::Unrecognised => "Forge didn't recognise it.",
-            Self::Unreachable => "Forge couldn't be reached.",
-            Self::Unresponsive => "Forge is running but didn't answer in time.",
-            Self::Unauthorized => "Forge didn't accept this Editor's credential.",
-            Self::Incompatible(Outdated::Forge) => "Forge is older than this Editor.",
-            Self::Incompatible(Outdated::Editor) => "This Editor is older than Forge.",
+            Self::Unrecognised => format!("{forge} didn't recognise it."),
+            Self::Unreachable => format!("{forge} couldn't be reached."),
+            Self::Unresponsive => format!("{forge} is running but didn't answer in time."),
+            Self::Unauthorized => format!("{forge} didn't accept this Editor's credential."),
+            Self::Incompatible(Outdated::Forge) => format!("{forge} is older than this Editor."),
+            Self::Incompatible(Outdated::Editor) => format!("This Editor is older than {forge}."),
             Self::Incompatible(Outdated::Unclear) => {
-                "Forge and this Editor speak different versions."
+                format!("{forge} and this Editor speak different versions.")
             }
-            Self::Unreadable => "Forge's answer couldn't be read.",
-            Self::TooLarge => "It's too large to bring over from Forge.",
-            Self::Failed => "Forge ran into a problem.",
+            Self::Unreadable => format!("The answer from {forge} couldn't be read."),
+            Self::TooLarge => format!("It's too large to bring over from {forge}."),
+            Self::Failed => format!("{forge} ran into a problem."),
         }
     }
 }

@@ -262,7 +262,7 @@ pub async fn run(
             }
             Ok(End::Dropped) => return,
             Ok(End::Closed) => (
-                crate::core::Problem::new("Forge closed its event stream."),
+                crate::core::Problem::new(format!("{} closed its event stream.", client.name())),
                 None,
             ),
             Err(error) => {
@@ -277,7 +277,10 @@ pub async fn run(
                 };
                 (
                     crate::core::Problem::caused_by(
-                        fault.map_or("Lost the connection to Forge.", ForgeFault::sentence),
+                        fault.map_or_else(
+                            || format!("Lost the connection to {}.", client.name()),
+                            |fault| fault.sentence(client.name()),
+                        ),
                         &error,
                     ),
                     fault,

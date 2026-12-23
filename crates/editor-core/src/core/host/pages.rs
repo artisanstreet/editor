@@ -5,16 +5,48 @@ use artisan_api::{Thread, ThreadCursor, ThreadId, ThreadWindow, ThreadsQuery};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 
 const PAGE: u32 = 200;
 const RETAINED: usize = 5 * PAGE as usize;
 const CHANGES: usize = 600;
+const QUIET_FAILURES: u32 = 2;
+const FIRST_RETRY: Duration = Duration::from_millis(500);
+const LONGEST_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy)]
 pub enum ThreadPageDirection {
     Latest,
     Older,
     Newer,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::core) struct PageRetry {
+    archived: bool,
+    generation: u64,
+}
+
+#[derive(Debug)]
+struct Unanswered {
+    failures: u32,
+    problem: crate::core::Problem,
+}
+
+impl Unanswered {
+    const fn shown(&self) -> Option<&crate::core::Problem> {
+        if self.failures > QUIET_FAILURES {
+            Some(&self.problem)
+        } else {
+            None
+        }
+    }
+
+    fn delay(&self) -> Duration {
+        FIRST_RETRY
+            .saturating_mul(2_u32.saturating_pow(self.failures.saturating_sub(1)))
+            .min(LONGEST_RETRY)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -25,7 +57,15 @@ enum PageLoad {
         generation: u64,
         first: bool,
         changed: HashSet<ThreadId>,
+        after: Option<Unanswered>,
         _task: AbortOnDropHandle<()>,
+    },
+    Retrying {
+        generation: u64,
+        first: bool,
+        direction: ThreadPageDirection,
+        after: Unanswered,
+        _wait: AbortOnDropHandle<()>,
     },
     Ready,
     Failed(crate::core::Problem),
@@ -141,13 +181,19 @@ impl ThreadPage {
     }
     #[must_use]
     pub const fn is_loading(&self) -> bool {
-        matches!(self.load, PageLoad::Loading { .. })
+        match &self.load {
+            PageLoad::Loading { .. } => true,
+            PageLoad::Retrying { after, .. } => after.shown().is_none(),
+            PageLoad::Unloaded | PageLoad::Ready | PageLoad::Failed(_) => false,
+        }
     }
     #[must_use]
     pub const fn is_loaded(&self) -> bool {
-        match self.load {
+        match &self.load {
             PageLoad::Unloaded => false,
-            PageLoad::Loading { first, .. } => !first,
+            PageLoad::Loading { first, .. } | PageLoad::Retrying { first, .. } => {
+                !*first || self.error().is_some()
+            }
             PageLoad::Ready | PageLoad::Failed(_) => true,
         }
     }
@@ -155,7 +201,11 @@ impl ThreadPage {
     pub const fn error(&self) -> Option<&crate::core::Problem> {
         match &self.load {
             PageLoad::Failed(error) => Some(error),
-            PageLoad::Unloaded | PageLoad::Loading { .. } | PageLoad::Ready => None,
+            PageLoad::Loading {
+                after: Some(after), ..
+            }
+            | PageLoad::Retrying { after, .. } => after.shown(),
+            PageLoad::Unloaded | PageLoad::Loading { after: None, .. } | PageLoad::Ready => None,
         }
     }
 }
@@ -172,10 +222,7 @@ impl ThreadUnavailable {
     pub fn problem(&self) -> crate::core::Problem {
         match self {
             Self::Failed(error) => crate::core::Problem::caused_by(
-                format!(
-                    "Couldn't load this thread. {}",
-                    error.source.fault().sentence()
-                ),
+                format!("Couldn't load this thread. {}", error.source.sentence()),
                 &**error,
             ),
             Self::Missing => crate::core::Problem::new("This thread isn't on this Forge."),
@@ -213,7 +260,10 @@ impl ThreadPages {
             .iter()
             .filter_map(|page| match page.load {
                 PageLoad::Loading { generation, .. } => Some(generation),
-                PageLoad::Unloaded | PageLoad::Ready | PageLoad::Failed(_) => None,
+                PageLoad::Unloaded
+                | PageLoad::Retrying { .. }
+                | PageLoad::Ready
+                | PageLoad::Failed(_) => None,
             })
             .chain(self.direct.values().map(|(generation, _)| *generation))
             .min();
@@ -304,11 +354,63 @@ impl HostData {
         };
     }
     pub fn load_threads(&mut self, archived: bool, direction: ThreadPageDirection) {
-        let page = &mut self.thread_pages.pages[usize::from(archived)];
-        if page.is_loading() {
+        let page = &self.thread_pages.pages[usize::from(archived)];
+        if page.is_loading() && page.error().is_none() {
             return;
         }
-        let first_load = !page.is_loaded();
+        let first = !page.is_loaded();
+        self.start_thread_page(archived, direction, first, None);
+    }
+
+    pub(super) fn retry_thread_page(&mut self, retry: PageRetry) {
+        let PageRetry {
+            archived,
+            generation,
+        } = retry;
+        if !self.is_live() {
+            return;
+        }
+        let load = &mut self.thread_pages.pages[usize::from(archived)].load;
+        if !matches!(load, PageLoad::Retrying { generation: current, .. } if *current == generation)
+        {
+            return;
+        }
+        if let PageLoad::Retrying {
+            first,
+            direction,
+            after,
+            ..
+        } = std::mem::replace(load, PageLoad::Ready)
+        {
+            self.start_thread_page(archived, direction, first, Some(after));
+        }
+    }
+
+    pub(super) fn resume_thread_pages(&mut self) {
+        for archived in [false, true] {
+            let load = &mut self.thread_pages.pages[usize::from(archived)].load;
+            match load {
+                PageLoad::Loading { after, .. } => *after = None,
+                PageLoad::Retrying {
+                    first, direction, ..
+                } => {
+                    let (first, direction) = (*first, *direction);
+                    *load = PageLoad::Ready;
+                    self.start_thread_page(archived, direction, first, None);
+                }
+                PageLoad::Unloaded | PageLoad::Ready | PageLoad::Failed(_) => {}
+            }
+        }
+    }
+
+    fn start_thread_page(
+        &mut self,
+        archived: bool,
+        direction: ThreadPageDirection,
+        first: bool,
+        after: Option<Unanswered>,
+    ) {
+        let page = &self.thread_pages.pages[usize::from(archived)];
         let window = match direction {
             ThreadPageDirection::Latest => ThreadWindow::Latest,
             ThreadPageDirection::Older => {
@@ -357,8 +459,9 @@ impl HostData {
         });
         self.thread_pages.pages[usize::from(archived)].load = PageLoad::Loading {
             generation,
-            first: first_load,
+            first,
             changed: HashSet::new(),
+            after,
             _task: AbortOnDropHandle::new(task),
         };
         self.pending_events.push(HostEvent::Changed);
@@ -372,13 +475,20 @@ impl HostData {
         result: Result<artisan_api::ThreadsPage, CallError>,
     ) -> bool {
         let page = &mut self.thread_pages.pages[usize::from(archived)];
-        let changed = match &mut page.load {
+        let (first, changed, failures) = match &mut page.load {
             PageLoad::Loading {
                 generation: current,
+                first,
                 changed,
+                after,
                 ..
-            } if *current == generation => std::mem::take(changed),
+            } if *current == generation => (
+                *first,
+                std::mem::take(changed),
+                after.as_ref().map_or(0, |after| after.failures),
+            ),
             PageLoad::Loading { .. }
+            | PageLoad::Retrying { .. }
             | PageLoad::Unloaded
             | PageLoad::Ready
             | PageLoad::Failed(_) => {
@@ -387,10 +497,48 @@ impl HostData {
         };
         match result {
             Err(error) => {
-                page.load = PageLoad::Failed(crate::core::Problem::calling_forge(
-                    "Couldn't load threads.",
-                    &error,
-                ));
+                let problem = crate::core::Problem::calling_forge("Couldn't load threads.", &error);
+                let failures = failures.saturating_add(1);
+                tracing::warn!(
+                    host = %self.id,
+                    archived,
+                    failures,
+                    error = %::diagnostics::chain(&error),
+                    "couldn't load a page of threads"
+                );
+                page.load = if error.lost_the_connection() {
+                    let after = Unanswered { failures, problem };
+                    let delay = after.delay();
+                    let sender = self.delivery.sender().map(HostMessage::completion);
+                    let wait = crate::core::runtime::runtime().spawn(async move {
+                        match artisan_runtime::sleep(delay).await {
+                            Ok(()) => {
+                                sender
+                                    .offer(HostCompletion::ThreadPageRetry(PageRetry {
+                                        archived,
+                                        generation,
+                                    }))
+                                    .await;
+                            }
+                            Err(error) => {
+                                tracing::error!(
+                                    archived,
+                                    error = %::diagnostics::chain(&error),
+                                    "waiting to load a page of threads again"
+                                );
+                            }
+                        }
+                    });
+                    PageLoad::Retrying {
+                        generation,
+                        first,
+                        direction,
+                        after,
+                        _wait: AbortOnDropHandle::new(wait),
+                    }
+                } else {
+                    PageLoad::Failed(problem)
+                };
             }
             Ok(result) => {
                 page.load = PageLoad::Ready;
@@ -684,7 +832,10 @@ impl HostData {
             .flat_map(|page| {
                 let changed = match &page.load {
                     PageLoad::Loading { changed, .. } => Some(changed.iter()),
-                    PageLoad::Unloaded | PageLoad::Ready | PageLoad::Failed(_) => None,
+                    PageLoad::Unloaded
+                    | PageLoad::Retrying { .. }
+                    | PageLoad::Ready
+                    | PageLoad::Failed(_) => None,
                 };
                 page.ids
                     .iter()

@@ -324,6 +324,7 @@ fn remote_images_start_loading_in_each_message_without_a_click() {
 
 fn forge_error(failure: editor_core::client::CallFailure) -> editor_core::client::CallError {
     editor_core::client::CallError {
+        forge: editor_core::client::ForgeName::Unnamed,
         method: reqwest::Method::GET,
         path: "/threads/thread/resource".into(),
         failure: Box::new(failure),
