@@ -7,7 +7,7 @@ use editor_aqua::core::{Core, EditorFiles, ForgeClient, HostKind, hosts, runtime
 use editor_aqua::qualification::fixture::ForgeServer;
 use editor_aqua::ui::markdown::{
     Block, IndexedLeafContent,
-    presenter::{BodyServices, MarkdownPresenter, RevealSlot},
+    presenter::{BodyServices, MarkdownPresenter, RevealSlot, SelectionPlace},
     stored::{LeafPreparation, PagePreparation, StoredOwner, StoredPreparation, StoredSource},
     visual::{BodyContext, BodyTone},
 };
@@ -218,8 +218,10 @@ fn real_forge_stored_markdown_loads_bounded_pages_and_revokes_leaf_proof() {
             0,
             Rc::clone(&leaf),
             theme,
-            SelectionDocumentId(9),
-            &[7],
+            SelectionPlace {
+                document: SelectionDocumentId(9),
+                order: &[7],
+            },
             |part| SelectionSourceId(100 + part as u64),
         )
         .unwrap();

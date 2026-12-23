@@ -446,16 +446,6 @@ impl MediaSource {
     pub const fn parsed(&self) -> &Parsed {
         &self.parsed
     }
-
-    pub(crate) fn resident_bytes(&self) -> usize {
-        self.raw.len()
-            + match &self.parsed {
-                Parsed::Url(url) => url.capacity(),
-                Parsed::Data(payload) => payload.bytes.len(),
-                Parsed::File { path, .. } => path.capacity(),
-                Parsed::Invalid => 0,
-            }
-    }
     pub(crate) fn is_empty(&self) -> bool {
         self.raw.trim().is_empty()
     }

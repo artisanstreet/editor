@@ -13,8 +13,8 @@ use aqua_ui::input::{
 use aqua_ui::style::{Length, Style};
 use editor_assets::AssetId;
 
-use crate::ui::kit::{Space, Surface};
-use crate::ui::markdown::DiagramSvg;
+use super::Drawing;
+use crate::ui::kit::{Space, Surface, TextRole};
 use crate::ui::theme::ArtisanTheme;
 
 const MIN_ZOOM: f32 = 0.25;
@@ -26,11 +26,12 @@ const WHEEL_ZOOM_PER_PIXEL: f32 = 0.01 * REFERENCE_LINE_PX / AQUA_LINE_PX;
 const KEY_PAN_PX: f32 = 32.0;
 const MIN_VIEWPORT_PX: f32 = 120.0;
 const MAX_VIEWPORT_PX: f32 = 440.0;
+const PENDING_LINE_PX: f32 = 36.0;
 const INSTRUCTIONS: &str = "Drag to pan; scroll to zoom; 0 to fit.";
 
 #[derive(Default)]
 pub(crate) struct DiagramState {
-    diagram: Option<Arc<DiagramSvg>>,
+    diagram: Option<Arc<Drawing>>,
     zoom: f32,
     pan: Point,
     drag: Option<Point>,
@@ -44,7 +45,7 @@ impl DiagramState {
         }
     }
 
-    fn sync(&mut self, diagram: &Arc<DiagramSvg>) {
+    fn sync(&mut self, diagram: &Arc<Drawing>) {
         if !self
             .diagram
             .as_ref()
@@ -72,8 +73,8 @@ impl DiagramState {
         self.drag = None;
     }
 
-    fn destination(&self, bounds: Rect, diagram: &DiagramSvg, scale: f32) -> Rect {
-        let (width, height) = (diagram.width(), diagram.height());
+    fn destination(&self, bounds: Rect, diagram: &Drawing, scale: f32) -> Rect {
+        let (width, height) = (diagram.width, diagram.height);
         let fit = (bounds.w / width)
             .min(viewport_height(diagram, 1.0) / height)
             .min(1.0);
@@ -114,8 +115,38 @@ impl DiagramState {
     }
 }
 
-fn viewport_height(diagram: &DiagramSvg, scale: f32) -> f32 {
-    (diagram.height() * scale).clamp(MIN_VIEWPORT_PX, MAX_VIEWPORT_PX)
+fn viewport_height(diagram: &Drawing, scale: f32) -> f32 {
+    (diagram.height * scale).clamp(MIN_VIEWPORT_PX, MAX_VIEWPORT_PX)
+}
+
+pub(crate) fn pending(theme: &ArtisanTheme, id: &str, source: &str) -> Element {
+    let lines = crate::ui::rich::charts::scale::f32_of_count(source.lines().count());
+    let height = (lines * PENDING_LINE_PX).clamp(MIN_VIEWPORT_PX, MAX_VIEWPORT_PX);
+    let content = ui::Container::column()
+        .width(Length::Pct(100.0))
+        .height(height * theme.typography.scale)
+        .style(
+            Style::new()
+                .align(aqua_ui::AlignItems::CENTER)
+                .justify(aqua_ui::JustifyContent::CENTER),
+        )
+        .child(
+            TextRole::Label
+                .text(theme, "Drawing diagram\u{2026}")
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                .build(),
+        )
+        .build()
+        .with_key(format!("{id}-pending"));
+    framed(theme, vec![content])
+}
+
+fn framed(theme: &ArtisanTheme, layers: Vec<Element>) -> Element {
+    Surface::Code.build(theme, layers).style(
+        Style::new()
+            .width(Length::Pct(100.0))
+            .min_width(Length::Px(0.0)),
+    )
 }
 
 type Shared = Rc<RefCell<DiagramState>>;
@@ -141,7 +172,8 @@ fn changing(
 pub(crate) fn view(
     theme: &ArtisanTheme,
     id: &str,
-    diagram: &Arc<DiagramSvg>,
+    diagram: &Arc<Drawing>,
+    ink: Option<&Arc<str>>,
     state: &Shared,
     invalidate: &Rc<dyn Fn()>,
 ) -> Element {
@@ -153,7 +185,7 @@ pub(crate) fn view(
             state.drag.is_some(),
         )
     };
-    let source = Arc::clone(diagram.inks.for_theme(theme));
+    let ink = ink.cloned();
     let scale = theme.typography.scale;
     let paint_state = Rc::clone(state);
     let paint_diagram = Arc::clone(diagram);
@@ -164,12 +196,14 @@ pub(crate) fn view(
             let destination = paint_state
                 .borrow_mut()
                 .destination(bounds, &paint_diagram, scale);
-            vec![DisplayItem::SvgMask {
-                bounds: destination,
-                source: Arc::clone(&source),
-                tint: None,
-                opacity: 1.0,
-            }]
+            ink.iter()
+                .map(|source| DisplayItem::SvgMask {
+                    bounds: destination,
+                    source: Arc::clone(source),
+                    tint: None,
+                    opacity: 1.0,
+                })
+                .collect()
         })
         .build();
     let down_state = Rc::clone(state);
@@ -311,11 +345,7 @@ pub(crate) fn view(
             reset,
         ));
     }
-    Surface::Code.build(theme, layers).style(
-        Style::new()
-            .width(Length::Pct(100.0))
-            .min_width(Length::Px(0.0)),
-    )
+    framed(theme, layers)
 }
 
 #[cfg(test)]

@@ -26,21 +26,6 @@ pub struct Model {
 }
 
 impl Model {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        use crate::ui::rich::kit::{retained_strings, retained_vec};
-        size_of::<Self>()
-            + match &self.x {
-                XScale::Category(names) => retained_strings(names),
-                XScale::Number => 0,
-            }
-            + retained_vec(&self.xs)
-            + retained_vec(&self.series)
-            + self
-                .series
-                .iter()
-                .map(|series| series.name.capacity() + retained_vec(&series.points))
-                .sum::<usize>()
-    }
     pub(crate) fn from_spec(spec: &ChartSpec) -> Self {
         let text_points = spec
             .series

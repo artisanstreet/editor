@@ -80,17 +80,18 @@ pub(super) fn render(
                 let mut order = prefix.to_vec();
                 order.push(row as u64);
                 order.push(column as u64);
-                let source = sources.leaf(order, if column == 0 { "\n" } else { "\t" });
-                let leaf = interactive_leaf(
-                    &value.spans,
-                    body,
-                    source,
-                    LeafKind::TableCell { header: row == 0 },
-                    Vec::new(),
-                )
-                .map_err(PresenterError::Inline)?;
-                sources.collected.push(leaf.source);
-                cell = cell.child(leaf.element);
+                let separator = if column == 0 { "\n" } else { "\t" };
+                let prepared = sources.inline(&value.spans, theme, order, separator);
+                cell = cell.child(
+                    interactive_leaf(
+                        prepared,
+                        body,
+                        sources.document,
+                        LeafKind::TableCell { header: row == 0 },
+                        Vec::new(),
+                    )
+                    .map_err(PresenterError::Inline)?,
+                );
             }
             let role = match row {
                 0 => Role::ColumnHeader,

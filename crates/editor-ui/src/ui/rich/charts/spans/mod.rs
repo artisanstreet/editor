@@ -77,34 +77,6 @@ pub(crate) struct Layout {
     dates: bool,
     unit: Option<String>,
 }
-impl Layout {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        use crate::ui::rich::kit::{retained_optional, retained_vec};
-        size_of::<Self>()
-            + retained_vec(&self.spans)
-            + self
-                .spans
-                .iter()
-                .map(|span| span.label.capacity() + retained_optional(span.group.as_ref()))
-                .sum::<usize>()
-            + retained_vec(&self.row_spans)
-            + self.row_spans.iter().map(retained_vec).sum::<usize>()
-            + retained_vec(&self.lanes)
-            + self
-                .lanes
-                .iter()
-                .map(|lane| lane.name.capacity())
-                .sum::<usize>()
-            + retained_vec(&self.markers)
-            + self
-                .markers
-                .iter()
-                .map(|marker| marker.label.capacity())
-                .sum::<usize>()
-            + retained_optional(self.unit.as_ref())
-    }
-}
-
 type Timed<'a> = (&'a SpanSpec, f64, f64);
 
 struct Rows {

@@ -328,10 +328,7 @@ impl RowFactory {
                 return Ok(self.page_failure(&key, offset, &cause));
             }
         }
-        let preparation = services
-            .owner
-            .borrow_mut()
-            .literal_leaf(&key, &source, block);
+        let preparation = services.owner.borrow_mut().literal_leaf(&source, block);
         let leaf = match preparation {
             LiteralPreparation::Pending => return Ok(self.pending_text("Loading content…")),
             LiteralPreparation::Failed(error) => {

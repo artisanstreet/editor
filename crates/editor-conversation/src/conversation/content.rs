@@ -8,7 +8,6 @@ pub enum SourceField {
     Text(TextSection),
     Prose,
     Notice,
-    Output,
     Question(usize),
     AnswerText,
     ApprovalCommand,
@@ -21,7 +20,6 @@ impl SourceField {
             super::fold::Slot::Prose => Self::Prose,
             super::fold::Slot::Plain(section) => Self::Plain(section),
             super::fold::Slot::Text(section) => Self::Text(section),
-            super::fold::Slot::Output | super::fold::Slot::Preview => Self::Output,
             super::fold::Slot::Answer => Self::AnswerText,
         }
     }
@@ -51,22 +49,6 @@ impl SourceField {
                 | ItemKind::Plan { .. }
                 | ItemKind::Image { .. }
                 | ItemKind::Compaction { .. }
-                | ItemKind::Error { .. } => None,
-            },
-            Self::Output => match &item.kind {
-                ItemKind::Tool {
-                    output: Some(output),
-                    ..
-                } => output.text.full(),
-                ItemKind::UserMessage { .. }
-                | ItemKind::AssistantMessage { .. }
-                | ItemKind::Tool { .. }
-                | ItemKind::Agent { .. }
-                | ItemKind::Question { .. }
-                | ItemKind::Plan { .. }
-                | ItemKind::Image { .. }
-                | ItemKind::Compaction { .. }
-                | ItemKind::Notice { .. }
                 | ItemKind::Error { .. } => None,
             },
             Self::Question(index) => match &item.kind {

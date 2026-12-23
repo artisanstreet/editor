@@ -97,11 +97,6 @@ impl TryFrom<Spec> for ModelBlock {
 }
 
 impl ModelBlock {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.src.resident_bytes()
-            + crate::ui::rich::kit::retained_optional(self.name.as_ref())
-    }
     fn display_name(&self) -> String {
         self.name.clone().unwrap_or_else(|| {
             self.src

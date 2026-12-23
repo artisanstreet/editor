@@ -1,19 +1,11 @@
-use super::stored::{RangeCollector, StoredOwner, StoredSource};
+use super::stored::frames::{Arrival, FrameRequest, FrameUpdate, Frames, Route, frame_around};
+use super::stored::{DELIVERIES, RANGE_BYTES, StoredOwner, StoredSource};
 use aqua_text::document::{SelectionSource, SelectionSourceId};
-use artisan_api::{ContentRange, SourceIndexFormat, SourceLeafDescriptor};
-use editor_core::runtime::AbortHandle;
-use editor_core::{delivery::Delivery, runtime};
-use std::{
-    collections::{HashMap, VecDeque},
-    num::NonZeroUsize,
-    sync::{
-        Arc, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-};
+use artisan_api::{SourceIndexFormat, SourceLeafDescriptor};
+use editor_core::delivery::Delivery;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
-const CACHE_TARGET: usize = 2 * 1024 * 1024;
-const MAX_FETCHES: usize = 4;
 const MAX_NATIVE_SOURCE: usize = 16 * 1024;
 
 #[derive(Debug, Clone)]
@@ -82,71 +74,37 @@ impl LiteralLeaf {
     }
 }
 
-enum Phase {
-    Loading { collector: Option<RangeCollector> },
-    Published(Arc<LiteralLeaf>),
-    Ready(Arc<LiteralLeaf>),
-    Failed(String),
-}
-struct Entry {
-    key: String,
+struct LiteralFrames {
     source: StoredSource,
-    descriptor: SourceLeafDescriptor,
-    generation: u64,
-    valid: Arc<AtomicBool>,
-    phase: Phase,
-    task: Option<AbortHandle>,
-}
-impl Drop for Entry {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
-}
-struct Completion {
-    key: String,
-    generation: u64,
-    result: Result<ContentRange, editor_core::client::RangeError>,
+    frames: Frames,
+    waiting: BTreeSet<u64>,
+    failed: BTreeMap<u64, String>,
 }
 
-#[derive(Default)]
-struct Epochs {
-    entries: HashMap<String, Weak<AtomicBool>>,
-}
-impl Epochs {
-    fn issue(&mut self, key: &str) -> Arc<AtomicBool> {
-        self.prune();
-        self.release(key);
-        let valid = Arc::new(AtomicBool::new(true));
-        self.entries.insert(key.to_owned(), Arc::downgrade(&valid));
-        valid
-    }
-    fn release(&mut self, key: &str) {
-        if let Some(valid) = self.entries.remove(key).and_then(|epoch| epoch.upgrade()) {
-            valid.store(false, Ordering::Relaxed);
+impl LiteralFrames {
+    fn new(source: StoredSource) -> Self {
+        Self {
+            source,
+            frames: Frames::default(),
+            waiting: BTreeSet::new(),
+            failed: BTreeMap::new(),
         }
     }
-    fn clear(&mut self) {
-        for epoch in self
-            .entries
-            .drain()
-            .filter_map(|(_, epoch)| epoch.upgrade())
-        {
-            epoch.store(false, Ordering::Relaxed);
+
+    fn leaf(&self, descriptor: &SourceLeafDescriptor) -> Option<LiteralPreparation> {
+        if let Some(cause) = self.failed.get(&descriptor.ordinal) {
+            return Some(LiteralPreparation::Failed(cause.clone()));
         }
-    }
-    fn prune(&mut self) {
-        self.entries.retain(|_, epoch| epoch.strong_count() != 0);
+        let text = self.frames.source(descriptor)?;
+        Some(LiteralPreparation::Ready(Arc::new(LiteralLeaf {
+            text: Arc::from(text.text()),
+        })))
     }
 }
 
 pub struct LiteralOwner {
-    entries: VecDeque<Entry>,
-    epochs: Epochs,
-    generation: u64,
-    epoch: Arc<AtomicU64>,
-    delivery: Delivery<Completion>,
+    sources: HashMap<String, LiteralFrames>,
+    delivery: Delivery<Arrival>,
 }
 
 impl std::fmt::Debug for LiteralOwner {
@@ -154,255 +112,132 @@ impl std::fmt::Debug for LiteralOwner {
         f.debug_struct("LiteralOwner").finish_non_exhaustive()
     }
 }
+
 impl Default for LiteralOwner {
     fn default() -> Self {
         Self {
-            entries: VecDeque::new(),
-            epochs: Epochs::default(),
-            generation: 0,
-            epoch: Arc::new(AtomicU64::new(0)),
-            delivery: Delivery::new(
-                const { NonZeroUsize::new(MAX_FETCHES).expect("invariant: MAX_FETCHES is nonzero") },
-            ),
+            sources: HashMap::new(),
+            delivery: Delivery::new(DELIVERIES),
         }
     }
 }
+
 impl LiteralOwner {
     pub fn wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
         self.delivery.wake_mailbox()
     }
+
     pub fn clear(&mut self) {
-        self.epochs.clear();
-        self.epoch.fetch_add(1, Ordering::Relaxed);
-        for entry in &self.entries {
-            entry.valid.store(false, Ordering::Relaxed);
-        }
-        self.entries.clear();
-        self.generation = self.generation.wrapping_add(1);
+        self.sources.clear();
     }
+
+    fn forget_stale(&mut self, owner: &StoredOwner) {
+        self.sources
+            .retain(|_, frames| owner.source_is_current(&frames.source));
+    }
+
     pub fn prepare(
         &mut self,
         owner: &StoredOwner,
-        key: &str,
         source: &StoredSource,
         ordinal: usize,
     ) -> LiteralPreparation {
-        self.entries.retain(|entry| {
-            let current = owner.source_is_current(&entry.source);
-            if !current {
-                entry.valid.store(false, Ordering::Relaxed);
-            }
-            current
-        });
+        self.forget_stale(owner);
         if source.format() != SourceIndexFormat::Literal {
             return LiteralPreparation::Failed(
                 "Raw literal leaves require a literal source index".to_owned(),
             );
         }
-        if !owner.source_is_current(source) {
-            return LiteralPreparation::Pending;
-        }
-        let Some(descriptor) = owner.descriptor(source, ordinal).cloned() else {
+        let Some(descriptor) = owner.descriptor(source, ordinal) else {
             return LiteralPreparation::Pending;
         };
-        let (Ok(start), Ok(end)) = (
-            usize::try_from(descriptor.source_start),
-            usize::try_from(descriptor.source_end),
-        ) else {
-            return LiteralPreparation::Failed(
-                "Literal source offset exceeds this platform".to_owned(),
-            );
-        };
-        if descriptor.ordinal != ordinal as u64
-            || start > end
-            || descriptor.source_end > source.source_ref().bytes
-        {
-            return LiteralPreparation::Failed(
-                "Literal descriptor does not match its immutable source".to_owned(),
-            );
+        let literal = self
+            .sources
+            .entry(source.owner.clone())
+            .or_insert_with(|| LiteralFrames::new(source.clone()));
+        if let Some(leaf) = literal.leaf(descriptor) {
+            return leaf;
         }
-        let found = self.entries.iter().position(|entry| entry.key == key);
-        if let Some(index) = found {
-            let same = self.entries[index].source.revision() == source.revision()
-                && self.entries[index].source.source_ref() == source.source_ref()
-                && self.entries[index].descriptor == descriptor;
-            if same {
-                let entry = self
-                    .entries
-                    .remove(index)
-                    .unwrap_or_else(|| panic!("invariant: literal {key} was found at {index}"));
-                self.entries.push_back(entry);
-                return self.result(key);
-            }
-            self.entries[index].valid.store(false, Ordering::Relaxed);
-            self.entries.remove(index);
+        literal.waiting.insert(descriptor.ordinal);
+        if literal.frames.covers(descriptor.ordinal) {
+            return LiteralPreparation::Pending;
         }
-        let loading = self
-            .entries
-            .iter()
-            .filter(|entry| matches!(entry.phase, Phase::Loading { .. }));
-        let mut pending = end - start;
-        for (index, entry) in loading.enumerate() {
-            let bytes = entry.descriptor.source_end - entry.descriptor.source_start;
-            pending = pending.saturating_add(
-                usize::try_from(bytes)
-                    .expect("invariant: loading literal ranges fit this platform"),
-            );
-            if index + 1 >= MAX_FETCHES || pending > CACHE_TARGET {
-                return LiteralPreparation::Pending;
-            }
-        }
-        let collector = match RangeCollector::new(source.source_ref().clone(), start..end) {
-            Ok(collector) => collector,
-            Err(error) => return LiteralPreparation::Failed(error),
-        };
-        self.generation = self.generation.wrapping_add(1);
-        let valid = self.epochs.issue(key);
-        self.entries.push_back(Entry {
-            key: key.to_owned(),
-            source: source.clone(),
-            descriptor,
-            generation: self.generation,
-            valid,
-            phase: Phase::Loading {
-                collector: Some(collector),
+        let descriptors = frame_around(descriptor, u64::from(RANGE_BYTES), false, |leaf| {
+            (!literal.frames.covers(leaf))
+                .then(|| {
+                    owner
+                        .descriptor(source, usize::try_from(leaf).ok()?)
+                        .cloned()
+                })
+                .flatten()
+        });
+        let requested = literal.frames.request(
+            &FrameRequest {
+                descriptors: &descriptors,
+                metadata: None,
+                source: source.source_ref(),
             },
-            task: None,
-        });
-        self.advance(owner, key);
-        self.result(key)
+            &Route {
+                provider: &source.provider,
+                owner: &source.owner,
+                revision: source.revision(),
+                sender: self.delivery.sender(),
+            },
+        );
+        match requested {
+            Ok(()) => literal
+                .leaf(descriptor)
+                .unwrap_or(LiteralPreparation::Pending),
+            Err(cause) => LiteralPreparation::Failed(cause),
+        }
     }
+
     pub fn retire_outside(&mut self, owner: &str, window: &std::ops::Range<usize>) {
-        self.entries.retain(|entry| {
-            let ordinal = usize::try_from(entry.descriptor.ordinal)
-                .expect("invariant: a literal prepared from a window has a platform ordinal");
-            let keep = entry.source.owner != owner
-                || window.contains(&ordinal)
-                || matches!(&entry.phase, Phase::Ready(leaf) if Arc::strong_count(leaf) > 1);
-            if !keep {
-                entry.valid.store(false, Ordering::Relaxed);
-            }
-            keep
-        });
-    }
-    fn result(&mut self, key: &str) -> LiteralPreparation {
-        let entry = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.key == key)
-            .unwrap_or_else(|| panic!("invariant: requested literal {key} has an entry"));
-        match &entry.phase {
-            Phase::Published(leaf) => {
-                let shown = Arc::clone(leaf);
-                entry.phase = Phase::Ready(Arc::clone(&shown));
-                LiteralPreparation::Ready(shown)
-            }
-            Phase::Ready(leaf) => LiteralPreparation::Ready(Arc::clone(leaf)),
-            Phase::Failed(error) => LiteralPreparation::Failed(error.clone()),
-            Phase::Loading { .. } => LiteralPreparation::Pending,
+        let window = window.start as u64..window.end as u64;
+        if let Some(literal) = self.sources.get_mut(owner) {
+            literal
+                .frames
+                .retain(|leaves| leaves.start < window.end && window.start < leaves.end);
+            literal.waiting.retain(|leaf| window.contains(leaf));
+            literal.failed.retain(|leaf, _| window.contains(leaf));
         }
     }
-    fn advance(&mut self, owner: &StoredOwner, key: &str) {
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key) else {
-            return;
-        };
-        if !owner.source_is_current(&entry.source) {
-            return;
-        }
-        let Phase::Loading { collector } = &mut entry.phase else {
-            return;
-        };
-        let Some(collector_ref) = collector.as_ref() else {
-            return;
-        };
-        if let Some((offset, limit)) = collector_ref.next_request() {
-            let Some(future) = entry.source.literal_content_range(offset, limit) else {
-                entry.phase = Phase::Failed("Host disconnected".to_owned());
-                return;
-            };
-            let sender = self.delivery.sender();
-            let key = entry.key.clone();
-            let generation = entry.generation;
-            entry.task = Some(
-                runtime::runtime()
-                    .spawn(async move {
-                        let result = future.await;
-                        sender
-                            .offer(Completion {
-                                key,
-                                generation,
-                                result,
-                            })
-                            .await;
-                    })
-                    .abort_handle(),
-            );
-        } else {
-            let text = match collector
-                .take()
-                .unwrap_or_else(|| panic!("invariant: literal {key} is loading with its collector"))
-                .finish()
-            {
-                Ok(text) => text,
-                Err(error) => {
-                    entry.phase = Phase::Failed(error);
-                    return;
-                }
-            };
-            let leaf = LiteralLeaf {
-                text: Arc::from(text),
-            };
-            entry.phase = Phase::Published(Arc::new(leaf));
-            self.delivery.wake();
-        }
-    }
+
     pub fn drain(&mut self, owner: &StoredOwner) -> bool {
-        self.epochs.prune();
-        self.entries.retain(|entry| {
-            let current = owner.source_is_current(&entry.source);
-            if !current {
-                entry.valid.store(false, Ordering::Relaxed);
-            }
-            current
-        });
+        self.forget_stale(owner);
         let mut changed = false;
-        let completed = self.delivery.drain();
-        if !completed.is_empty() {
-            super::stored::trim_idle(&mut self.entries, CACHE_TARGET, |entry| {
-                match &entry.phase {
-                    Phase::Ready(leaf) if Arc::strong_count(leaf) == 1 => Some(leaf.text.len()),
-                    Phase::Failed(_) => Some(0),
-                    Phase::Published(_) | Phase::Ready(_) | Phase::Loading { .. } => None,
-                }
-            });
-        }
-        for completion in completed {
-            let Some(entry) = self.entries.iter_mut().find(|entry| {
-                entry.key == completion.key && entry.generation == completion.generation
-            }) else {
-                continue;
-            };
-            if !owner.source_is_current(&entry.source) {
-                continue;
-            }
-            entry.task = None;
-            let Phase::Loading {
-                collector: Some(collector),
-                ..
-            } = &mut entry.phase
+        for arrival in self.delivery.drain() {
+            let Some(literal) = self
+                .sources
+                .get_mut(&arrival.owner)
+                .filter(|literal| literal.source.revision() == arrival.revision)
             else {
                 continue;
             };
-            let result = completion
-                .result
-                .map_err(|error| error.to_string())
-                .and_then(|page| collector.push(&page));
-            if let Err(error) = result {
-                entry.phase = Phase::Failed(error);
-            } else {
-                self.advance(owner, &completion.key);
+            let update = literal.frames.accept(
+                arrival,
+                &Route {
+                    provider: &literal.source.provider,
+                    owner: &literal.source.owner,
+                    revision: literal.source.revision(),
+                    sender: self.delivery.sender(),
+                },
+            );
+            match update {
+                FrameUpdate::Waiting => {}
+                FrameUpdate::Ready(leaves) => {
+                    literal.waiting.retain(|leaf| !leaves.contains(leaf));
+                    changed = true;
+                }
+                FrameUpdate::Failed { leaves, cause } => {
+                    let failed: Vec<u64> = literal.waiting.range(leaves).copied().collect();
+                    for leaf in failed {
+                        literal.waiting.remove(&leaf);
+                        literal.failed.insert(leaf, cause.clone());
+                    }
+                    changed = true;
+                }
             }
-            changed = true;
         }
         changed
     }

@@ -23,7 +23,7 @@ fn prepared(source: &str) -> MarkdownPresenter {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, source).unwrap();
-    presenter.prepare_document(&engine).unwrap();
+    presenter.prepare_document().unwrap();
     presenter
 }
 
@@ -116,7 +116,7 @@ fn streamed_list_rows_expose_items_and_task_state() {
                         document: SelectionDocumentId(1),
                         order: &[0],
                     },
-                    |index| SelectionSourceId(index as u64 + 1),
+                    |row, index| SelectionSourceId((row * 1024 + index) as u64 + 1),
                 )
                 .unwrap();
             semantics(rendered.element)
@@ -182,7 +182,7 @@ fn list_item_text_fills_available_width_instead_of_shrinking_to_content() {
                 document: SelectionDocumentId(1),
                 order: &[0],
             },
-            |index| SelectionSourceId(index as u64 + 1),
+            |row, index| SelectionSourceId((row * 1024 + index) as u64 + 1),
         )
         .unwrap();
     assert!(

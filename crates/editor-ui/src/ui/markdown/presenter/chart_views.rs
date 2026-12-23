@@ -633,10 +633,9 @@ impl MarkdownPresenter {
     }
 
     pub fn heatmap_reveals(&self, id: &str) -> Vec<(String, String, usize)> {
-        self.rich.iter().filter_map(|block| {
-            let entry = block.as_ref()?;
-            if !matches!(&entry.prepared, RichFence::Ready(envelope) if matches!(envelope.block, Prepared::Chart(charts::Prepared::Heatmap(_)))) { return None; }
-            let block_id = format!("{id}-rich-{}-heatmap", entry.id);
+        self.rich_blocks().iter().filter_map(|block| {
+            if !matches!(&block.prepared, RichFence::Ready(envelope) if matches!(envelope.block, Prepared::Chart(charts::Prepared::Heatmap(_)))) { return None; }
+            let block_id = format!("{id}-rich-{}-heatmap", block.identity.id);
             let (key, row) = self.heatmaps.pending_reveal(&block_id)?;
             Some((block_id, key, row))
         }).collect()
@@ -647,10 +646,9 @@ impl MarkdownPresenter {
     }
 
     pub fn spans_reveals(&self, id: &str) -> Vec<(String, String, usize)> {
-        self.rich.iter().filter_map(|block| {
-            let entry = block.as_ref()?;
-            if !matches!(&entry.prepared, RichFence::Ready(envelope) if matches!(envelope.block, Prepared::Chart(charts::Prepared::Spans(_)))) { return None; }
-            let block_id = format!("{id}-rich-{}-spans", entry.id);
+        self.rich_blocks().iter().filter_map(|block| {
+            if !matches!(&block.prepared, RichFence::Ready(envelope) if matches!(envelope.block, Prepared::Chart(charts::Prepared::Spans(_)))) { return None; }
+            let block_id = format!("{id}-rich-{}-spans", block.identity.id);
             let (key, row) = self.spans.pending_reveal(&block_id)?;
             Some((block_id, key, row))
         }).collect()

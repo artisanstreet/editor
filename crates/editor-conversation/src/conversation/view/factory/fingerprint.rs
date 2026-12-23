@@ -32,18 +32,18 @@ impl RowFactory {
                     item: id.clone(),
                     slot: *slot,
                 };
-                let version = if self.shape_counts.contains_key(&key) {
+                let version = if self.loaded.contains_key(&key) {
                     None
                 } else {
                     self.projection_versions.get(&key).copied()
                 };
-                let leaf = self
-                    .leaf_mention_epochs
-                    .get(&(key.clone(), *block))
-                    .copied();
-                match (self.mention_epochs.get(&key).copied(), leaf) {
-                    (None, None) => version,
-                    (body, leaf) => Some(remarked(version, body, leaf)),
+                let body = self.mention_epochs.get(&key).copied();
+                let leaf = (key, *block);
+                let marked = self.leaf_mention_epochs.get(&leaf).copied();
+                let arrived = self.arrivals.get(&leaf).copied();
+                match (body, marked, arrived) {
+                    (None, None, None) => version,
+                    changed => Some(redrawn(version, changed)),
                 }
             }
             Row::Work { .. } | Row::WorkHeader(_)
@@ -109,11 +109,9 @@ impl RowFactory {
     }
 }
 
-fn remarked(version: Option<u64>, body: Option<u64>, leaf: Option<u64>) -> u64 {
+fn redrawn(version: Option<u64>, changed: (Option<u64>, Option<u64>, Option<usize>)) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    version.hash(&mut hasher);
-    body.hash(&mut hasher);
-    leaf.hash(&mut hasher);
+    (version, changed).hash(&mut hasher);
     hasher.finish()
 }

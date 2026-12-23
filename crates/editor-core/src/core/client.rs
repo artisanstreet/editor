@@ -247,26 +247,25 @@ impl ForgeClient {
         &self,
         request: Request,
     ) -> Result<T, CallError> {
-        self.call_decoded(request, BodyLimit::ANSWER, None, |bytes| {
+        self.call_decoded(request, BodyLimit::ANSWER, |bytes| {
             serde_json::from_slice(&bytes).map_err(CallFailure::Decode)
         })
         .await
     }
 
     async fn call_empty(&self, request: Request) -> Result<(), CallError> {
-        self.call_decoded(request, BodyLimit::ANSWER, None, |_bytes| Ok(()))
+        self.call_decoded(request, BodyLimit::ANSWER, |_bytes| Ok(()))
             .await
     }
 
     async fn call_bytes(&self, request: Request, limit: BodyLimit) -> Result<Vec<u8>, CallError> {
-        self.call_decoded(request, limit, None, Ok).await
+        self.call_decoded(request, limit, Ok).await
     }
 
     async fn call_decoded<T: Send + 'static>(
         &self,
         request: Request,
         limit: BodyLimit,
-        admission: Option<Arc<tokio::sync::Semaphore>>,
         decode: impl FnOnce(Vec<u8>) -> Result<T, CallFailure> + Send + 'static,
     ) -> Result<T, CallError> {
         let transport = self.transport.clone();
@@ -275,43 +274,31 @@ impl ForgeClient {
             path,
             builder,
         } = request;
-        let perform =
-            async move {
-                let permit =
-                    match admission {
-                        Some(admission) => Some(admission.acquire_owned().await.expect(
-                            "invariant: Forge request admission semaphores are never closed",
-                        )),
-                        None => None,
-                    };
-                let bytes = match transport {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    Transport::Direct(_) => direct_bytes(builder, limit.0).await?,
-                    Transport::Relay(relay) => {
-                        let (method, path, body) = relay_parts(builder)?;
-                        relay
-                            .current()
-                            .raw_bytes(&method, &path, body, limit.0)
-                            .await
-                            .map_err(CallFailure::Relay)?
-                    }
-                };
+        let perform = async move {
+            let bytes = match transport {
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    runtime()
-                        .spawn_blocking(move || {
-                            let _permit = permit;
-                            decode(bytes)
-                        })
+                Transport::Direct(_) => direct_bytes(builder, limit.0).await?,
+                Transport::Relay(relay) => {
+                    let (method, path, body) = relay_parts(builder)?;
+                    relay
+                        .current()
+                        .raw_bytes(&method, &path, body, limit.0)
                         .await
-                        .map_err(CallFailure::Task)?
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let _permit = permit;
-                    decode(bytes)
+                        .map_err(CallFailure::Relay)?
                 }
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                runtime()
+                    .spawn_blocking(move || decode(bytes))
+                    .await
+                    .map_err(CallFailure::Task)?
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                decode(bytes)
+            }
+        };
         let failed = |failure| CallError {
             method: method.clone(),
             path: path.clone(),
@@ -364,7 +351,6 @@ impl ForgeClient {
                 .query(&[("compact", "true"), ("desktop_approval", "true")])
                 .query(&[("resume", since)]),
             BodyLimit::ANSWER,
-            None,
             move |bytes| {
                 let state = decode_state(&bytes)?;
                 let coverage: Coverage =
@@ -380,7 +366,6 @@ impl ForgeClient {
             self.request(reqwest::Method::GET, "/state")
                 .query(&[("compact", "true"), ("view", "sidebar")]),
             BodyLimit::ANSWER,
-            None,
             |bytes| decode_state(&bytes),
         )
         .await
@@ -391,7 +376,6 @@ impl ForgeClient {
             self.request(reqwest::Method::GET, "/state")
                 .query(&[("compact", "true"), ("desktop_approval", "true")]),
             BodyLimit::ANSWER,
-            None,
             |bytes| decode_state(&bytes),
         )
         .await
@@ -583,7 +567,6 @@ impl ForgeClient {
         self.call_decoded(
             self.json(reqwest::Method::PUT, &format!("/settings/{key}"), value),
             BodyLimit::ANSWER,
-            None,
             |bytes| {
                 if bytes.is_empty() {
                     return Ok(SettingAck::Unversioned);
@@ -726,7 +709,6 @@ impl ForgeClient {
                     limit: Some(limit),
                 }),
             BodyLimit::of(limit as usize * 6 + 4096),
-            Some(Arc::clone(source_ranges())),
             move |bytes| {
                 let mut range: artisan_api::ContentRange =
                     serde_json::from_slice(&bytes).map_err(CallFailure::Decode)?;
@@ -789,7 +771,6 @@ impl ForgeClient {
                 limit: Some(limit),
             }),
             BodyLimit::of(artisan_api::COLLECTION_RANGE_BYTES * 6 + 4096),
-            Some(Arc::clone(source_ranges())),
             move |bytes| {
                 let range: artisan_api::CollectionRange<T> =
                     serde_json::from_slice(&bytes).map_err(CallFailure::Decode)?;
@@ -828,8 +809,6 @@ impl ForgeClient {
         offset: Option<u64>,
         limit: u32,
     ) -> Result<artisan_api::SourceIndexRange, RangeError> {
-        static INDEX_REQUESTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
-            std::sync::OnceLock::new();
         let source_id = source.id.clone();
         if !source.id.is_valid() {
             return Err(RangeError::InvalidSource { source_id });
@@ -841,8 +820,6 @@ impl ForgeClient {
                 limit: u64::from(limit),
             });
         }
-        let admission =
-            Arc::clone(INDEX_REQUESTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4))));
         let expected = source.clone();
         self.call_decoded(
             self.request(
@@ -855,7 +832,6 @@ impl ForgeClient {
                 limit: Some(limit),
             }),
             BodyLimit::of(65536),
-            Some(admission),
             move |bytes| {
                 let range: artisan_api::SourceIndexRange =
                     serde_json::from_slice(&bytes).map_err(CallFailure::Decode)?;
@@ -1567,11 +1543,6 @@ async fn read_body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>,
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-fn source_ranges() -> &'static Arc<tokio::sync::Semaphore> {
-    static RANGES: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    RANGES.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
 }
 
 #[cfg(test)]

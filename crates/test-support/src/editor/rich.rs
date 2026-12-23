@@ -112,7 +112,7 @@ impl MountedBody {
                         document: SelectionDocumentId(1),
                         order: &[0],
                     },
-                    |index| SelectionSourceId(index as u64 + 1),
+                    |row, index| SelectionSourceId((row * 1024 + index) as u64 + 1),
                     BodyServices {
                         glyph: &glyph,
                         invalidate: &invalidate,

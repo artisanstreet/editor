@@ -17,6 +17,7 @@ pub struct RowOwner {
     pub(crate) source_ids:
         RefCell<HashMap<super::resources::ResourceKey, aqua_text::document::SelectionSourceId>>,
     pub(crate) stored_leaf: RefCell<Option<Rc<crate::conversation::stored::StoredLeafLease>>>,
+    pub(crate) inline_leaf: RefCell<Option<editor_ui::markdown::presenter::LeafLease>>,
     cleanup: Rc<RefCell<Vec<super::resources::BatchRelease>>>,
     identity: Option<(RowKey, PresentationScope)>,
 }
@@ -39,6 +40,7 @@ impl Default for RowOwner {
             batches: RefCell::new(super::resources::ResourceBatches::default()),
             source_ids: RefCell::new(HashMap::new()),
             stored_leaf: RefCell::new(None),
+            inline_leaf: RefCell::new(None),
             cleanup: Rc::default(),
             identity: None,
         }

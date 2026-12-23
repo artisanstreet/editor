@@ -25,7 +25,7 @@ fn prepared() -> MarkdownPresenter {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, TABLE).unwrap();
-    presenter.prepare_document(&engine).unwrap();
+    presenter.prepare_document().unwrap();
     presenter
 }
 
@@ -166,7 +166,7 @@ fn streamed_table_rows_keep_rows_and_column_headers() {
                         document: SelectionDocumentId(1),
                         order: &[0],
                     },
-                    |index| SelectionSourceId(index as u64 + 1),
+                    |row, index| SelectionSourceId((row * 1024 + index) as u64 + 1),
                 )
                 .unwrap();
             rows(&semantics(rendered.element))

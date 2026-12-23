@@ -217,9 +217,7 @@ pub enum Slot {
     Prose,
     Plain(PlainSection),
     Text(TextSection),
-    Output,
     Answer,
-    Preview,
 }
 impl Slot {
     pub(crate) const fn is_card(self) -> bool {
@@ -238,7 +236,7 @@ impl Slot {
         match self {
             Self::Plain(section) => section.inline_text(item),
             Self::Text(section) => section.inline_text(item),
-            Self::Prose | Self::Output | Self::Answer | Self::Preview => self.text(item)?.inline(),
+            Self::Prose | Self::Answer => self.text(item)?.inline(),
         }
     }
     pub(crate) fn text(self, item: &Item) -> Option<&artisan_api::TextContent> {
@@ -257,7 +255,7 @@ impl Slot {
             },
             Self::Plain(section) => section.text(item),
             Self::Text(section) => section.text(item),
-            Self::Output | Self::Answer | Self::Preview => None,
+            Self::Answer => None,
         }
     }
 }
@@ -273,9 +271,7 @@ impl std::fmt::Display for Slot {
             Self::Text(TextSection::User) => "user",
             Self::Text(TextSection::AgentTask) => "agent-task",
             Self::Text(TextSection::AgentMessage) => "agent-message",
-            Self::Output => "output",
             Self::Answer => "answer",
-            Self::Preview => "preview",
         })
     }
 }
@@ -313,9 +309,7 @@ pub(crate) fn selection_order(agent_scope: bool, position: u64, slot: Slot) -> V
                 Slot::Prose
                 | Slot::Plain(_)
                 | Slot::Text(_)
-                | Slot::Output
-                | Slot::Answer
-                | Slot::Preview => 1,
+                | Slot::Answer => 1,
             },
             position,
         ]

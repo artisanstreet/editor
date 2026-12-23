@@ -1,40 +1,28 @@
 use super::{Block, IndexedLeafContent, Span};
 use crate::ui::text::slice::slice;
+use artisan_markdown_index::LeafView;
 use artisan_mentions::{MessageMention, MessageVocabulary};
 use pulldown_cmark::{Event, Tag, TagEnd};
 use std::ops::Range;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
-pub struct MessageMarks {
-    command: Option<String>,
+pub(crate) struct MessageMarks {
     vocabulary: Arc<MessageVocabulary>,
     images: usize,
 }
 
 impl PartialEq for MessageMarks {
     fn eq(&self, other: &Self) -> bool {
-        self.command == other.command
-            && self.images == other.images
+        self.images == other.images
             && (Arc::ptr_eq(&self.vocabulary, &other.vocabulary)
                 || self.vocabulary == other.vocabulary)
     }
 }
 
 impl MessageMarks {
-    #[must_use]
-    pub(crate) fn new(source: &str, vocabulary: &Arc<MessageVocabulary>, images: usize) -> Self {
-        Self {
-            command: artisan_mentions::leading_command(source)
-                .and_then(|range| source.get(range))
-                .map(str::to_owned),
-            vocabulary: Arc::clone(vocabulary),
-            images,
-        }
-    }
-
-    pub(super) fn command(&self, ordinal: usize) -> Option<&str> {
-        self.command.as_deref().filter(|_| ordinal == 0)
+    pub(crate) const fn new(vocabulary: Arc<MessageVocabulary>, images: usize) -> Self {
+        Self { vocabulary, images }
     }
 
     pub(super) fn vocabulary(&self) -> &MessageVocabulary {
@@ -44,30 +32,24 @@ impl MessageMarks {
     pub(super) const fn images(&self) -> usize {
         self.images
     }
+}
 
-    pub(super) fn adopt(&mut self, vocabulary: &Arc<MessageVocabulary>) {
-        self.vocabulary = Arc::clone(vocabulary);
-    }
-
-    pub(super) fn mark_command(&self, ordinal: usize, content: &mut IndexedLeafContent) {
-        if let (Some(command), IndexedLeafContent::Block(Block::Paragraph { spans, .. })) =
-            (self.command(ordinal), content)
-        {
-            super::mark_command_spans(spans, command);
-        }
+pub(super) fn mark_command(command: &str, content: &mut IndexedLeafContent) {
+    if let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) = content {
+        super::mark_command_spans(spans, command);
     }
 }
 
-pub(crate) struct BalancedEvents(Vec<(Event<'static>, Range<usize>)>);
+pub(crate) struct BalancedEvents<'a>(Vec<(Event<'a>, Range<usize>)>);
 
-impl BalancedEvents {
+impl<'a> BalancedEvents<'a> {
     pub(crate) fn replay(
-        record: &artisan_markdown_index::LeafRecord,
+        view: &LeafView<'a>,
         start: usize,
-        source: &str,
+        source: &'a str,
     ) -> Result<Self, super::MarkdownIndexError> {
-        let events = record.replay(start, source)?;
-        let leaf = record.leaf.source_range();
+        let events = view.replay(start, source)?;
+        let leaf = view.leaf.source_range();
         let mut open: Vec<TagEnd> = Vec::new();
         for (event, range) in &events {
             match event {
@@ -102,7 +84,7 @@ impl BalancedEvents {
         }
     }
 
-    pub(crate) fn into_events(self) -> Vec<(Event<'static>, Range<usize>)> {
+    pub(crate) fn into_events(self) -> Vec<(Event<'a>, Range<usize>)> {
         self.0
     }
 }
@@ -111,19 +93,19 @@ fn may_mention(leaf: &str, images: usize) -> bool {
     leaf.contains(['$', '@']) || (images > 0 && leaf.contains('['))
 }
 
-pub(crate) fn record_mentions(
-    record: &artisan_markdown_index::LeafRecord,
+pub(crate) fn leaf_mentions(
+    view: &LeafView<'_>,
     start: usize,
     source: &str,
     vocabulary: &MessageVocabulary,
     images: usize,
 ) -> Result<Vec<MessageMention>, super::MarkdownIndexError> {
-    let exact = record.exact_source(start, source)?;
+    let exact = view.exact_source(start, source)?;
     if !may_mention(exact, images) {
         return Ok(Vec::new());
     }
     Ok(resolve(
-        &BalancedEvents::replay(record, start, source)?,
+        &BalancedEvents::replay(view, start, source)?,
         exact,
         vocabulary,
         images,
@@ -131,7 +113,7 @@ pub(crate) fn record_mentions(
 }
 
 pub(super) fn resolve(
-    events: &BalancedEvents,
+    events: &BalancedEvents<'_>,
     leaf: &str,
     vocabulary: &MessageVocabulary,
     images: usize,

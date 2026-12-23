@@ -1,11 +1,13 @@
-use super::PARSE_OPTIONS;
+use super::definitions::{self, Definition};
+use super::window::Window;
 use super::{
     Arc, BlockShape, BuildIndexError, Event, IndexedEvent, IndexedLeaf, ItemStart, Kind,
-    LeafContext, LeafRecord, LeafSpacing, ListLevel, ListMark, ListShape, MarkdownIndex, Marker,
+    LeafContext, LeafRecord, LeafSpacing, ListLevel, ListMark, ListShape, Marker, PARSE_OPTIONS,
     Resume, TableAlignment, Tag, TagEnd, Text, Token,
 };
-use pulldown_cmark::Parser;
+use pulldown_cmark::{BrokenLink, Parser};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 #[derive(Clone)]
 struct OpenList {
@@ -33,23 +35,65 @@ struct OpenItem {
 }
 struct ActiveLeaf {
     leaf: IndexedLeaf,
+    context: Arc<LeafContext>,
     implicit: bool,
 }
 
-pub(crate) fn build(source: &str) -> Result<MarkdownIndex, BuildIndexError> {
-    Ok(build_from(source, 0, Resume::Start)?
-        .expect("invariant: a build from the start resumes no list"))
+impl ActiveLeaf {
+    fn closed(mut self) -> BuiltLeaf {
+        self.leaf.events.push(IndexedEvent {
+            token: Token::structural(Event::End(TagEnd::Paragraph)),
+            range: self.leaf.range.clone(),
+        });
+        BuiltLeaf {
+            leaf: self.leaf,
+            context: self.context,
+        }
+    }
+}
+
+pub(crate) struct BuiltLeaf {
+    pub(crate) leaf: IndexedLeaf,
+    pub(crate) context: Arc<LeafContext>,
+}
+
+#[derive(Default)]
+pub(crate) struct Parsed {
+    pub(crate) leaves: Vec<BuiltLeaf>,
+    pub(crate) items: Vec<ItemStart>,
+    pub(crate) lists: Vec<ListShape>,
+    pub(crate) definitions: Vec<Definition>,
+}
+
+#[derive(Default)]
+struct ContextPool(HashMap<Arc<LeafContext>, usize>);
+
+impl ContextPool {
+    fn intern(&mut self, context: LeafContext) -> (usize, Arc<LeafContext>) {
+        if let Some((known, id)) = self.0.get_key_value(&context) {
+            return (*id, Arc::clone(known));
+        }
+        let id = self.0.len();
+        let context = Arc::new(context);
+        self.0.insert(Arc::clone(&context), id);
+        (id, context)
+    }
+}
+
+pub(crate) fn build(source: &str) -> Result<Parsed, BuildIndexError> {
+    Ok(build_from(Window::whole(source), Resume::Start, &[])?
+        .expect("invariant: a build from the start resumes no container"))
 }
 
 pub(crate) fn build_from(
-    source: &str,
-    start: usize,
+    window: Window<'_>,
     resume: Resume,
-) -> Result<Option<MarkdownIndex>, BuildIndexError> {
+    known: &[Definition],
+) -> Result<Option<Parsed>, BuildIndexError> {
     parse(
-        source,
-        start,
+        window,
         resume,
+        known,
         Destination::Retain,
         std::convert::identity,
     )
@@ -60,7 +104,13 @@ pub(crate) fn visit_records<E>(
     write: &mut dyn FnMut(LeafRecord) -> Result<(), E>,
     invalid: impl FnOnce(BuildIndexError) -> E,
 ) -> Result<(), E> {
-    parse(source, 0, Resume::Start, Destination::Write(write), invalid)?;
+    parse(
+        Window::whole(source),
+        Resume::Start,
+        &[],
+        Destination::Write(write),
+        invalid,
+    )?;
     Ok(())
 }
 
@@ -70,18 +120,21 @@ enum Destination<'a, E> {
 }
 
 impl<E> Destination<'_, E> {
-    fn drain(&mut self, index: &mut MarkdownIndex, keep: usize) -> Result<(), E> {
+    fn drain(&mut self, parsed: &mut Parsed, keep: usize) -> Result<(), E> {
         let Self::Write(write) = self else {
             return Ok(());
         };
-        while index.leaves.len() > keep {
-            let leaf = index.leaves.remove(0);
-            let context = index.contexts[leaf.context].clone();
+        while parsed.leaves.len() > keep {
+            let BuiltLeaf { leaf, context } = parsed.leaves.remove(0);
             let table_continues = context.table_source.is_some()
-                && index.context(0).and_then(|next| next.table_source) == context.table_source;
+                && parsed
+                    .leaves
+                    .first()
+                    .and_then(|next| next.context.table_source)
+                    == context.table_source;
             write(LeafRecord {
                 leaf,
-                context,
+                context: Arc::unwrap_or_clone(context),
                 table_continues,
             })?;
         }
@@ -98,29 +151,21 @@ impl<E> Destination<'_, E> {
     reason = "pulldown-cmark's events and tags: only the ones named here shape the index"
 )]
 fn parse<E>(
-    source: &str,
-    start: usize,
+    window: Window<'_>,
     resume: Resume,
+    known: &[Definition],
     mut destination: Destination<'_, E>,
     invalid: impl FnOnce(BuildIndexError) -> E,
-) -> Result<Option<MarkdownIndex>, E> {
-    let mut result = MarkdownIndex {
-        leaves: Vec::new(),
-        contexts: Vec::new(),
-        decoded: Vec::new(),
-        source_bytes: source.len(),
-        definitions: false,
-        items: Vec::new(),
-        lists: Vec::new(),
-    };
-    let mut contexts = HashMap::<LeafContext, usize>::new();
+) -> Result<Option<Parsed>, E> {
+    let mut result = Parsed::default();
+    let mut contexts = ContextPool::default();
     let mut decoded = HashSet::<Arc<str>>::new();
     let mut lists = Vec::<OpenList>::new();
     let mut items = Vec::<OpenItem>::new();
     let mut alignments = Vec::<TableAlignment>::new();
     let mut quote_depth = 0;
     let (mut root_previous, mut continued) = match resume {
-        Resume::Start => (None, None),
+        Resume::Start | Resume::Rows { .. } => (None, None),
         Resume::After(shape) => (Some(shape), None),
         Resume::Item { list, marker } => (Some(BlockShape::List), Some((list, marker))),
     };
@@ -128,17 +173,30 @@ fn parse<E>(
     let mut table_source = None;
     let mut depth = 0usize;
     let mut active: Option<ActiveLeaf> = None;
-    let suffix = source
-        .get(start..)
-        .expect("invariant: an index is rebuilt from a line boundary inside its source");
-    let parser = Parser::new_ext(suffix, PARSE_OPTIONS);
-    result.definitions = parser.reference_definitions().iter().next().is_some();
+    let parser = Parser::new_with_broken_link_callback(
+        window.text(),
+        PARSE_OPTIONS,
+        Some(|link: BrokenLink<'_>| definitions::resolve(known, &link)),
+    );
+    result.definitions = parser
+        .reference_definitions()
+        .iter()
+        .map(|(label, definition)| Definition {
+            label: definitions::folded(label),
+            start: window.absolute(definition.span.start),
+            destination: Arc::from(definition.dest.as_ref()),
+            title: Arc::from(definition.title.as_deref().unwrap_or_default()),
+        })
+        .collect();
+    result
+        .definitions
+        .sort_unstable_by_key(|definition| definition.start);
     for (event, range) in parser
         .into_offset_iter()
-        .map(|(event, range)| (event, range.start + start..range.end + start))
+        .map(|(event, range)| (definitions::as_defined(event), window.absolute_range(range)))
     {
         if let Some((list, marker)) = continued
-            && !continues_at(source, start, &event, &range, list, marker)
+            && !continues_at(window, &event, &range, list, marker)
         {
             return Ok(None);
         }
@@ -166,12 +224,7 @@ fn parse<E>(
                 | Event::Rule
         );
         if boundary && let Some(implicit) = active.take_if(|a| a.implicit) {
-            let mut leaf = implicit.leaf;
-            leaf.events.push(IndexedEvent {
-                token: Token::Structural(Event::End(TagEnd::Paragraph)),
-                range: leaf.range.clone(),
-            });
-            result.push_paragraph(leaf, source);
+            result.push_paragraph(implicit.closed(), window);
             for item in &mut items {
                 item.first = false;
             }
@@ -184,33 +237,32 @@ fn parse<E>(
                 .filter(|item| item.previous.is_none())
                 .map(|item| item.source_start)
         {
-            let context_id = intern_context(
-                leaf_context(
-                    &lists,
-                    &items,
-                    quote_depth,
-                    &alignments,
-                    table_source,
-                    std::mem::take(&mut spacing),
-                ),
-                &mut result.contexts,
-                &mut contexts,
-            );
+            let (context_id, context) = contexts.intern(leaf_context(
+                &lists,
+                &items,
+                quote_depth,
+                &alignments,
+                table_source,
+                std::mem::take(&mut spacing),
+            ));
             let leaf_range = source_start..range.end;
-            result.leaves.push(IndexedLeaf {
-                range: leaf_range.clone(),
-                context: context_id,
-                kind: Kind::Paragraph,
-                events: vec![
-                    IndexedEvent {
-                        token: Token::Structural(Event::Start(Tag::Paragraph)),
-                        range: leaf_range.clone(),
-                    },
-                    IndexedEvent {
-                        token: Token::Structural(Event::End(TagEnd::Paragraph)),
-                        range: leaf_range,
-                    },
-                ],
+            result.leaves.push(BuiltLeaf {
+                leaf: IndexedLeaf {
+                    range: leaf_range.clone(),
+                    context: context_id,
+                    kind: Kind::Paragraph,
+                    events: vec![
+                        IndexedEvent {
+                            token: Token::structural(Event::Start(Tag::Paragraph)),
+                            range: leaf_range.clone(),
+                        },
+                        IndexedEvent {
+                            token: Token::structural(Event::End(TagEnd::Paragraph)),
+                            range: leaf_range,
+                        },
+                    ],
+                },
+                context,
             });
             for item in &mut items {
                 item.first = false;
@@ -254,8 +306,8 @@ fn parse<E>(
                     if matches!(destination, Destination::Retain)
                         && let [list] = lists.as_slice()
                         && list.top
-                        && let Some(line_start) = marker_line(source, range.start)
-                        && let Some(marker) = source.get(line_start..).and_then(marker_of)
+                        && let Some(line_start) = marker_line(window, range.start)
+                        && let Some(marker) = window.from(line_start).and_then(marker_of)
                     {
                         result.items.push(ItemStart {
                             line_start,
@@ -356,18 +408,14 @@ fn parse<E>(
             if let Some(shape) = shape {
                 record_spacing(&mut root_previous, &mut items, &mut spacing, shape);
             }
-            let context_id = intern_context(
-                leaf_context(
-                    &lists,
-                    &items,
-                    quote_depth,
-                    &alignments,
-                    table_source,
-                    std::mem::take(&mut spacing),
-                ),
-                &mut result.contexts,
-                &mut contexts,
-            );
+            let (context_id, context) = contexts.intern(leaf_context(
+                &lists,
+                &items,
+                quote_depth,
+                &alignments,
+                table_source,
+                std::mem::take(&mut spacing),
+            ));
             let implicit =
                 kind == Kind::Paragraph && !matches!(&event, Event::Start(Tag::Paragraph));
             if kind == Kind::Paragraph
@@ -385,11 +433,15 @@ fn parse<E>(
             };
             if implicit {
                 leaf.events.push(IndexedEvent {
-                    token: Token::Structural(Event::Start(Tag::Paragraph)),
+                    token: Token::structural(Event::Start(Tag::Paragraph)),
                     range: range.start..range.start,
                 });
             }
-            active = Some(ActiveLeaf { leaf, implicit });
+            active = Some(ActiveLeaf {
+                leaf,
+                context,
+                implicit,
+            });
         }
         let Some(current) = active.as_mut() else {
             continue;
@@ -398,11 +450,11 @@ fn parse<E>(
             if let Some(item) = items.last_mut() {
                 item.task = Some(*checked);
             }
-            let mut context = result.contexts[current.leaf.context].clone();
+            let mut context = LeafContext::clone(&current.context);
             if let Some(level) = context.lists.last_mut() {
                 level.task = Some(*checked);
             }
-            current.leaf.context = intern_context(context, &mut result.contexts, &mut contexts);
+            (current.leaf.context, current.context) = contexts.intern(context);
         }
         current.leaf.range.start = current.leaf.range.start.min(range.start);
         current.leaf.range.end = current.leaf.range.end.max(range.end);
@@ -417,52 +469,56 @@ fn parse<E>(
             _ => false,
         };
         let token = match event {
-            Event::Text(text) => Token::Text(intern_text(text.as_ref(), source, &mut decoded)),
-            Event::Code(text) => Token::Code(intern_text(text.as_ref(), source, &mut decoded)),
-            Event::Html(text) => Token::Html(intern_text(text.as_ref(), source, &mut decoded)),
+            Event::Text(text) => Token::Text(intern_text(text.as_ref(), window, &mut decoded)),
+            Event::Code(text) => Token::Code(intern_text(text.as_ref(), window, &mut decoded)),
+            Event::Html(text) => Token::Html(intern_text(text.as_ref(), window, &mut decoded)),
             Event::InlineHtml(text) => {
-                Token::InlineHtml(intern_text(text.as_ref(), source, &mut decoded))
+                Token::InlineHtml(intern_text(text.as_ref(), window, &mut decoded))
             }
-            other => Token::Structural(other.into_static()),
+            other => Token::structural(other),
         };
         current.leaf.events.push(IndexedEvent { token, range });
         if finishes && let Some(done) = active.take() {
-            result.push_paragraph(done.leaf, source);
+            result.push_paragraph(
+                BuiltLeaf {
+                    leaf: done.leaf,
+                    context: done.context,
+                },
+                window,
+            );
             for item in &mut items {
                 item.first = false;
             }
         }
     }
-    if let Some(mut current) = active {
-        if current.implicit {
-            current.leaf.events.push(IndexedEvent {
-                token: Token::Structural(Event::End(TagEnd::Paragraph)),
-                range: current.leaf.range.clone(),
-            });
-        }
-        result.push_paragraph(current.leaf, source);
+    if let Some(current) = active {
+        let done = if current.implicit {
+            current.closed()
+        } else {
+            BuiltLeaf {
+                leaf: current.leaf,
+                context: current.context,
+            }
+        };
+        result.push_paragraph(done, window);
     }
     if continued.is_some() {
         return Ok(None);
     }
     destination.drain(&mut result, 0)?;
-    if matches!(destination, Destination::Retain) {
-        result.decoded = decoded.into_iter().collect();
-    }
     Ok(Some(result))
 }
 
 fn continues_at(
-    source: &str,
-    line_start: usize,
+    window: Window<'_>,
     event: &Event<'_>,
-    range: &std::ops::Range<usize>,
+    range: &Range<usize>,
     list: ListMark,
     marker: Marker,
 ) -> bool {
     matches!(event, Event::Start(Tag::List(first)) if first.is_some() == list.start.is_some())
-        && marker_line(source, range.start) == Some(line_start)
-        && source.get(line_start..).and_then(marker_of) == Some(marker)
+        && marker_line(window, range.start) == Some(window.start())
+        && window.from(window.start()).and_then(marker_of) == Some(marker)
 }
 
 fn marker_of(line: &str) -> Option<Marker> {
@@ -478,13 +534,13 @@ fn marker_of(line: &str) -> Option<Marker> {
     valid.then_some(Marker { indent, delimiter })
 }
 
-fn marker_line(source: &str, marker: usize) -> Option<usize> {
-    let before = source.get(..marker)?;
+fn marker_line(window: Window<'_>, marker: usize) -> Option<usize> {
+    let before = window.before(marker)?;
     let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
     before
         .get(line_start..)
         .is_some_and(|indent| indent.len() <= 3 && indent.bytes().all(|byte| byte == b' '))
-        .then_some(line_start)
+        .then_some(window.start() + line_start)
 }
 
 fn record_spacing(
@@ -531,26 +587,9 @@ fn leaf_context(
     }
 }
 
-fn intern_context(
-    context: LeafContext,
-    owned: &mut Vec<LeafContext>,
-    pool: &mut HashMap<LeafContext, usize>,
-) -> usize {
-    if let Some(id) = pool.get(&context) {
-        return *id;
-    }
-    let id = owned.len();
-    owned.push(context.clone());
-    pool.insert(context, id);
-    id
-}
-
-fn intern_text(text: &str, source: &str, decoded: &mut HashSet<Arc<str>>) -> Text {
-    let start = (text.as_ptr() as usize).checked_sub(source.as_ptr() as usize);
-    if let Some(start) = start.filter(|start| *start <= source.len())
-        && source.get(start..start.saturating_add(text.len())) == Some(text)
-    {
-        return Text::Range(start..start + text.len());
+fn intern_text(text: &str, window: Window<'_>, decoded: &mut HashSet<Arc<str>>) -> Text {
+    if let Some(range) = window.locate(text) {
+        return Text::Range(range);
     }
     if let Some(known) = decoded.get(text) {
         return Text::Decoded(Arc::clone(known));

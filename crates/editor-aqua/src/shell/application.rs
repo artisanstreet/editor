@@ -184,6 +184,7 @@ pub struct ShellApplication<V> {
     pub notifications_start: NotificationStart,
     pub initial: Option<ShellUpdates>,
     pub mounted: bool,
+    languages: crate::ui::markdown::SpokenLanguages,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub microphone_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub speech_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -755,6 +756,7 @@ impl<V: SectionViews> ShellApplication<V> {
             notifications_start: NotificationStart::Pending,
             initial: Some(initial),
             mounted: false,
+            languages: crate::ui::markdown::SpokenLanguages::default(),
             font_popup: None,
             microphone_popup: None,
             speech_popup: None,
@@ -1780,7 +1782,8 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     fn on_window_event(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, event: &WindowEvent) {
         let _tm = Tm::new("winev");
         self.ui.on_window_event(ctx, id, event);
-        if matches!(event, WindowEvent::Destroyed(..)) {
+        if let WindowEvent::Destroyed(window) = event {
+            self.languages.close(*window);
             self.shell.dialogs.clear();
         }
         if let WindowEvent::ScaleChanged(_, scale) = event {
@@ -2017,11 +2020,11 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     ) -> Option<Instant> {
         self.ui.prepare_accessibility(window, now)
     }
-    fn a11y_nodes(&self) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
-        self.ui.a11y_nodes()
-    }
     fn a11y_nodes_for(&self, id: AquaWindowId) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
-        self.ui.a11y_nodes_for(id)
+        let (root, focus, mut nodes) = self.ui.a11y_nodes_for(id)?;
+        self.languages
+            .read(id, nodes.iter_mut().map(|node| &mut node.semantic));
+        Some((root, focus, nodes))
     }
     fn a11y_revision_for(&self, id: AquaWindowId) -> Option<u64> {
         self.ui.ui().a11y_revision_for(id)

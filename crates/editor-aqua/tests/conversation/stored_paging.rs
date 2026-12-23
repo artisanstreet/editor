@@ -87,7 +87,7 @@ fn the_row_window_opens_at_the_tail_and_shifts_once_per_edge_reached() {
 
 #[cfg(feature = "qualification")]
 mod reply {
-    use aqua_text::document::SelectionDocumentId;
+    use aqua_text::document::{SelectionDocumentId, SelectionSourceId};
     use artisan_api::{
         ContentRef, CreateProject, CreateThread, EngineConfig, EngineId, Item, ItemId, ItemKind,
         Phase, ProjectId, Status, TextContent, ThreadId,
@@ -98,6 +98,7 @@ mod reply {
     use editor_aqua::conversation::presentation::{BodyKey, MarkdownOwners, PresentationScope};
     use editor_aqua::conversation::stored::StoredConversation;
     use editor_aqua::conversation::view::factory::{RealizedRow, RowServiceParts, RowServices};
+    use editor_aqua::conversation::view::row_cache::RowCache;
     use editor_aqua::core::host::ScopedSourceProvider;
     use editor_aqua::core::{Core, ForgeClient, HostKind, Screen, hosts, runtime::runtime};
     use editor_aqua::qualification::fixture::ForgeServer;
@@ -107,7 +108,9 @@ mod reply {
     use std::rc::Rc;
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
-    use test_support::editor::rows::{row_factory_with, service_parts};
+    use test_support::editor::rows::{
+        listed, realized, row_factory, row_factory_with, row_list, service_parts, source_ids,
+    };
     use test_support::editor::ui::{click, mounted, painted_texts};
 
     struct StoredReply {
@@ -149,7 +152,7 @@ mod reply {
                 Rc::new(move |action| queue.borrow_mut().push_back(action)),
             )
             .unwrap();
-            let (_, allocate) = test_support::editor::rows::source_ids(1000);
+            let (_, allocate) = source_ids(1000);
             let factory = row_factory_with(
                 RowServices::new(
                     &self.scope,
@@ -175,6 +178,39 @@ mod reply {
                 Rc::default(),
             );
             factory.realize(self.first, &row_key).unwrap().element
+        }
+
+        fn list(
+            &self,
+            blocks: usize,
+            cache: &Rc<RefCell<RowCache>>,
+            allocate: &Rc<dyn Fn() -> SelectionSourceId>,
+        ) -> aqua_ui::element::Element {
+            let rows: Vec<_> = (0..blocks)
+                .map(|block| {
+                    realized(row_model(&self.conversation, self.first + block, None).unwrap())
+                })
+                .collect();
+            let keys: Vec<_> = rows.iter().map(|row| row.model.row.key()).collect();
+            let factory = row_factory(
+                RowServices::new(
+                    &self.scope,
+                    RowServiceParts {
+                        provider: self.provider.clone(),
+                        document: SelectionDocumentId(77),
+                        stored: Rc::clone(&self.stored),
+                        ..service_parts(&self.core, &self.scope)
+                    },
+                )
+                .unwrap(),
+                rows,
+                self.scope.clone(),
+                Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(77)))),
+                true,
+                Rc::clone(allocate),
+            )
+            .with_row_cache(Rc::clone(cache));
+            row_list(&Rc::new(factory), listed(keys), 60.0, 400.0)
         }
 
         fn publish(&mut self) {
@@ -450,5 +486,63 @@ mod reply {
             reply.wait("the running reply's first page loads");
         }
         runtime().block_on(server.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn a_selection_in_a_stored_reply_outlives_the_rows_it_started_in() {
+        const BLOCKS: usize = 200;
+        let (mut reply, server) = stored_reply(Status::Done);
+        let cache = Rc::new(RefCell::new(RowCache::default()));
+        cache.borrow_mut().rebind(Some(reply.scope.clone()));
+        let (_, allocate) = source_ids(1000);
+        let mut app = mounted(600.0, 400.0, reply.list(BLOCKS, &cache, &allocate));
+        let mut show = |app: &mut aqua::UiApp, block: usize| {
+            let starts = format!("Paragraph {block:03}");
+            loop {
+                reply.publish();
+                let list = reply.list(BLOCKS, &cache, &allocate);
+                app.refresh(vec![list]).unwrap();
+                app.build_frame().unwrap();
+                reply.stored.borrow_mut().drain_cleanup(app);
+                cache.borrow().drain_cleanup(app);
+                if let Some(node) = shown_text(app, &starts) {
+                    return node;
+                }
+                if !painted_texts(app)
+                    .iter()
+                    .any(|text| text.starts_with("Loading"))
+                {
+                    let list = scroller(app);
+                    let offset = app.tree().scroll_offset(list).unwrap();
+                    app.tree_mut()
+                        .scroll_to(list, aqua_core::Point::new(0.0, offset.y + 300.0));
+                    app.build_frame().unwrap();
+                    continue;
+                }
+                reply.wait("a page of the reply loads");
+            }
+        };
+        let first = show(&mut app, 0);
+        assert!(app.select_text(first, 0..9));
+        show(&mut app, 150);
+        assert_eq!(app.selected_text().as_deref(), Some("Paragraph"));
+        runtime().block_on(server.shutdown()).unwrap();
+    }
+
+    fn shown_text(app: &aqua::UiApp, starts: &str) -> Option<aqua_core::NodeId> {
+        app.tree().traverse().into_iter().find(|node| {
+            matches!(
+                app.tree().get(*node).map(|record| &record.kind),
+                Some(aqua_ui::tree::NodeKind::Text(text)) if text.text().starts_with(starts)
+            )
+        })
+    }
+
+    fn scroller(app: &aqua::UiApp) -> aqua_core::NodeId {
+        app.tree()
+            .traverse()
+            .into_iter()
+            .find(|node| app.tree().scroll_offset(*node).is_some())
+            .expect("the transcript scrolls")
     }
 }

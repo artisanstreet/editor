@@ -1,5 +1,6 @@
+use super::super::projected::ProjectedDocument;
 use super::super::{Block, MarkdownDocument, Span, spans_text};
-use super::{BodyServices, MarkdownPresenter, PresenterError};
+use super::{BodyServices, MarkdownPresenter, PreparedLeaf, PresenterError};
 use crate::ui::kit::{Space, Spaced};
 use crate::ui::media::source::MediaSource;
 use crate::ui::rich::media::{audio::AudioBlock, image::ImageBlock};
@@ -75,11 +76,11 @@ fn collect<'a>(spans: &'a [Span], links: &mut Vec<Link<'a>>) {
 }
 
 impl MarkdownPresenter {
-    pub(super) fn group_document_images(&self, document: &mut MarkdownDocument) {
-        let projected = self
-            .projected
-            .as_ref()
-            .expect("invariant: document preparation follows projection");
+    pub(super) fn group_document_images(
+        projected: &ProjectedDocument,
+        leaves: &[Rc<PreparedLeaf>],
+        document: &mut MarkdownDocument,
+    ) {
         let mut row = 0;
         let mut consumed = 0;
         document.blocks.retain_mut(|block| {
@@ -116,7 +117,7 @@ impl MarkdownPresenter {
             }
             if let Some(leaf) = projected.range(row)
                 && leaf.start == range.start && leaf.end > range.end
-                && let Some(images) = projected.paragraph(row)
+                && let Some(images) = leaves.get(row).and_then(|leaf| leaf.paragraph())
                 && !has_prose(images)
             {
                 consumed = leaf.end;

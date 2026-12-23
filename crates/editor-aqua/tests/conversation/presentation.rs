@@ -611,7 +611,9 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
             key,
             "reply",
             &engine,
-            editor_aqua::conversation::presentation::BodyText::Borrowed("replacement"),
+            editor_aqua::conversation::presentation::BodyText::Settled(
+                editor_aqua::conversation::presentation::BodySource::Text("replacement"),
+            ),
             2,
         )
         .unwrap();
@@ -949,7 +951,7 @@ fn markdown_edits_keep_equal_heatmap_state_and_changed_models_reset_it() {
                 MarkdownRender {
                     key: key.clone(),
                     id: "item",
-                    source,
+                    source: editor_aqua::conversation::presentation::BodySource::Text(source),
                     theme,
                     tone: BodyTone::Foreground,
                     order: &[0],

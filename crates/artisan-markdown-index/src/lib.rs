@@ -1,7 +1,7 @@
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use pulldown_cmark::{Alignment, CodeBlockKind, TagEnd};
+use pulldown_cmark::{Alignment, TagEnd};
 pub use pulldown_cmark::{Event, Tag};
 
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,19 @@ pub const PARSE_OPTIONS: pulldown_cmark::Options =
     pulldown_cmark::Options::ENABLE_TASKLISTS.union(pulldown_cmark::Options::ENABLE_TABLES);
 
 mod build;
+mod definitions;
 mod gallery;
+mod resume;
+mod spine;
+mod text;
+mod window;
+
+use definitions::Definition;
+use resume::{Point, Points, Resume};
+pub use spine::Spine;
+use std::borrow::Cow;
+use text::SourceText;
+use window::{Prelude, Window};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildIndexError {
@@ -108,12 +120,47 @@ enum Text {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Token {
-    Structural(#[serde(with = "event_serde")] Event<'static>),
+    Structural(#[serde(with = "event_serde")] Arc<Event<'static>>),
     Text(Text),
     Code(Text),
     Html(Text),
     InlineHtml(Text),
 }
+impl Token {
+    fn structural(event: Event<'_>) -> Self {
+        static COMMON: LazyLock<Vec<Arc<Event<'static>>>> = LazyLock::new(|| {
+            [
+                Event::Start(Tag::Paragraph),
+                Event::End(TagEnd::Paragraph),
+                Event::SoftBreak,
+                Event::HardBreak,
+                Event::Start(Tag::Strong),
+                Event::End(TagEnd::Strong),
+                Event::Start(Tag::Emphasis),
+                Event::End(TagEnd::Emphasis),
+                Event::Start(Tag::TableCell),
+                Event::End(TagEnd::TableCell),
+                Event::Start(Tag::TableRow),
+                Event::End(TagEnd::TableRow),
+                Event::Start(Tag::TableHead),
+                Event::End(TagEnd::TableHead),
+                Event::End(TagEnd::Link),
+                Event::End(TagEnd::Image),
+                Event::End(TagEnd::CodeBlock),
+                Event::End(TagEnd::HtmlBlock),
+            ]
+            .map(Arc::new)
+            .to_vec()
+        });
+        Self::Structural(
+            COMMON
+                .iter()
+                .find(|common| ***common == event)
+                .map_or_else(|| Arc::new(event.into_static()), Arc::clone),
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct IndexedEvent {
     token: Token,
@@ -133,15 +180,19 @@ impl IndexedLeaf {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
+struct LeafEntry {
+    leaf: Arc<IndexedLeaf>,
+    context: Arc<LeafContext>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct MarkdownIndex {
-    leaves: Vec<IndexedLeaf>,
-    contexts: Vec<LeafContext>,
-    decoded: Vec<Arc<str>>,
-    source_bytes: usize,
-    definitions: bool,
-    items: Vec<ItemStart>,
-    lists: Vec<ListShape>,
+    text: SourceText,
+    leaves: Spine<LeafEntry>,
+    items: Spine<ItemStart>,
+    lists: Spine<ListShape>,
+    definitions: Arc<[Definition]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,18 +222,32 @@ struct ListShape {
     loose: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Resume {
-    Start,
-    After(BlockShape),
-    Item { list: ListMark, marker: Marker },
+const ITEM_ATTEMPTS: usize = 2;
+
+struct Rebuilt {
+    point: Point,
+    parsed: build::Parsed,
+    tail: Arc<str>,
 }
 
-const RESUME_ATTEMPTS: usize = 3;
+enum Attempt {
+    Rebuilt(Rebuilt),
+    Unsuitable,
+    Affects { leaf: usize },
+}
 
 impl MarkdownIndex {
     pub fn build(source: &str) -> Result<Self, BuildIndexError> {
-        build::build(source)
+        let parsed = build::build(source)?;
+        Ok(Self::default().merged(Rebuilt {
+            point: Point {
+                kept: 0,
+                boundary: 0,
+                resume: Resume::Start,
+            },
+            parsed,
+            tail: Arc::from(source),
+        }))
     }
 
     pub fn visit_records<E>(
@@ -193,250 +258,235 @@ impl MarkdownIndex {
         build::visit_records(source, &mut write, invalid)
     }
 
-    pub fn append(self, source: &str) -> Result<(Self, usize), BuildIndexError> {
-        let Some(previous) = source
-            .get(..self.source_bytes)
-            .filter(|_| !self.definitions)
-        else {
-            return Ok((Self::build(source)?, 0));
-        };
-        let mut points = self.resume_points(previous);
-        points.sort_by_key(|(kept, _, _)| std::cmp::Reverse(*kept));
-        for (kept, boundary, resume) in points.into_iter().take(RESUME_ATTEMPTS) {
-            let Some(suffix) = build::build_from(source, boundary, resume)? else {
-                continue;
-            };
-            if suffix.definitions {
-                break;
-            }
-            if let Resume::Item { list, .. } = resume
-                && !self.continues_alike(&suffix, list)
-            {
-                continue;
-            }
-            return Ok((self.merge(kept, boundary, suffix, source.len()), kept));
+    pub fn append(&self, appended: &str) -> Result<(Self, usize), BuildIndexError> {
+        if appended.is_empty() {
+            return Ok((self.clone(), self.len()));
         }
-        Ok((Self::build(source)?, 0))
+        let mut points = Points::new(self);
+        let mut items = 0;
+        while let Some(point) = points.next() {
+            if matches!(point.resume, Resume::Item { .. }) {
+                items += 1;
+                if items == ITEM_ATTEMPTS {
+                    points.skip_items();
+                }
+            }
+            match self.attempt(point, appended)? {
+                Attempt::Rebuilt(rebuilt) => return Ok((self.merged(rebuilt), point.kept)),
+                Attempt::Unsuitable => {}
+                Attempt::Affects { leaf } => points.limit(leaf),
+            }
+        }
+        Ok((Self::build(&self.text.tail(0, appended))?, 0))
     }
 
-    fn continues_alike(&self, suffix: &Self, mark: ListMark) -> bool {
-        let loose = |index: &Self| {
-            index
-                .lists
-                .iter()
-                .find(|list| list.source_start == mark.source_start)
-                .and_then(|list| list.loose)
+    fn attempt(&self, point: Point, appended: &str) -> Result<Attempt, BuildIndexError> {
+        let tail = self.text.tail(point.boundary, appended);
+        let known = self
+            .definitions
+            .partition_point(|definition| definition.start < point.boundary);
+        let (known, replaced) = self.definitions.split_at(known);
+        let parsed = match point.resume {
+            Resume::Rows { table } => {
+                let Some(header) = self.table_header(table) else {
+                    return Ok(Attempt::Unsuitable);
+                };
+                let text = header + &tail;
+                let prelude = Prelude {
+                    start: table,
+                    bytes: text.len() - tail.len(),
+                };
+                let window = Window::after_prelude(&text, point.boundary, prelude);
+                build::build_from(window, point.resume, known)?
+                    .and_then(|parsed| without_header(parsed, table))
+            }
+            Resume::Start | Resume::After(_) | Resume::Item { .. } => {
+                build::build_from(Window::at(&tail, point.boundary), point.resume, known)?
+            }
         };
-        loose(self).is_some_and(|before| loose(suffix) == Some(before))
+        let Some(parsed) = parsed else {
+            return Ok(Attempt::Unsuitable);
+        };
+        if definitions::redefined(known, &parsed.definitions) {
+            return Ok(Attempt::Unsuitable);
+        }
+        if let Resume::Item { list, .. } = point.resume
+            && !self.continues_alike(&parsed, list)
+        {
+            return Ok(Attempt::Unsuitable);
+        }
+        let changed = definitions::changed_labels(replaced, &parsed.definitions);
+        if let Some(leaf) = self.first_reference(point.kept, &changed) {
+            return Ok(Attempt::Affects { leaf });
+        }
+        Ok(Attempt::Rebuilt(Rebuilt {
+            point,
+            parsed,
+            tail: Arc::from(tail),
+        }))
     }
 
-    fn merge(mut self, kept: usize, boundary: usize, suffix: Self, source_bytes: usize) -> Self {
-        self.leaves.truncate(kept);
-        let mut pool: std::collections::HashMap<LeafContext, usize> = self
-            .contexts
+    fn table_header(&self, table: usize) -> Option<String> {
+        let (_, delimiter) = self.text.line_after(table)?;
+        let (_, rows) = self.text.line_after(delimiter)?;
+        self.text
+            .slice(table..rows)
+            .filter(|header| {
+                header
+                    .split('\n')
+                    .all(|line| !line.trim_end_matches('\r').contains('\r'))
+            })
+            .map(Cow::into_owned)
+    }
+
+    fn first_reference(&self, kept: usize, labels: &[&str]) -> Option<usize> {
+        if labels.is_empty() {
+            return None;
+        }
+        self.leaves.iter().take(kept).position(|entry| {
+            let context = &entry.context;
+            self.text
+                .slice(entry.leaf.range.clone())
+                .is_none_or(|text| {
+                    definitions::may_refer(
+                        &text,
+                        labels,
+                        context.quote_depth > 0 || !context.lists.is_empty(),
+                    )
+                })
+        })
+    }
+
+    fn continues_alike(&self, parsed: &build::Parsed, mark: ListMark) -> bool {
+        let before = self
+            .lists
             .iter()
-            .cloned()
-            .enumerate()
-            .map(|(id, context)| (context, id))
-            .collect();
-        for mut leaf in suffix.leaves {
-            let context = &suffix.contexts[leaf.context];
-            leaf.context = *pool.entry(context.clone()).or_insert_with(|| {
-                self.contexts.push(context.clone());
-                self.contexts.len() - 1
-            });
-            self.leaves.push(leaf);
-        }
-        self.decoded.extend(suffix.decoded);
-        self.items.retain(|item| item.first_leaf < kept);
-        self.items
-            .extend(suffix.items.into_iter().map(|item| ItemStart {
-                first_leaf: item.first_leaf + kept,
+            .rev()
+            .find(|list| list.source_start == mark.source_start)
+            .and_then(|list| list.loose);
+        let after = parsed
+            .lists
+            .iter()
+            .find(|list| list.source_start == mark.source_start)
+            .and_then(|list| list.loose);
+        before.is_some() && before == after
+    }
+
+    fn merged(&self, rebuilt: Rebuilt) -> Self {
+        let Rebuilt {
+            point,
+            parsed,
+            tail,
+        } = rebuilt;
+        let mut next = self.clone();
+        next.text.replace_from(point.boundary, tail);
+        next.leaves.truncate(point.kept);
+        next.leaves
+            .extend(parsed.leaves.into_iter().map(|built| LeafEntry {
+                leaf: Arc::new(built.leaf),
+                context: built.context,
+            }));
+        next.items.truncate(
+            self.items
+                .partition_point(|item| item.first_leaf < point.kept),
+        );
+        next.items
+            .extend(parsed.items.into_iter().map(|item| ItemStart {
+                first_leaf: item.first_leaf + point.kept,
                 ..item
             }));
-        self.lists.retain(|list| list.source_start < boundary);
-        for list in suffix.lists {
-            if !self
-                .lists
-                .iter()
-                .any(|known| known.source_start == list.source_start)
-            {
-                self.lists.push(list);
-            }
-        }
-        self.source_bytes = source_bytes;
-        self
-    }
-
-    fn resume_points(&self, previous: &str) -> Vec<(usize, usize, Resume)> {
-        let mut points = Vec::with_capacity(RESUME_ATTEMPTS + 1);
-        let follows = |kept: usize, boundary: usize| {
-            if self.gallery_tail(kept, previous) {
-                return false;
-            }
-            self.leaves
-                .get(kept)
-                .is_none_or(|next| next.range.start >= boundary)
-        };
-        for quoted in [false, true] {
-            let point = (1..=self.leaves.len()).rev().find_map(|kept| {
-                let leaf = &self.leaves[kept - 1];
-                let context = &self.contexts[leaf.context];
-                if !context.lists.is_empty()
-                    || context.quote_depth != usize::from(quoted)
-                    || context.table_source.is_some()
-                {
-                    return None;
-                }
-                let shape = match (leaf.kind, leaf.events.first().map(|event| &event.token)) {
-                    (Kind::Paragraph, _) => BlockShape::Paragraph,
-                    (
-                        Kind::Heading,
-                        Some(Token::Structural(Event::Start(Tag::Heading { level, .. }))),
-                    ) => BlockShape::Heading(*level as u8),
-                    _ => return None,
-                };
-                let boundary = if quoted {
-                    after_quoted_blank_line(previous, leaf.range.end)?
-                } else {
-                    after_blank_line(previous, leaf.range.end)?
-                };
-                follows(kept, boundary).then_some((kept, boundary, Resume::After(shape)))
-            });
-            points.extend(point);
-        }
-        points.extend(
-            self.items
-                .iter()
-                .rev()
-                .filter(|item| item.list.ordinal > 0 && item.first_leaf > 0)
-                .filter(|item| follows(item.first_leaf, item.line_start))
-                .filter(|item| {
-                    previous
-                        .get(item.line_start..)
-                        .is_some_and(|line| line.contains('\n'))
-                })
-                .take(RESUME_ATTEMPTS)
-                .map(|item| {
-                    (
-                        item.first_leaf,
-                        item.line_start,
-                        Resume::Item {
-                            list: item.list,
-                            marker: item.marker,
-                        },
-                    )
-                }),
+        next.lists.truncate(
+            self.lists
+                .partition_point(|list| list.source_start < point.boundary),
         );
-        points
+        let known = next.lists.last().map(|list| list.source_start);
+        next.lists.extend(
+            parsed
+                .lists
+                .into_iter()
+                .filter(|list| Some(list.source_start) != known),
+        );
+        let settled = self
+            .definitions
+            .partition_point(|definition| definition.start < point.boundary);
+        if settled < self.definitions.len() || !parsed.definitions.is_empty() {
+            let mut definitions = self.definitions.split_at(settled).0.to_vec();
+            for definition in parsed.definitions {
+                if !definitions
+                    .iter()
+                    .any(|known| known.label == definition.label)
+                {
+                    definitions.push(definition);
+                }
+            }
+            next.definitions = definitions.into();
+        }
+        next
     }
 
     pub fn record(&self, ordinal: usize) -> Option<LeafRecord> {
-        let leaf = self.leaves.get(ordinal)?.clone();
-        let context = self.contexts.get(leaf.context)?.clone();
-        let table_continues = context.table_source.is_some()
-            && self
-                .context(ordinal + 1)
-                .and_then(|context| context.table_source)
-                == context.table_source;
+        let view = self.view(ordinal)?;
         Some(LeafRecord {
-            leaf,
-            context,
-            table_continues,
+            leaf: view.leaf.clone(),
+            context: view.context.clone(),
+            table_continues: view.table_continues,
         })
     }
-    pub fn leaves(&self) -> &[IndexedLeaf] {
-        &self.leaves
+
+    pub fn view(&self, ordinal: usize) -> Option<LeafView<'_>> {
+        let LeafEntry { leaf, context } = self.leaves.get(ordinal)?;
+        Some(LeafView {
+            leaf,
+            context,
+            table_continues: context.table_source.is_some()
+                && self
+                    .context(ordinal + 1)
+                    .and_then(|context| context.table_source)
+                    == context.table_source,
+        })
     }
-    pub fn context(&self, leaf: usize) -> Option<&LeafContext> {
-        self.leaves
-            .get(leaf)
-            .map(|leaf| &self.contexts[leaf.context])
+
+    pub fn len(&self) -> usize {
+        self.leaves.len()
     }
-    pub fn resident_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.leaves.capacity() * size_of::<IndexedLeaf>()
-            + self.contexts.capacity() * size_of::<LeafContext>()
-            + self.decoded.capacity() * size_of::<Arc<str>>()
-            + self
-                .decoded
-                .iter()
-                .map(|text| text.len() + 2 * size_of::<usize>())
-                .sum::<usize>()
-            + self
-                .contexts
-                .iter()
-                .map(|c| {
-                    c.lists.capacity() * size_of::<ListLevel>()
-                        + c.table_alignments.capacity() * size_of::<TableAlignment>()
-                        + c.spacing.capacity() * size_of::<LeafSpacing>()
-                })
-                .sum::<usize>()
-            + self
-                .leaves
-                .iter()
-                .map(|leaf| {
-                    leaf.events.capacity() * size_of::<IndexedEvent>()
-                        + leaf
-                            .events
-                            .iter()
-                            .map(|e| match &e.token {
-                                Token::Structural(event) => event_heap_bytes(event),
-                                Token::Text(_)
-                                | Token::Code(_)
-                                | Token::Html(_)
-                                | Token::InlineHtml(_) => 0,
-                            })
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
+
+    pub fn is_empty(&self) -> bool {
+        self.leaves.is_empty()
+    }
+
+    pub fn source_bytes(&self) -> usize {
+        self.text.len()
+    }
+
+    pub fn source(&self, range: Range<usize>) -> Option<Cow<'_, str>> {
+        self.text.slice(range)
+    }
+
+    pub fn begins(&self, text: &str) -> bool {
+        self.text.begins(text)
+    }
+
+    pub fn leaf(&self, ordinal: usize) -> Option<&IndexedLeaf> {
+        self.leaves.get(ordinal).map(|entry| entry.leaf.as_ref())
+    }
+
+    pub fn context(&self, ordinal: usize) -> Option<&LeafContext> {
+        self.leaves.get(ordinal).map(|entry| entry.context.as_ref())
     }
 }
 
-fn after_blank_line(text: &str, end: usize) -> Option<usize> {
-    let blank = |line: &str| line.trim_matches([' ', '\t', '\r']).is_empty();
-    let line_after = |start: usize| {
-        let rest = text.get(start..)?;
-        let newline = rest.find('\n')?;
-        Some((rest.get(..newline)?, start + newline + 1))
-    };
-    let line_start = if end > 0 && text.as_bytes().get(end - 1) != Some(&b'\n') {
-        let (tail, next) = line_after(end)?;
-        if !blank(tail) {
-            return None;
-        }
-        next
-    } else {
-        end
-    };
-    let (line, next) = line_after(line_start)?;
-    blank(line).then_some(next)
-}
-
-fn after_quoted_blank_line(text: &str, end: usize) -> Option<usize> {
-    let quoted = |line: &str, blank: bool| {
-        let line = line.trim_end_matches('\r');
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        let rest = line.get(indent..)?.strip_prefix('>')?;
-        (indent <= 3 && rest.trim_matches([' ', '\t']).is_empty() == blank).then_some(())
-    };
-    let line_after = |start: usize| {
-        let rest = text.get(start..)?;
-        let newline = rest.find('\n')?;
-        Some((rest.get(..newline)?, start + newline + 1))
-    };
-    let line_start = if end > 0 && text.as_bytes().get(end - 1) != Some(&b'\n') {
-        line_after(end)
-            .filter(|(tail, _)| tail.trim_matches([' ', '\t', '\r']).is_empty())?
-            .1
-    } else {
-        end
-    };
-    let (blank, next) = line_after(line_start)?;
-    quoted(blank, true)?;
-    let (following, _) = line_after(next)?;
-    quoted(following, false)?;
-    Some(next)
+fn without_header(mut parsed: build::Parsed, table: usize) -> Option<build::Parsed> {
+    let header = parsed.leaves.first()?;
+    if header.leaf.kind != (Kind::TableRow { header: true })
+        || header.context.table_source != Some(table)
+    {
+        return None;
+    }
+    parsed.leaves.remove(0);
+    for item in &mut parsed.items {
+        item.first_leaf -= 1;
+    }
+    Some(parsed)
 }
 
 fn resolve_text<'a>(
@@ -464,48 +514,6 @@ fn local_slice(range: &Range<usize>, exact: &str, leaf: &Range<usize>) -> Option
     local_range(range, leaf).filter(|local| exact.get(local.clone()).is_some())
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "pulldown-cmark's events: only the ones that own heap memory count"
-)]
-fn event_heap_bytes(event: &Event<'_>) -> usize {
-    match event {
-        Event::Start(
-            Tag::Link {
-                dest_url,
-                title,
-                id,
-                ..
-            }
-            | Tag::Image {
-                dest_url,
-                title,
-                id,
-                ..
-            },
-        ) => dest_url.len() + title.len() + id.len(),
-        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => info.len(),
-        Event::Start(Tag::Heading {
-            id, classes, attrs, ..
-        }) => {
-            id.as_ref().map_or(0, |v| v.len())
-                + classes.capacity() * size_of::<pulldown_cmark::CowStr<'_>>()
-                + classes.iter().map(|v| v.len()).sum::<usize>()
-                + attrs.capacity()
-                    * size_of::<(
-                        pulldown_cmark::CowStr<'_>,
-                        Option<pulldown_cmark::CowStr<'_>>,
-                    )>()
-                + attrs
-                    .iter()
-                    .map(|(key, value)| key.len() + value.as_ref().map_or(0, |v| v.len()))
-                    .sum::<usize>()
-        }
-        Event::Start(Tag::Table(alignments)) => alignments.capacity() * size_of::<Alignment>(),
-        _ => 0,
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LeafRecord {
     pub leaf: IndexedLeaf,
@@ -529,17 +537,59 @@ impl LeafRecord {
         }
     }
 
+    pub const fn view(&self) -> LeafView<'_> {
+        LeafView {
+            leaf: &self.leaf,
+            context: &self.context,
+            table_continues: self.table_continues,
+        }
+    }
+
+    pub const fn is_table_header(&self) -> Option<bool> {
+        self.view().is_table_header()
+    }
+
+    pub fn exact_source<'a>(
+        &self,
+        start: usize,
+        source: &'a str,
+    ) -> Result<&'a str, ReplayLeafError> {
+        self.view().exact_source(start, source)
+    }
+
+    pub fn replay(
+        &self,
+        start: usize,
+        source: &str,
+    ) -> Result<Vec<(Event<'static>, Range<usize>)>, ReplayLeafError> {
+        let events = self.view().replay(start, source)?;
+        Ok(events
+            .into_iter()
+            .map(|(event, range)| (event.into_static(), range))
+            .collect())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LeafView<'a> {
+    pub leaf: &'a IndexedLeaf,
+    pub context: &'a LeafContext,
+    pub table_continues: bool,
+}
+
+impl<'a> LeafView<'a> {
     pub const fn is_table_header(&self) -> Option<bool> {
         match self.leaf.kind {
             Kind::TableRow { header } => Some(header),
             Kind::Paragraph | Kind::Heading | Kind::Code | Kind::Html => None,
         }
     }
-    pub fn exact_source<'a>(
+
+    pub fn exact_source<'s>(
         &self,
         start: usize,
-        source: &'a str,
-    ) -> Result<&'a str, ReplayLeafError> {
+        source: &'s str,
+    ) -> Result<&'s str, ReplayLeafError> {
         local_range(&self.leaf.range, &(start..start))
             .and_then(|local| source.get(local))
             .ok_or_else(|| ReplayLeafError::IncompleteRange {
@@ -548,12 +598,33 @@ impl LeafRecord {
                 fetched_bytes: source.len(),
             })
     }
+
+    pub fn link_targets(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.leaf.events.iter().filter_map(|event| {
+            let Token::Structural(structure) = &event.token else {
+                return None;
+            };
+            let Event::Start(
+                Tag::Link {
+                    dest_url, title, ..
+                }
+                | Tag::Image {
+                    dest_url, title, ..
+                },
+            ) = structure.as_ref()
+            else {
+                return None;
+            };
+            Some((dest_url.as_ref(), title.as_ref()))
+        })
+    }
+
     pub fn replay(
         &self,
         start: usize,
-        source: &str,
-    ) -> Result<Vec<(Event<'static>, Range<usize>)>, ReplayLeafError> {
-        let leaf = &self.leaf;
+        source: &'a str,
+    ) -> Result<Vec<(Event<'a>, Range<usize>)>, ReplayLeafError> {
+        let leaf = self.leaf;
         let exact = self.exact_source(start, source)?;
         let mut events = Vec::with_capacity(leaf.events.len() + 2);
         if let Kind::TableRow { .. } = leaf.kind {
@@ -572,15 +643,23 @@ impl LeafRecord {
         }
         for event in &leaf.events {
             let value = match &event.token {
-                Token::Structural(
-                    Event::Text(_) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_),
-                ) => {
-                    return Err(ReplayLeafError::TextStoredAsStructure {
-                        leaf: leaf.range.clone(),
-                        token: event.range.clone(),
-                    });
-                }
-                Token::Structural(event) => event.clone(),
+                Token::Structural(structure) => match structure.as_ref() {
+                    Event::Text(_) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_) => {
+                        return Err(ReplayLeafError::TextStoredAsStructure {
+                            leaf: leaf.range.clone(),
+                            token: event.range.clone(),
+                        });
+                    }
+                    structure @ (Event::Start(_)
+                    | Event::End(_)
+                    | Event::InlineMath(_)
+                    | Event::DisplayMath(_)
+                    | Event::FootnoteReference(_)
+                    | Event::SoftBreak
+                    | Event::HardBreak
+                    | Event::Rule
+                    | Event::TaskListMarker(_)) => structure.clone(),
+                },
                 Token::Text(value) => Event::Text(resolve_text(value, exact, &leaf.range)?),
                 Token::Code(value) => Event::Code(resolve_text(value, exact, &leaf.range)?),
                 Token::Html(value) => Event::Html(resolve_text(value, exact, &leaf.range)?),
@@ -594,7 +673,7 @@ impl LeafRecord {
                     token: event.range.clone(),
                 }
             })?;
-            events.push((value.into_static(), range));
+            events.push((value, range));
         }
         if matches!(leaf.kind, Kind::TableRow { .. }) {
             events.push((Event::End(TagEnd::Table), 0..exact.len()));
@@ -602,21 +681,24 @@ impl LeafRecord {
         Ok(events)
     }
 }
+
 mod event_serde {
     use pulldown_cmark::Event;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+
     pub(crate) fn serialize<S: Serializer>(
-        event: &Event<'static>,
+        event: &Arc<Event<'static>>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        event.serialize(serializer)
+        event.as_ref().serialize(serializer)
     }
+
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Event<'static>, D::Error> {
+    ) -> Result<Arc<Event<'static>>, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        let encoded = serde_json::to_string(&value).map_err(serde::de::Error::custom)?;
-        let event: Event<'_> = serde_json::from_str(&encoded).map_err(serde::de::Error::custom)?;
-        Ok(event.into_static())
+        let event = Event::deserialize(&value).map_err(serde::de::Error::custom)?;
+        Ok(Arc::new(event.into_static()))
     }
 }

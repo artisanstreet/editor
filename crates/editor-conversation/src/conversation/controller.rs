@@ -1127,11 +1127,11 @@ impl Conversation {
         published
     }
 
-    pub(crate) fn body_shape_count(&self, key: &super::presentation::BodyKey) -> Option<usize> {
-        self.projections
-            .shaped(key)
-            .then(|| self.projections.leaf_count(key))
-            .flatten()
+    pub(crate) fn body_shape(
+        &self,
+        key: &super::presentation::BodyKey,
+    ) -> Option<&Arc<editor_ui::markdown::ShapedSource>> {
+        self.projections.shape_of(key)
     }
 
     pub fn body_version(&self, key: &super::presentation::BodyKey) -> Option<u64> {
@@ -2052,9 +2052,7 @@ fn shape_source<'a>(
         fold::Slot::Prose
         | fold::Slot::Plain(_)
         | fold::Slot::Text(_)
-        | fold::Slot::Output
-        | fold::Slot::Answer
-        | fold::Slot::Preview => 0,
+        | fold::Slot::Answer => 0,
     };
     let saved = ShapeRevision::Saved(item.seq);
     match (slot, &item.kind) {

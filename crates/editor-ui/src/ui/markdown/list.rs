@@ -151,36 +151,34 @@ pub(super) fn render(
     for (ordinal, row) in rows.into_iter().enumerate() {
         let mut order = prefix.to_vec();
         order.push(ordinal as u64);
-        let source = sources.leaf(order, "\n");
-        let leaf = match row.block {
-            Some(Block::Paragraph { spans, .. }) => {
-                interactive_leaf(spans, body, source, LeafKind::Prose, Vec::new())
-                    .map_err(PresenterError::Inline)?
-            }
-            Some(Block::Heading { level, spans, .. }) => interactive_leaf(
-                spans,
-                body.with_tone(BodyTone::Foreground),
-                source,
-                LeafKind::Heading(*level),
+        let mut inline = |spans: &[super::Span], body: BodyContext<'_>, kind: LeafKind| {
+            interactive_leaf(
+                sources.inline(spans, theme, order.clone(), "\n"),
+                body,
+                sources.document,
+                kind,
                 Vec::new(),
             )
-            .map_err(PresenterError::Inline)?,
-            Some(Block::Html { source: raw }) => raw_leaf(
-                raw,
+            .map_err(PresenterError::Inline)
+        };
+        let leaf = match row.block {
+            Some(Block::Paragraph { spans, .. }) => inline(spans, body, LeafKind::Prose)?,
+            Some(Block::Heading { level, spans, .. }) => inline(
+                spans,
+                body.with_tone(BodyTone::Foreground),
+                LeafKind::Heading(*level),
+            )?,
+            Some(Block::Html { source }) => raw_leaf(
+                &sources.raw(source, order, "\n"),
                 theme,
                 body.tone,
-                source.document,
-                source.id,
-                source.order,
-                source.separator,
+                sources.document,
             ),
-            None => interactive_leaf(&[], body, source, LeafKind::Prose, Vec::new())
-                .map_err(PresenterError::Inline)?,
+            None => inline(&[], body, LeafKind::Prose)?,
             Some(Block::Code(_)) => return Err(PresenterError::Unavailable("list code fence")),
             Some(Block::Table(_)) => return Err(PresenterError::Unavailable("list table")),
             Some(Block::List { .. }) => return Err(PresenterError::Unavailable("list flow")),
         };
-        sources.collected.push(leaf.source);
         let mut frame = ui::Container::column()
             .width(Length::Pct(100.0))
             .style(Style::new().padding_insets(Insets {
@@ -189,7 +187,7 @@ pub(super) fn render(
                 top: row.gap,
                 ..Insets::default()
             }))
-            .child(leaf.element);
+            .child(leaf);
         let item = row
             .markers
             .first()

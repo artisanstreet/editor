@@ -9,6 +9,7 @@ use aqua_ui::element::{Element, ui};
 
 use super::Span;
 use super::inline::{InlineLayer, file_link_path, flatten_inline_with_swatches};
+use super::language::UNREAD;
 use crate::ui::kit::control::link::link_gradient;
 use crate::ui::media::color;
 use crate::ui::rich::actions::{OpenReference, ResourceScope, ShowCopyMenu};
@@ -101,38 +102,6 @@ pub enum LinkAction {
 }
 
 impl PreparedInline {
-    pub(super) fn resident_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.source.text.len()
-            + self.source.separator.len()
-            + self.source.order.capacity() * size_of::<u64>()
-            + self.source.copies.capacity() * size_of::<CopySubstitution>()
-            + self
-                .source
-                .copies
-                .iter()
-                .map(|copy| copy.replacement.len())
-                .sum::<usize>()
-            + self.runs.capacity() * size_of::<InlineRun>()
-            + self.links.capacity() * size_of::<InlineLink>()
-            + self
-                .links
-                .iter()
-                .map(|link| link.destination.capacity())
-                .sum::<usize>()
-            + self.interactions.capacity() * size_of::<TextInteractionRange>()
-            + self.code_ranges.capacity() * size_of::<Range<usize>>()
-            + self.file_icons.capacity()
-                * size_of::<(usize, (editor_assets::AssetId, editor_assets::AssetId))>()
-            + self.mentions.capacity() * size_of::<InlineMention>()
-            + self.colors.capacity() * size_of::<InlineSwatch>()
-            + self
-                .colors
-                .iter()
-                .map(|color| color.value.capacity())
-                .sum::<usize>()
-    }
-
     fn styled_spans_for(
         &self,
         theme: &ArtisanTheme,
@@ -436,15 +405,36 @@ pub struct ProseLeaf {
     pub source: SelectionSource,
 }
 
-pub(crate) fn raw_leaf(
+pub(crate) fn raw_source(
     raw: &str,
+    id: SelectionSourceId,
+    order: Vec<u64>,
+    separator: &str,
+) -> SelectionSource {
+    let mut shown = String::new();
+    let mut breaks = Vec::new();
+    super::inline::wrap_tokens(raw, &mut shown, &mut breaks);
+    SelectionSource {
+        id,
+        order,
+        text: Arc::from(shown),
+        separator: Arc::from(separator),
+        copies: breaks
+            .into_iter()
+            .map(|range| CopySubstitution {
+                range,
+                replacement: Arc::from(""),
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn raw_leaf(
+    source: &SelectionSource,
     theme: &ArtisanTheme,
     tone: BodyTone,
     document: SelectionDocumentId,
-    source_id: SelectionSourceId,
-    order: Vec<u64>,
-    separator: impl Into<Arc<str>>,
-) -> ProseLeaf {
+) -> Element {
     let color = match tone {
         BodyTone::Muted => theme.colors.text_muted,
         BodyTone::Foreground => theme.colors.text,
@@ -457,39 +447,19 @@ pub(crate) fn raw_leaf(
         letter_spacing_em: Some(theme.typography.tracking_em),
         ..TextStyle::default()
     };
-    let mut shown = String::new();
-    let mut breaks = Vec::new();
-    super::inline::wrap_tokens(raw, &mut shown, &mut breaks);
-    let text: Arc<str> = Arc::from(shown);
-    let element = ui::Text::new(text.to_string())
+    ui::Text::new(source.text.to_string())
         .text_style(style.clone())
         .hsl_color(color.to_reference_text_color())
-        .spans(vec![styled_span(&text, style, color)])
+        .spans(vec![styled_span(&source.text, style, color)])
         .wrap(true)
         .selection_source_in(
             document,
             SourceSlice {
-                source: source_id,
-                range: 0..text.len(),
+                source: source.id,
+                range: 0..source.text.len(),
             },
         )
-        .build();
-    ProseLeaf {
-        element,
-        source: SelectionSource {
-            id: source_id,
-            order,
-            text,
-            separator: separator.into(),
-            copies: breaks
-                .into_iter()
-                .map(|range| CopySubstitution {
-                    range,
-                    replacement: Arc::from(""),
-                })
-                .collect(),
-        },
-    }
+        .build()
 }
 
 #[derive(Clone, Copy)]
@@ -539,14 +509,6 @@ pub(crate) enum LeafKind {
     TableCell { header: bool },
 }
 
-#[derive(Debug)]
-pub(crate) struct LeafSource {
-    pub(crate) document: SelectionDocumentId,
-    pub(crate) id: SelectionSourceId,
-    pub(crate) order: Vec<u64>,
-    pub(crate) separator: &'static str,
-}
-
 pub(crate) struct Sources<'a> {
     pub(crate) document: SelectionDocumentId,
     pub(crate) next_id: &'a mut dyn FnMut(usize) -> SelectionSourceId,
@@ -554,13 +516,24 @@ pub(crate) struct Sources<'a> {
 }
 
 impl Sources<'_> {
-    pub(crate) fn leaf(&mut self, order: Vec<u64>, separator: &'static str) -> LeafSource {
-        LeafSource {
-            document: self.document,
-            id: (self.next_id)(self.collected.len()),
-            order,
-            separator,
-        }
+    pub(crate) fn inline(
+        &mut self,
+        spans: &[Span],
+        theme: &ArtisanTheme,
+        order: Vec<u64>,
+        separator: &str,
+    ) -> Rc<PreparedInline> {
+        let id = (self.next_id)(self.collected.len());
+        let prepared = prepare_inline(spans, theme, id, order, separator);
+        self.collected.push(prepared.source.clone());
+        Rc::new(prepared)
+    }
+
+    pub(crate) fn raw(&mut self, raw: &str, order: Vec<u64>, separator: &str) -> SelectionSource {
+        let id = (self.next_id)(self.collected.len());
+        let source = raw_source(raw, id, order, separator);
+        self.collected.push(source.clone());
+        source
     }
 }
 
@@ -569,19 +542,13 @@ impl Sources<'_> {
     reason = "one interactive leaf: styled text, link and colour hit-testing, and its selection source"
 )]
 pub(crate) fn interactive_leaf(
-    spans: &[Span],
+    prepared: Rc<PreparedInline>,
     body: BodyContext<'_>,
-    leaf: LeafSource,
+    document: SelectionDocumentId,
     kind: LeafKind,
     opacity: Vec<aqua_core::scene::TextOpacityRange>,
-) -> Result<ProseLeaf, LeafError> {
+) -> Result<Element, LeafError> {
     let BodyContext { theme, tone, .. } = body;
-    let LeafSource {
-        document,
-        id: source_id,
-        order,
-        separator,
-    } = leaf;
     let on_link = body.on_link.cloned();
     let on_color = body.on_color.cloned();
     let reference_scope = body.scope.cloned();
@@ -590,7 +557,6 @@ pub(crate) fn interactive_leaf(
         LeafKind::Heading(level) => (Some(level), None),
         LeafKind::TableCell { header } => (None, Some(header)),
     };
-    let prepared = prepare_inline(spans, theme, source_id, order, separator);
     if !prepared.colors.is_empty() && on_color.is_none() {
         return Err(LeafError::InlineDecorations);
     }
@@ -622,7 +588,7 @@ pub(crate) fn interactive_leaf(
             base.weight = ProseTypography::STRONG_WEIGHT;
         }
     }
-    let source = prepared.source.clone();
+    let source = &prepared.source;
     let interactions = prepared.interactions.clone();
     let mut paints = Vec::new();
     for (offset, (light, dark)) in &prepared.file_icons {
@@ -688,7 +654,6 @@ pub(crate) fn interactive_leaf(
             });
         }
     }
-    let prepared = Rc::new(prepared);
     let base_color = if heading.is_some() || table_header == Some(true) {
         theme.colors.text
     } else {
@@ -708,19 +673,17 @@ pub(crate) fn interactive_leaf(
         .selection_source_in(
             document,
             SourceSlice {
-                source: source_id,
+                source: source.id,
                 range: 0..source.text.len(),
             },
         )
-        .build();
+        .build()
+        .aria_language(UNREAD);
     if let Some(level) = heading {
         element = element.role(aqua_core::Role::Heading(level));
     }
-    if let Some(language) = super::language::detected(&source.text) {
-        element = element.aria_language(language);
-    }
     if !source.copies.is_empty() {
-        element = element.aria_label(accessible_text(&source));
+        element = element.aria_label(accessible_text(source));
     }
     if !prepared.links.is_empty() {
         let ring = aqua_ui::style::Style::new().focus_ring(
@@ -760,7 +723,7 @@ pub(crate) fn interactive_leaf(
             },
         );
     }
-    Ok(ProseLeaf { element, source })
+    Ok(element)
 }
 
 fn accessible_text(source: &SelectionSource) -> String {
@@ -812,7 +775,7 @@ pub fn prose_leaf(
     };
     let text: Arc<str> = flat.source.into();
     let span = styled_span(&text, style.clone(), color);
-    let mut element = ui::Text::new(text.to_string())
+    let element = ui::Text::new(text.to_string())
         .text_style(style)
         .hsl_color(color.to_reference_text_color())
         .spans(vec![span])
@@ -824,10 +787,8 @@ pub fn prose_leaf(
                 range: 0..text.len(),
             },
         )
-        .build();
-    if let Some(language) = super::language::detected(&text) {
-        element = element.aria_language(language);
-    }
+        .build()
+        .aria_language(UNREAD);
     Ok(ProseLeaf {
         element,
         source: SelectionSource {

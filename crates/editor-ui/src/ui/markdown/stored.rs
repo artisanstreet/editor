@@ -1,20 +1,14 @@
-mod worker;
+pub(super) mod frames;
 
 use std::ops::Range;
 use std::rc::Rc;
 
 use artisan_api::{ContentRange, ContentRef, SourceIndexFormat, SourceIndexRange};
 
-use worker::{Queue, StartError, WorkerJob, preparation_worker};
+use frames::{Arrival, Fragment, FrameRequest, FrameUpdate, Frames, Route, Task, frame_around};
 
-const RANGE_BYTES: u32 = 65_536;
+pub(super) const RANGE_BYTES: u32 = 65_536;
 pub const PAGE_LEAVES: usize = artisan_api::SOURCE_INDEX_PAGE_LEAVES as usize;
-const PAGES_PER_SOURCE: usize = 8;
-const MAX_CACHED_PAGES: usize = 24;
-const IDLE_LEAVES: usize = 48;
-const MAX_PENDING_JOBS: usize = 48;
-const PREPARED_BYTES: usize = 4 * 1024 * 1024;
-
 fn validate_page(
     reference: &ContentRef,
     format: SourceIndexFormat,
@@ -115,28 +109,30 @@ impl RangeCollector {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<String, String> {
+    pub(crate) fn finish(&mut self) -> Result<String, String> {
         if self.cursor != self.range.end {
             return Err("Markdown source range is incomplete".to_owned());
         }
-        Ok(self.text)
+        Ok(std::mem::take(&mut self.text))
     }
 }
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use artisan_api::{SourceIndexHeader, SourceLeafDescriptor};
-use editor_core::runtime::AbortHandle;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::{IndexedLeafContent, MarkdownEngine, normalize_record};
+use super::source_index::{normalize_leaf, normalize_message_leaf};
+use super::{IndexedLeafContent, MarkdownEngine};
 use editor_core::{delivery::Delivery, host::ScopedSourceProvider, runtime};
+
+pub(super) const DELIVERIES: NonZeroUsize =
+    NonZeroUsize::new(64).expect("invariant: a delivery has room for messages");
 
 #[derive(Clone)]
 pub struct StoredSource {
-    provider: ScopedSourceProvider,
+    pub(super) provider: ScopedSourceProvider,
     header: Arc<SourceIndexHeader>,
     revision: u64,
     pub(super) owner: String,
@@ -149,19 +145,6 @@ impl std::fmt::Debug for StoredSource {
 }
 
 impl StoredSource {
-    pub(crate) fn literal_content_range(
-        &self,
-        offset: u64,
-        limit: u32,
-    ) -> Option<runtime::BoxFuture<'static, Result<ContentRange, editor_core::client::RangeError>>>
-    {
-        if self.format() != SourceIndexFormat::Literal || limit == 0 || limit > RANGE_BYTES {
-            return None;
-        }
-        self.provider
-            .content_range(self.source_ref().clone(), offset, limit)
-    }
-
     pub fn source_ref(&self) -> &ContentRef {
         &self.header.source
     }
@@ -173,9 +156,6 @@ impl StoredSource {
     }
     pub fn revision(&self) -> u64 {
         self.revision
-    }
-    fn holds(&self, provider: &ScopedSourceProvider, page: &SourceIndexRange) -> bool {
-        StoredOwner::same_provider(&self.provider, provider) && page.index == *self.header
     }
 }
 
@@ -204,30 +184,6 @@ pub enum LeafPreparation {
     Failed(String),
 }
 
-pub(super) fn trim_idle<T>(
-    entries: &mut VecDeque<T>,
-    target: usize,
-    cost: impl Fn(&T) -> Option<usize>,
-) {
-    let mut bytes = 0usize;
-    let mut count = 0usize;
-    for size in entries.iter().filter_map(&cost) {
-        bytes = bytes.saturating_add(size);
-        count += 1;
-    }
-    entries.retain(|entry| {
-        if count <= IDLE_LEAVES && bytes <= target {
-            return true;
-        }
-        let Some(size) = cost(entry) else {
-            return true;
-        };
-        bytes -= size;
-        count -= 1;
-        false
-    });
-}
-
 pub struct StoredLeaf {
     pub(crate) descriptor: SourceLeafDescriptor,
     source: Arc<str>,
@@ -236,7 +192,6 @@ pub struct StoredLeaf {
     pub(crate) content: IndexedLeafContent,
     mentions: LeafMentions,
     proof: LeafProof,
-    pub(super) resident_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,8 +207,7 @@ enum LeafMentions {
 
 struct MessageMentions {
     resolved_with: std::cell::RefCell<Arc<artisan_mentions::MessageVocabulary>>,
-    record: artisan_markdown_index::LeafRecord,
-    record_bytes: usize,
+    record: Arc<artisan_markdown_index::LeafRecord>,
     start: usize,
     images: usize,
     applied: Vec<artisan_mentions::MessageMention>,
@@ -278,8 +232,8 @@ impl MessageMentions {
         if self.current(vocabulary) {
             return Revision::Kept;
         }
-        match super::mentions::record_mentions(
-            &self.record,
+        match super::mentions::leaf_mentions(
+            &self.record.view(),
             self.start,
             source,
             vocabulary,
@@ -290,8 +244,7 @@ impl MessageMentions {
                 Revision::Kept
             }
             Ok(_) => Revision::Remark(PreparationInput::Retained {
-                record: Box::new(self.record.clone()),
-                record_bytes: self.record_bytes,
+                record: Arc::clone(&self.record),
                 source: Arc::clone(source),
             }),
             Err(error) => {
@@ -317,12 +270,11 @@ impl StoredLeaf {
 
 enum PreparationInput {
     Fetched {
-        metadata: String,
-        source: String,
+        metadata: Fragment,
+        source: Fragment,
     },
     Retained {
-        record: Box<artisan_markdown_index::LeafRecord>,
-        record_bytes: usize,
+        record: Arc<artisan_markdown_index::LeafRecord>,
         source: Arc<str>,
     },
 }
@@ -333,7 +285,6 @@ struct PreparedParts {
     content: IndexedLeafContent,
     mentions: LeafMentions,
     source: Arc<str>,
-    bytes: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -367,17 +318,6 @@ pub enum PrepareLeafError {
     },
 }
 
-fn described(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(source) = cause {
-        text.push_str(": ");
-        text.push_str(&source.to_string());
-        cause = source.source();
-    }
-    text
-}
-
 impl StoredLeaf {
     pub fn source(&self) -> &str {
         &self.source
@@ -402,6 +342,7 @@ impl std::fmt::Debug for StoredLeaf {
 pub struct LeafProof {
     provider: ScopedSourceProvider,
     owner: String,
+    key: String,
     reference: ContentRef,
     descriptor: SourceLeafDescriptor,
     generation: u64,
@@ -422,14 +363,6 @@ impl LeafProof {
 impl StoredLeaf {
     pub fn proof(&self) -> &LeafProof {
         &self.proof
-    }
-}
-
-struct Task(AbortHandle);
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 
@@ -456,88 +389,47 @@ struct IndexEntry {
     format: SourceIndexFormat,
     revision: u64,
     phase: IndexPhase,
+    pages: BTreeMap<u64, SourceIndexRange>,
     fetches: Vec<PageFetch>,
+    frames: Frames,
+}
+
+impl IndexEntry {
+    fn page_of(&self, ordinal: u64) -> Option<&SourceIndexRange> {
+        self.pages
+            .values()
+            .find(|page| (page.start..page.end).contains(&ordinal))
+    }
+
+    fn descriptor(&self, ordinal: u64) -> Option<&SourceLeafDescriptor> {
+        let page = self.page_of(ordinal)?;
+        page.leaves.get(usize::try_from(ordinal - page.start).ok()?)
+    }
 }
 
 enum LeafPhase {
-    Metadata(RangeCollector),
-    Source {
-        metadata: String,
-        collector: RangeCollector,
-    },
-    WaitingWorker(PreparationInput),
-    Working,
-    Published(Rc<StoredLeaf>),
+    Fetching,
+    Working { _task: Task },
     Ready(Rc<StoredLeaf>),
-    RemarkWaiting {
-        shown: Rc<StoredLeaf>,
-        input: PreparationInput,
-        decided: Arc<artisan_mentions::MessageVocabulary>,
-    },
-    Remarking(Rc<StoredLeaf>),
+    Remarking { shown: Rc<StoredLeaf>, _task: Task },
     Failed(String),
 }
 
 impl LeafPhase {
-    const fn settled(&self) -> bool {
-        match self {
-            Self::Published(_)
-            | Self::Ready(_)
-            | Self::RemarkWaiting { .. }
-            | Self::Remarking(_)
-            | Self::Failed(_) => true,
-            Self::Metadata(_) | Self::Source { .. } | Self::WaitingWorker(_) | Self::Working => {
-                false
-            }
-        }
-    }
-
-    const fn advances(&self) -> bool {
-        match self {
-            Self::Metadata(_)
-            | Self::Source { .. }
-            | Self::WaitingWorker(_)
-            | Self::RemarkWaiting { .. } => true,
-            Self::Working
-            | Self::Published(_)
-            | Self::Ready(_)
-            | Self::Remarking(_)
-            | Self::Failed(_) => false,
-        }
-    }
-
     const fn shown(&self) -> Option<&Rc<StoredLeaf>> {
         match self {
-            Self::Published(leaf)
-            | Self::Ready(leaf)
-            | Self::RemarkWaiting { shown: leaf, .. }
-            | Self::Remarking(leaf) => Some(leaf),
-            Self::Metadata(_)
-            | Self::Source { .. }
-            | Self::WaitingWorker(_)
-            | Self::Working
-            | Self::Failed(_) => None,
+            Self::Ready(leaf) | Self::Remarking { shown: leaf, .. } => Some(leaf),
+            Self::Fetching | Self::Working { .. } | Self::Failed(_) => None,
         }
     }
 }
 
 struct LeafEntry {
-    key: String,
     kind: LeafKind,
     source: StoredSource,
     descriptor: SourceLeafDescriptor,
     generation: u64,
-    capacity: Option<Arc<OwnedSemaphorePermit>>,
     phase: LeafPhase,
-    task: Option<AbortHandle>,
-}
-
-impl Drop for LeafEntry {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
 }
 
 enum Completion {
@@ -547,19 +439,19 @@ enum Completion {
         offset: Option<u64>,
         result: Result<SourceIndexRange, String>,
     },
-    Range {
-        key: String,
-        generation: u64,
-        result: Result<ContentRange, String>,
-    },
+    Range(Arrival),
     Prepared {
         key: String,
         generation: u64,
-        _worker: Option<OwnedSemaphorePermit>,
-        _capacity: Option<Arc<OwnedSemaphorePermit>>,
         vocabulary: Option<Arc<artisan_mentions::MessageVocabulary>>,
         result: Result<Box<PreparedParts>, Box<FailedPreparation>>,
     },
+}
+
+impl From<Arrival> for Completion {
+    fn from(arrival: Arrival) -> Self {
+        Self::Range(arrival)
+    }
 }
 
 struct FailedPreparation {
@@ -575,15 +467,12 @@ pub enum StoredUpdate {
 }
 
 pub struct StoredOwner {
-    indices: VecDeque<IndexEntry>,
-    pages: VecDeque<(ScopedSourceProvider, Arc<SourceIndexRange>)>,
-    leaves: VecDeque<LeafEntry>,
+    indices: Vec<IndexEntry>,
+    leaves: HashMap<String, LeafEntry>,
     generation: u64,
-    capacity: Arc<Semaphore>,
-    worker: Option<Result<Queue, StartError>>,
+    engine: MarkdownEngine,
     delivery: Delivery<Completion>,
     vocabulary: Arc<artisan_mentions::MessageVocabulary>,
-    cache_target: usize,
 }
 
 impl std::fmt::Debug for StoredOwner {
@@ -594,70 +483,20 @@ impl std::fmt::Debug for StoredOwner {
 
 impl Default for StoredOwner {
     fn default() -> Self {
-        Self::with_cache_target(PREPARED_BYTES)
-    }
-}
-
-impl StoredOwner {
-    #[must_use]
-    fn with_cache_target(cache_target: usize) -> Self {
         Self {
-            indices: VecDeque::new(),
-            pages: VecDeque::new(),
-            leaves: VecDeque::new(),
+            indices: Vec::new(),
+            leaves: HashMap::new(),
             generation: 0,
-            capacity: Arc::new(Semaphore::new(PREPARED_BYTES)),
-            worker: None,
-            delivery: Delivery::new(
-                const {
-                    NonZeroUsize::new(MAX_PENDING_JOBS)
-                        .expect("invariant: MAX_PENDING_JOBS is nonzero")
-                },
-            ),
+            engine: MarkdownEngine::default(),
+            delivery: Delivery::new(DELIVERIES),
             vocabulary: Arc::default(),
-            cache_target,
         }
-    }
-}
-
-fn refuse(entry: &mut LeafEntry, error: &str) -> bool {
-    if let LeafPhase::RemarkWaiting { shown, .. } = &entry.phase {
-        tracing::warn!(
-            leaf = entry.key,
-            error,
-            "mark a stored message leaf again; keeping the shown leaf"
-        );
-        entry.phase = LeafPhase::Ready(Rc::clone(shown));
-        false
-    } else {
-        entry.phase = LeafPhase::Failed(error.to_owned());
-        entry.capacity = None;
-        true
     }
 }
 
 fn leaf_ordinal(key: &str, ordinal: u64) -> usize {
     usize::try_from(ordinal)
         .unwrap_or_else(|_| panic!("invariant: leaf {key} has an ordinal that fits its index"))
-}
-
-fn requeued(
-    key: &str,
-    shown: Option<Rc<StoredLeaf>>,
-    input: PreparationInput,
-    vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
-) -> LeafPhase {
-    let Some(shown) = shown else {
-        return LeafPhase::WaitingWorker(input);
-    };
-    match shown.revision(key, vocabulary) {
-        Revision::Kept => LeafPhase::Ready(shown),
-        Revision::Remark(input) => LeafPhase::RemarkWaiting {
-            shown,
-            input,
-            decided: Arc::clone(vocabulary),
-        },
-    }
 }
 
 fn leaf_offset(leaf: &str, offset: u64) -> Result<usize, PrepareLeafError> {
@@ -677,25 +516,20 @@ struct LeafJob<'a> {
 fn prepare_parts(
     job: &LeafJob<'_>,
     input: &PreparationInput,
-    engine: &MarkdownEngine,
 ) -> Result<Box<PreparedParts>, PrepareLeafError> {
     let leaf = || job.key.to_owned();
-    let (record, record_bytes, source) = match input {
+    let (record, source) = match input {
         PreparationInput::Fetched { metadata, source } => (
-            serde_json::from_str::<artisan_markdown_index::LeafRecord>(metadata).map_err(
-                |source| PrepareLeafError::Metadata {
-                    leaf: leaf(),
-                    source,
-                },
-            )?,
-            metadata.len(),
-            source.as_str(),
+            Arc::new(
+                serde_json::from_str::<artisan_markdown_index::LeafRecord>(metadata.text())
+                    .map_err(|source| PrepareLeafError::Metadata {
+                        leaf: leaf(),
+                        source,
+                    })?,
+            ),
+            Arc::from(source.text()),
         ),
-        PreparationInput::Retained {
-            record,
-            record_bytes,
-            source,
-        } => ((**record).clone(), *record_bytes, &**source),
+        PreparationInput::Retained { record, source } => (Arc::clone(record), Arc::clone(source)),
     };
     let start = leaf_offset(job.key, job.descriptor.source_start)?;
     let end = leaf_offset(job.key, job.descriptor.source_end)?;
@@ -708,70 +542,45 @@ fn prepare_parts(
     };
     let (content, resolved) = match job.message {
         Some((vocabulary, images)) => {
-            let message = super::source_index::normalize_message_record(
-                &record,
-                start,
-                source,
-                engine,
-                &mut super::NoFenceTokenMemo,
-                vocabulary,
-                images,
-            )
-            .map_err(normalized)?;
+            let message =
+                normalize_message_leaf(&record.view(), start, &source, vocabulary, images)
+                    .map_err(normalized)?;
             (
                 message.content,
                 Some((Arc::clone(vocabulary), images, message.mentions)),
             )
         }
         None => (
-            normalize_record(&record, start, source, engine, &mut super::NoFenceTokenMemo)
-                .map_err(normalized)?,
+            normalize_leaf(&record.view(), start, &source).map_err(normalized)?,
             None,
         ),
     };
-    let syntax_bytes = content.resident_bytes();
-    let leaf_context = record.context.clone();
-    let table_continues = record.table_continues;
-    let context_bytes = leaf_context.lists.capacity()
-        * size_of::<artisan_markdown_index::ListLevel>()
-        + leaf_context.table_alignments.capacity()
-            * size_of::<artisan_markdown_index::TableAlignment>()
-        + leaf_context.spacing.capacity() * size_of::<artisan_markdown_index::LeafSpacing>();
-    let (mentions, record_bytes) = match resolved {
-        Some((vocabulary, images, applied)) => (
-            LeafMentions::Message(Box::new(MessageMentions {
-                resolved_with: std::cell::RefCell::new(vocabulary),
-                record,
-                record_bytes,
-                start,
-                images,
-                applied,
-            })),
-            record_bytes,
-        ),
-        None => (LeafMentions::Plain, 0),
-    };
-    let bytes = syntax_bytes
-        .saturating_add(context_bytes)
-        .saturating_add(record_bytes)
-        .saturating_add(source.len())
-        .saturating_add(size_of::<StoredLeaf>());
     Ok(Box::new(PreparedParts {
-        context: leaf_context,
-        table_continues,
+        context: record.context.clone(),
+        table_continues: record.table_continues,
         content,
-        mentions,
-        source: match input {
-            PreparationInput::Fetched { source, .. } => Arc::from(source.as_str()),
-            PreparationInput::Retained { source, .. } => Arc::clone(source),
+        mentions: match resolved {
+            Some((vocabulary, images, applied)) => {
+                LeafMentions::Message(Box::new(MessageMentions {
+                    resolved_with: std::cell::RefCell::new(vocabulary),
+                    record,
+                    start,
+                    images,
+                    applied,
+                }))
+            }
+            None => LeafMentions::Plain,
         },
-        bytes,
+        source,
     }))
 }
 
 impl StoredOwner {
     pub fn wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
         self.delivery.wake_mailbox()
+    }
+    pub(super) const fn engine(&self) -> &MarkdownEngine {
+        &self.engine
     }
     fn next_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
@@ -780,44 +589,19 @@ impl StoredOwner {
     fn same_provider(a: &ScopedSourceProvider, b: &ScopedSourceProvider) -> bool {
         a.is_available() && b.is_available() && a.host() == b.host() && a.instance() == b.instance()
     }
-    fn same_source(
-        provider: &ScopedSourceProvider,
-        page: &SourceIndexRange,
-        other_provider: &ScopedSourceProvider,
-        other: &SourceIndexRange,
-    ) -> bool {
-        Self::same_provider(provider, other_provider)
-            && page.index.source == other.index.source
-            && page.index.format == other.index.format
-    }
-    fn remember_page(&mut self, provider: ScopedSourceProvider, page: Arc<SourceIndexRange>) {
-        self.pages.retain(|(existing_provider, existing)| {
-            !(Self::same_source(existing_provider, existing, &provider, &page)
-                && existing.start == page.start)
-        });
-        let same =
-            |(existing_provider, existing): &(ScopedSourceProvider, Arc<SourceIndexRange>)| {
-                Self::same_source(existing_provider, existing, &provider, &page)
-            };
-        if self.pages.iter().filter(|entry| same(entry)).count() >= PAGES_PER_SOURCE
-            && let Some(oldest) = self.pages.iter().position(same)
-        {
-            self.pages.remove(oldest);
-        }
-        self.pages.push_back((provider, page));
-        while self.pages.len() > MAX_CACHED_PAGES {
-            self.pages.pop_front();
-        }
-    }
     pub fn clear(&mut self) {
         self.indices.clear();
-        self.pages.clear();
         self.leaves.clear();
         self.generation = self.generation.wrapping_add(1);
     }
     pub fn release(&mut self, owner: &str) {
         self.indices.retain(|entry| entry.owner != owner);
-        self.leaves.retain(|entry| entry.source.owner != owner);
+        self.leaves.retain(|_, entry| entry.source.owner != owner);
+    }
+    fn forget_disconnected(&mut self) {
+        self.indices.retain(|entry| entry.provider.is_available());
+        self.leaves
+            .retain(|_, entry| entry.source.provider.is_available());
     }
     pub fn ensure(
         &mut self,
@@ -826,10 +610,7 @@ impl StoredOwner {
         reference: ContentRef,
         format: SourceIndexFormat,
     ) -> StoredPreparation {
-        self.indices.retain(|entry| entry.provider.is_available());
-        self.leaves
-            .retain(|entry| entry.source.provider.is_available());
-        self.pages.retain(|(provider, _)| provider.is_available());
+        self.forget_disconnected();
         if !provider.is_available() {
             return StoredPreparation::Failed("Host disconnected".to_owned());
         }
@@ -843,48 +624,30 @@ impl StoredOwner {
             if same {
                 return self.current(owner);
             }
-            self.indices.remove(index);
-            self.leaves.retain(|entry| entry.source.owner != owner);
+            self.release(owner);
         }
         let revision = self.next_generation();
-        let cached = self
-            .pages
-            .iter()
-            .find(|(cached_provider, page)| {
-                Self::same_provider(cached_provider, &provider)
-                    && page.index.source == reference
-                    && page.index.format == format
-                    && page.end == page.index.leaves
-            })
-            .map(|(_, page)| Arc::clone(page));
-        let phase = if let Some(page) = cached {
-            IndexPhase::Ready(StoredSource {
-                provider: provider.clone(),
-                header: Arc::new(page.index.clone()),
-                revision,
-                owner: owner.to_owned(),
-            })
-        } else {
-            let Some(future) = provider.index_range(
-                reference.clone(),
-                format,
-                None,
-                artisan_api::SOURCE_INDEX_PAGE_LEAVES,
-            ) else {
-                return StoredPreparation::Failed("Host disconnected".to_owned());
-            };
-            IndexPhase::Loading {
-                _task: self.spawn_index(owner, revision, None, future),
-            }
+        let Some(future) = provider.index_range(
+            reference.clone(),
+            format,
+            None,
+            artisan_api::SOURCE_INDEX_PAGE_LEAVES,
+        ) else {
+            return StoredPreparation::Failed("Host disconnected".to_owned());
         };
-        self.indices.push_back(IndexEntry {
+        let phase = IndexPhase::Loading {
+            _task: self.spawn_index(owner, revision, None, future),
+        };
+        self.indices.push(IndexEntry {
             owner: owner.to_owned(),
             provider,
             reference,
             format,
             revision,
             phase,
+            pages: BTreeMap::new(),
             fetches: Vec::new(),
+            frames: Frames::default(),
         });
         self.current(owner)
     }
@@ -900,21 +663,17 @@ impl StoredOwner {
     ) -> Task {
         let owner = owner.to_owned();
         let sender = self.delivery.sender();
-        Task(
-            runtime::runtime()
-                .spawn(async move {
-                    let result = future.await.map_err(|error| error.to_string());
-                    sender
-                        .offer(Completion::Index {
-                            owner,
-                            revision,
-                            offset,
-                            result,
-                        })
-                        .await;
+        Task::spawn(async move {
+            let result = future.await.map_err(|error| error.to_string());
+            sender
+                .offer(Completion::Index {
+                    owner,
+                    revision,
+                    offset,
+                    result,
                 })
-                .abort_handle(),
-        )
+                .await;
+        })
     }
     pub fn current(&self, owner: &str) -> StoredPreparation {
         let Some(entry) = self
@@ -930,43 +689,33 @@ impl StoredOwner {
             IndexPhase::Failed(error) => StoredPreparation::Failed(error.clone()),
         }
     }
+    fn index_of(&self, source: &StoredSource) -> Option<usize> {
+        self.indices.iter().position(|entry| {
+            entry.owner == source.owner
+                && entry.provider.is_available()
+                && Self::same_provider(&entry.provider, &source.provider)
+                && matches!(&entry.phase, IndexPhase::Ready(current)
+                    if current.revision == source.revision && current.header == source.header)
+        })
+    }
     pub fn descriptor(
         &self,
         source: &StoredSource,
         ordinal: usize,
     ) -> Option<&SourceLeafDescriptor> {
-        let ordinal = u64::try_from(ordinal).ok()?;
-        self.pages
-            .iter()
-            .find(|(provider, page)| {
-                source.holds(provider, page) && (page.start..page.end).contains(&ordinal)
-            })
-            .and_then(|(_, page)| page.leaves.get(usize::try_from(ordinal - page.start).ok()?))
+        self.indices[self.index_of(source)?].descriptor(u64::try_from(ordinal).ok()?)
     }
     pub fn page(&mut self, source: &StoredSource, ordinal: usize) -> PagePreparation {
-        if !self.source_is_current(source) || ordinal >= source.block_count() {
+        let Some(index) = self
+            .index_of(source)
+            .filter(|_| ordinal < source.block_count())
+        else {
             return PagePreparation::Pending;
-        }
-        let wanted = ordinal as u64;
-        if let Some(position) = self.pages.iter().position(|(provider, page)| {
-            source.holds(provider, page) && (page.start..page.end).contains(&wanted)
-        }) {
-            let cached = self
-                .pages
-                .remove(position)
-                .expect("invariant: a found page position is in the cache");
-            let descriptor = cached.1.leaves[usize::try_from(wanted - cached.1.start)
-                .expect("invariant: a page holds at most SOURCE_INDEX_PAGE_LEAVES leaves")]
-            .clone();
-            self.pages.push_back(cached);
-            return PagePreparation::Ready(descriptor);
+        };
+        if let Some(descriptor) = self.indices[index].descriptor(ordinal as u64) {
+            return PagePreparation::Ready(descriptor.clone());
         }
         let start = page_start(ordinal);
-        let index = self
-            .indices
-            .iter()
-            .position(|entry| entry.owner == source.owner)
-            .expect("invariant: a current stored source keeps its index entry");
         match self.indices[index]
             .fetches
             .iter()
@@ -1001,15 +750,6 @@ impl StoredOwner {
     }
     fn start_page(&mut self, index: usize, start: u64) -> PagePreparation {
         let entry = &self.indices[index];
-        if entry
-            .fetches
-            .iter()
-            .filter(|fetch| matches!(fetch.state, FetchState::Loading { .. }))
-            .count()
-            >= PAGES_PER_SOURCE
-        {
-            return PagePreparation::Pending;
-        }
         let state = match entry.provider.index_range(
             entry.reference.clone(),
             entry.format,
@@ -1021,14 +761,6 @@ impl StoredOwner {
             },
             None => FetchState::Failed("Host disconnected".to_owned()),
         };
-        let fetches = &mut self.indices[index].fetches;
-        if fetches.len() >= PAGES_PER_SOURCE
-            && let Some(oldest) = fetches
-                .iter()
-                .position(|fetch| matches!(fetch.state, FetchState::Failed(_)))
-        {
-            fetches.remove(oldest);
-        }
         let preparation = match &state {
             FetchState::Loading { .. } => PagePreparation::Pending,
             FetchState::Failed(cause) => PagePreparation::Failed {
@@ -1036,16 +768,11 @@ impl StoredOwner {
                 cause: cause.clone(),
             },
         };
-        fetches.push(PageFetch { start, state });
+        self.indices[index].fetches.push(PageFetch { start, state });
         preparation
     }
     pub fn source_is_current(&self, source: &StoredSource) -> bool {
-        source.provider.is_available()
-            && self.indices.iter().any(|entry| {
-                entry.owner == source.owner
-                    && Self::same_provider(&entry.provider, &source.provider)
-                    && matches!(&entry.phase, IndexPhase::Ready(current) if current.revision == source.revision && current.header == source.header)
-            })
+        self.index_of(source).is_some()
     }
     pub fn leaf_is_current(&self, proof: &LeafProof) -> bool {
         proof.provider.is_available()
@@ -1056,7 +783,7 @@ impl StoredOwner {
                     && entry.format == SourceIndexFormat::Markdown
                     && matches!(entry.phase, IndexPhase::Ready(_))
             })
-            && self.leaves.iter().any(|entry| {
+            && self.leaves.get(&proof.key).is_some_and(|entry| {
                 entry.generation == proof.generation
                     && entry.source.owner == proof.owner
                     && entry.descriptor == proof.descriptor
@@ -1084,61 +811,53 @@ impl StoredOwner {
             return;
         }
         self.vocabulary = Arc::clone(vocabulary);
-        let mut remarked = Vec::new();
-        for entry in &mut self.leaves {
-            let shown = match &entry.phase {
-                LeafPhase::Published(shown) | LeafPhase::Ready(shown) => Rc::clone(shown),
-                LeafPhase::Metadata(_)
-                | LeafPhase::Source { .. }
-                | LeafPhase::WaitingWorker(_)
-                | LeafPhase::Working
-                | LeafPhase::RemarkWaiting { .. }
-                | LeafPhase::Remarking(_)
-                | LeafPhase::Failed(_) => continue,
-            };
-            entry.phase = match shown.revision(&entry.key, vocabulary) {
-                Revision::Kept => continue,
-                Revision::Remark(input) => {
-                    remarked.push(entry.key.clone());
-                    LeafPhase::RemarkWaiting {
-                        shown,
-                        input,
-                        decided: Arc::clone(vocabulary),
-                    }
+        let remarks: Vec<_> = self
+            .leaves
+            .iter()
+            .filter_map(|(key, entry)| {
+                let LeafPhase::Ready(shown) = &entry.phase else {
+                    return None;
+                };
+                match shown.revision(key, vocabulary) {
+                    Revision::Kept => None,
+                    Revision::Remark(input) => Some((key.clone(), input)),
                 }
-            };
-        }
-        for key in remarked {
-            self.advance_leaf(&key);
+            })
+            .collect();
+        for (key, input) in remarks {
+            self.work(&key, input);
         }
     }
 
     pub fn retire_outside(&mut self, owner: &str, window: &Range<usize>) {
-        self.leaves.retain(|entry| {
+        self.leaves.retain(|key, entry| {
             entry.source.owner != owner
-                || window.contains(&leaf_ordinal(&entry.key, entry.descriptor.ordinal))
+                || window.contains(&leaf_ordinal(key, entry.descriptor.ordinal))
                 || entry
                     .phase
                     .shown()
                     .is_some_and(|leaf| Rc::strong_count(leaf) > 1)
         });
-    }
-
-    fn trim_leaves(&mut self) {
-        trim_idle(&mut self.leaves, self.cache_target, |entry| {
-            match &entry.phase {
-                LeafPhase::Ready(leaf) if Rc::strong_count(leaf) == 1 => Some(leaf.resident_bytes),
-                LeafPhase::Failed(_) => Some(0),
-                LeafPhase::Metadata(_)
-                | LeafPhase::Source { .. }
-                | LeafPhase::WaitingWorker(_)
-                | LeafPhase::Working
-                | LeafPhase::Published(_)
-                | LeafPhase::Ready(_)
-                | LeafPhase::RemarkWaiting { .. }
-                | LeafPhase::Remarking(_) => None,
-            }
-        });
+        let kept: Vec<u64> = self
+            .leaves
+            .values()
+            .filter(|entry| entry.source.owner == owner)
+            .map(|entry| entry.descriptor.ordinal)
+            .collect();
+        let window = window.start as u64..window.end as u64;
+        let wanted = |leaves: &Range<u64>| {
+            (leaves.start < window.end && window.start < leaves.end)
+                || kept.iter().any(|leaf| leaves.contains(leaf))
+        };
+        for entry in self.indices.iter_mut().filter(|entry| entry.owner == owner) {
+            entry
+                .pages
+                .retain(|_, page| wanted(&(page.start..page.end)));
+            entry
+                .fetches
+                .retain(|fetch| wanted(&(fetch.start..fetch.start + PAGE_LEAVES as u64)));
+            entry.frames.retain(wanted);
+        }
     }
 
     fn prepare_leaf(
@@ -1153,270 +872,179 @@ impl StoredOwner {
                 "Literal sources require the literal projection renderer".to_owned(),
             );
         }
-        if !self.source_is_current(source) {
-            return LeafPreparation::Pending;
-        }
         let Some(descriptor) = self.descriptor(source, ordinal).cloned() else {
             return LeafPreparation::Pending;
         };
-        let found = self.leaves.iter().position(|entry| entry.key == key);
-        if let Some(index) = found {
-            let same = {
-                let entry = &self.leaves[index];
-                entry.source.owner == source.owner
-                    && entry.kind == kind
-                    && Self::same_provider(&entry.source.provider, &source.provider)
-                    && entry.source.header.source == source.header.source
-                    && entry.descriptor == descriptor
-            };
-            if same {
-                let mut entry = self
-                    .leaves
-                    .remove(index)
-                    .unwrap_or_else(|| panic!("invariant: leaf {key} was found at {index}"));
-                let result = match &entry.phase {
-                    LeafPhase::Published(leaf) => {
-                        let shown = Rc::clone(leaf);
-                        entry.phase = LeafPhase::Ready(Rc::clone(&shown));
-                        LeafPreparation::Ready(shown)
-                    }
-                    LeafPhase::Ready(leaf)
-                    | LeafPhase::RemarkWaiting { shown: leaf, .. }
-                    | LeafPhase::Remarking(leaf) => LeafPreparation::Ready(Rc::clone(leaf)),
-                    LeafPhase::Failed(error) => LeafPreparation::Failed(error.clone()),
-                    LeafPhase::Metadata(_)
-                    | LeafPhase::Source { .. }
-                    | LeafPhase::WaitingWorker(_)
-                    | LeafPhase::Working => LeafPreparation::Pending,
-                };
-                self.leaves.push_back(entry);
-                return result;
-            }
-            self.leaves.remove(index);
-        }
-        let source_len = descriptor.source_end - descriptor.source_start;
-        let metadata_len = descriptor.metadata_end - descriptor.metadata_start;
-        let bytes = source_len
-            .saturating_add(metadata_len)
-            .saturating_add(u64::from(RANGE_BYTES))
-            .min(PREPARED_BYTES as u64);
-        if self
-            .leaves
-            .iter()
-            .filter(|entry| !entry.phase.settled())
-            .count()
-            >= MAX_PENDING_JOBS
-        {
-            return LeafPreparation::Pending;
-        }
-        let permits = u32::try_from(bytes).expect("invariant: a read uses at most PREPARED_BYTES");
-        let Ok(permit) = Arc::clone(&self.capacity).try_acquire_many_owned(permits) else {
-            return LeafPreparation::Pending;
-        };
-        let capacity = Arc::new(permit);
-        let Ok(metadata_start) = usize::try_from(descriptor.metadata_start) else {
-            return LeafPreparation::Failed(
-                "Markdown source offset exceeds this platform".to_owned(),
-            );
-        };
-        let Ok(metadata_end) = usize::try_from(descriptor.metadata_end) else {
-            return LeafPreparation::Failed(
-                "Markdown source offset exceeds this platform".to_owned(),
-            );
-        };
-        let collector =
-            match RangeCollector::new(source.header.metadata.clone(), metadata_start..metadata_end)
-            {
-                Ok(value) => value,
-                Err(error) => return LeafPreparation::Failed(error),
-            };
-        let generation = self.next_generation();
-        self.leaves.push_back(LeafEntry {
-            key: key.to_owned(),
-            kind,
-            source: source.clone(),
-            descriptor,
-            generation,
-            capacity: Some(capacity),
-            phase: LeafPhase::Metadata(collector),
-            task: None,
+        let current = self.leaves.get(key).is_some_and(|entry| {
+            entry.source.owner == source.owner
+                && entry.kind == kind
+                && Self::same_provider(&entry.source.provider, &source.provider)
+                && entry.source.header.source == source.header.source
+                && entry.descriptor == descriptor
         });
-        self.advance_leaf(key);
-        LeafPreparation::Pending
-    }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one step of the stored leaf state machine, issuing the next page or parse request"
-    )]
-    fn advance_leaf(&mut self, key: &str) -> bool {
-        let Some(index) = self.leaves.iter().position(|entry| entry.key == key) else {
-            return false;
-        };
-        let entry = &mut self.leaves[index];
-        if entry.task.is_some() || !entry.source.provider.is_available() {
-            return false;
-        }
-        let request = match &entry.phase {
-            LeafPhase::Metadata(collector) | LeafPhase::Source { collector, .. } => collector
-                .next_request()
-                .map(|(offset, limit)| (collector.reference.clone(), offset, limit)),
-            LeafPhase::WaitingWorker(_)
-            | LeafPhase::Working
-            | LeafPhase::Published(_)
-            | LeafPhase::Ready(_)
-            | LeafPhase::RemarkWaiting { .. }
-            | LeafPhase::Remarking(_)
-            | LeafPhase::Failed(_) => None,
-        };
-        if let Some((reference, offset, limit)) = request {
-            let Some(future) = entry
-                .source
-                .provider
-                .content_range(reference, offset, limit)
-            else {
-                return false;
-            };
-            let generation = entry.generation;
-            let key = key.to_owned();
-            let sender = self.delivery.sender();
-            let capacity = Arc::clone(entry.capacity.as_ref().unwrap_or_else(|| {
-                panic!("invariant: leaf {key} holds capacity while it collects")
-            }));
-            entry.task = Some(
-                runtime::runtime()
-                    .spawn(async move {
-                        let _capacity = capacity;
-                        let result = future.await.map_err(|error| error.to_string());
-                        sender
-                            .offer(Completion::Range {
-                                key,
-                                generation,
-                                result,
-                            })
-                            .await;
-                    })
-                    .abort_handle(),
+        if !current {
+            let generation = self.next_generation();
+            self.leaves.insert(
+                key.to_owned(),
+                LeafEntry {
+                    kind,
+                    source: source.clone(),
+                    descriptor: descriptor.clone(),
+                    generation,
+                    phase: LeafPhase::Fetching,
+                },
             );
-            return false;
+            self.fetch(key, source, &descriptor);
         }
-        if !matches!(
-            entry.phase,
-            LeafPhase::WaitingWorker(_) | LeafPhase::RemarkWaiting { .. }
-        ) {
-            return false;
+        let entry = self
+            .leaves
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("invariant: a prepared leaf {key} has an entry"));
+        match &entry.phase {
+            LeafPhase::Ready(leaf) | LeafPhase::Remarking { shown: leaf, .. } => {
+                LeafPreparation::Ready(Rc::clone(leaf))
+            }
+            LeafPhase::Failed(error) => LeafPreparation::Failed(error.clone()),
+            LeafPhase::Fetching | LeafPhase::Working { .. } => LeafPreparation::Pending,
         }
-        let queue = match self.worker.get_or_insert_with(preparation_worker) {
-            Ok(queue) => queue.clone(),
-            Err(error) => return refuse(entry, &diagnostics::chain(error)),
-        };
-        let slot = match queue.try_reserve() {
-            Ok(slot) => slot,
-            Err(tokio::sync::mpsc::error::TrySendError::Full(())) => return false,
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => {
-                return refuse(entry, "Markdown preparation worker stopped");
+    }
+
+    fn fetch(&mut self, key: &str, source: &StoredSource, wanted: &SourceLeafDescriptor) {
+        let index = self
+            .index_of(source)
+            .unwrap_or_else(|| panic!("invariant: leaf {key} belongs to a current source"));
+        let entry = &mut self.indices[index];
+        if !entry.frames.covers(wanted.ordinal) {
+            let descriptors = frame_around(wanted, u64::from(RANGE_BYTES), true, |ordinal| {
+                (!entry.frames.covers(ordinal))
+                    .then(|| entry.descriptor(ordinal).cloned())
+                    .flatten()
+            });
+            let requested = entry.frames.request(
+                &FrameRequest {
+                    descriptors: &descriptors,
+                    metadata: Some(&source.header.metadata),
+                    source: &source.header.source,
+                },
+                &Route {
+                    provider: &entry.provider,
+                    owner: &entry.owner,
+                    revision: entry.revision,
+                    sender: self.delivery.sender(),
+                },
+            );
+            if let Err(cause) = requested {
+                self.fail(key, cause);
+                return;
             }
+        }
+        self.begin(key);
+    }
+
+    fn begin(&mut self, key: &str) {
+        let Some(entry) = self
+            .leaves
+            .get(key)
+            .filter(|entry| matches!(entry.phase, LeafPhase::Fetching))
+        else {
+            return;
         };
-        let (input, capacity) = match std::mem::replace(&mut entry.phase, LeafPhase::Working) {
-            LeafPhase::WaitingWorker(input) => (
-                input,
-                Some(Arc::clone(entry.capacity.as_ref().unwrap_or_else(|| {
-                    panic!("invariant: leaf {key} holds capacity while it waits for the worker")
-                }))),
-            ),
-            LeafPhase::RemarkWaiting {
-                shown,
-                input,
-                decided,
-            } => {
-                let input = if Arc::ptr_eq(&decided, &self.vocabulary) {
-                    input
-                } else {
-                    match shown.revision(key, &self.vocabulary) {
-                        Revision::Kept => {
-                            entry.phase = LeafPhase::Ready(shown);
-                            return false;
-                        }
-                        Revision::Remark(input) => input,
-                    }
-                };
-                entry.phase = LeafPhase::Remarking(shown);
-                (input, None)
-            }
-            LeafPhase::Metadata(_)
-            | LeafPhase::Source { .. }
-            | LeafPhase::Working
-            | LeafPhase::Published(_)
-            | LeafPhase::Ready(_)
-            | LeafPhase::Remarking(_)
-            | LeafPhase::Failed(_) => {
-                unreachable!("invariant: leaf {key} reserved the worker while it waits for it")
-            }
-        };
+        let input = self.index_of(&entry.source).and_then(|index| {
+            let frames = &self.indices[index].frames;
+            Some(PreparationInput::Fetched {
+                metadata: frames.metadata(&entry.descriptor)?,
+                source: frames.source(&entry.descriptor)?,
+            })
+        });
+        if let Some(input) = input {
+            self.work(key, input);
+        }
+    }
+
+    fn fail(&mut self, key: &str, cause: String) {
+        if let Some(entry) = self.leaves.get_mut(key) {
+            entry.phase = LeafPhase::Failed(cause);
+        }
+    }
+
+    fn work(&mut self, key: &str, input: PreparationInput) {
+        let entry = self
+            .leaves
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("invariant: leaf {key} is prepared while it has an entry"));
+        let shown = entry.phase.shown().cloned();
         let descriptor = entry.descriptor.clone();
         let message = match entry.kind {
             LeafKind::Plain => None,
             LeafKind::Message { images } => Some((Arc::clone(&self.vocabulary), images)),
         };
+        let vocabulary = message
+            .as_ref()
+            .map(|(vocabulary, _)| Arc::clone(vocabulary));
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let job_key = key.to_owned();
+        let started = self.engine.run(move || {
+            if !reply.is_closed() {
+                let job = LeafJob {
+                    key: &job_key,
+                    descriptor: &descriptor,
+                    message: message
+                        .as_ref()
+                        .map(|(vocabulary, images)| (vocabulary, *images)),
+                };
+                let result = prepare_parts(&job, &input).map_err(|error| {
+                    Box::new(FailedPreparation {
+                        error,
+                        retry: Some(input),
+                    })
+                });
+                if reply.send(result).is_err() {
+                    tracing::debug!(leaf = job_key, "the prepared leaf is no longer wanted");
+                }
+            }
+            std::future::ready(())
+        });
+        if let Err(error) = started {
+            let cause = diagnostics::chain(&error);
+            match shown {
+                Some(shown) => {
+                    tracing::warn!(
+                        leaf = key,
+                        error = %cause,
+                        "mark a stored message leaf again; keeping the shown leaf"
+                    );
+                    entry.phase = LeafPhase::Ready(shown);
+                }
+                None => entry.phase = LeafPhase::Failed(cause),
+            }
+            return;
+        }
         let generation = entry.generation;
         let key = key.to_owned();
         let sender = self.delivery.sender();
-        let (reply, receiver) = tokio::sync::oneshot::channel();
-        let job_key = key.clone();
-        let attempted = message
-            .as_ref()
-            .map(|(vocabulary, _)| Arc::clone(vocabulary));
-        let job: WorkerJob = Box::new(move |engine| {
-            if reply.is_closed() {
-                return;
-            }
-            let job = LeafJob {
-                key: &job_key,
-                descriptor: &descriptor,
-                message: message
-                    .as_ref()
-                    .map(|(vocabulary, images)| (vocabulary, *images)),
-            };
-            let result = prepare_parts(&job, &input, engine).map_err(|error| {
-                Box::new(FailedPreparation {
-                    error,
-                    retry: Some(input),
-                })
+        let task = Task::spawn(async move {
+            let result = receiver.await.unwrap_or_else(|source| {
+                Err(Box::new(FailedPreparation {
+                    error: PrepareLeafError::WorkerStopped {
+                        leaf: key.clone(),
+                        source,
+                    },
+                    retry: None,
+                }))
             });
-            match reply.send((result, capacity)) {
-                Ok(()) | Err((_, _)) => {}
-            }
-        });
-        slot.send(job);
-        entry.task = Some(
-            runtime::runtime()
-                .spawn(async move {
-                    let (result, capacity) = match receiver.await {
-                        Ok((result, capacity)) => (result, capacity),
-                        Err(source) => (
-                            Err(Box::new(FailedPreparation {
-                                error: PrepareLeafError::WorkerStopped {
-                                    leaf: key.clone(),
-                                    source,
-                                },
-                                retry: None,
-                            })),
-                            None,
-                        ),
-                    };
-                    sender
-                        .offer(Completion::Prepared {
-                            key,
-                            generation,
-                            result,
-                            vocabulary: attempted,
-                            _worker: None,
-                            _capacity: capacity,
-                        })
-                        .await;
+            sender
+                .offer(Completion::Prepared {
+                    key,
+                    generation,
+                    vocabulary,
+                    result,
                 })
-                .abort_handle(),
-        );
-        false
+                .await;
+        });
+        entry.phase = match shown {
+            Some(shown) => LeafPhase::Remarking { shown, _task: task },
+            None => LeafPhase::Working { _task: task },
+        };
     }
 
     fn publish(
@@ -1426,24 +1054,15 @@ impl StoredOwner {
         attempted: Option<&Arc<artisan_mentions::MessageVocabulary>>,
         result: Result<Box<PreparedParts>, Box<FailedPreparation>>,
     ) -> Option<StoredUpdate> {
-        let index = self.leaves.iter().position(|entry| {
-            entry.key == key
-                && entry.generation == generation
-                && entry.source.provider.is_available()
-        })?;
-        let entry = &mut self.leaves[index];
-        entry.task = None;
+        let entry = self
+            .leaves
+            .get_mut(&key)
+            .filter(|entry| entry.generation == generation)?;
         let ordinal = leaf_ordinal(&key, entry.descriptor.ordinal);
         let shown = match &entry.phase {
-            LeafPhase::Remarking(shown) => Some(Rc::clone(shown)),
-            LeafPhase::Working => None,
-            LeafPhase::Metadata(_)
-            | LeafPhase::Source { .. }
-            | LeafPhase::WaitingWorker(_)
-            | LeafPhase::Published(_)
-            | LeafPhase::Ready(_)
-            | LeafPhase::RemarkWaiting { .. }
-            | LeafPhase::Failed(_) => {
+            LeafPhase::Remarking { shown, .. } => Some(Rc::clone(shown)),
+            LeafPhase::Working { .. } => None,
+            LeafPhase::Fetching | LeafPhase::Ready(_) | LeafPhase::Failed(_) => {
                 unreachable!(
                     "invariant: leaf {key} publishes only the preparation it is waiting for"
                 )
@@ -1455,10 +1074,10 @@ impl StoredOwner {
             Err(failed) => {
                 let FailedPreparation { error, retry } = *failed;
                 if let Some(input) = retry.filter(|_| obsolete) {
-                    entry.phase = requeued(&key, shown, input, &self.vocabulary);
+                    self.prepare_again(&key, shown.as_ref(), input);
                     return None;
                 }
-                let described = described(&error);
+                let described = diagnostics::chain(&error);
                 tracing::warn!(
                     leaf = key,
                     error = described,
@@ -1469,7 +1088,6 @@ impl StoredOwner {
                     return None;
                 }
                 entry.phase = LeafPhase::Failed(described);
-                entry.capacity = None;
                 return Some(StoredUpdate::Leaf { key, ordinal });
             }
         };
@@ -1477,11 +1095,10 @@ impl StoredOwner {
             && let Revision::Remark(input) =
                 mentions.revision(&key, &parts.source, &self.vocabulary)
         {
-            entry.phase = requeued(&key, shown, input, &self.vocabulary);
+            self.prepare_again(&key, shown.as_ref(), input);
             return None;
         }
-        entry.capacity = None;
-        entry.phase = LeafPhase::Published(Rc::new(StoredLeaf {
+        entry.phase = LeafPhase::Ready(Rc::new(StoredLeaf {
             descriptor: entry.descriptor.clone(),
             source: parts.source,
             context: parts.context,
@@ -1491,11 +1108,11 @@ impl StoredOwner {
             proof: LeafProof {
                 provider: entry.source.provider.clone(),
                 owner: entry.source.owner.clone(),
+                key: key.clone(),
                 reference: entry.source.header.source.clone(),
                 descriptor: entry.descriptor.clone(),
                 generation,
             },
-            resident_bytes: parts.bytes,
         }));
         Some(match shown {
             Some(_) => StoredUpdate::Remarked { key, ordinal },
@@ -1503,193 +1120,148 @@ impl StoredOwner {
         })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one match applying every kind of completed index, page and leaf delivery"
-    )]
-    pub fn drain(&mut self) -> Vec<StoredUpdate> {
-        self.indices.retain(|entry| entry.provider.is_available());
-        self.leaves
-            .retain(|entry| entry.source.provider.is_available());
-        self.pages.retain(|(provider, _)| provider.is_available());
-        let mut updates = Vec::new();
-        let completed = self.delivery.drain();
-        if !completed.is_empty() {
-            self.trim_leaves();
+    fn prepare_again(
+        &mut self,
+        key: &str,
+        shown: Option<&Rc<StoredLeaf>>,
+        input: PreparationInput,
+    ) {
+        let input = match shown {
+            None => input,
+            Some(shown) => match shown.revision(key, &self.vocabulary) {
+                Revision::Remark(input) => input,
+                Revision::Kept => {
+                    if let Some(entry) = self.leaves.get_mut(key) {
+                        entry.phase = LeafPhase::Ready(Rc::clone(shown));
+                    }
+                    return;
+                }
+            },
+        };
+        self.work(key, input);
+    }
+
+    fn accept_index(
+        &mut self,
+        owner: String,
+        revision: u64,
+        offset: Option<u64>,
+        result: Result<SourceIndexRange, String>,
+    ) -> Option<StoredUpdate> {
+        let entry = self
+            .indices
+            .iter_mut()
+            .find(|entry| entry.owner == owner && entry.revision == revision)?;
+        let validated = result.and_then(|page| {
+            validate_page(&entry.reference, entry.format, offset, &page)?;
+            Ok(page)
+        });
+        match (offset, validated) {
+            (None, Ok(page)) => {
+                entry.phase = IndexPhase::Ready(StoredSource {
+                    provider: entry.provider.clone(),
+                    header: Arc::new(page.index.clone()),
+                    revision,
+                    owner: owner.clone(),
+                });
+                entry.pages.insert(page.start, page);
+            }
+            (None, Err(error)) => entry.phase = IndexPhase::Failed(error),
+            (Some(start), validated) => {
+                let fetch = entry.fetches.iter_mut().find(|fetch| {
+                    fetch.start == start && matches!(fetch.state, FetchState::Loading { .. })
+                })?;
+                let IndexPhase::Ready(source) = &entry.phase else {
+                    unreachable!("page {start} of {owner} fetched before its index")
+                };
+                match validated {
+                    Ok(page) if page.index == *source.header => {
+                        entry.fetches.retain(|fetch| fetch.start != start);
+                        entry.pages.insert(page.start, page);
+                    }
+                    Ok(_) => {
+                        fetch.state = FetchState::Failed(
+                            "Markdown descriptor page does not match its immutable source"
+                                .to_owned(),
+                        );
+                    }
+                    Err(error) => fetch.state = FetchState::Failed(error),
+                }
+            }
         }
-        for completion in completed {
+        Some(StoredUpdate::Index { owner, revision })
+    }
+
+    fn accept_range(&mut self, arrival: Arrival) -> Vec<StoredUpdate> {
+        let Some(entry) = self
+            .indices
+            .iter_mut()
+            .find(|entry| entry.owner == arrival.owner && entry.revision == arrival.revision)
+        else {
+            return Vec::new();
+        };
+        let update = entry.frames.accept(
+            arrival,
+            &Route {
+                provider: &entry.provider,
+                owner: &entry.owner,
+                revision: entry.revision,
+                sender: self.delivery.sender(),
+            },
+        );
+        let owner = entry.owner.clone();
+        let waiting = |leaves: &HashMap<String, LeafEntry>, range: &Range<u64>| {
+            let mut waiting: Vec<_> = leaves
+                .iter()
+                .filter(|(_, leaf)| {
+                    leaf.source.owner == owner
+                        && matches!(leaf.phase, LeafPhase::Fetching)
+                        && range.contains(&leaf.descriptor.ordinal)
+                })
+                .map(|(key, leaf)| (leaf.descriptor.ordinal, key.clone()))
+                .collect();
+            waiting.sort_unstable();
+            waiting
+        };
+        match update {
+            FrameUpdate::Waiting => Vec::new(),
+            FrameUpdate::Ready(range) => {
+                for (_, key) in waiting(&self.leaves, &range) {
+                    self.begin(&key);
+                }
+                Vec::new()
+            }
+            FrameUpdate::Failed { leaves, cause } => waiting(&self.leaves, &leaves)
+                .into_iter()
+                .map(|(ordinal, key)| {
+                    self.fail(&key, cause.clone());
+                    StoredUpdate::Leaf {
+                        ordinal: leaf_ordinal(&key, ordinal),
+                        key,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    pub fn drain(&mut self) -> Vec<StoredUpdate> {
+        self.forget_disconnected();
+        let mut updates = Vec::new();
+        for completion in self.delivery.drain() {
             match completion {
                 Completion::Index {
                     owner,
                     revision,
                     offset,
                     result,
-                } => {
-                    let Some(entry) = self.indices.iter_mut().find(|entry| {
-                        entry.owner == owner
-                            && entry.revision == revision
-                            && entry.provider.is_available()
-                    }) else {
-                        continue;
-                    };
-                    let validated = result.and_then(|page| {
-                        validate_page(&entry.reference, entry.format, offset, &page)?;
-                        Ok(Arc::new(page))
-                    });
-                    let provider = entry.provider.clone();
-                    let remembered = match (offset, validated) {
-                        (None, Ok(page)) => {
-                            entry.phase = IndexPhase::Ready(StoredSource {
-                                provider: provider.clone(),
-                                header: Arc::new(page.index.clone()),
-                                revision,
-                                owner: owner.clone(),
-                            });
-                            Some(page)
-                        }
-                        (None, Err(error)) => {
-                            entry.phase = IndexPhase::Failed(error);
-                            None
-                        }
-                        (Some(start), validated) => {
-                            let Some(fetch) = entry.fetches.iter_mut().find(|fetch| {
-                                fetch.start == start
-                                    && matches!(fetch.state, FetchState::Loading { .. })
-                            }) else {
-                                continue;
-                            };
-                            let IndexPhase::Ready(source) = &entry.phase else {
-                                unreachable!("page {start} of {owner} fetched before its index")
-                            };
-                            match validated {
-                                Ok(page) if source.holds(&provider, &page) => {
-                                    entry.fetches.retain(|fetch| fetch.start != start);
-                                    Some(page)
-                                }
-                                Ok(_) => {
-                                    fetch.state = FetchState::Failed(
-                                        "Markdown descriptor page does not match its immutable source"
-                                            .to_owned(),
-                                    );
-                                    None
-                                }
-                                Err(error) => {
-                                    fetch.state = FetchState::Failed(error);
-                                    None
-                                }
-                            }
-                        }
-                    };
-                    if let Some(page) = remembered {
-                        self.remember_page(provider, page);
-                    }
-                    updates.push(StoredUpdate::Index { owner, revision });
-                }
-                Completion::Range {
-                    key,
-                    generation,
-                    result,
-                } => {
-                    let Some(entry) = self.leaves.iter_mut().find(|entry| {
-                        entry.key == key
-                            && entry.generation == generation
-                            && entry.source.provider.is_available()
-                    }) else {
-                        continue;
-                    };
-                    entry.task = None;
-                    let phase = std::mem::replace(&mut entry.phase, LeafPhase::Working);
-                    entry.phase = match (phase, result) {
-                        (_, Err(error)) => LeafPhase::Failed(error),
-                        (LeafPhase::Metadata(mut collector), Ok(page)) => {
-                            match collector.push(&page) {
-                                Err(error) => LeafPhase::Failed(error),
-                                Ok(()) if collector.next_request().is_some() => {
-                                    LeafPhase::Metadata(collector)
-                                }
-                                Ok(()) => {
-                                    match collector.finish().and_then(|metadata| {
-                                        let start = platform_offset(entry.descriptor.source_start)?;
-                                        let end = platform_offset(entry.descriptor.source_end)?;
-                                        Ok((
-                                            metadata,
-                                            RangeCollector::new(
-                                                entry.source.header.source.clone(),
-                                                start..end,
-                                            )?,
-                                        ))
-                                    }) {
-                                        Ok((metadata, collector))
-                                            if collector.next_request().is_some() =>
-                                        {
-                                            LeafPhase::Source {
-                                                metadata,
-                                                collector,
-                                            }
-                                        }
-                                        Ok((metadata, collector)) => match collector.finish() {
-                                            Ok(source) => LeafPhase::WaitingWorker(
-                                                PreparationInput::Fetched { metadata, source },
-                                            ),
-                                            Err(error) => LeafPhase::Failed(error),
-                                        },
-                                        Err(error) => LeafPhase::Failed(error),
-                                    }
-                                }
-                            }
-                        }
-                        (
-                            LeafPhase::Source {
-                                metadata,
-                                mut collector,
-                            },
-                            Ok(page),
-                        ) => match collector.push(&page) {
-                            Err(error) => LeafPhase::Failed(error),
-                            Ok(()) if collector.next_request().is_some() => LeafPhase::Source {
-                                metadata,
-                                collector,
-                            },
-                            Ok(()) => match collector.finish() {
-                                Ok(source) => LeafPhase::WaitingWorker(PreparationInput::Fetched {
-                                    metadata,
-                                    source,
-                                }),
-                                Err(error) => LeafPhase::Failed(error),
-                            },
-                        },
-                        (other, Ok(_)) => other,
-                    };
-                    if matches!(entry.phase, LeafPhase::Failed(_)) {
-                        entry.capacity = None;
-                        updates.push(StoredUpdate::Leaf {
-                            key: key.clone(),
-                            ordinal: leaf_ordinal(&key, entry.descriptor.ordinal),
-                        });
-                    }
-                }
+                } => updates.extend(self.accept_index(owner, revision, offset, result)),
+                Completion::Range(arrival) => updates.extend(self.accept_range(arrival)),
                 Completion::Prepared {
                     key,
                     generation,
                     result,
                     vocabulary,
-                    _worker,
-                    _capacity,
                 } => updates.extend(self.publish(key, generation, vocabulary.as_ref(), result)),
-            }
-        }
-        let keys: Vec<_> = self
-            .leaves
-            .iter()
-            .filter(|entry| entry.task.is_none() && entry.phase.advances())
-            .map(|entry| entry.key.clone())
-            .collect();
-        for key in keys {
-            if self.advance_leaf(&key)
-                && let Some(entry) = self.leaves.iter().find(|entry| entry.key == key)
-            {
-                let ordinal = leaf_ordinal(&key, entry.descriptor.ordinal);
-                updates.push(StoredUpdate::Leaf { key, ordinal });
             }
         }
         updates

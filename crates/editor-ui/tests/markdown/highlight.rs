@@ -1,5 +1,10 @@
-use super::{Grammar, tokens};
-use crate::ui::markdown::CodeTokenKind;
+use super::Grammar;
+use crate::ui::markdown::worker::finish;
+use crate::ui::markdown::{CodeToken, CodeTokenKind};
+
+fn tokens(grammar: Grammar, source: &str) -> Vec<CodeToken> {
+    finish(super::tokens(grammar, source))
+}
 
 fn kind_of(tag: &str, source: &str, needle: &str) -> Option<CodeTokenKind> {
     let grammar = Grammar::from_tag(tag).unwrap_or_else(|| panic!("no grammar for `{tag}`"));

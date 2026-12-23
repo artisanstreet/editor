@@ -3,7 +3,7 @@ use super::{Part, RealizeRowError, RowFactory, Staleness, user_bubble};
 use crate::conversation::fold::{self, Slot};
 use crate::conversation::live::LiveBinding;
 use crate::conversation::presentation::{
-    BodyError, BodyKey, BodyText, MarkdownOwners, MarkdownRender, PreparedProjectedRow,
+    BodyError, BodyKey, BodySource, BodyText, MarkdownOwners, MarkdownRender, PreparedProjectedRow,
 };
 use crate::conversation::view::reveal::{MountedReveal, RevealHandle};
 use aqua_ui::element::Element;
@@ -49,8 +49,8 @@ impl RowFactory {
             item: id.clone(),
             slot,
         };
-        let shape_count = self.shape_counts.get(&key).copied();
-        let sealed = shape_count.is_some_and(|count| block + 1 < count);
+        let shape = self.loaded.get(&key).map(|loaded| &loaded.source);
+        let sealed = shape.is_some_and(|shape| block + 1 < shape.len());
         let fresh =
             slot == Slot::Prose && row.model.ui.get(id).is_some_and(|ui| ui.fresh(self.now));
         if !(reveal.is_some() || (!running && !fresh)) {
@@ -63,25 +63,26 @@ impl RowFactory {
         };
         let live = self.prose_live(cx, id, running, saved)?;
         self.content_keyed
-            .set(shape_count.is_some() && (live.is_none() || sealed));
-        let live_source = live
+            .set(shape.is_some() && (live.is_none() || sealed));
+        let bytes = live
             .as_ref()
-            .map(|binding| self.live_text(&binding.text))
-            .or_else(|| {
-                saved
-                    .filter(|_| running)
-                    .map(|text| self.inline_text(item, text))
-            });
-        let source = live_source
-            .as_ref()
-            .map(BodyText::Streaming)
-            .or_else(|| {
-                saved.map(|text| match super::blobs::sent_images(item).len() {
-                    0 => BodyText::Borrowed(text),
-                    images => BodyText::Sent { text, images },
-                })
-            })
+            .map(|binding| binding.text.len_bytes())
+            .or_else(|| saved.map(str::len))
             .ok_or(RealizeRowError::Unavailable(Part::LiveSource))?;
+        let live_text = match (shape.filter(|shape| shape.source_bytes() == bytes), &live) {
+            (None, Some(binding)) => Some(self.live_text(&binding.text)),
+            (Some(_), _) | (None, None) => None,
+        };
+        let text = shape
+            .filter(|shape| shape.source_bytes() == bytes)
+            .map(BodySource::Shaped)
+            .or_else(|| live_text.as_deref().or(saved).map(BodySource::Text))
+            .ok_or(RealizeRowError::Unavailable(Part::LiveSource))?;
+        let source = match super::blobs::sent_images(item).len() {
+            _ if running => BodyText::Streaming(text),
+            0 => BodyText::Settled(text),
+            images => BodyText::Sent { text, images },
+        };
         self.begin_prose_reveal(reveal, item, running && !sealed);
         let body = ProseBody {
             key,
@@ -114,7 +115,7 @@ impl RowFactory {
             Some(engine) => engine,
             absent @ None => absent.insert(editor_ui::markdown::MarkdownEngine::new()),
         };
-        let shaped = self.shape_counts.contains_key(&body.key);
+        let shaped = self.loaded.contains_key(&body.key);
         let (count, revision) = match self.prepare_prose(&mut owners, engine, body, reveal)? {
             Preparation::Empty => {
                 drop(owners);
@@ -158,6 +159,7 @@ impl RowFactory {
                 body.live.clone().filter(|_| !body.sealed),
             )
         } else {
+            row_owner.inline_leaf.replace(Some(prepared.lease));
             prepared.row
         };
         out.batches = prepared.batches;
@@ -252,7 +254,7 @@ impl RowFactory {
                 body.key.slot,
                 element,
                 editor_ui::chat_bubble::SegmentPosition::for_index(block, count),
-                body.source.as_str().is_empty(),
+                body.source.source().is_empty(),
             )
         } else if let Some(notice) = preview_notice {
             aqua_ui::element::Container::new()
@@ -347,7 +349,10 @@ impl RowFactory {
                     }
                     let copy_source = super::super::source_actions::CopySource::from_parts(
                         body.live.as_ref().map(|binding| Arc::clone(&binding.text)),
-                        Arc::from(source.as_str()),
+                        match source.source() {
+                            BodySource::Text(text) => Arc::from(text),
+                            BodySource::Shaped(shape) => Arc::from(shape.source()),
+                        },
                     );
                     Ok(Preparation::Failed(
                         super::super::source_actions::failed_body(
@@ -406,7 +411,7 @@ impl RowFactory {
         let (body_key, item, source, block) = (
             body.key.clone(),
             body.item,
-            body.source.as_str(),
+            body.source.source(),
             body.block,
         );
         let slot = body_key.slot;

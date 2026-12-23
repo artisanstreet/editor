@@ -1,3 +1,4 @@
+use super::worker::Turn;
 use super::{CodeToken, CodeTokenKind, merge_token};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
@@ -286,7 +287,12 @@ fn sources(
     }
 }
 
-pub(crate) fn tokens(grammar: Grammar, source: &str) -> Vec<CodeToken> {
+#[expect(
+    clippy::future_not_send,
+    reason = "the worker that takes the source also runs the whole future"
+)]
+pub(crate) async fn tokens(grammar: Grammar, source: &str) -> Vec<CodeToken> {
+    let mut turn = Turn::begin();
     let mut highlighter = Highlighter::new();
     let events = highlighter
         .highlight(
@@ -302,6 +308,7 @@ pub(crate) fn tokens(grammar: Grammar, source: &str) -> Vec<CodeToken> {
     let mut open: Vec<CodeTokenKind> = Vec::new();
     let mut tokens = Vec::new();
     for event in events {
+        turn.pause().await;
         match event.unwrap_or_else(|error| {
             panic!("invariant: an uncancelled {grammar:?} highlight runs to the end: {error}")
         }) {

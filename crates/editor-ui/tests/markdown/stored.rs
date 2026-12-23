@@ -1,6 +1,8 @@
+use super::frames::Part;
 use super::*;
 use crate::ui::markdown::presenter::BodyServices;
 use crate::ui::markdown::presenter::RevealSlot;
+use crate::ui::markdown::presenter::SelectionPlace;
 use crate::ui::markdown::presenter::{MarkdownPresenter, PresenterError, StoredProjectedMarkdown};
 use crate::ui::markdown::visual::BodyContext;
 use crate::ui::markdown::visual::BodyTone;
@@ -43,33 +45,83 @@ type PreparedLeaf = (
     bool,
     IndexedLeafContent,
     Arc<str>,
-    usize,
 );
 
-fn parts(
-    (leaf_context, table_continues, content, source, bytes): PreparedLeaf,
-) -> Box<PreparedParts> {
+fn parts((leaf_context, table_continues, content, source): PreparedLeaf) -> Box<PreparedParts> {
     Box::new(PreparedParts {
         context: leaf_context,
         table_continues,
         content,
         mentions: LeafMentions::Plain,
         source,
-        bytes,
     })
 }
 
-fn cached_source(provider: ScopedSourceProvider) -> (StoredOwner, StoredSource) {
-    let reference = ContentRef::from_text("abc");
-    let metadata = ContentRef::from_text("{}");
+fn deliver(owner: &mut StoredOwner, completion: Completion) -> Vec<StoredUpdate> {
+    runtime::runtime()
+        .block_on(owner.delivery.sender().send(completion))
+        .unwrap();
+    owner.drain()
+}
+
+fn loaded_source(
+    provider: ScopedSourceProvider,
+    page: SourceIndexRange,
+) -> (StoredOwner, StoredSource) {
     let mut owner = StoredOwner::default();
-    owner.remember_page(provider.clone(), Arc::new(page(&reference, &metadata)));
-    let StoredPreparation::Ready(source) =
-        owner.ensure("row", provider, reference, SourceIndexFormat::Markdown)
-    else {
-        panic!("expected cached page")
+    let (reference, format) = (page.index.source.clone(), page.index.format);
+    assert!(matches!(
+        owner.ensure("row", provider.clone(), reference.clone(), format),
+        StoredPreparation::Pending
+    ));
+    let revision = owner.indices[0].revision;
+    deliver(
+        &mut owner,
+        Completion::Index {
+            owner: "row".into(),
+            revision,
+            offset: None,
+            result: Ok(page),
+        },
+    );
+    let StoredPreparation::Ready(source) = owner.ensure("row", provider, reference, format) else {
+        panic!("expected a loaded page")
     };
     (owner, source)
+}
+
+fn two_leaf_source(provider: ScopedSourceProvider) -> (StoredOwner, StoredSource) {
+    loaded_source(
+        provider,
+        page(&ContentRef::from_text("abc"), &ContentRef::from_text("{}")),
+    )
+}
+
+fn working(owner: &mut StoredOwner, source: &StoredSource, key: &str, ordinal: usize) -> u64 {
+    let descriptor = owner.descriptor(source, ordinal).unwrap().clone();
+    let generation = owner.next_generation();
+    owner.leaves.insert(
+        key.into(),
+        LeafEntry {
+            kind: LeafKind::Plain,
+            source: source.clone(),
+            descriptor,
+            generation,
+            phase: LeafPhase::Working {
+                _task: Task::spawn(std::future::pending()),
+            },
+        },
+    );
+    generation
+}
+
+fn finished(key: &str, generation: u64, result: PreparedLeaf) -> Completion {
+    Completion::Prepared {
+        key: key.into(),
+        generation,
+        vocabulary: None,
+        result: Ok(parts(result)),
+    }
 }
 
 fn prepared(
@@ -77,32 +129,38 @@ fn prepared(
     source: &StoredSource,
     key: &str,
     ordinal: usize,
-    generation: u64,
     result: PreparedLeaf,
 ) -> LeafPreparation {
-    let descriptor = owner.descriptor(source, ordinal).unwrap().clone();
-    owner.leaves.push_back(LeafEntry {
-        key: key.into(),
-        kind: LeafKind::Plain,
-        source: source.clone(),
-        descriptor,
-        generation,
-        capacity: None,
-        phase: LeafPhase::Working,
-        task: None,
-    });
-    runtime::runtime()
-        .block_on(owner.delivery.sender().send(Completion::Prepared {
-            key: key.into(),
-            generation,
-            _worker: None,
-            _capacity: None,
-            vocabulary: None,
-            result: Ok(parts(result)),
-        }))
-        .unwrap();
-    owner.drain();
+    let generation = working(owner, source, key, ordinal);
+    deliver(owner, finished(key, generation, result));
     owner.leaf(key, source, ordinal)
+}
+
+fn answer(
+    owner: &mut StoredOwner,
+    frame: u64,
+    part: Part,
+    whole: &str,
+    range: Range<usize>,
+) -> Vec<StoredUpdate> {
+    let revision = owner.indices[0].revision;
+    let reference = ContentRef::from_text(whole);
+    deliver(
+        owner,
+        Completion::Range(Arrival {
+            owner: "row".into(),
+            revision,
+            frame,
+            part,
+            result: Ok(ContentRange {
+                id: reference.id,
+                total: reference.bytes,
+                start: range.start as u64,
+                end: range.end as u64,
+                text: slice(whole, range).to_owned(),
+            }),
+        }),
+    )
 }
 
 fn render_leaf(
@@ -268,11 +326,7 @@ fn hold_fetch(owner: &mut StoredOwner, start: u64) {
     owner.indices[0].fetches = vec![PageFetch {
         start,
         state: FetchState::Loading {
-            _task: Task(
-                runtime::runtime()
-                    .spawn(std::future::pending::<()>())
-                    .abort_handle(),
-            ),
+            _task: Task::spawn(std::future::pending()),
         },
     }];
 }
@@ -283,44 +337,15 @@ fn deliver_page(
     offset: u64,
     result: Result<SourceIndexRange, String>,
 ) -> Vec<StoredUpdate> {
-    runtime::runtime()
-        .block_on(owner.delivery.sender().send(Completion::Index {
+    deliver(
+        owner,
+        Completion::Index {
             owner: "row".into(),
             revision,
             offset: Some(offset),
             result,
-        }))
-        .unwrap();
-    owner.drain()
-}
-
-#[test]
-fn cached_pages_obey_global_and_per_source_capacity() {
-    let (_directory, _core, _config, provider) = owner_fixture();
-    let mut owner = StoredOwner::default();
-    let metadata = ContentRef::from_text("{}");
-    let source = ContentRef::from_text("abc");
-    for start in 0..=PAGES_PER_SOURCE as u64 {
-        let mut item = page(&source, &metadata);
-        item.start = start;
-        owner.remember_page(provider.clone(), Arc::new(item));
-    }
-    assert_eq!(owner.pages.len(), PAGES_PER_SOURCE);
-    assert_eq!(owner.pages.front().unwrap().1.start, 1);
-    for index in 0..MAX_CACHED_PAGES {
-        let item = page(
-            &ContentRef::from_text(&format!("source {index}")),
-            &metadata,
-        );
-        owner.remember_page(provider.clone(), Arc::new(item));
-    }
-    assert_eq!(owner.pages.len(), MAX_CACHED_PAGES);
-    assert!(
-        owner
-            .pages
-            .iter()
-            .all(|(_, page)| page.index.source != source)
-    );
+        },
+    )
 }
 
 #[test]
@@ -328,16 +353,7 @@ fn a_failed_page_reports_its_offset_and_cause_until_retried() {
     let (_directory, mut core, config, provider) = owner_fixture();
     let source = ContentRef::from_text("abc");
     let metadata = ContentRef::from_text("{}");
-    let mut owner = StoredOwner::default();
-    owner.remember_page(
-        provider.clone(),
-        Arc::new(long_page(&source, &metadata, 130, 66..130)),
-    );
-    let StoredPreparation::Ready(tail) =
-        owner.ensure("row", provider, source.clone(), SourceIndexFormat::Markdown)
-    else {
-        panic!("expected the cached tail page")
-    };
+    let (mut owner, tail) = loaded_source(provider, long_page(&source, &metadata, 130, 66..130));
     assert_eq!(tail.block_count(), 130);
     assert!(matches!(
         owner.page(&tail, 129),
@@ -394,78 +410,28 @@ fn a_failed_page_reports_its_offset_and_cause_until_retried() {
 }
 
 #[test]
-fn leaf_admission_precedes_collector_allocation() {
+fn only_the_awaited_preparation_is_published_and_a_leaf_lives_while_it_is_near_or_shown() {
     let (_directory, _core, _config, provider) = owner_fixture();
-    let source = ContentRef::from_text("abc");
-    let metadata = ContentRef::from_text("{}");
-    let mut owner = StoredOwner::default();
-    owner.remember_page(provider.clone(), Arc::new(page(&source, &metadata)));
-    let StoredPreparation::Ready(current) =
-        owner.ensure("row", provider, source, SourceIndexFormat::Markdown)
-    else {
-        panic!("expected cached page")
-    };
-    let held = Arc::clone(&owner.capacity)
-        .try_acquire_many_owned(u32::try_from(PREPARED_BYTES).expect("budget fits u32"))
-        .unwrap();
-    assert!(matches!(
-        owner.leaf("leaf", &current, 0),
-        LeafPreparation::Pending
-    ));
-    assert!(owner.leaves.is_empty());
-    drop(held);
-}
-
-#[test]
-fn publication_ignores_cancelled_jobs_and_only_evicts_unmounted_leaves() {
-    let (_directory, _core, _config, provider) = owner_fixture();
-    let (mut owner, source) = cached_source(provider);
-    let descriptor = owner.descriptor(&source, 0).unwrap().clone();
-    owner.leaves.push_back(LeafEntry {
-        key: "leaf".into(),
-        kind: LeafKind::Plain,
-        source: source.clone(),
-        descriptor,
-        generation: 9,
-        capacity: None,
-        phase: LeafPhase::Working,
-        task: None,
-    });
-    let make_result = || {
-        Ok(parts((
+    let (mut owner, source) = two_leaf_source(provider);
+    let generation = working(&mut owner, &source, "leaf", 0);
+    let result = || {
+        (
             artisan_markdown_index::LeafContext::default(),
             false,
             IndexedLeafContent::Block(super::super::Block::Html {
                 source: "abc".into(),
             }),
             Arc::<str>::from("abc"),
-            123,
-        )))
+        )
     };
-    runtime::runtime()
-        .block_on(owner.delivery.sender().send(Completion::Prepared {
-            key: "leaf".into(),
-            generation: 8,
-            result: make_result(),
-            vocabulary: None,
-            _worker: None,
-            _capacity: None,
-        }))
-        .unwrap();
-    assert_eq!(owner.drain(), <[StoredUpdate; 0]>::default());
-    assert!(matches!(owner.leaves[0].phase, LeafPhase::Working));
-    runtime::runtime()
-        .block_on(owner.delivery.sender().send(Completion::Prepared {
-            key: "leaf".into(),
-            generation: 9,
-            result: make_result(),
-            vocabulary: None,
-            _worker: None,
-            _capacity: None,
-        }))
-        .unwrap();
+    let stale = deliver(&mut owner, finished("leaf", generation - 1, result()));
+    assert_eq!(stale, <[StoredUpdate; 0]>::default());
+    assert!(matches!(
+        owner.leaf("leaf", &source, 0),
+        LeafPreparation::Pending
+    ));
     assert_eq!(
-        owner.drain(),
+        deliver(&mut owner, finished("leaf", generation, result())),
         vec![StoredUpdate::Leaf {
             key: "leaf".into(),
             ordinal: 0
@@ -475,102 +441,50 @@ fn publication_ignores_cancelled_jobs_and_only_evicts_unmounted_leaves() {
         panic!("expected published leaf")
     };
     let proof = held.proof().clone();
-    owner.cache_target = 1;
-    owner.trim_leaves();
+    owner.retire_outside(&source.owner, &(1..2));
     assert!(owner.leaf_is_current(&proof));
     drop(held);
-    owner.trim_leaves();
+    owner.drain();
+    owner.retire_outside(&source.owner, &(0..2));
+    assert!(owner.leaf_is_current(&proof));
+    owner.retire_outside(&source.owner, &(1..2));
     assert!(!owner.leaf_is_current(&proof));
+    assert!(owner.leaves.is_empty());
 }
 
 #[test]
-fn worker_reuses_engine_across_jobs() {
-    let worker = preparation_worker().unwrap();
-    let (send, receive) = std::sync::mpsc::channel();
-    for _ in 0..2 {
-        let send = send.clone();
-        worker
-            .try_send(Box::new(move |engine| {
-                send.send(std::ptr::from_ref(engine) as usize).unwrap();
-            }))
-            .unwrap();
-    }
-    assert_eq!(receive.recv().unwrap(), receive.recv().unwrap());
-}
-
-#[test]
-fn empty_source_range_advances_from_metadata_without_fetching_source() {
+fn an_empty_leaf_is_prepared_from_its_metadata_alone() {
     let (_directory, _core, _config, provider) = owner_fixture();
-    let source_ref = ContentRef::from_text("");
     let record = artisan_markdown_index::LeafRecord::literal(0..0);
     let metadata = serde_json::to_string(&record).unwrap();
     let metadata_ref = ContentRef::from_text(&metadata);
-    let descriptor = SourceLeafDescriptor {
-        ordinal: 0,
-        source_start: 0,
-        source_end: 0,
-        metadata_start: 0,
-        metadata_end: metadata_ref.bytes,
-    };
     let page = SourceIndexRange {
         index: SourceIndexHeader {
             format: SourceIndexFormat::Markdown,
-            source: source_ref,
+            source: ContentRef::from_text(""),
             metadata: metadata_ref.clone(),
             version: artisan_api::SOURCE_INDEX_VERSION,
             leaves: 1,
         },
         start: 0,
         end: 1,
-        leaves: vec![descriptor.clone()],
+        leaves: vec![SourceLeafDescriptor {
+            ordinal: 0,
+            source_start: 0,
+            source_end: 0,
+            metadata_start: 0,
+            metadata_end: metadata_ref.bytes,
+        }],
     };
-    let mut owner = StoredOwner::default();
-    owner.remember_page(provider.clone(), Arc::new(page.clone()));
-    let StoredPreparation::Ready(source) = owner.ensure(
-        "row",
-        provider,
-        page.index.source,
-        SourceIndexFormat::Markdown,
-    ) else {
-        panic!("expected cached page")
-    };
-    let permit = Arc::new(
-        Arc::clone(&owner.capacity)
-            .try_acquire_many_owned(
-                u32::try_from(metadata.len() + RANGE_BYTES as usize).expect("budget fits u32"),
-            )
-            .unwrap(),
-    );
-    owner.leaves.push_back(LeafEntry {
-        key: "empty".into(),
-        kind: LeafKind::Plain,
-        source,
-        descriptor,
-        generation: 7,
-        capacity: Some(permit),
-        phase: LeafPhase::Metadata(
-            RangeCollector::new(metadata_ref.clone(), 0..metadata.len()).unwrap(),
-        ),
-        task: None,
-    });
-    let completion = Completion::Range {
-        key: "empty".into(),
-        generation: 7,
-        result: Ok(ContentRange {
-            id: metadata_ref.id,
-            total: metadata_ref.bytes,
-            start: 0,
-            end: metadata.len() as u64,
-            text: metadata,
-        }),
-    };
-    runtime::runtime()
-        .block_on(owner.delivery.sender().send(completion))
-        .unwrap();
-    owner.drain();
+    let (mut owner, source) = loaded_source(provider, page);
     assert!(matches!(
-        owner.leaves[0].phase,
-        LeafPhase::Working | LeafPhase::WaitingWorker { .. }
+        owner.leaf("empty", &source, 0),
+        LeafPreparation::Pending
+    ));
+    answer(&mut owner, 0, Part::Metadata, &metadata, 0..metadata.len());
+    assert!(matches!(
+        owner.leaves["empty"].phase,
+        LeafPhase::Working { .. }
     ));
 }
 
@@ -585,7 +499,7 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
     use aqua_text::document::{SelectionDocumentId, SelectionSourceId};
     use std::rc::Rc;
     let (_directory, _core, _config, provider) = owner_fixture();
-    let (mut owner, source) = cached_source(provider);
+    let (mut owner, source) = two_leaf_source(provider);
     let context = artisan_markdown_index::LeafContext {
         lists: vec![artisan_markdown_index::ListLevel {
             source_start: 0,
@@ -603,9 +517,8 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
             range: 0..3,
         }),
         Arc::<str>::from("abc"),
-        256,
     );
-    let LeafPreparation::Ready(leaf) = prepared(&mut owner, &source, "leaf", 0, 4, result) else {
+    let LeafPreparation::Ready(leaf) = prepared(&mut owner, &source, "leaf", 0, result) else {
         panic!("expected leaf")
     };
     let mut presenter = MarkdownPresenter::default();
@@ -617,8 +530,10 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
             0,
             leaf,
             theme,
-            SelectionDocumentId(9),
-            &[7],
+            SelectionPlace {
+                document: SelectionDocumentId(9),
+                order: &[7],
+            },
             |part| SelectionSourceId(100 + part as u64),
         )
         .unwrap();
@@ -737,9 +652,8 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
         false,
         table,
         Arc::<str>::from("c"),
-        256,
     );
-    let LeafPreparation::Ready(table) = prepared(&mut owner, &source, "table", 1, 5, result) else {
+    let LeafPreparation::Ready(table) = prepared(&mut owner, &source, "table", 1, result) else {
         panic!("expected table")
     };
     presenter
@@ -749,8 +663,10 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
             1,
             table,
             theme,
-            SelectionDocumentId(9),
-            &[7],
+            SelectionPlace {
+                document: SelectionDocumentId(9),
+                order: &[7],
+            },
             |part| SelectionSourceId(200 + part as u64),
         )
         .unwrap();
@@ -778,42 +694,6 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
     );
     presenter.release_stored_leaf("row", 1);
     render_leaf(&presenter, &owner, 1, 10).expect_err("a released leaf no longer renders");
-    let oversized = IndexedLeafContent::Block(Block::Paragraph {
-        spans: vec![Span::Text("x".repeat(PREPARED_BYTES / 2 + 1))],
-        range: 0..1,
-    });
-    let result = (
-        artisan_markdown_index::LeafContext::default(),
-        false,
-        oversized,
-        Arc::<str>::from("x"),
-        1,
-    );
-    let LeafPreparation::Ready(oversized) =
-        prepared(&mut owner, &source, "oversized", 0, 6, result)
-    else {
-        panic!("expected oversized fixture")
-    };
-    presenter
-        .prepare_stored_leaf(
-            &owner,
-            "row",
-            0,
-            oversized,
-            theme,
-            SelectionDocumentId(9),
-            &[7],
-            |part| SelectionSourceId(300 + part as u64),
-        )
-        .expect("a visible paragraph remains selectable above the idle cache target");
-    let large = render(&presenter, &owner).unwrap();
-    assert_eq!(
-        large.selection_batch.sources()[0]
-            .text
-            .replace('\u{200b}', "")
-            .len(),
-        PREPARED_BYTES / 2 + 1
-    );
     owner.release("row");
     render(&presenter, &owner).expect_err("a released row no longer renders");
 }
@@ -829,18 +709,11 @@ fn tampered_record(token: &serde_json::Value) -> artisan_markdown_index::LeafRec
 
 #[test]
 fn stored_metadata_with_an_event_beyond_its_leaf_is_rejected_instead_of_aborting() {
-    let engine = MarkdownEngine::new();
     for token in [
         serde_json::json!({ "Structural": { "Html": "<" } }),
         serde_json::json!({ "Html": { "Range": { "start": 0, "end": 1 } } }),
     ] {
-        let result = normalize_record(
-            &tampered_record(&token),
-            0,
-            "<",
-            &engine,
-            &mut crate::ui::markdown::NoFenceTokenMemo,
-        );
+        let result = normalize_leaf(&tampered_record(&token).view(), 0, "<");
         assert!(
             matches!(
                 result,
@@ -858,25 +731,19 @@ fn a_stored_message_leaf_marks_its_mentions_from_the_start_of_the_leaf() {
     assert!(source.len() > 16 * 1024);
     let index = artisan_markdown_index::MarkdownIndex::build(&source).expect("index");
     let titles: [&str; 0] = [];
-    let vocabulary = artisan_mentions::MessageVocabulary::new(&["review"], &titles);
-    let engine = MarkdownEngine::new();
-    let last = index.leaves().len();
+    let vocabulary = Arc::new(artisan_mentions::MessageVocabulary::new(
+        &["review"],
+        &titles,
+    ));
+    let last = index.len();
     let marked = |ordinal: usize| {
         let record = index.record(ordinal).expect("record");
         let range = record.leaf.source_range();
         let fetched = slice(&source, range.clone());
-        super::super::source_index::normalize_message_record(
-            &record,
-            range.start,
-            fetched,
-            &engine,
-            &mut super::super::NoFenceTokenMemo,
-            &vocabulary,
-            0,
-        )
-        .expect("stored leaf")
-        .mentions
-        .len()
+        normalize_message_leaf(&record.view(), range.start, fetched, &vocabulary, 0)
+            .expect("stored leaf")
+            .mentions
+            .len()
     };
     assert_eq!(marked(last - 2), 1);
     assert_eq!(marked(last - 1), 0);
@@ -897,17 +764,8 @@ fn stored_metadata_closing_a_tag_it_never_opened_is_a_typed_error() {
         .expect("a link start");
     events.remove(opened);
     let record: artisan_markdown_index::LeafRecord = serde_json::from_value(record).unwrap();
-    let vocabulary = artisan_mentions::MessageVocabulary::new(&["review"], &[""; 0]);
-    let engine = MarkdownEngine::new();
-    let result = super::super::source_index::normalize_message_record(
-        &record,
-        0,
-        source,
-        &engine,
-        &mut super::super::NoFenceTokenMemo,
-        &vocabulary,
-        0,
-    );
+    let vocabulary = vocabulary(&["review"]);
+    let result = normalize_message_leaf(&record.view(), 0, source, &vocabulary, 0);
     assert!(
         matches!(
             result,
@@ -922,15 +780,16 @@ struct MessageSource {
     images: usize,
     owner: StoredOwner,
     source: StoredSource,
-    leaves: Vec<(String, String)>,
+    text: String,
+    metadata: String,
+    answered: u64,
 }
 
-fn message_source(provider: ScopedSourceProvider, text: &str) -> MessageSource {
+fn indexed(text: &str) -> (SourceIndexRange, String) {
     let index = artisan_markdown_index::MarkdownIndex::build(text).expect("index");
     let mut metadata = String::new();
     let mut descriptors = Vec::new();
-    let mut leaves = Vec::new();
-    for ordinal in 0..index.leaves().len() {
+    for ordinal in 0..index.len() {
         let record = index.record(ordinal).expect("record");
         let json = serde_json::to_string(&record).unwrap();
         let range = record.leaf.source_range();
@@ -942,15 +801,12 @@ fn message_source(provider: ScopedSourceProvider, text: &str) -> MessageSource {
             metadata_end: (metadata.len() + json.len()) as u64,
         });
         metadata.push_str(&json);
-        leaves.push((json, slice(text, range).to_owned()));
     }
-    let reference = ContentRef::from_text(text);
-    let metadata = ContentRef::from_text(&metadata);
     let page = SourceIndexRange {
         index: SourceIndexHeader {
             format: SourceIndexFormat::Markdown,
-            source: reference.clone(),
-            metadata,
+            source: ContentRef::from_text(text),
+            metadata: ContentRef::from_text(&metadata),
             version: artisan_api::SOURCE_INDEX_VERSION,
             leaves: descriptors.len() as u64,
         },
@@ -958,50 +814,52 @@ fn message_source(provider: ScopedSourceProvider, text: &str) -> MessageSource {
         end: descriptors.len() as u64,
         leaves: descriptors,
     };
-    let mut owner = StoredOwner::default();
-    owner.remember_page(provider.clone(), Arc::new(page));
-    let StoredPreparation::Ready(source) =
-        owner.ensure("row", provider, reference, SourceIndexFormat::Markdown)
-    else {
-        panic!("expected cached page")
-    };
+    (page, metadata)
+}
+
+fn message_source(provider: ScopedSourceProvider, text: &str) -> MessageSource {
+    let (page, metadata) = indexed(text);
+    let (owner, source) = loaded_source(provider, page);
     MessageSource {
         images: 0,
         owner,
         source,
-        leaves,
+        text: text.to_owned(),
+        metadata,
+        answered: 0,
     }
 }
 
 impl MessageSource {
     fn waiting(&mut self, ordinal: usize, vocabulary: &Arc<artisan_mentions::MessageVocabulary>) {
-        self.owner.revise_mentions(vocabulary);
-        let (metadata, source) = self.leaves[ordinal].clone();
-        let descriptor = self
-            .owner
-            .descriptor(&self.source, ordinal)
-            .unwrap()
-            .clone();
-        let permit = Arc::new(
-            Arc::clone(&self.owner.capacity)
-                .try_acquire_many_owned(
-                    u32::try_from(metadata.len() + source.len()).expect("budget fits u32"),
-                )
-                .unwrap(),
-        );
-        let generation = self.owner.next_generation();
-        self.owner.leaves.push_back(LeafEntry {
-            key: format!("leaf:{ordinal}"),
-            kind: LeafKind::Message {
-                images: self.images,
-            },
-            source: self.source.clone(),
-            descriptor,
-            generation,
-            capacity: Some(permit),
-            phase: LeafPhase::WaitingWorker(PreparationInput::Fetched { metadata, source }),
-            task: None,
-        });
+        assert!(self.shown(ordinal, vocabulary).is_none());
+        if matches!(phase_of(self, ordinal), LeafPhase::Fetching) {
+            self.answer_frame();
+        }
+        assert!(matches!(phase_of(self, ordinal), LeafPhase::Working { .. }));
+    }
+
+    fn answer_frame(&mut self) {
+        let frame = self.answered;
+        self.answered += 1;
+        let pages = |text: &str| {
+            (0..text.len())
+                .step_by(RANGE_BYTES as usize)
+                .map(|start| start..text.len().min(start + RANGE_BYTES as usize))
+                .collect::<Vec<_>>()
+        };
+        for range in pages(&self.metadata) {
+            answer(
+                &mut self.owner,
+                frame,
+                Part::Metadata,
+                &self.metadata,
+                range,
+            );
+        }
+        for range in pages(&self.text) {
+            answer(&mut self.owner, frame, Part::Source, &self.text, range);
+        }
     }
 
     fn shown(
@@ -1061,8 +919,10 @@ fn replacing_a_stored_paragraph_builds_the_next_frame_without_losing_selection()
                 0,
                 leaf,
                 crate::ui::theme::ArtisanTheme::for_mode(crate::ui::theme::ThemeMode::Dark),
-                SelectionDocumentId(9),
-                &[7],
+                SelectionPlace {
+                    document: SelectionDocumentId(9),
+                    order: &[7],
+                },
                 |part| SelectionSourceId(100 + part as u64),
             )
             .unwrap();
@@ -1224,12 +1084,10 @@ fn a_vocabulary_change_while_a_leaf_prepares_publishes_only_the_latest_marks() {
     let before = vocabulary(&[]);
     stored.waiting(0, &before);
     stored.waiting(1, &before);
-    let generations: Vec<u64> = stored
-        .owner
-        .leaves
-        .iter()
-        .map(|entry| entry.generation)
-        .collect();
+    let generation = |stored: &MessageSource, ordinal: usize| {
+        stored.owner.leaves[&format!("leaf:{ordinal}")].generation
+    };
+    let generations = [generation(&stored, 0), generation(&stored, 1)];
     let after = vocabulary(&["review"]);
     stored.owner.revise_mentions(&after);
     stored.drain_until("both leaves to be prepared", |updates| {
@@ -1240,12 +1098,7 @@ fn a_vocabulary_change_while_a_leaf_prepares_publishes_only_the_latest_marks() {
             == 2
     });
     assert_eq!(
-        stored
-            .owner
-            .leaves
-            .iter()
-            .map(|entry| entry.generation)
-            .collect::<Vec<_>>(),
+        [generation(&stored, 0), generation(&stored, 1)],
         generations
     );
     assert_eq!(chips(&stored.shown(0, &after).expect("ready")), 1);
@@ -1253,8 +1106,6 @@ fn a_vocabulary_change_while_a_leaf_prepares_publishes_only_the_latest_marks() {
     let (_second_directory, _second_core, _second_config, second) = owner_fixture();
     let mut working = message_source(second, "run $review now");
     working.waiting(0, &before);
-    working.owner.drain();
-    assert!(matches!(working.owner.leaves[0].phase, LeafPhase::Working));
     working.owner.revise_mentions(&after);
     let first = test_support::wait::wait_for(
         "the leaf to be published",
@@ -1281,10 +1132,7 @@ fn a_chip_added_then_removed_while_it_is_marked_never_appears() {
     let old = stored.shown(0, &before).expect("ready leaf");
 
     stored.owner.revise_mentions(&vocabulary(&["review"]));
-    assert!(matches!(
-        stored.owner.leaves[0].phase,
-        LeafPhase::Remarking(_)
-    ));
+    assert!(matches!(phase_of(&stored, 0), LeafPhase::Remarking { .. }));
     let removed = vocabulary(&[]);
     stored.owner.revise_mentions(&removed);
     test_support::wait::wait_until(
@@ -1295,7 +1143,7 @@ fn a_chip_added_then_removed_while_it_is_marked_never_appears() {
                 !remarked(&stored.owner.drain(), 0),
                 "the obsolete chip was published"
             );
-            stored.owner.leaves[0].phase.shown().is_some()
+            matches!(phase_of(&stored, 0), LeafPhase::Ready(_))
         },
     );
     let shown = stored.shown(0, &removed).expect("still shown");
@@ -1303,14 +1151,8 @@ fn a_chip_added_then_removed_while_it_is_marked_never_appears() {
     assert_eq!(chips(&shown), 0);
 }
 
-fn phase_of<'a>(stored: &'a MessageSource, key: &str) -> &'a LeafPhase {
-    &stored
-        .owner
-        .leaves
-        .iter()
-        .find(|entry| entry.key == key)
-        .expect("the leaf is still owned")
-        .phase
+fn phase_of(stored: &MessageSource, ordinal: usize) -> &LeafPhase {
+    &stored.owner.leaves[&format!("leaf:{ordinal}")].phase
 }
 
 const CHIPS: usize = 20;
@@ -1327,12 +1169,10 @@ fn two_leaves() -> String {
 fn marking_and_unmarking_do_not_wait_for_other_visible_leaves() {
     let (_directory, _core, _config, provider) = owner_fixture();
     let mut stored = message_source(provider, &two_leaves());
-    stored.owner.cache_target = 1;
     let plain = vocabulary(&[]);
     stored.waiting(0, &plain);
     stored.waiting(1, &plain);
     stored.drain_until("both leaves to be prepared", |updates| updates.len() == 2);
-    stored.owner.trim_leaves();
     let old = stored.shown(0, &plain).expect("ready leaf");
     let held = stored.shown(1, &plain).expect("ready sibling");
     let after = vocabulary(&["review"]);
@@ -1344,7 +1184,6 @@ fn marking_and_unmarking_do_not_wait_for_other_visible_leaves() {
     stored.owner.revise_mentions(&plain);
     stored.drain_until("the marks to disappear", |updates| remarked(updates, 0));
     assert_eq!(chips(&stored.shown(0, &plain).expect("plain again")), 0);
-    stored.owner.trim_leaves();
     assert!(Rc::ptr_eq(
         &held,
         &stored.shown(1, &plain).expect("sibling is still mounted")
@@ -1374,8 +1213,6 @@ fn a_worker_with_outdated_marks_rechecks_the_current_vocabulary() {
     let (_directory, _core, _config, provider) = owner_fixture();
     let mut stored = message_source(provider, &text);
     stored.waiting(0, &chipped);
-    stored.owner.drain();
-    assert!(matches!(phase_of(&stored, "leaf:0"), LeafPhase::Working));
     stored.owner.revise_mentions(&plain);
     let leaf = test_support::wait::wait_for(
         "the leaf to be prepared with the current vocabulary",
@@ -1389,27 +1226,149 @@ fn a_worker_with_outdated_marks_rechecks_the_current_vocabulary() {
 }
 
 #[test]
-fn a_long_physical_line_begins_loading_and_delays_only_concurrent_reads() {
-    use crate::ui::markdown::literal::{LiteralOwner, LiteralPreparation};
+fn one_frame_brings_every_paragraph_of_a_screen() {
     let (_directory, _core, _config, provider) = owner_fixture();
-    let text = "界".repeat(750_000);
-    let reference = ContentRef::from_text(&text);
-    let mut page = long_page(&reference, &ContentRef::from_text("{}"), 1, 0..1);
-    page.index.format = SourceIndexFormat::Literal;
-    let mut owner = StoredOwner::default();
-    owner.remember_page(provider.clone(), Arc::new(page));
-    let StoredPreparation::Ready(source) =
-        owner.ensure("long", provider, reference, SourceIndexFormat::Literal)
-    else {
-        panic!("expected a cached literal page")
+    let text = "A paragraph of a stored reply that fills a line.\n\n".repeat(60);
+    let mut stored = message_source(provider, &text);
+    let plain = vocabulary(&[]);
+    for ordinal in 0..60 {
+        assert!(stored.shown(ordinal, &plain).is_none());
+    }
+    stored.answer_frame();
+    stored.drain_until("the whole screen to arrive", |updates| updates.len() == 60);
+    for ordinal in 0..60 {
+        assert!(stored.shown(ordinal, &plain).is_some());
+    }
+}
+
+#[test]
+fn scrolling_away_lets_go_of_everything_but_the_rows_still_shown() {
+    let (_directory, _core, _config, provider) = owner_fixture();
+    let source = ContentRef::from_text("abc");
+    let metadata = ContentRef::from_text("{}");
+    let (mut owner, body) = loaded_source(provider, long_page(&source, &metadata, 192, 128..192));
+    let revision = body.revision();
+    for start in [0, 64] {
+        assert_eq!(owner.page(&body, start), PagePreparation::Pending);
+        let page = long_page(&source, &metadata, 192, start as u64..start as u64 + 64);
+        deliver_page(&mut owner, revision, start as u64, Ok(page));
+    }
+    let content = || {
+        (
+            artisan_markdown_index::LeafContext::default(),
+            false,
+            IndexedLeafContent::Block(super::super::Block::Html {
+                source: "abc".into(),
+            }),
+            Arc::<str>::from("abc"),
+        )
     };
-    let mut literals = LiteralOwner::default();
+    let LeafPreparation::Ready(selected) = prepared(&mut owner, &body, "selected", 3, content())
+    else {
+        panic!("expected a prepared leaf")
+    };
     assert!(matches!(
-        literals.prepare(&owner, "line", &source, 0),
-        LiteralPreparation::Pending
+        prepared(&mut owner, &body, "passed", 70, content()),
+        LeafPreparation::Ready(_)
     ));
+    owner.retire_outside("row", &(150..180));
+    assert!(owner.leaf_is_current(selected.proof()));
+    assert!(!owner.leaves.contains_key("passed"));
+    assert!(owner.descriptor(&body, 3).is_some());
+    assert!(owner.descriptor(&body, 160).is_some());
+    assert!(owner.descriptor(&body, 70).is_none());
+}
+
+fn serve_range(stub: &mut test_support::editor::core::StubbedHost, whole: &str) {
+    let reference = ContentRef::from_text(whole);
+    let request = stub.take("GET", &format!("/content/{}", reference.id));
+    let asked = |name: &str| {
+        request
+            .query()
+            .into_iter()
+            .flat_map(|query| query.split('&'))
+            .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("the range request names its {name}"))
+    };
+    let start = asked("offset");
+    let end = whole.len().min(start + asked("limit"));
+    request.respond(ContentRange {
+        id: reference.id,
+        total: reference.bytes,
+        start: start as u64,
+        end: end as u64,
+        text: slice(whole, start..end).to_owned(),
+    });
+}
+
+#[test]
+fn the_shown_end_of_a_long_reply_costs_one_request_for_its_metadata_and_one_for_its_text() {
+    use test_support::wait::{LIVENESS, wait_until};
+    let text = "A paragraph of a stored reply that fills most of a line.\n\n".repeat(265);
+    assert!(text.len() > 15 * 1024);
+    let (mut page, metadata) = indexed(&text);
+    let mut stub = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        <_>::default(),
+    );
+    let provider = stub
+        .core
+        .source_provider(&stub.host, stub.host().instance())
+        .unwrap();
+    let reference = page.index.source.clone();
+    let mut owner = StoredOwner::default();
     assert!(matches!(
-        literals.prepare(&owner, "second", &source, 0),
-        LiteralPreparation::Pending
+        owner.ensure(
+            "row",
+            provider,
+            reference.clone(),
+            SourceIndexFormat::Markdown
+        ),
+        StoredPreparation::Pending
     ));
+    let count = page.leaves.len();
+    page.leaves.drain(..count - PAGE_LEAVES);
+    page.start = (count - PAGE_LEAVES) as u64;
+    stub.take("GET", &format!("/content/{}/index", reference.id))
+        .respond(&page);
+    wait_until("the index of the reply", LIVENESS, || {
+        owner.drain();
+        matches!(owner.current("row"), StoredPreparation::Ready(_))
+    });
+    let StoredPreparation::Ready(source) = owner.current("row") else {
+        panic!("the index arrived")
+    };
+    let shown = |owner: &mut StoredOwner, ordinals: Range<usize>| {
+        ordinals
+            .filter_map(
+                |ordinal| match owner.leaf(&format!("leaf:{ordinal}"), &source, ordinal) {
+                    LeafPreparation::Ready(leaf) => Some(leaf),
+                    LeafPreparation::Pending => None,
+                    LeafPreparation::Failed(error) => panic!("leaf {ordinal} failed: {error}"),
+                },
+            )
+            .collect::<Vec<_>>()
+    };
+    let visible = count - 12..count;
+    assert!(shown(&mut owner, visible.clone()).is_empty());
+    serve_range(&mut stub, &metadata);
+    serve_range(&mut stub, &text);
+    let mut mounted = Vec::new();
+    wait_until("the shown end of the reply", LIVENESS, || {
+        owner.drain();
+        mounted = shown(&mut owner, visible.clone());
+        mounted.len() == visible.len()
+    });
+    let above = count - PAGE_LEAVES..count - 12;
+    wait_until("the paragraphs above it", LIVENESS, || {
+        owner.drain();
+        mounted.extend(shown(&mut owner, above.clone()));
+        mounted.len() >= PAGE_LEAVES
+    });
+    stub.apply_published();
+    for whole in [&metadata, &text] {
+        let id = ContentRef::from_text(whole).id;
+        assert!(!stub.forge.asked("GET", &format!("/content/{id}")));
+    }
 }

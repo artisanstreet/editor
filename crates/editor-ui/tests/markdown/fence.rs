@@ -2,13 +2,7 @@ use super::*;
 use aqua_text::{SharedFonts, SharedRuns};
 
 fn height(source: &str, width: f32) -> f32 {
-    let fence = Fence::new(&CodeFence {
-        language: None,
-        closed: true,
-        source: source.to_owned(),
-        tokens: None,
-        diagram: None,
-    });
+    let fence = Fence::plain(&Arc::from(source));
     let sources = fence.sources(&[1], &mut |i| SelectionSourceId(i as u64), 0);
     let card = fence
         .render(

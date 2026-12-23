@@ -22,21 +22,6 @@ impl AudioBlock {
                 .collect(),
         }
     }
-
-    pub(crate) fn resident_bytes(&self) -> usize {
-        use crate::ui::rich::kit::retained_optional;
-        size_of::<Self>()
-            + size_of_val(self.tracks.as_ref())
-            + self
-                .tracks
-                .iter()
-                .map(|track| {
-                    track.src.resident_bytes()
-                        + retained_optional(track.name.as_ref())
-                        + retained_optional(track.transcript.as_ref())
-                })
-                .sum::<usize>()
-    }
 }
 
 #[derive(Debug, Deserialize)]

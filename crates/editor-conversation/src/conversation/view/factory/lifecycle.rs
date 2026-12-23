@@ -117,6 +117,16 @@ impl RowFactory {
             return AfterLayout::default();
         }
         let reveal = self.markdown.borrow().reveal_heatmaps(app);
+        let settled = self.markdown.borrow_mut().settle_selection(
+            app,
+            &self.theme,
+            self.allocate.as_ref(),
+            &self.loaded,
+        );
+        if let Err(error) = settled {
+            let error = diagnostics::chain(&error);
+            tracing::error!(%error, "register the unmounted text of a selected message");
+        }
         let stored_reveal = self.stored.owner.borrow().sync_after_layout(app);
         let note = editor_core::diagnostics::rebuild_stats::note;
         let rebuild = note("al_reveal", reveal) | note("al_stored", stored_reveal);
