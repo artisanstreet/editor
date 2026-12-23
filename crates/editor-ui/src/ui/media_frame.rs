@@ -19,7 +19,7 @@ use super::{
 
 const FRAME: Surface = Surface::Media(MediaKind::Frame);
 const THUMB: Surface = Surface::Media(MediaKind::Thumb);
-const EDGE: f32 = 1.0;
+pub(crate) const EDGE: f32 = 1.0;
 const PHOTO_RADIUS: f32 = 8.0;
 
 pub(crate) fn rounded_clip(width: f32, height: f32, radius: f32) -> ClipPath {
