@@ -10,6 +10,7 @@ fn refused() -> OperationError {
     OperationError::Install {
         listing: "listing".into(),
         source: CallError {
+            forge: editor_core::client::ForgeName::Unnamed,
             method: "POST".parse().expect("POST is an HTTP method"),
             path: "/marketplace/install".into(),
             failure: Box::new(CallFailure::Inconsistent { check: "test" }),

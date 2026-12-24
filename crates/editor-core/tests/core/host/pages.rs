@@ -396,6 +396,87 @@ fn scrolling_far_back_keeps_a_bounded_window_and_reloads_newer_threads() {
     );
 }
 
+fn answer_until(
+    forge: &mut StubbedHost,
+    what: &str,
+    answer: impl Fn(HeldRequest),
+    done: impl Fn(&StubbedHost) -> bool,
+) {
+    test_support::wait::wait_until(what, test_support::wait::LIVENESS, || {
+        if let Some(request) = forge.forge.try_take("GET", "/threads") {
+            answer(request);
+        }
+        forge.core.drain_with(|_, _| {});
+        done(forge)
+    });
+}
+
+fn lose_for_good(forge: &mut StubbedHost) {
+    answer_until(
+        forge,
+        "the failure to be shown",
+        HeldRequest::break_connection,
+        |forge| shown_problem(forge).is_some(),
+    );
+}
+
+fn shown_problem(forge: &StubbedHost) -> Option<String> {
+    forge
+        .host()
+        .thread_page(false)
+        .error()
+        .map(|problem| problem.headline().to_owned())
+}
+
+#[test]
+fn threads_lost_with_the_connection_load_again_without_the_reader() {
+    let mut forge = forge();
+    start_loading(&mut forge, false, ThreadPageDirection::Latest).break_connection();
+    answer_until(
+        &mut forge,
+        "the threads to load by themselves",
+        |request| request.respond(page(vec![thread("found", 1, 1, false)])),
+        |forge| {
+            assert_eq!(shown_problem(forge), None, "a brief loss stays quiet");
+            !ids(forge, false).is_empty()
+        },
+    );
+    assert_eq!(ids(&forge, false), ["found"]);
+}
+
+#[test]
+fn a_lasting_loss_names_the_computer_until_the_threads_arrive() {
+    let mut forge = forge();
+    start_loading(&mut forge, false, ThreadPageDirection::Latest).break_connection();
+    lose_for_good(&mut forge);
+    assert_eq!(
+        shown_problem(&forge).as_deref(),
+        Some("Couldn't load threads. Forge on Stub couldn't be reached.")
+    );
+    answer_until(
+        &mut forge,
+        "the failure to clear by itself",
+        |request| request.respond(page(vec![thread("found", 1, 1, false)])),
+        |forge| shown_problem(forge).is_none(),
+    );
+    assert_eq!(ids(&forge, false), ["found"]);
+}
+
+#[test]
+fn a_reconnected_forge_shows_no_failure_from_before_the_connection_returned() {
+    let mut forge = forge();
+    start_loading(&mut forge, false, ThreadPageDirection::Latest).break_connection();
+    lose_for_good(&mut forge);
+    forge.forge.close_streams();
+    forge.settle("the connection to drop", |core, host| {
+        core.host(host).is_some_and(|data| !data.is_live())
+    });
+    forge.settle("the connection to return", |core, host| {
+        core.host(host).is_some_and(editor_core::HostData::is_live)
+    });
+    assert_eq!(shown_problem(&forge), None);
+}
+
 fn fail_lookup(forge: &mut StubbedHost, lookup: HeldRequest) {
     let others = ["a", "b", "c", "after"].map(|id| ThreadId(id.into()));
     for other in &others {
@@ -537,6 +618,6 @@ fn an_older_forge_refusing_a_thread_shows_the_generic_failure() {
     );
     assert_eq!(
         unavailable.problem().headline(),
-        "Couldn't load this thread. Forge didn't recognise it."
+        "Couldn't load this thread. Forge on Stub didn't recognise it."
     );
 }

@@ -5,6 +5,7 @@ use editor_core::client::CallFailure;
 
 fn unreachable() -> CallError {
     CallError {
+        forge: editor_core::client::ForgeName::Unnamed,
         method: reqwest::Method::GET,
         path: "/threads/thread/transcript".into(),
         failure: Box::new(CallFailure::Inconsistent {
@@ -38,7 +39,7 @@ fn a_failed_earlier_page_says_so_and_try_again_asks_for_the_same_page() {
         .expect("the failed page is reported");
     assert_eq!(
         failure.problem().headline(),
-        "Couldn't load earlier messages. Forge's answer couldn't be read."
+        "Couldn't load earlier messages. The answer from Forge couldn't be read."
     );
     assert!(
         failure

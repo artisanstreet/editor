@@ -1093,7 +1093,7 @@ fn a_failed_forge_setting_names_the_setting_and_its_cause_and_tries_again() {
     let texts = test_support::editor::ui::painted_texts(&app);
     assert!(
         texts.iter().any(|text| text
-            == "Couldn't save “Suggest the next message” on Desk. Forge ran into a problem."),
+            == "Couldn't save “Suggest the next message”. Forge on Desk ran into a problem."),
         "{texts:?}"
     );
     assert!(

@@ -434,7 +434,7 @@ async fn run_scoped(
                 continue;
             }
             Ok(End::Dropped) => return,
-            Ok(End::Closed) => Failure::closed(),
+            Ok(End::Closed) => Failure::closed(&client),
             Err(error) => tokio::select! {
                 biased;
                 changed = demand.wait_for(|current| current.network != network) => {
@@ -474,9 +474,9 @@ struct Failure {
 }
 
 impl Failure {
-    fn closed() -> Self {
+    fn closed(client: &ForgeClient) -> Self {
         Self {
-            reason: crate::core::Problem::new("Forge closed its event stream."),
+            reason: crate::core::Problem::new(format!("{} closed its event stream.", client.name())),
             fault: None,
             close: None,
         }
@@ -486,7 +486,10 @@ impl Failure {
         let fault = error.diagnose(client).await;
         Self {
             reason: crate::core::Problem::caused_by(
-                fault.map_or("Lost the connection to Forge.", ForgeFault::sentence),
+                fault.map_or_else(
+                    || format!("Lost the connection to {}.", client.name()),
+                    |fault| fault.sentence(client.name()),
+                ),
                 error,
             ),
             fault,

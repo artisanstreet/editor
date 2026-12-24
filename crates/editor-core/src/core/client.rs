@@ -13,8 +13,8 @@ use artisan_api::{
     Project, ProjectId, SendMessage, State, Thread, ThreadId, UpdateThread,
 };
 pub use error::{
-    CallError, CallFailure, CopyContentError, ExportContentError, ForgeFault, NewClientError,
-    Outdated, RangeError, ReadBodyError, RelayClientError, ResponseError,
+    CallError, CallFailure, CopyContentError, ExportContentError, ForgeFault, ForgeName,
+    NewClientError, Outdated, RangeError, ReadBodyError, RelayClientError, ResponseError,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -34,6 +34,7 @@ enum InitialState {
 
 #[derive(Debug, Clone)]
 pub struct ForgeClient {
+    name: ForgeName,
     http: reqwest::Client,
     transport: Transport,
     initial_state: Arc<std::sync::Mutex<InitialState>>,
@@ -139,10 +140,24 @@ impl ForgeClient {
                 source,
             })?;
         Ok(Self {
+            name: ForgeName::Unnamed,
             http,
             transport: Transport::Direct(format!("https://{address}")),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
+    }
+
+    #[must_use]
+    pub(crate) fn on(self, computer: &str) -> Self {
+        Self {
+            name: ForgeName::on(computer),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn name(&self) -> &ForgeName {
+        &self.name
     }
 
     #[must_use]
@@ -300,6 +315,7 @@ impl ForgeClient {
             }
         };
         let failed = |failure| CallError {
+            forge: self.name.clone(),
             method: method.clone(),
             path: path.clone(),
             failure: Box::new(failure),
@@ -326,6 +342,7 @@ impl ForgeClient {
             *slot = InitialState::Pending(rx);
         }
         let client = Self {
+            name: self.name.clone(),
             http: self.http.clone(),
             transport: self.transport.clone(),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
@@ -1485,6 +1502,7 @@ impl ForgeClient {
             });
         }
         Ok(Self {
+            name: ForgeName::Unnamed,
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(routes::Routes::new(relay, None))),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),

@@ -105,13 +105,46 @@ pub(crate) fn view(
                 Rc::clone(emit),
             )
         });
+        let bands = (side == face).then(|| {
+            [
+                sidebar.threads_edges.band(
+                    "sidebar-threads-edge-top",
+                    crate::ui::scroll_edge::Edge::Top,
+                    theme.colors.frame,
+                ),
+                sidebar.threads_edges.band(
+                    "sidebar-threads-edge-bottom",
+                    crate::ui::scroll_edge::Edge::Bottom,
+                    theme.colors.frame,
+                ),
+            ]
+        });
+        let (list_height, notices) = if notices.is_empty() {
+            (grow.clone(), None)
+        } else {
+            (
+                Style::new().flex_shrink(1.0).min_height(pct(0.0)),
+                Some(
+                    Container::column()
+                        .style(viewport.content_style().flex_shrink(0.0))
+                        .children(notices)
+                        .build(),
+                ),
+            )
+        };
         let layer = Container::column()
             .styles([grow
                 .clone()
                 .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .transform(transform)
                 .opacity(opacity)])
-            .children(list)
+            .child(
+                Container::column()
+                    .styles([list_height])
+                    .children(list)
+                    .children(bands.into_iter().flatten())
+                    .build(),
+            )
             .children(no_results.then(|| {
                 Container::column()
                     .styles([Style::new().absolute_at(
@@ -123,26 +156,7 @@ pub(crate) fn view(
                     .child(guidance(&theme, "No search results found.".to_owned()))
                     .build()
             }))
-            .children((!notices.is_empty()).then(|| {
-                Container::column()
-                    .style(viewport.content_style())
-                    .children(notices)
-                    .build()
-            }))
-            .children((side == face).then(|| {
-                sidebar.threads_edges.band(
-                    "sidebar-threads-edge-top",
-                    crate::ui::scroll_edge::Edge::Top,
-                    theme.colors.frame,
-                )
-            }))
-            .children((side == face).then(|| {
-                sidebar.threads_edges.band(
-                    "sidebar-threads-edge-bottom",
-                    crate::ui::scroll_edge::Edge::Bottom,
-                    theme.colors.frame,
-                )
-            }))
+            .children(notices)
             .build();
         if side == face {
             layer

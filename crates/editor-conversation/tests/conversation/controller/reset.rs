@@ -160,6 +160,7 @@ fn reset_rejects_queued_work_even_when_the_new_span_reuses_its_position() {
             origin: previous,
             first: 10,
             result: Err(CallError {
+                forge: editor_core::client::ForgeName::Unnamed,
                 method: "GET".parse().expect("GET is an HTTP method"),
                 path: "/threads/thread/work".into(),
                 failure: Box::new(editor_core::client::CallFailure::Inconsistent {

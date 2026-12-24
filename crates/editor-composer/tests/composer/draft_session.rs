@@ -65,6 +65,7 @@ fn refused(failure: Failure) -> CallError {
     use editor_core::client::{CallFailure, ResponseError};
     let message = failure.to_string();
     CallError {
+        forge: editor_core::client::ForgeName::Unnamed,
         method: reqwest::Method::PUT,
         path: "/blobs".to_owned(),
         failure: Box::new(CallFailure::Answer(ResponseError::Refused {
@@ -1210,6 +1211,7 @@ fn unanswered() -> CallError {
     use artisan_account::relay_client::{CallFailure as Relay, RelayCallError};
     use editor_core::client::CallFailure;
     CallError {
+        forge: editor_core::client::ForgeName::Unnamed,
         method: reqwest::Method::PUT,
         path: "/drafts".to_owned(),
         failure: Box::new(CallFailure::Relay(RelayCallError {

@@ -1520,6 +1520,7 @@ fn refused_for_good(submission: &Submission) -> PostMessageError {
         thread: submission.thread.clone(),
         message: submission.message.id.clone(),
         source: CallError {
+            forge: editor_core::client::ForgeName::Unnamed,
             method: reqwest::Method::POST,
             path: "/threads/thread/messages".to_owned(),
             failure: Box::new(CallFailure::Answer(ResponseError::Refused {

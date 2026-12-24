@@ -299,6 +299,7 @@ pub(super) enum HostCompletion {
         generation: u64,
         result: Result<artisan_api::ThreadsPage, crate::core::client::CallError>,
     },
+    ThreadPageRetry(pages::PageRetry),
     ThreadLookup(
         ThreadId,
         u64,
@@ -523,6 +524,7 @@ impl HostData {
         services: &crate::core::services::Services,
     ) -> Self {
         let id = config.id.clone();
+        let client = client.on(&config.name);
         let delivery = Delivery::with_order(
             NonZeroUsize::new(64).expect("invariant: the host delivery capacity is non-zero"),
             wake,
@@ -1195,6 +1197,7 @@ impl HostData {
                     if self.is_live() {
                         self.start_icon_reads();
                         self.start_repository_reads();
+                        self.resume_thread_pages();
                     } else {
                         self.prompt_load = Projection::default();
                         self.catalog_load = Projection::default();
@@ -1398,6 +1401,7 @@ impl HostData {
                     events.changed(HostChange::Threads);
                 }
             }
+            HostCompletion::ThreadPageRetry(retry) => self.retry_thread_page(retry),
             HostCompletion::ThreadLookup(id, generation, result) => {
                 self.finish_thread_lookup(&id, generation, result);
             }
