@@ -1,5 +1,6 @@
 use artisan_api::EngineId;
 use test_support::scenario::{Key, Modifiers, Opening, Role, Scenario, View};
+use test_support::wait::{LIVENESS, wait_until};
 
 #[test]
 fn a_thread_forge_does_not_have_says_so_without_an_empty_state_or_a_retry() {
@@ -107,12 +108,10 @@ fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_
     let mut editor = scenario.open(Opening::Thread("thread-a"));
     editor.shows("Answer 150");
     editor.damage_items("thread-a");
-    for _ in 0..80 {
-        if editor.view(|view| view.shows(HEADLINE)) {
-            break;
-        }
+    wait_until("the reader to reach the earlier page", LIVENESS, || {
         editor.wheel(Role::List, "Answer", -400.0);
-    }
+        editor.view(|view| view.shows(HEADLINE))
+    });
     let settled = editor.settle("the earlier page to fail", |view| {
         view.shows(HEADLINE) && view.find(Role::Button, "Try again").is_some()
     });
