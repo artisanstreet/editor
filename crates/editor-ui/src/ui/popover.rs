@@ -1,5 +1,5 @@
 use aqua_ui::{
-    element::{Element, Key, Scroll},
+    element::{Container, Element, Key, Scroll},
     style::{Axis, Length, Style},
 };
 
@@ -7,6 +7,42 @@ use super::{kit::Surface, theme::ArtisanTheme};
 use std::rc::Rc;
 
 const VIEWPORT_MARGIN: f32 = 16.0;
+const CARD_FACE: &str = "floating-card-face";
+const CARD_PAGE: &str = "floating-card-page";
+const CARD_RIM: &str = "floating-card-rim";
+
+#[must_use]
+pub fn floating_card(
+    width: f32,
+    radius: f32,
+    face: Style,
+    page: Element,
+    rim: super::carved::face::Outline,
+) -> Element {
+    let edges = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let rounded = || Style::new().radius(Length::Px(radius));
+    Container::column()
+        .fill(aqua_core::Oklch::TRANSPARENT)
+        .style(rounded().width(Length::Px(width)))
+        .child(
+            Container::new()
+                .style(face)
+                .style(rounded())
+                .style(edges())
+                .build()
+                .with_key(CARD_FACE),
+        )
+        .child(
+            Container::column()
+                .clip(true)
+                .style(rounded().width(Length::Pct(100.0)))
+                .child(page)
+                .build()
+                .with_key(CARD_PAGE),
+        )
+        .child(rim.layer(radius).with_key(CARD_RIM))
+        .build()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PopoverError {
@@ -248,6 +284,16 @@ pub struct AnimatedPickerHost {
     open_duration: std::time::Duration,
     close_duration: std::time::Duration,
     flight: Option<(u64, f64)>,
+    travel: Option<super::picker_motion::Travel>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Handoff {
+    drawn: Option<aqua_core::Rect>,
+    motion: super::picker_motion::MenuMotion,
+    scale: f32,
+    from_scale: f32,
+    flight: Option<(u64, f64)>,
 }
 
 impl std::fmt::Debug for AnimatedPickerHost {
@@ -349,6 +395,7 @@ impl AnimatedPickerHost {
             open_duration,
             close_duration,
             flight: None,
+            travel: None,
         };
         host.advance(app, now)?;
         Ok(host)
@@ -389,6 +436,7 @@ impl AnimatedPickerHost {
             open_duration: super::picker_motion::DROPDOWN_OPEN,
             close_duration: super::picker_motion::DROPDOWN_CLOSE,
             flight: None,
+            travel: None,
         };
         host.advance(app, now)?;
         Ok(host)
@@ -411,9 +459,37 @@ impl AnimatedPickerHost {
         self.advance(app, now)
     }
 
-    pub fn settle(&mut self, app: &mut aqua::UiApp, now: f64) -> Result<(), PopoverError> {
-        self.open_duration = std::time::Duration::ZERO;
-        self.advance(app, now)
+    #[must_use]
+    pub fn hand_off(&self, app: &aqua::UiApp) -> Handoff {
+        Handoff {
+            drawn: self.drawn_bounds(app),
+            motion: self.motion,
+            scale: self.scale,
+            from_scale: self.from_scale,
+            flight: self.flight,
+        }
+    }
+
+    pub fn travel_from(
+        &mut self,
+        app: &mut aqua::UiApp,
+        previous: Handoff,
+        now: f64,
+    ) -> Result<(), PopoverError> {
+        self.motion = previous.motion;
+        self.scale = previous.scale;
+        self.from_scale = previous.from_scale;
+        self.flight = previous.flight;
+        self.travel = previous
+            .drawn
+            .map(|drawn| super::picker_motion::Travel::new(drawn, now));
+        self.advance(app, now)?;
+        self.apply_frame(app)
+    }
+
+    fn drawn_bounds(&self, app: &aqua::UiApp) -> Option<aqua_core::Rect> {
+        let rest = self.bounds(app)?;
+        Some(self.travel.map_or(rest, |travel| travel.toward(rest)))
     }
 
     #[must_use]
@@ -426,6 +502,16 @@ impl AnimatedPickerHost {
     }
 
     pub fn advance(&mut self, app: &mut aqua::UiApp, now: f64) -> Result<(), PopoverError> {
+        if let Some(travel) = self.travel {
+            let reduced =
+                app.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+            self.travel = travel.step(now).filter(|_| !reduced);
+            self.apply_frame(app)?;
+        }
+        self.advance_phase(app, now)
+    }
+
+    fn advance_phase(&mut self, app: &mut aqua::UiApp, now: f64) -> Result<(), PopoverError> {
         use super::picker_motion::MenuPhase;
         let Some((_, _, _, _, generation)) = self.motion.transition() else {
             return Ok(());
@@ -495,7 +581,46 @@ impl AnimatedPickerHost {
                     .then(aqua_core::Transform2D::translate(pivot.x, pivot.y))
             }
         };
-        (opacity, transform)
+        let moved = self
+            .bounds(app)
+            .zip(self.drawn_bounds(app))
+            .map_or(aqua_core::Transform2D::IDENTITY, |(rest, drawn)| {
+                aqua_core::Transform2D::translate(drawn.x - rest.x, drawn.y - rest.y)
+            });
+        (opacity, transform.then(moved))
+    }
+
+    fn stretch_card(&self, app: &mut aqua::UiApp, root: aqua_core::NodeId) {
+        let Some((rest, drawn)) = self.bounds(app).zip(self.drawn_bounds(app)) else {
+            return;
+        };
+        let part = |app: &aqua::UiApp, name: &str| {
+            let key = aqua_ui::tree::hash_key(Key::from(name));
+            let children = &app.tree().get(root)?.children;
+            children.iter().copied().find(|child| {
+                app.tree()
+                    .get(*child)
+                    .is_some_and(|record| record.key == Some(key))
+            })
+        };
+        for name in [CARD_FACE, CARD_RIM] {
+            if let Some(node) = part(app, name)
+                && let Some(mut style) = app.tree().get(node).map(|record| record.style.clone())
+                && let Some(edges) = &mut style.absolute
+            {
+                edges.bottom = Some(rest.h - drawn.h);
+                app.tree_mut().set_style(node, style);
+            }
+        }
+        if let Some(node) = part(app, CARD_PAGE)
+            && let Some(mut paint) = app.tree().paint(node)
+        {
+            paint.clip_path = (drawn.h < rest.h).then(|| aqua_ui::style::ClipPath {
+                size: rest.size(),
+                ..super::media_frame::rounded_clip(rest.w, drawn.h, paint.radius)
+            });
+            app.tree_mut().set_paint(node, paint);
+        }
     }
 
     fn apply_frame(&self, app: &mut aqua::UiApp) -> Result<(), PopoverError> {
@@ -522,6 +647,7 @@ impl AnimatedPickerHost {
         paint.opacity = Some(opacity);
         paint.transform = Some(transform);
         app.tree_mut().set_paint(root, paint);
+        self.stretch_card(app, root);
         Ok(())
     }
 
@@ -542,7 +668,11 @@ impl AnimatedPickerHost {
         self.popup.refresh(
             app,
             content.style(Style::new().opacity(opacity).transform(transform)),
-        )
+        )?;
+        if let Some(root) = self.root(app) {
+            self.stretch_card(app, root);
+        }
+        Ok(())
     }
 
     pub fn request_dismissal(
@@ -589,6 +719,6 @@ impl AnimatedPickerHost {
     }
 
     pub fn is_animating(&self, _app: &aqua::UiApp) -> bool {
-        self.motion.transition().is_some() && self.flight.is_some()
+        self.travel.is_some() || (self.motion.transition().is_some() && self.flight.is_some())
     }
 }

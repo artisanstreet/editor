@@ -170,10 +170,10 @@ fn moving_between_rows_releases_the_previous_surface_even_with_motion_disabled()
     app.set_viewport(200.0, 160.0, 1.25);
     app.build_frame().unwrap();
     for (y, expected) in [
-        (10.0, vec![0.0]),
-        (55.0, vec![40.0]),
+        (10.0, vec![1.0]),
+        (55.0, vec![41.0]),
         (100.0, vec![]),
-        (10.0, vec![0.0]),
+        (10.0, vec![1.0]),
         (120.0, vec![]),
     ] {
         app.handle_input(&InputEvent::PointerMove(PointerEvent {

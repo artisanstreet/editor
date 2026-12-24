@@ -1989,12 +1989,13 @@ fn row_inset(mounted: &Mounted, menu: &str, row: &str) -> (f32, f32) {
 }
 
 #[test]
-fn the_model_project_and_machine_menus_inset_their_rows_alike() {
+fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card() {
     use crate::composer::{
         hosts::host_choices,
         picker::{Menu, PickerState},
     };
     use artisan_api::{EngineConfig, EngineId, Model};
+    use editor_ui::tab_card::TAB_CARD_PADDING_PX;
 
     let mut fixture = ProjectsHost::with_projects(2);
     let machines = host_choices(&fixture.core);
@@ -2062,6 +2063,7 @@ fn the_model_project_and_machine_menus_inset_their_rows_alike() {
         "composer-host-menu",
         &format!("composer-host-{machine}"),
     );
+    assert!((machine_row.0 - TAB_CARD_PADDING_PX).abs() < 0.01);
     for (name, mounted, menu, row) in [
         (
             "New project",
@@ -2184,11 +2186,15 @@ impl OpenModelMenu {
     }
 
     fn act(&mut self, action: ComposerAction) {
+        self.act_at(action, 0.0);
+    }
+
+    fn act_at(&mut self, action: ComposerAction, now: f64) {
         self.owner
             .dispatch_with_change(&mut self.fixture.core, action, None);
         let host = self.fixture.core.host(&self.fixture.id).unwrap();
         self.owner
-            .sync_model_options(&mut self.app, &ArtisanTheme::resolved(), host, 0.0)
+            .sync_model_options(&mut self.app, &ArtisanTheme::resolved(), host, now)
             .unwrap();
         self.app.build_frame().unwrap();
     }
@@ -2199,6 +2205,14 @@ impl OpenModelMenu {
 
     fn rect(&self, key: &str) -> aqua_core::Rect {
         self.app.tree().rect(self.node(key).unwrap()).unwrap()
+    }
+
+    fn drawn_card(&mut self, now: f64) -> aqua_core::Rect {
+        self.owner.advance_popups(&mut self.app, now).unwrap();
+        self.app.build_frame().unwrap();
+        let card = self.node("composer-model-tuning").unwrap();
+        let face = self.app.tree().get(card).unwrap().children[0];
+        self.app.tree().visual_rect(face).unwrap()
     }
 
     fn press(&mut self, key: NamedKey) -> Option<aqua_core::NodeId> {
@@ -2243,6 +2257,47 @@ fn model_options_open_beside_the_list_and_only_clicks_outside_both_close_them() 
     assert!(!open.click_dismisses(list.center()));
     assert!(open.click_dismisses(aqua_core::Point::new(890.0, 690.0)));
     assert_eq!(open.sent.borrow().as_slice(), [ComposerAction::ClosePicker]);
+}
+
+#[test]
+fn the_options_card_glides_between_models_and_turns_back_from_where_it_is_drawn() {
+    let mut open = OpenModelMenu::new();
+    let gpt = crate::composer::model_hover::ModelTarget {
+        id: "gpt-oss-120b-medium".into(),
+        ..argon()
+    };
+    open.show_argon_options();
+    let start = open.drawn_card(1.0);
+    open.act_at(ComposerAction::ShowModelOptions(gpt.clone()), 1.0);
+    assert_eq!(open.drawn_card(1.0), start, "leaves from the old card");
+    let end = open.rect(&gpt.row_key()).y;
+    let steps: Vec<_> = (1..25)
+        .map(|step| open.drawn_card(f64::from(step).mul_add(0.01, 1.0)).y)
+        .collect();
+    let distance = |y: f32| (y - end).abs();
+    assert!(
+        steps
+            .windows(2)
+            .all(|pair| distance(pair[1]) <= distance(pair[0]) + 0.01),
+        "{steps:?} runs straight to {end}"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|y| distance(*y) > 1.0 && (y - start.y).abs() > 1.0)
+    );
+    let there = open.drawn_card(1.3);
+    assert!((there.y - end).abs() < 0.01);
+    assert!((there.h - open.rect("composer-model-tuning").h).abs() < 0.01);
+
+    open.act_at(ComposerAction::ShowModelOptions(argon()), 2.0);
+    let midway = open.drawn_card(2.03);
+    open.act_at(ComposerAction::ShowModelOptions(gpt), 2.03);
+    let turned = open.drawn_card(2.03);
+    assert!((turned.y - midway.y).abs() < 0.01 && (turned.h - midway.h).abs() < 0.01);
+    assert!((midway.y - end).abs() > 1.0);
+    assert!((open.drawn_card(2.5).y - end).abs() < 0.01);
+    assert!(!open.owner.needs_animation(&open.app));
 }
 
 #[test]

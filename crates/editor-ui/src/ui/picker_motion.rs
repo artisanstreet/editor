@@ -1,7 +1,9 @@
+use aqua_core::Rect;
 use std::time::Duration;
 
 pub const DROPDOWN_OPEN: Duration = Duration::from_millis(250);
 pub const DROPDOWN_CLOSE: Duration = Duration::from_millis(200);
+const CARD_TRAVEL: Duration = Duration::from_millis(250);
 pub(crate) const DROPDOWN_PRE_SCALE: f32 = 0.97;
 const HIDDEN_OFFSET: f32 = 8.0;
 #[must_use]
@@ -25,6 +27,45 @@ pub(crate) const fn travel_scale(phase: MenuPhase) -> f32 {
     match phase {
         MenuPhase::Closing => DROPDOWN_PRE_SCALE,
         MenuPhase::Hidden | MenuPhase::Opening | MenuPhase::Open => 1.0,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Travel {
+    from: Rect,
+    started: f64,
+    eased: f32,
+}
+
+impl Travel {
+    pub(crate) const fn new(from: Rect, now: f64) -> Self {
+        Self {
+            from,
+            started: now,
+            eased: 0.0,
+        }
+    }
+
+    pub(crate) fn step(self, now: f64) -> Option<Self> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "progress is clamped to 0..=1"
+        )]
+        let progress = ((now - self.started) / CARD_TRAVEL.as_secs_f64()).clamp(0.0, 1.0) as f32;
+        (progress < 1.0).then(|| Self {
+            eased: smooth_out(progress),
+            ..self
+        })
+    }
+
+    pub(crate) fn toward(self, rest: Rect) -> Rect {
+        let between = |from: f32, to: f32| (to - from).mul_add(self.eased, from);
+        Rect {
+            x: between(self.from.x, rest.x),
+            y: between(self.from.y, rest.y),
+            w: rest.w,
+            h: between(self.from.h, rest.h),
+        }
     }
 }
 

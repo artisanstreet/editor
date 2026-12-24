@@ -551,7 +551,7 @@ impl SectionViews for HoverFixture {
                 "hover-first",
             )))
             .unwrap();
-        let target = ui.tree().rect(row).unwrap();
+        let target = ui.tree().rect(row).unwrap().inflate(-1.0);
         self.visible = ui.scene().ordered().any(|(_, item)| {
             matches!(item, aqua_core::DisplayItem::Vector { bounds, .. } if *bounds == target)
         });

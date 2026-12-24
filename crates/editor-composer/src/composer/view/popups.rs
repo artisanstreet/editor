@@ -237,14 +237,15 @@ impl ComposerOwner {
         {
             return options.popup.refresh_content(app, content);
         }
-        let replacing = self
+        let previous = self
             .options_popup
             .as_ref()
-            .is_some_and(|options| !options.popup.is_closing());
+            .filter(|options| !options.popup.is_closing())
+            .map(|options| options.popup.hand_off(app));
         self.dispose_model_options(app);
         let mut popup = AnimatedPickerHost::open_options(app, row, content, beside_row(), at)?;
-        if replacing {
-            popup.settle(app, at)?;
+        if let Some(previous) = previous {
+            popup.travel_from(app, previous, at)?;
         }
         self.options_popup = Some(OptionsPopup { target, popup });
         Ok(())
