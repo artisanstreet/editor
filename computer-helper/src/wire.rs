@@ -12,6 +12,7 @@ pub enum Order {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tool {
+    BringToFront,
     Click,
     ClipboardRead,
     ClipboardWrite,
@@ -33,6 +34,7 @@ pub enum Tool {
 impl Tool {
     pub const fn name(self) -> &'static str {
         match self {
+            Self::BringToFront => "bring_to_front",
             Self::Click => "click",
             Self::ClipboardRead => "clipboard_read",
             Self::ClipboardWrite => "clipboard_write",

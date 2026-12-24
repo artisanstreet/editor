@@ -6,9 +6,15 @@ use crate::{
 };
 use forge_desktop::shared::{Computer, Effect, Ground, TaskFailure};
 use serde_json::{Map, Value, json};
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 const DRAG_MS: u32 = 400;
+const COME_FORWARD: Duration = Duration::from_millis(200);
+const NOTCHES_IN_A_PAGE: u16 = 3;
+const NO_FOCUS: &str = "The keyboard focus didn't reach this, so nothing was sent. Aim at the field itself, or click it by its coordinates first.";
 const NO_PLACE: &str = "The app doesn't say where this element is, so nothing was done. Look with a picture and use its coordinates.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +64,13 @@ pub(crate) enum Aim {
     Pixel(Point),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    Anything,
+    GoesToFocus,
+    ChoosesFromIt,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Act {
     Click {
@@ -76,6 +89,7 @@ pub(crate) enum Act {
     Keys(Chord),
     Scroll {
         aim: Aim,
+        within: Option<String>,
         direction: Direction,
         amount: u16,
     },
@@ -96,7 +110,9 @@ pub(crate) enum Job {
         target: Target,
         act: Act,
         after: Ground,
+        next: Next,
     },
+    HandBack,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,20 +130,29 @@ pub(crate) enum Outcome {
     Stale,
     Incomplete,
     Protected,
+    NoSuchMenu(String),
     Refused(String),
 }
 
 fn needs_foreground(system: System, drawn: Drawn, act: &Act) -> bool {
     match (system, act) {
-        (System::Windows, Act::Drag { .. } | Act::Menu(_)) => true,
+        (System::Windows, Act::Drag { .. } | Act::Menu(_) | Act::Keys(_)) => true,
         (System::Windows, Act::Click { button, aim, .. }) => {
             *button != Button::Left || (drawn == Drawn::Web && matches!(aim, Aim::Pixel(_)))
         }
-        (
-            System::Windows,
-            Act::Type { .. } | Act::Set { .. } | Act::Keys(_) | Act::Scroll { .. },
-        )
-        | (System::Macos | System::Linux, _) => false,
+        (System::Windows, Act::Type { into, .. }) => into.is_none(),
+        (System::Windows, Act::Scroll { within, .. }) => within.is_none(),
+        (System::Windows, Act::Set { .. }) | (System::Macos | System::Linux, _) => false,
+    }
+}
+
+fn must_keep_the_focus(system: System, next: Next, act: &Act) -> bool {
+    match next {
+        Next::Anything => false,
+        Next::GoesToFocus => {
+            system == System::Windows && matches!(act, Act::Click { .. } | Act::Type { .. })
+        }
+        Next::ChoosesFromIt => true,
     }
 }
 
@@ -241,7 +266,33 @@ const fn direction(direction: Direction) -> &'static str {
     }
 }
 
-fn order(target: Target, ground: Ground, act: &Act) -> (&'static str, Value) {
+const fn pages(notches: u16) -> u16 {
+    notches.div_ceil(NOTCHES_IN_A_PAGE)
+}
+
+fn scrolled_at(
+    arguments: &mut Map<String, Value>,
+    aim: &Aim,
+    list: Option<&str>,
+    notches: u16,
+) -> u16 {
+    if let Some(token) = list {
+        arguments.insert("element_token".to_owned(), json!(token));
+        return pages(notches);
+    }
+    if let Aim::Element {
+        at: Whereabouts::Centre(centre),
+        ..
+    } = aim
+    {
+        point(arguments, *centre);
+    } else {
+        aimed(arguments, aim);
+    }
+    notches
+}
+
+fn order(system: System, target: Target, ground: Ground, act: &Act) -> (&'static str, Value) {
     let mut arguments = Map::from_iter([
         ("pid".to_owned(), json!(target.process)),
         ("window_id".to_owned(), json!(target.window)),
@@ -302,20 +353,14 @@ fn order(target: Target, ground: Ground, act: &Act) -> (&'static str, Value) {
         }
         Act::Scroll {
             aim,
+            within,
             direction: toward,
             amount,
         } => {
-            match aim {
-                Aim::Element {
-                    at: Whereabouts::Centre(centre),
-                    ..
-                } => point(&mut arguments, *centre),
-                Aim::Element {
-                    at: Whereabouts::Unknown | Whereabouts::Misreported,
-                    ..
-                }
-                | Aim::Pixel(_) => aimed(&mut arguments, aim),
-            }
+            let list = within
+                .as_deref()
+                .filter(|_| system == System::Windows && ground == Ground::Background);
+            let amount = scrolled_at(&mut arguments, aim, list, *amount);
             arguments.insert("direction".to_owned(), json!(direction(*toward)));
             arguments.insert("amount".to_owned(), json!(amount));
             "scroll"
@@ -368,6 +413,8 @@ fn settled(answer: Answer, ground: Ground) -> Result<(Effect, Outcome), TaskFail
                 match code.as_str() {
                     "type_text_incomplete" => Outcome::Incomplete,
                     "security_prompt_protected" => Outcome::Protected,
+                    "menu_path_unavailable" => Outcome::NoSuchMenu(text),
+                    "foreground_unavailable" => Outcome::Refused(NO_FOCUS.to_owned()),
                     code if stale(code) => Outcome::Stale,
                     _ => Outcome::Refused(text),
                 },
@@ -377,6 +424,53 @@ fn settled(answer: Answer, ground: Ground) -> Result<(Effect, Outcome), TaskFail
 }
 
 impl Pilot {
+    pub(crate) fn new(driver: Arc<Driver>) -> Self {
+        Self {
+            driver,
+            front: Mutex::new(Front::AsFound),
+        }
+    }
+
+    fn front(&self) -> MutexGuard<'_, Front> {
+        self.front.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn raise(&self, agent: &str, target: Target) -> Result<(), TaskFailure> {
+        if *self.front() != Front::AsFound {
+            return Ok(());
+        }
+        let arguments = json!({ "pid": target.process, "window_id": target.window });
+        match self
+            .driver
+            .call(agent, "bring_to_front", &arguments)
+            .await?
+        {
+            Answer::Done { data, .. } => {
+                if let Some(back_to) = window_before(&data).filter(|back| *back != target.window) {
+                    *self.front() = Front::Lent { back_to };
+                    tokio::time::sleep(COME_FORWARD).await;
+                }
+            }
+            Answer::Failed { text, .. } => {
+                tracing::info!(window = target.window, text, "keep a window in front");
+            }
+        }
+        Ok(())
+    }
+
+    async fn hand_back(&self, agent: &str, back_to: u64) -> Result<(), TaskFailure> {
+        *self.front() = Front::AsFound;
+        let arguments = json!({ "pid": 0, "window_id": back_to });
+        if let Answer::Failed { text, .. } = self
+            .driver
+            .call(agent, "bring_to_front", &arguments)
+            .await?
+        {
+            tracing::info!(window = back_to, text, "give the front back to a window");
+        }
+        Ok(())
+    }
+
     async fn run(
         &self,
         agent: &str,
@@ -384,8 +478,8 @@ impl Pilot {
         act: &Act,
         ground: Ground,
     ) -> Result<(Effect, Outcome), TaskFailure> {
-        let (tool, arguments) = order(target, ground, act);
-        settled(self.0.call(agent, tool, &arguments).await?, ground)
+        let (tool, arguments) = order(System::HERE, target, ground, act);
+        settled(self.driver.call(agent, tool, &arguments).await?, ground)
     }
 
     async fn take(
@@ -450,8 +544,24 @@ impl From<Gone> for TaskFailure {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Front {
+    AsFound,
+    Lent { back_to: u64 },
+}
+
 #[derive(Debug)]
-pub(crate) struct Pilot(pub(crate) Arc<Driver>);
+pub(crate) struct Pilot {
+    driver: Arc<Driver>,
+    front: Mutex<Front>,
+}
+
+fn window_before(data: &Value) -> Option<u64> {
+    let before = data.get("previous_fg_hwnd")?.as_str()?;
+    u64::from_str_radix(before.strip_prefix("0x")?, 16)
+        .ok()
+        .filter(|window| *window != 0)
+}
 
 impl Computer for Pilot {
     type Task = Task;
@@ -461,20 +571,49 @@ impl Computer for Pilot {
         let agent = &task.agent;
         match &task.job {
             Job::Ask { tool, arguments } => {
-                settled(self.0.call(agent, tool, arguments).await?, ground)
+                settled(self.driver.call(agent, tool, arguments).await?, ground)
             }
-            Job::Act { target, act, after } => {
+            Job::HandBack => {
+                let front = *self.front();
+                match (front, ground) {
+                    (Front::AsFound, _) => {}
+                    (Front::Lent { .. }, Ground::Background) => {
+                        return Err(TaskFailure::NeedsForeground);
+                    }
+                    (Front::Lent { back_to }, Ground::Foreground) => {
+                        self.hand_back(agent, back_to).await?;
+                    }
+                }
+                Ok((
+                    Effect::Unconfirmed,
+                    Outcome::Done {
+                        data: Value::Null,
+                        picture: None,
+                    },
+                ))
+            }
+            Job::Act {
+                target,
+                act,
+                after,
+                next,
+            } => {
                 if needs_a_place(act) {
                     return Ok((Effect::Unconfirmed, Outcome::Refused(NO_PLACE.to_owned())));
                 }
                 let taken = match ground {
                     Ground::Background
                         if needs_foreground(System::HERE, target.drawn, act)
-                            || goes_where_the_focus_is(*after, act) =>
+                            || goes_where_the_focus_is(*after, act)
+                            || must_keep_the_focus(System::HERE, *next, act) =>
                     {
                         Err(TaskFailure::NeedsForeground)
                     }
-                    Ground::Background | Ground::Foreground => {
+                    Ground::Background => self.take(agent, *target, act, ground).await,
+                    Ground::Foreground => {
+                        if System::HERE == System::Windows {
+                            self.raise(agent, *target).await?;
+                        }
                         self.take(agent, *target, act, ground).await
                     }
                 };

@@ -1,6 +1,6 @@
 use super::{
-    Act, Aim, Drawn, Outcome, System, Target, Whereabouts, needs_a_place, needs_foreground, order,
-    settled,
+    Act, Aim, Drawn, Next, Outcome, System, Target, Whereabouts, must_keep_the_focus,
+    needs_a_place, needs_foreground, order, settled,
 };
 use crate::{
     command::{Button, Direction},
@@ -48,6 +48,17 @@ fn windows_input_that_moves_the_real_pointer_counts_as_foreground() {
         Drawn::Native,
         &Act::Menu(vec!["File".to_owned()])
     ));
+    assert!(foreground(
+        Drawn::Native,
+        &Act::Keys(Chord::parse("Enter").expect("a key"))
+    ));
+    assert!(foreground(
+        Drawn::Native,
+        &Act::Type {
+            text: "a".to_owned(),
+            into: None
+        }
+    ));
     assert!(!foreground(Drawn::Native, &click(pixel(), Button::Left)));
     assert!(!foreground(Drawn::Web, &click(named(), Button::Left)));
 }
@@ -78,6 +89,7 @@ fn an_element_at_a_false_place_can_be_pressed_but_not_pointed_at() {
     assert!(needs_a_place(&click(named(true), Button::Right)));
     assert!(needs_a_place(&Act::Scroll {
         aim: named(true),
+        within: None,
         direction: Direction::Down,
         amount: 3,
     }));
@@ -132,6 +144,7 @@ fn an_action_is_confirmed_only_when_the_app_confirmed_it() {
 #[test]
 fn scrolling_at_an_element_uses_its_middle_and_chords_go_together() {
     let (tool, arguments) = order(
+        System::Windows,
         TARGET,
         Ground::Foreground,
         &Act::Scroll {
@@ -140,6 +153,7 @@ fn scrolling_at_an_element_uses_its_middle_and_chords_go_together() {
                 at: Whereabouts::Centre(Point { x: 3.0, y: 4.0 }),
                 pressable: true,
             },
+            within: Some("list".to_owned()),
             direction: Direction::Down,
             amount: 5,
         },
@@ -150,9 +164,53 @@ fn scrolling_at_an_element_uses_its_middle_and_chords_go_together() {
         json!({"pid":7,"window_id":1,"delivery_mode":"foreground","x":3.0,"y":4.0,"direction":"down","amount":5})
     );
     let chord = Chord::parse("ctrl+s").expect("a chord");
-    let (tool, arguments) = order(TARGET, Ground::Background, &Act::Keys(chord));
+    let (tool, arguments) = order(
+        System::Windows,
+        TARGET,
+        Ground::Background,
+        &Act::Keys(chord),
+    );
     assert_eq!(
         (tool, &arguments["keys"]),
         ("hotkey", &json!(["ctrl", "s"]))
     );
+}
+
+#[test]
+fn windows_scrolls_the_list_around_a_row_by_pages_without_the_pointer() {
+    let scroll = |within: Option<&str>, amount| Act::Scroll {
+        aim: Aim::Element {
+            token: "row".to_owned(),
+            at: Whereabouts::Centre(Point { x: 3.0, y: 4.0 }),
+            pressable: true,
+        },
+        within: within.map(str::to_owned),
+        direction: Direction::Down,
+        amount,
+    };
+    let known = scroll(Some("list"), 5);
+    assert!(!needs_foreground(System::Windows, Drawn::Native, &known));
+    assert!(needs_foreground(
+        System::Windows,
+        Drawn::Native,
+        &scroll(None, 5)
+    ));
+    assert_eq!(
+        order(System::Windows, TARGET, Ground::Background, &known).1,
+        json!({"pid":7,"window_id":1,"delivery_mode":"background","element_token":"list","direction":"down","amount":2})
+    );
+    assert_eq!(
+        order(System::Linux, TARGET, Ground::Background, &known).1["x"],
+        json!(3.0)
+    );
+}
+
+#[test]
+fn a_click_that_later_keys_rely_on_really_moves_the_focus() {
+    let press = click(Aim::Pixel(Point { x: 1.0, y: 1.0 }), Button::Left);
+    let kept = |system, next| must_keep_the_focus(system, next, &press);
+    assert!(kept(System::Windows, Next::GoesToFocus));
+    assert!(!kept(System::Windows, Next::Anything));
+    assert!(!kept(System::Macos, Next::GoesToFocus));
+    assert!(kept(System::Linux, Next::ChoosesFromIt));
 }

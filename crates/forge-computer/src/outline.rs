@@ -106,6 +106,7 @@ pub(crate) struct Element {
     pub(crate) enabled: bool,
     pub(crate) web: bool,
     pub(crate) pressable: bool,
+    pub(crate) scroller: Option<String>,
     pub(crate) area: Option<Area>,
 }
 
@@ -364,6 +365,26 @@ fn read_before(first: Area, second: Area) -> bool {
     }
 }
 
+fn scrollers(elements: &[RawElement], positions: &HashMap<u64, usize>) -> Vec<Option<String>> {
+    let mut scrollers: Vec<Option<String>> = Vec::with_capacity(elements.len());
+    for (own, element) in elements.iter().enumerate() {
+        let scrolls = element
+            .actions
+            .iter()
+            .any(|action| action.eq_ignore_ascii_case("scroll"));
+        let scroller = match &element.element_token {
+            Some(token) if scrolls && !token.is_empty() => Some(token.clone()),
+            Some(_) | None => element
+                .parent_index
+                .and_then(|index| positions.get(&index).copied())
+                .filter(|parent| *parent < own)
+                .and_then(|parent| scrollers[parent].clone()),
+        };
+        scrollers.push(scroller);
+    }
+    scrollers
+}
+
 fn nodes(raw: RawWindow) -> Vec<Node> {
     let positions: HashMap<u64, usize> = raw
         .elements
@@ -377,10 +398,12 @@ fn nodes(raw: RawWindow) -> Vec<Node> {
             .filter(|parent| *parent < own)
     };
     let count = raw.elements.len();
+    let scrollers = scrollers(&raw.elements, &positions);
     raw.elements
         .into_iter()
+        .zip(scrollers)
         .enumerate()
-        .map(|(position, raw)| {
+        .map(|(position, (raw, scroller))| {
             let value = filled(raw.value);
             let label = filled(raw.label).or_else(|| filled(raw.placeholder));
             let id = filled(raw.automation_id);
@@ -407,6 +430,7 @@ fn nodes(raw: RawWindow) -> Vec<Node> {
                     pressable: raw.actions.iter().any(|action| {
                         matches!(action.to_lowercase().as_str(), "click" | "press" | "toggle")
                     }),
+                    scroller,
                     area: raw.screenshot_frame.map(Area::from),
                 },
             }
@@ -585,6 +609,22 @@ impl Writer<'_> {
     }
 }
 
+fn entry_name(name: &str) -> String {
+    let shown = name.split('\t').next().unwrap_or(name);
+    shown
+        .trim()
+        .trim_end_matches('…')
+        .trim_end_matches("...")
+        .trim_end()
+        .to_lowercase()
+}
+
+fn opens_or_chooses(role: &str) -> bool {
+    role.contains("menu")
+        || role.contains("button")
+        || matches!(role, "list item" | "option" | "tree item" | "data item")
+}
+
 impl Outline {
     pub(crate) fn read(raw: RawWindow, refs: &mut Refs) -> Self {
         let coverage = if raw.truncation_reason.as_deref() == Some("timeout") {
@@ -638,6 +678,35 @@ impl Outline {
 
     pub(crate) fn find(&self, id: Ref) -> Option<&Element> {
         self.elements.get(&id)
+    }
+
+    pub(crate) fn entry(&self, name: &str, before: &Self) -> Option<Ref> {
+        let wanted = entry_name(name);
+        let mut entries: Vec<(bool, Ref)> = self
+            .elements
+            .iter()
+            .filter(|(_, element)| {
+                element.enabled
+                    && !element.token.is_empty()
+                    && element
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| entry_name(name) == wanted)
+            })
+            .map(|(id, element)| (before.find(*id).is_some(), *id, element))
+            .filter(|(known, _, element)| !known || opens_or_chooses(&element.role))
+            .map(|(known, id, _)| (known, id))
+            .collect();
+        entries.sort_unstable();
+        entries.first().map(|(_, id)| *id)
+    }
+
+    pub(crate) fn entries_since(&self, before: &Self) -> Vec<&str> {
+        self.elements
+            .iter()
+            .filter(|(id, element)| before.find(**id).is_none() && opens_or_chooses(&element.role))
+            .filter_map(|(_, element)| element.name.as_deref())
+            .collect()
     }
 
     pub(crate) const fn coverage(&self) -> Coverage {

@@ -38,6 +38,16 @@ struct App {
     hangs_on: Option<&'static str>,
     revision: u64,
     moves_once: bool,
+    colour: Option<&'static str>,
+    list: Option<List>,
+    stamped: usize,
+    leaves_menus_open: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    Colours,
+    Tools,
 }
 
 #[derive(Clone, Default)]
@@ -64,12 +74,25 @@ impl App {
                 "parent_index": (index > 0).then_some(0)
             })
         };
-        json!({"elements":[
+        let mut elements = vec![
             element(0, "window", "Notes", None),
             element(1, "button", "Save", None),
             element(2, "text field", "Title", Some(&self.field)),
             element(3, "button", "Share", None),
-        ]})
+        ];
+        if let Some(colour) = self.colour {
+            elements.push(element(4, "combo box", "Colour", Some(colour)));
+            elements.push(element(5, "menu item", "Tools", None));
+        }
+        match self.list {
+            Some(List::Colours) => {
+                elements.push(element(6, "list item", "Red", None));
+                elements.push(element(7, "list item", "Green", None));
+            }
+            Some(List::Tools) => elements.push(element(8, "menu item", "Stamp…\tCtrl+T", None)),
+            None => {}
+        }
+        json!({"elements":elements})
     }
 
     fn answer(&mut self, tool: &str, arguments: &Value) -> Value {
@@ -90,7 +113,15 @@ impl App {
                 {"window_id":2,"pid":8,"app_name":"KeePassXC","title":"Vault","z_index":2},
                 {"window_id":3,"pid":9,"app_name":"Artisan Editor","title":"Artisan","z_index":1}
             ]})),
-            "get_window_state" => done(&self.window()),
+            "get_window_state" => {
+                let mut window = self.window();
+                if arguments["include_screenshot"] == true {
+                    for element in window["elements"].as_array_mut().expect("elements") {
+                        element["screenshot_frame"] = json!({"x":10,"y":20,"w":4,"h":6});
+                    }
+                }
+                done(&window)
+            }
             "type_text" => {
                 let text = arguments["text"].as_str().expect("text");
                 if self.loses_text {
@@ -99,6 +130,35 @@ impl App {
                 }
                 self.field.push_str(text);
                 done(&json!({"effect":"sent"}))
+            }
+            "click" if self.colour.is_some() => {
+                let token = arguments["element_token"].as_str().expect("a token");
+                let (_, pressed) = token.split_once(':').expect("an index");
+                self.list = match pressed {
+                    "4" => Some(List::Colours),
+                    "5" if self.list.is_none() => Some(List::Tools),
+                    "7" => {
+                        self.colour = Some("Green");
+                        None
+                    }
+                    "8" => {
+                        self.stamped += 1;
+                        None
+                    }
+                    _ => None,
+                };
+                done(&json!({"effect":"unverifiable"}))
+            }
+            "set_value" if self.colour.is_some() => done(&json!({"effect":"unverifiable"})),
+            "invoke_menu" if self.colour.is_some() => {
+                if self.leaves_menus_open {
+                    self.list = Some(List::Tools);
+                }
+                failed("menu_path_unavailable", "menu path segment 0 was not found")
+            }
+            "press_key" if arguments["key"] == "escape" => {
+                self.list = None;
+                done(&json!({"effect":"unverifiable"}))
             }
             "press_key" => failed("other", "no such key"),
             _ => done(&json!({"effect":"confirmed"})),
@@ -329,6 +389,17 @@ impl Setting {
         }
     }
 
+    async fn looked_at_colours(&self) -> String {
+        self.helper.app().colour = Some("Red");
+        self.here("windows", json!({})).await.expect("lists");
+        let text = self
+            .here("look", json!({"window":"w1","screenshot":false}))
+            .await
+            .expect("looks");
+        let (_, after) = text.split_once("\"Colour\" [").expect("the combo box");
+        after.split_once(']').expect("a ref").0.to_owned()
+    }
+
     async fn act(&self, steps: Value) -> String {
         self.here(
             "act",
@@ -546,4 +617,65 @@ async fn an_unanswered_request_expires_and_does_nothing() {
         Err(DeskFailure::NobodyAnswered {})
     );
     assert!(desk.helper.app().asked.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_option_that_cannot_be_set_directly_is_chosen_from_the_open_list() {
+    let desk = start(Access::Unattended, None);
+    let colour = desk.looked_at_colours().await;
+    let text = desk
+        .act(json!([{"do":"set","on":colour,"value":"Green"}]))
+        .await;
+    assert!(text.contains("done in the foreground, confirmed"), "{text}");
+    assert_eq!(desk.helper.app().colour, Some("Green"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_option_the_list_does_not_hold_leaves_the_field_alone_and_the_list_closed() {
+    let desk = start(Access::Unattended, None);
+    let colour = desk.looked_at_colours().await;
+    let text = desk
+        .act(json!([{"do":"set","on":colour,"value":"Pink"}]))
+        .await;
+    assert!(text.contains("the field reads \"Red\""), "{text}");
+    assert!(desk.helper.app().list.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_menu_the_app_hides_from_the_menu_bar_is_opened_and_walked() {
+    let desk = start(Access::Unattended, None);
+    desk.looked_at_colours().await;
+    let text = desk
+        .act(json!([{"do":"menu","path":["Tools","Stamp"]}]))
+        .await;
+    assert!(text.contains("sent in the foreground"), "{text}");
+    assert_eq!(desk.helper.app().stamped, 1);
+    let text = desk
+        .act(json!([{"do":"menu","path":["Tools","Print"]}]))
+        .await;
+    assert!(
+        text.contains("Tools has no Print; it holds Stamp"),
+        "{text}"
+    );
+    assert!(desk.helper.app().list.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_menu_the_first_try_left_open_is_not_closed_by_the_second() {
+    let desk = start(Access::Unattended, None);
+    desk.looked_at_colours().await;
+    desk.helper.app().leaves_menus_open = true;
+    desk.act(json!([{"do":"menu","path":["Tools","Stamp"]}]))
+        .await;
+    assert_eq!(desk.helper.app().stamped, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn scrolling_after_reading_without_a_picture_still_aims_at_the_element() {
+    let desk = start(Access::Unattended, None);
+    let refs = desk.looked().await;
+    desk.act(json!([{"do":"scroll","on":refs.title,"direction":"down"}]))
+        .await;
+    let sent = desk.helper.sent("scroll");
+    assert_eq!((&sent[0]["x"], &sent[0]["y"]), (&json!(12.0), &json!(23.0)));
 }

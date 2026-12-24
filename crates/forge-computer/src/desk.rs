@@ -2,13 +2,13 @@ mod report;
 
 use crate::{
     attach::{AttachError, Source},
-    command::{Clipboard, Command, Detail, Spot, Step, WindowId},
+    command::{Button, Clipboard, Command, Detail, Spot, Step, WindowId},
     driver::Driver,
     keys::Chord,
     outline::{Content, Coverage, Element, Outline, Places, RawWindow, Ref, Refs},
     protected::{Protection, protection},
     screen::{Area, Frame, Picture, PictureError, Point, decode, show},
-    task::{Act, Aim, Drawn, Job, Outcome, Pilot, Target, Task, Whereabouts},
+    task::{Act, Aim, Drawn, Job, Next, Outcome, Pilot, Target, Task, Whereabouts},
 };
 use artisan_api::{
     ThreadId,
@@ -41,6 +41,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 const IDLE: Duration = Duration::from_mins(10);
 const SWEEP: Duration = Duration::from_mins(1);
 const READS: usize = 6;
+const SETTLES: usize = 3;
 const REREAD: Duration = Duration::from_millis(350);
 const BETWEEN: Duration = Duration::from_millis(80);
 const SETTLE: Duration = Duration::from_millis(300);
@@ -647,7 +648,7 @@ impl<B: Backend, S: Source> Inner<B, S> {
             screen,
         } = &mut *presence;
         let session = Sitting {
-            pilot: Pilot(driver),
+            pilot: Pilot::new(driver),
             turn: agent.turn().await,
             name: &thread.0,
             windows: &self.windows,
@@ -832,7 +833,7 @@ impl<B: Backend> Sitting<'_, B> {
             Outcome::Stale => Err(refused("The window changed while it was read. Try again.")),
             Outcome::Protected => Err(refused(Protection::Prompt.reason())),
             Outcome::Incomplete => Err(refused("The computer answered only in part. Try again.")),
-            Outcome::Refused(text) => Err(refused(text)),
+            Outcome::NoSuchMenu(text) | Outcome::Refused(text) => Err(refused(text)),
         }
     }
 
@@ -1004,6 +1005,7 @@ impl<B: Backend> Sitting<'_, B> {
             .outline
             .as_ref()
             .map(|outline| outline.render(None, usize::MAX));
+        let first = lines.is_none();
         for attempt in 1.. {
             let image = self.read_once(view, window, picture).await?;
             let outline = view
@@ -1012,7 +1014,8 @@ impl<B: Backend> Sitting<'_, B> {
                 .expect("invariant: a window that was just read has an outline");
             let now = outline.render(None, usize::MAX);
             let settled = lines.as_ref() == Some(&now);
-            let suspicious = outline.sparse() || (outline.web() && !settled && attempt < 3);
+            let suspicious =
+                outline.sparse() || ((outline.web() || first) && !settled && attempt < SETTLES);
             if !suspicious || settled || attempt >= READS {
                 return Ok(image);
             }
@@ -1028,7 +1031,7 @@ impl<B: Backend> Sitting<'_, B> {
         (id, window): (WindowId, &Window),
         glance: &Glance<'_>,
     ) -> Result<Reply, DeskFailure> {
-        let before = view.outline.take();
+        let before = view.outline.clone();
         let image = self.observe(view, window, glance.picture).await?;
         let outline = view
             .outline
@@ -1079,7 +1082,9 @@ impl<B: Backend> Sitting<'_, B> {
             if position > 0 {
                 sleep(BETWEEN).await;
             }
-            let report = self.step(view, window, step, after).await;
+            let report = self
+                .step(view, window, step, after, next(&steps[position + 1..]))
+                .await;
             let stop = report.stops();
             after = report.ground().unwrap_or(after);
             reports.push(report);
@@ -1089,6 +1094,23 @@ impl<B: Backend> Sitting<'_, B> {
         }
         let head = report::steps(steps, &reports);
         sleep(SETTLE).await;
+        let reply = self
+            .after(view, (id, window), &head, &before, with_picture)
+            .await;
+        if let Err(error) = self.perform(Job::HandBack).await {
+            tracing::info!(error = %diagnostics::chain(&error), "leave the front to whoever has it now");
+        }
+        reply
+    }
+
+    async fn after(
+        &self,
+        view: &mut View,
+        (id, window): (WindowId, &Window),
+        head: &str,
+        before: &Outline,
+        with_picture: bool,
+    ) -> Result<Reply, DeskFailure> {
         let ids = match self.refresh().await {
             Ok(ids) => ids,
             Err(failure) => {
@@ -1120,7 +1142,7 @@ impl<B: Backend> Sitting<'_, B> {
             .outline
             .as_ref()
             .expect("invariant: a window that was just read has an outline");
-        let changes = report::changes(&after.changes(&before));
+        let changes = report::changes(&after.changes(before));
         let others = {
             let windows = unlocked(self.windows);
             let same: Vec<WindowId> = ids
@@ -1155,6 +1177,7 @@ impl<B: Backend> Sitting<'_, B> {
         window: &Window,
         step: &Step,
         after: Ground,
+        next: Next,
     ) -> StepReport {
         if let Step::Wait { text, gone, .. } = step {
             return self
@@ -1166,23 +1189,21 @@ impl<B: Backend> Sitting<'_, B> {
                 Ok(act) => act,
                 Err(failure) => return StepReport::Failed(failure.to_string()),
             };
-            let target = Target {
-                process: window.process,
-                window: window.handle,
-                drawn: if view.outline.as_ref().is_some_and(Outline::web) {
-                    Drawn::Web
-                } else {
-                    Drawn::Native
-                },
+            let job = Job::Act {
+                target: target(view, window),
+                act,
+                after,
+                next,
             };
-            let done = match self.perform(Job::Act { target, act, after }).await {
+            let done = match self.perform(job).await {
                 Ok(done) => done,
                 Err(failure) => return StepReport::Failed(DeskFailure::from(failure).to_string()),
             };
             let (ground, effect) = (done.ground, done.effect);
             match done.outcome {
                 Outcome::Done { .. } => {
-                    return self.confirm(view, window, step, ground, effect).await;
+                    let report = self.confirm(view, window, step, ground, effect).await;
+                    return self.finish(view, window, step, next, report).await;
                 }
                 Outcome::Incomplete => {
                     return self
@@ -1192,6 +1213,13 @@ impl<B: Backend> Sitting<'_, B> {
                 }
                 Outcome::Protected => {
                     return StepReport::Failed(Protection::Prompt.reason().to_owned());
+                }
+                Outcome::NoSuchMenu(text) => {
+                    return if let Step::Menu { path } = step {
+                        self.walk(view, window, path, text).await
+                    } else {
+                        StepReport::Failed(text)
+                    };
                 }
                 Outcome::Refused(text) => return StepReport::Failed(text),
                 Outcome::Stale if step.by_sight() => {
@@ -1213,15 +1241,216 @@ impl<B: Backend> Sitting<'_, B> {
         )
     }
 
+    async fn finish(
+        &self,
+        view: &mut View,
+        window: &Window,
+        step: &Step,
+        next: Next,
+        report: StepReport,
+    ) -> StepReport {
+        let Step::Set { on, value } = step else {
+            return report;
+        };
+        let Some(role) = view
+            .outline
+            .as_ref()
+            .and_then(|outline| outline.find(*on))
+            .map(|element| element.role.clone())
+        else {
+            return report;
+        };
+        match report {
+            StepReport::Differs { .. } if role.contains("combo") => {
+                self.choose(view, window, *on, value, report).await
+            }
+            StepReport::Done { .. } if next == Next::GoesToFocus && takes_text(&role) => {
+                match self.press(view, window, *on, Next::GoesToFocus).await {
+                    Ok(ground) => StepReport::Done {
+                        ground,
+                        effect: Effect::Confirmed,
+                    },
+                    Err(reason) => StepReport::Failed(format!(
+                        "The text is set, but the cursor couldn't be put there: {reason}"
+                    )),
+                }
+            }
+            StepReport::Done { .. }
+            | StepReport::Differs { .. }
+            | StepReport::Incomplete { .. }
+            | StepReport::Waited
+            | StepReport::Failed(_) => report,
+        }
+    }
+
+    async fn press(
+        &self,
+        view: &View,
+        window: &Window,
+        id: Ref,
+        next: Next,
+    ) -> Result<Ground, String> {
+        let act = Act::Click {
+            aim: aim(view, Spot::Ref(id)).map_err(|failure| failure.to_string())?,
+            button: Button::Left,
+            count: 1,
+        };
+        let job = Job::Act {
+            target: target(view, window),
+            act,
+            after: Ground::Background,
+            next,
+        };
+        let done = self
+            .perform(job)
+            .await
+            .map_err(|failure| DeskFailure::from(failure).to_string())?;
+        match done.outcome {
+            Outcome::Done { .. } => Ok(done.ground),
+            Outcome::Protected => Err(Protection::Prompt.reason().to_owned()),
+            Outcome::Stale | Outcome::Incomplete => {
+                Err("The window changed. Look at it again.".to_owned())
+            }
+            Outcome::NoSuchMenu(text) | Outcome::Refused(text) => Err(text),
+        }
+    }
+
+    async fn entry(
+        &self,
+        view: &mut View,
+        window: &Window,
+        name: &str,
+        before: &Outline,
+    ) -> Option<Ref> {
+        for _ in 0..CHECKS {
+            if let Err(error) = self.read_once(view, window, false).await {
+                tracing::debug!(error = %diagnostics::chain(&error), "look for an entry of an open list");
+            } else if let Some(entry) = view
+                .outline
+                .as_ref()
+                .and_then(|outline| outline.entry(name, before))
+            {
+                return Some(entry);
+            }
+            sleep(POLL).await;
+        }
+        None
+    }
+
+    async fn close_list(&self, view: &View, window: &Window) {
+        let escape = Chord::parse("Escape").expect("invariant: Escape is a key");
+        let job = Job::Act {
+            target: target(view, window),
+            act: Act::Keys(escape),
+            after: Ground::Foreground,
+            next: Next::Anything,
+        };
+        if let Err(error) = self.perform(job).await {
+            tracing::info!(error = %diagnostics::chain(&error), "close a list that held no such entry");
+        }
+    }
+
+    async fn choose(
+        &self,
+        view: &mut View,
+        window: &Window,
+        field: Ref,
+        value: &str,
+        unchosen: StepReport,
+    ) -> StepReport {
+        let Some(before) = view.outline.clone() else {
+            return unchosen;
+        };
+        if let Err(reason) = self.press(view, window, field, Next::ChoosesFromIt).await {
+            return StepReport::Failed(reason);
+        }
+        let Some(option) = self.entry(view, window, value, &before).await else {
+            self.close_list(view, window).await;
+            return unchosen;
+        };
+        let ground = match self.press(view, window, option, Next::ChoosesFromIt).await {
+            Ok(ground) => ground,
+            Err(reason) => return StepReport::Failed(reason),
+        };
+        let step = Step::Set {
+            on: field,
+            value: value.to_owned(),
+        };
+        self.confirm(view, window, &step, ground, Effect::Unconfirmed)
+            .await
+    }
+
+    async fn walk(
+        &self,
+        view: &mut View,
+        window: &Window,
+        path: &[String],
+        refusal: String,
+    ) -> StepReport {
+        let mut ground = Ground::Foreground;
+        let Some(closed) = view.outline.clone() else {
+            return StepReport::Failed(refusal);
+        };
+        if let Err(failure) = self.read_once(view, window, false).await {
+            return StepReport::Failed(failure.to_string());
+        }
+        let open = path
+            .iter()
+            .rposition(|name| {
+                view.outline.as_ref().is_some_and(|outline| {
+                    outline
+                        .entry(name, &closed)
+                        .is_some_and(|entry| closed.find(entry).is_none())
+                })
+            })
+            .unwrap_or(0);
+        let mut above: Option<&String> = open.checked_sub(1).map(|last| &path[last]);
+        let mut before = closed;
+        for name in &path[open..] {
+            let entry = match above {
+                None => before.entry(name, &before),
+                Some(_) => self.entry(view, window, name, &before).await,
+            };
+            let Some(entry) = entry else {
+                let Some(above) = above else {
+                    return StepReport::Failed(refusal);
+                };
+                let there = view
+                    .outline
+                    .as_ref()
+                    .map(|outline| outline.entries_since(&before).join(", "))
+                    .filter(|there| !there.is_empty())
+                    .map_or_else(String::new, |there| format!("; it holds {there}"));
+                self.close_list(view, window).await;
+                return StepReport::Failed(format!("{above} has no {name}{there}"));
+            };
+            if let Some(outline) = view.outline.clone() {
+                before = outline;
+            }
+            ground = match self.press(view, window, entry, Next::ChoosesFromIt).await {
+                Ok(ground) => ground,
+                Err(reason) => return StepReport::Failed(reason),
+            };
+            above = Some(name);
+        }
+        StepReport::Done {
+            ground,
+            effect: Effect::Unconfirmed,
+        }
+    }
+
     async fn plan(
         &self,
         view: &mut View,
         window: &Window,
         step: &Step,
     ) -> Result<Act, DeskFailure> {
-        if step.uses_picture() && view.frame.is_none() {
+        let sighted = step.uses_picture() && view.frame.is_none();
+        if sighted || scrolls_blindly(view, step) {
             let image = self.read_once(view, window, true).await?;
-            view.frame = image.map(|image| Frame::whole(image.width(), image.height()));
+            view.frame = view
+                .frame
+                .or_else(|| image.map(|image| Frame::whole(image.width(), image.height())));
         }
         Ok(match step {
             Step::Click { on, button, count } => Act::Click {
@@ -1244,6 +1473,10 @@ impl<B: Backend> Sitting<'_, B> {
                 amount,
             } => Act::Scroll {
                 aim: aim(view, *on)?,
+                within: match on {
+                    Spot::Ref(id) => element(view, *id)?.scroller.clone(),
+                    Spot::At(_) => None,
+                },
                 direction: *direction,
                 amount: *amount,
             },
@@ -1363,6 +1596,53 @@ fn picture(
         },
         picture,
     }))
+}
+
+fn next(rest: &[Step]) -> Next {
+    match rest.iter().find(|step| !matches!(step, Step::Wait { .. })) {
+        Some(Step::Keys { .. } | Step::Type { on: None, .. }) => Next::GoesToFocus,
+        Some(
+            Step::Click { .. }
+            | Step::Type { on: Some(_), .. }
+            | Step::Set { .. }
+            | Step::Scroll { .. }
+            | Step::Drag { .. }
+            | Step::Menu { .. }
+            | Step::Wait { .. },
+        )
+        | None => Next::Anything,
+    }
+}
+
+fn scrolls_blindly(view: &View, step: &Step) -> bool {
+    let Step::Scroll {
+        on: Spot::Ref(on), ..
+    } = step
+    else {
+        return false;
+    };
+    view.outline.as_ref().is_some_and(|outline| {
+        outline.places() == Places::Known
+            && outline
+                .find(*on)
+                .is_some_and(|element| element.area.is_none() && element.scroller.is_none())
+    })
+}
+
+fn target(view: &View, window: &Window) -> Target {
+    Target {
+        process: window.process,
+        window: window.handle,
+        drawn: if view.outline.as_ref().is_some_and(Outline::web) {
+            Drawn::Web
+        } else {
+            Drawn::Native
+        },
+    }
+}
+
+fn takes_text(role: &str) -> bool {
+    role.contains("edit") || role.contains("text") || role.contains("entry")
 }
 
 fn element(view: &View, id: Ref) -> Result<&Element, DeskFailure> {
