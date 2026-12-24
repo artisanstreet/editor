@@ -191,6 +191,11 @@ fn overview_shown(screen: &Screen, card_width: f32, daemon: bool) -> bool {
 }
 
 impl RootViews {
+    #[cfg(all(windows, feature = "capture"))]
+    pub(crate) fn note_staged(&mut self, change: crate::core::HostChange) {
+        self.noted.note(Cause::Host(change), true);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn desktop_input_allowed(&self, shell: &Shell) -> bool {
         !matches!(shell.core.screen(), Screen::Settings(_))

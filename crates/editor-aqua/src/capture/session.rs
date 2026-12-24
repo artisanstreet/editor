@@ -261,12 +261,17 @@ impl Session {
                 .iter()
                 .find(|machine| machine.host() == id)
                 .and_then(|machine| machine.desktop)
+                && host.desktop != desktop
             {
                 host.desktop = desktop;
+                self.app
+                    .views
+                    .note_staged(crate::core::HostChange::Metadata);
             }
             for status in &stage.engines {
                 if host.engines.get(&status.engine) != Some(status) {
                     host.engines.insert(status.engine, status.clone());
+                    self.app.views.note_staged(crate::core::HostChange::Engines);
                 }
             }
         }
