@@ -1,14 +1,16 @@
+use crate::changes::{Publisher, Publishing};
 use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
+use crate::item_row::{self, Placement, StoredRow};
 use crate::read::{self, tag, to_body, to_value};
 use crate::{
     CONTINUE_AFTER_RESTART_KEY, CreateThreadError, MAX_RESTART_CONTINUATIONS, RunMoved,
-    SendRejected, project_name,
+    SendRejected, SynchronizeError, project_name,
 };
 use artisan_api::{
     Continuation, CreateProject, CreateThread, Envelope, Event, Item, ItemId, ItemKind, Project,
-    Run, RunId, RunOutcome, RunStatus, Seq, Status, Thread, ThreadId, Timestamp, UpdateThread,
+    Run, RunOutcome, RunStatus, Seq, Status, Thread, ThreadId, Timestamp, UpdateThread,
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
@@ -80,6 +82,8 @@ impl From<SendRejected> for InputFailure {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateThreadFailure {
+    #[error(transparent)]
+    Cleanup(#[from] WriteFailure),
     #[error("the config sets a context window its engine does not offer")]
     InvalidConfig,
     #[error("the config is {bytes} bytes; the limit is {MAX_CONFIG_BYTES}")]
@@ -118,15 +122,14 @@ pub(crate) fn title_too_long(title: Option<&String>) -> Option<usize> {
 }
 
 pub(crate) struct Commits {
+    pub(crate) attention: tokio::sync::broadcast::Sender<crate::Attention>,
     pub(crate) count: Arc<AtomicU64>,
     pub(crate) committed: std::sync::mpsc::SyncSender<()>,
-    pub(crate) watch: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl Commits {
     fn note(&self) {
-        let count = self.count.fetch_add(1, Ordering::AcqRel) + 1;
-        self.watch.send_replace(count);
+        self.count.fetch_add(1, Ordering::AcqRel);
         match self.committed.try_send(()) {
             Ok(()) | Err(std::sync::mpsc::TrySendError::Full(())) => {}
             Err(std::sync::mpsc::TrySendError::Disconnected(())) => {
@@ -138,9 +141,7 @@ impl Commits {
 
 pub(crate) struct Writer {
     conn: Connection,
-    head: Arc<AtomicU64>,
-    events: Option<crate::feed::Feed>,
-    hot: Arc<crate::hot::HotPages>,
+    publisher: Publisher,
     commits: Commits,
     lock_waits: Arc<tokio::sync::watch::Sender<u64>>,
     clock: artisan_api::WallClock,
@@ -154,23 +155,20 @@ enum OnHeldLock {
 
 impl Writer {
     pub(crate) fn new(
-        conn: Connection,
-        head: Arc<AtomicU64>,
-        events: Option<crate::feed::Feed>,
-        hot: Arc<crate::hot::HotPages>,
+        mut conn: Connection,
+        publishing: Publishing,
         commits: Commits,
         lock_waits: Arc<tokio::sync::watch::Sender<u64>>,
         clock: artisan_api::WallClock,
     ) -> Result<Self> {
-        let seq = read::max_seq(&conn)?;
-        head.store(seq, Ordering::Release);
         conn.pragma_update(None, "synchronous", "NORMAL")
             .at("set the commit durability")?;
+        let snapshot = conn.transaction().at("begin a read snapshot")?;
+        let publisher = Publisher::new(&snapshot, publishing)?;
+        snapshot.commit().at("finish a read snapshot")?;
         Ok(Self {
             conn,
-            head,
-            events,
-            hot,
+            publisher,
             commits,
             lock_waits,
             clock,
@@ -185,6 +183,18 @@ impl Writer {
 
     pub(crate) const fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    pub(crate) fn publish_peers(&mut self) -> Result<Seq, SynchronizeError> {
+        let published = self
+            .conn
+            .transaction()
+            .at("begin a read snapshot")
+            .and_then(|snapshot| self.publisher.publish_peers(&snapshot));
+        published.map_err(|cause| SynchronizeError {
+            cursor: self.publisher.through(),
+            cause: Box::new(cause),
+        })
     }
 
     pub(crate) fn transact_waiting_at_most<R, E: From<StorageError>>(
@@ -234,11 +244,12 @@ impl Writer {
                 }
             }
         };
-        let seq = read::max_seq(&sql).map_err(failed)?;
+        let (seq, peers) = self.publisher.prepare_commit(&sql).map_err(failed)?;
         let mut tx = Tx {
             sql,
             seq,
             events: Vec::new(),
+            attention: Vec::new(),
             clock: self.clock.clone(),
         };
         let result = job(&mut tx).map_err(Attempt::Failed)?;
@@ -246,13 +257,12 @@ impl Writer {
         events.sort_by_key(|envelope| envelope.seq);
         sql.commit().at("commit").map_err(failed)?;
         self.commits.note();
-        self.hot.committed(&events);
-        self.head.fetch_max(seq, Ordering::AcqRel);
-        if let Some(feed) = &self.events {
-            for envelope in events {
-                feed.send(envelope);
+        for change in tx.attention {
+            if self.commits.attention.send(change).is_err() {
+                tracing::trace!("no device notification service is attached");
             }
         }
+        self.publisher.committed(peers, seq, events);
         Ok(result)
     }
 }
@@ -318,6 +328,7 @@ pub(crate) struct Tx<'c> {
     pub(crate) sql: Transaction<'c>,
     seq: Seq,
     events: Vec<Envelope>,
+    attention: Vec<crate::Attention>,
     clock: artisan_api::WallClock,
 }
 
@@ -476,8 +487,8 @@ impl Tx<'_> {
         }
         if let Some(archived) = update.archived {
             thread.archived = archived;
-            if archived && thread.parked_until.take().is_some() {
-                self.unpark(id)?;
+            if archived {
+                self.clear_pending(&mut thread)?;
             }
         }
         if let Some(config) = update.config {
@@ -529,7 +540,7 @@ impl Tx<'_> {
         self.sql
             .execute_batch(include_str!("sql/writer/attempt.sql"))
             .at("writer/attempt.sql")?;
-        let (seq, events) = (self.seq, self.events.len());
+        let (seq, events, attention) = (self.seq, self.events.len(), self.attention.len());
         match step(self) {
             Ok(done) => {
                 self.sql
@@ -543,6 +554,7 @@ impl Tx<'_> {
                     .at("writer/undo_attempt.sql")?;
                 self.seq = seq;
                 self.events.truncate(events);
+                self.attention.truncate(attention);
                 Ok(Err(failed))
             }
         }
@@ -557,6 +569,7 @@ impl Tx<'_> {
         self.events.push(Envelope {
             seq: Some(seq),
             live_revision: 0,
+            edits: None,
             event,
         });
     }
@@ -637,35 +650,50 @@ impl Tx<'_> {
 
     pub(crate) fn save_item(
         &mut self,
-        mut item: Item,
+        item: Item,
         old: Option<Item>,
     ) -> Result<Item, WriteFailure> {
+        self.save_native_item(item, old, None)
+    }
+
+    pub(crate) fn save_native_item(
+        &mut self,
+        mut item: Item,
+        old: Option<Item>,
+        native_id: Option<&str>,
+    ) -> Result<Item, WriteFailure> {
         crate::content::normalize(&self.stamped(), &mut item, old.as_ref())?;
-        let new = old.is_none();
-        if let Some(old) = old {
+        let question = item.status == Status::AwaitingUser
+            && old
+                .as_ref()
+                .is_none_or(|prior| prior.status != Status::AwaitingUser);
+        let previous = if let Some(old) = old {
+            item.thread_id = old.thread_id.clone();
+            item.position = old.position;
             item.seq = old.seq;
             item.updated_at = old.updated_at;
             if item == old {
                 return Ok(old);
             }
+            let row = StoredRow::read(self, &old.id)?;
+            Some(item_row::Stored { item: old, row })
         } else {
             let exists: bool = self
                 .sql
-                .query_row(
-                    include_str!("sql/state/thread_exists.sql"),
-                    [item.thread_id.as_str()],
-                    |row| row.get(0),
-                )
+                .prepare_cached(include_str!("sql/state/thread_exists.sql"))
+                .at("state/thread_exists.sql")?
+                .query_row([item.thread_id.as_str()], |row| row.get(0))
                 .at("state/thread_exists.sql")?;
             if !exists {
                 return Err(WriteFailure::ThreadNotFound {
                     thread: item.thread_id,
                 });
             }
-        }
+            None
+        };
         item.seq = self.next_seq();
         item.updated_at = self.updated_at();
-        if new {
+        if previous.is_none() {
             item.position = item.seq;
         }
         let edits = match &item.kind {
@@ -684,35 +712,30 @@ impl Tx<'_> {
             | ItemKind::Error { .. } => None,
         };
         let outline = read::outline_entry(self, &item)?;
-        let place_before = crate::work_spans::stored(self, &item.id)?;
-        self.sql
-            .prepare_cached(include_str!("sql/items/save.sql"))
-            .at("items/save.sql")?
-            .execute(params![
-                item.id.as_str(),
-                item.thread_id.as_str(),
-                item.position,
-                item.seq,
-                item.run_id.as_ref().map(RunId::as_str),
-                tag(&item.status),
-                to_body(&item)?,
-                edits.as_ref().map(|stats| stats.added),
-                edits.as_ref().map(|stats| stats.removed),
-                item.parent_id.as_ref().map(ItemId::as_str),
-                item.folds_into_work(),
-                outline,
-            ])
-            .at("items/save.sql")?;
-        crate::work_spans::moved(
+        let placement = Placement::of(&item, outline, edits);
+        item_row::save(
             self,
-            &item.thread_id,
-            item.position,
-            &place_before,
-            &crate::work_spans::Place::of(&item),
+            crate::entries::number(self, &item.thread_id)?,
+            &item,
+            &placement,
+            native_id,
+            previous.as_ref(),
         )?;
         crate::content::own(self, &item)?;
+        crate::blob_owners::own(
+            self,
+            &item,
+            previous.as_ref().map(|previous| &previous.item),
+        )?;
         crate::recall::index(self, &item)?;
-        self.emit(item.seq, Event::Item { item: item.clone() });
+        if question {
+            self.attention.push(crate::Attention::Question {
+                thread: item.thread_id.clone(),
+                item: item.id.clone(),
+            });
+        }
+        let change = read::item_change(self, item.clone())?;
+        self.events.push(change);
 
         Ok(item)
     }
@@ -744,6 +767,18 @@ impl Tx<'_> {
             crate::blobs::input_images(blob_dir, images)?;
         }
         let item = self.save_item(crate::fresh_item(new, self.created_at()), None)?;
+        if item.thread_id.is_daemon()
+            && matches!(
+                item.kind,
+                ItemKind::UserMessage {
+                    from_agent: None,
+                    sender: None,
+                    ..
+                }
+            )
+        {
+            self.answered_daemon(&item)?;
+        }
         Ok((item, true))
     }
 
@@ -762,10 +797,9 @@ impl Tx<'_> {
         self.save_thread(thread)?;
         if let Some(draft) = draft {
             self.sql
-                .execute(
-                    include_str!("sql/settings/clear_draft.sql"),
-                    params![draft.scope, draft.revision],
-                )
+                .prepare_cached(include_str!("sql/settings/clear_draft.sql"))
+                .at("settings/clear_draft.sql")?
+                .execute(params![draft.scope, draft.revision])
                 .at("settings/clear_draft.sql")?;
         }
         Ok(())
@@ -780,7 +814,9 @@ impl Tx<'_> {
     }
 
     pub(crate) fn save_run(&mut self, mut run: Run) -> Result<Run, WriteFailure> {
-        if let Some(old) = read::run(self, &run.id)? {
+        let previous = read::run(self, &run.id)?;
+        let stopped = previous.as_ref().is_some_and(Run::is_live) && !run.is_live();
+        if let Some(old) = previous {
             if old.thread_id != run.thread_id {
                 return Err(RunMoved {
                     run: run.id,
@@ -788,6 +824,9 @@ impl Tx<'_> {
                     requested: run.thread_id,
                 }
                 .into());
+            }
+            if old.is_live() && !run.is_live() {
+                self.record_daemon_usage(&run)?;
             }
             run.seq = old.seq;
             if run == old {
@@ -806,6 +845,11 @@ impl Tx<'_> {
                 to_body(&run)?,
             ])
             .at("runs/save.sql")?;
+        if stopped
+            && read::thread(self, &run.thread_id)?.is_some_and(|thread| !thread.background_work)
+        {
+            self.notify_stopped(&run);
+        }
         self.emit(run.seq, Event::Run { run: run.clone() });
         Ok(run)
     }
@@ -903,7 +947,9 @@ impl Tx<'_> {
             .map_or(0, |old| old.len());
         if body.len() > old_bytes {
             let stored: u64 = self
-                .query_row(include_str!("sql/settings/bytes.sql"), [], |row| row.get(0))
+                .prepare_cached(include_str!("sql/settings/bytes.sql"))
+                .at("settings/bytes.sql")?
+                .query_row([], |row| row.get(0))
                 .at("settings/bytes.sql")?;
             let bytes = (stored + body.len() as u64).saturating_sub(old_bytes as u64);
             if bytes > SETTINGS_BYTES {
@@ -1042,11 +1088,9 @@ impl Tx<'_> {
             return Ok(false);
         }
         let pending: bool = self
-            .query_row(
-                include_str!("sql/items/has_running_input.sql"),
-                [run.thread_id.as_str()],
-                |row| row.get(0),
-            )
+            .prepare_cached(include_str!("sql/items/has_running_input.sql"))
+            .at("items/has_running_input.sql")?
+            .query_row([run.thread_id.as_str()], |row| row.get(0))
             .at("items/has_running_input.sql")?;
         if pending {
             return Ok(false);
@@ -1075,8 +1119,30 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(crate) fn park(&mut self, run: &Run, park: crate::Park) -> Result<bool> {
-        if !self.may_carry_on(run)? {
+    pub(crate) fn park(
+        &mut self,
+        run: &Run,
+        park: crate::Park,
+        attempted: &[ItemId],
+    ) -> Result<bool, WriteFailure> {
+        if read::thread(self, &run.thread_id)?
+            .is_some_and(|thread| !thread.archived && (thread.is_daemon() || thread.is_drone()))
+        {
+            for id in attempted {
+                if let Some(old) = read::item(self, id)?
+                    && old.thread_id == run.thread_id
+                    && old.status == Status::Done
+                    && matches!(old.kind, ItemKind::UserMessage { .. })
+                {
+                    let input = Item {
+                        run_id: None,
+                        status: Status::Running,
+                        ..old.clone()
+                    };
+                    self.save_item(input, Some(old))?;
+                }
+            }
+        } else if !self.may_carry_on(run)? {
             return Ok(false);
         }
         self.sql
@@ -1119,12 +1185,24 @@ impl Tx<'_> {
         Ok(())
     }
 
+    fn notify_stopped(&mut self, run: &Run) {
+        if !matches!(run.status(), RunStatus::Running | RunStatus::Cancelled) {
+            self.attention.push(crate::Attention::Stopped {
+                thread: run.thread_id.clone(),
+                run: run.id.clone(),
+            });
+        }
+    }
+
     pub(crate) fn set_background_work(&mut self, thread: &ThreadId, running: bool) -> Result<()> {
         if let Some(mut saved) = read::thread(self, thread)?
             && saved.background_work != running
         {
             saved.background_work = running;
             self.save_thread(saved)?;
+            if !running && let Some(run) = read::latest_run(self, thread)? {
+                self.notify_stopped(&run);
+            }
         }
         Ok(())
     }
@@ -1206,7 +1284,44 @@ impl Tx<'_> {
         self.set_parked(thread, None)
     }
 
+    pub(crate) fn clear_pending(&mut self, thread: &mut Thread) -> Result<(), WriteFailure> {
+        self.drop_continue(&thread.id)?;
+        thread.parked_until = None;
+        if let Some(seq) = self.cancel_inputs(&thread.id, self.seq)? {
+            thread.activity_seq = seq;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cancel_inputs(
+        &mut self,
+        thread: &ThreadId,
+        through: Seq,
+    ) -> Result<Option<Seq>, WriteFailure> {
+        let inputs: Vec<Item> = read::items(
+            self,
+            "items/pending_inputs_through.sql",
+            include_str!("sql/items/pending_inputs_through.sql"),
+            params![thread.as_str(), through],
+        )?;
+        let mut activity = None;
+        for old in inputs {
+            let input = Item {
+                status: Status::Cancelled,
+                ..old.clone()
+            };
+            activity = Some(self.save_item(input, Some(old))?.seq);
+        }
+        Ok(activity)
+    }
+
     pub(crate) fn take_continue(&mut self, thread: &ThreadId) -> Result<Option<Continuation>> {
+        let reason = self.drop_continue(thread)?;
+        self.set_parked(thread, None)?;
+        Ok(reason)
+    }
+
+    fn drop_continue(&self, thread: &ThreadId) -> Result<Option<Continuation>> {
         let reason: Option<String> = self
             .sql
             .prepare_cached(include_str!("sql/continues/take.sql"))
@@ -1214,7 +1329,6 @@ impl Tx<'_> {
             .query_row([thread.as_str()], |row| row.get(0))
             .optional()
             .at("continues/take.sql")?;
-        self.set_parked(thread, None)?;
         reason.map(read::untag).transpose()
     }
 }

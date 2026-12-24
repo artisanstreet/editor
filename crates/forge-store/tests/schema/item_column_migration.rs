@@ -68,8 +68,7 @@ fn existing_items_keep_their_queue_and_transcript_after_the_column_migration() {
     );
     let agent = ItemId("agent".into());
     let page =
-        crate::read::scoped_items_page(&conn, &ThreadId("t".into()), &WHOLE, Some(Some(&agent)))
-            .unwrap();
+        crate::read::scoped_items_page(&conn, &ThreadId("t".into()), &WHOLE, Some(&agent)).unwrap();
     assert_eq!(
         page.items
             .iter()
@@ -77,8 +76,7 @@ fn existing_items_keep_their_queue_and_transcript_after_the_column_migration() {
             .collect::<Vec<_>>(),
         ["child"]
     );
-    let root =
-        crate::read::scoped_items_page(&conn, &ThreadId("t".into()), &WHOLE, Some(None)).unwrap();
+    let root = crate::read::scoped_items_page(&conn, &ThreadId("t".into()), &WHOLE, None).unwrap();
     assert_eq!(
         root.items
             .iter()
@@ -111,7 +109,7 @@ fn repeated_compaction_items_collapse_to_one_per_compaction() {
     compaction("interrupted-2", "r2", 5, None);
     compaction("other-run", "r3", 6, Some(500_000));
     migrate(&mut conn, &Upgrade::of(&crate::Environment::system())).unwrap();
-    let page = crate::read::scoped_items_page(&conn, &ThreadId("t".into()), &WHOLE, None).unwrap();
+    let page = crate::read::items_page(&conn, &ThreadId("t".into()), &WHOLE).unwrap();
     let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
     assert_eq!(ids, ["boundary", "interrupted-1", "other-run"]);
 }
@@ -176,7 +174,7 @@ fn stored_approvals_move_onto_their_items_and_agent_messages_name_their_agent() 
         .unwrap();
     }
     migrate(&mut conn, &Upgrade::of(&crate::Environment::system())).unwrap();
-    let page = crate::read::scoped_items_page(&conn, &ThreadId("t".into()), &WHOLE, None).unwrap();
+    let page = crate::read::items_page(&conn, &ThreadId("t".into()), &WHOLE).unwrap();
     let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
     assert_eq!(ids, ["tool", "orphan", "agent", "sent"]);
     let ItemKind::Tool {
@@ -196,8 +194,7 @@ fn stored_approvals_move_onto_their_items_and_agent_messages_name_their_agent() 
     ));
     let agent = ItemId("agent".into());
     let scoped =
-        crate::read::scoped_items_page(&conn, &ThreadId("t".into()), &WHOLE, Some(Some(&agent)))
-            .unwrap();
+        crate::read::scoped_items_page(&conn, &ThreadId("t".into()), &WHOLE, Some(&agent)).unwrap();
     assert_eq!(scoped.items.len(), 1);
     assert!(matches!(
         &scoped.items[0].kind,

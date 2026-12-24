@@ -299,7 +299,8 @@ fn discovery_at(base: &Base) -> Discovery {
         resource: secure("/mcp"),
         authorization_endpoint: secure("/authorize"),
         token_endpoint: secure("/token"),
-        registration_endpoint: Some(secure("/register")),
+        enrollment: Enrollment::Registration(secure("/register")),
+        callback_issuer: CallbackPolicy::MayOmitIssuer,
         scope: None,
     }
 }
@@ -693,11 +694,7 @@ async fn remote_discovery_refuses_loopback_and_private_metadata_urls() {
 
 #[tokio::test]
 async fn endpoints_on_a_foreign_origin_are_refused() {
-    for field in [
-        "authorization_endpoint",
-        "token_endpoint",
-        "registration_endpoint",
-    ] {
+    for field in ["token_endpoint", "registration_endpoint"] {
         let base = Base::default();
         let _stub = serve(
             &base,
@@ -724,4 +721,107 @@ async fn endpoints_on_a_foreign_origin_are_refused() {
             "foreign {field} was accepted: {probed:?}"
         );
     }
+}
+
+fn elevenlabs() -> AuthorizationMetadata {
+    serde_json::from_value(serde_json::json!({
+        "issuer": "https://api.us.elevenlabs.io",
+        "authorization_endpoint": "https://elevenlabs.io/app/oauth/authorize",
+        "token_endpoint": "https://api.us.elevenlabs.io/v1/oauth/token",
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "private_key_jwt"],
+        "authorization_response_iss_parameter_supported": true,
+        "client_id_metadata_document_supported": true,
+    }))
+    .expect("the metadata ElevenLabs publishes")
+}
+
+fn discovered(metadata: &AuthorizationMetadata) -> Result<Discovery, DiscoveryError> {
+    let secure = |url: &str| SecureUrl::try_from(url.to_owned()).expect("https");
+    build_discovery(
+        "elevenlabs",
+        secure("https://api.us.elevenlabs.io"),
+        secure("https://api.elevenlabs.io/v1/mcp"),
+        metadata,
+        "Bearer",
+        None,
+        false,
+    )
+}
+
+#[tokio::test]
+async fn a_server_without_registration_signs_in_with_artisans_client_document() {
+    let discovery = discovered(&elevenlabs()).expect("a login page may be on another origin");
+    let redirect = "http://127.0.0.1:33418/callback";
+    let client = register(&Http::new(), "elevenlabs", &discovery, redirect)
+        .await
+        .expect("nothing to register");
+    let pkce = Pkce::new().expect("random bytes");
+    let url = Url::parse(&authorize_url(&discovery, &client, &pkce)).expect("a URL");
+    assert_eq!(url.host_str(), Some("elevenlabs.io"));
+    let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(
+        pairs["client_id"],
+        "https://api.artisan.st/.well-known/mcp-client.json"
+    );
+    assert_eq!(pairs["redirect_uri"], redirect);
+}
+
+#[test]
+fn a_login_page_on_a_private_address_is_refused_for_a_remote_server() {
+    for page in [
+        "https://127.0.0.1/authorize",
+        "https://10.0.0.1/authorize",
+        "http://localhost:8080/authorize",
+        "http://elevenlabs.io/authorize",
+    ] {
+        let mut metadata = elevenlabs();
+        page.clone_into(&mut metadata.authorization_endpoint);
+        let refused = discovered(&metadata);
+        assert!(
+            matches!(
+                refused,
+                Err(DiscoveryError::Endpoint {
+                    field: "authorization_endpoint",
+                    ..
+                })
+            ),
+            "login page {page} was accepted: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_callback_must_come_from_the_server_that_promised_to_name_itself() {
+    let discovery = discovered(&elevenlabs()).expect("discovery");
+    let check = |issuer| discovery.check_callback("elevenlabs", &issuer);
+    check(CallbackIssuer::Named("https://api.us.elevenlabs.io".into()))
+        .expect("the server names itself");
+    check(CallbackIssuer::Unreported).expect("an older Editor can't report it");
+    assert!(matches!(
+        check(CallbackIssuer::Named("https://attacker.example".into())),
+        Err(CallbackIssuerError::Foreign { .. })
+    ));
+    assert!(matches!(
+        check(CallbackIssuer::Absent),
+        Err(CallbackIssuerError::Missing { .. })
+    ));
+}
+
+#[test]
+fn a_sign_in_saved_by_an_earlier_forge_still_loads() {
+    let saved = serde_json::json!({
+        "issuer": "https://auth.example.com/",
+        "resource": "https://mcp.example.com/mcp",
+        "authorization_endpoint": "https://auth.example.com/authorize",
+        "token_endpoint": "https://auth.example.com/token",
+        "registration_endpoint": "https://auth.example.com/register",
+        "scope": null,
+    });
+    let discovery: Discovery = serde_json::from_value(saved).expect("an earlier Forge's sign-in");
+    assert!(matches!(discovery.enrollment, Enrollment::Registration(_)));
+    let current = discovered(&elevenlabs()).expect("discovery");
+    let restored: Discovery =
+        serde_json::from_value(serde_json::to_value(&current).expect("encode")).expect("decode");
+    assert_eq!(restored, current);
 }

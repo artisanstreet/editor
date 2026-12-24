@@ -17,6 +17,7 @@ fn waiting(reduced: bool) -> (SignIn, Instant) {
         Page::Email,
         true,
         (&Feedback::None, &Feedback::None),
+        None,
         start,
         reduced,
     );
@@ -99,6 +100,7 @@ fn clicking_the_spinner_cancels_pending_sign_in_but_leaves_session_restore_alone
             .unwrap();
         let bounds = app.tree().rect(node).unwrap();
         let pointer = |buttons| PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: PointerKind::Mouse,
             position: Point::new(
@@ -125,7 +127,10 @@ fn turning_the_phone_keeps_the_email_field_focused() {
                 ..ArtisanTheme::resolved()
             },
             Props {
-                view: &View::Form { problem: None },
+                view: &View::Form {
+                    problem: None,
+                    ended: None,
+                },
                 sign_in: &sign_in,
                 email: Container::new().build().with_key("email").focusable(true),
                 code: Container::new().build(),

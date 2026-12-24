@@ -19,9 +19,10 @@ use editor_ui::kit::bare_button;
 use editor_ui::{
     carved::lamp::Lamp,
     kit::{
-        Hover, IconSize, Link, LinkTone, Picker, Row, Space, Spaced, Surface, Underlay, live,
+        Hover, IconSize, Link, LinkTone, Picker, Row, Spaced, Surface, Underlay, live,
         surface::Depth,
     },
+    tab_card::TAB_CARD_PADDING_PX,
     theme::{self, ArtisanTheme, Opacity},
 };
 use std::rc::Rc;
@@ -29,15 +30,16 @@ use std::sync::Arc;
 
 const SHELL_MAX_WIDTH: f32 = 232.0;
 const SHELL_MIN_WIDTH: f32 = 140.0;
-pub(super) const SHELL_PADDING: f32 = Space::S6.px();
+pub(super) const SHELL_PADDING: f32 = TAB_CARD_PADDING_PX;
 pub(super) const SHELL_RADIUS: f32 = 14.0;
+pub(super) const ROW_RADIUS: f32 = SHELL_RADIUS - SHELL_PADDING;
 
 const ENG_BAR_GAP: f32 = 4.0;
-const ENG_BAR_PADDING: f32 = 3.0;
-const ENG_BAR_RADIUS: f32 = 9.0;
+const ENG_BAR_PADDING: f32 = TAB_CARD_PADDING_PX;
+const ENG_BAR_RADIUS: f32 = ROW_RADIUS;
 const ENG_BTN_WIDTH: f32 = 36.0;
 const ENG_BTN_HEIGHT: f32 = 32.0;
-const ENG_BTN_RADIUS: f32 = 6.5;
+const ENG_BTN_RADIUS: f32 = ENG_BAR_RADIUS - ENG_BAR_PADDING;
 const ENG_BAR_HEIGHT: f32 = 2.0f32.mul_add(ENG_BAR_PADDING, ENG_BTN_HEIGHT);
 
 const ENG_BAR_SPACE: f32 = ENG_BAR_HEIGHT + ENG_BAR_GAP;
@@ -249,10 +251,8 @@ pub(super) fn engine_tab(
     let active = spied == Some(engine);
     let opacity = if reason.is_some() {
         Opacity::Unavailable.alpha()
-    } else if active {
-        1.0
     } else {
-        0.65
+        1.0
     };
     let button = bare_button()
         .width(width)
@@ -266,7 +266,6 @@ pub(super) fn engine_tab(
                 .justify(JustifyContent::CENTER)
                 .opacity(opacity),
         )
-        .children((!active).then(|| live::layer(Hover::Neutral, theme, ENG_BTN_RADIUS, false)))
         .child(glyph(engine_icon(theme, engine), 16.0, palette.ink))
         .on_activate(move || action(ComposerAction::JumpEngine(engine)))
         .build()
@@ -277,7 +276,6 @@ pub(super) fn engine_tab(
         .cursor(CursorIcon::Pointer)
         .on_hover_change(move |hovered| explain(hovered))
         .on_focus_change(move |focused| focus_explain(focused));
-    let button = if active { button } else { live::track(button) };
     match reason {
         Some(reason) => button.aria_description(reason),
         None => button,
@@ -545,12 +543,12 @@ fn model_list_pane(
                         left: row_pad,
                     })
                     .column_gap(Row::MenuItem.gap().px())
-                    .radius(Length::Px(8.0))
+                    .radius(Length::Px(ROW_RADIUS))
                     .align(AlignItems::CENTER);
                 let mut button = bare_button()
                     .height(model_row_height(theme))
                     .style(row_style)
-                    .child(live::layer(Hover::Neutral, theme, 8.0, opened))
+                    .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, opened))
                     .child(glyph(icon, IconSize::Md.px(), palette.ink))
                     .child(
                         picker_text(theme, model.name.clone(), 14.0, 20.0, false, palette.ink)
@@ -565,6 +563,13 @@ fn model_list_pane(
                             id: model_id.clone(),
                         });
                     });
+                if frame.alternate.contains(&target) {
+                    button = button.child(
+                        picker_text(theme, "Fallback", 11.5, 15.0, false, palette.ink_dim)
+                            .wrap(false)
+                            .build(),
+                    );
+                }
                 if chosen {
                     button = button.child(Lamp::Left.layer(
                         theme,
@@ -638,27 +643,15 @@ pub(super) fn floating_card(
     radius: f32,
     content: Element,
 ) -> Element {
-    let face = Container::column()
-        .clip(true)
-        .style(
-            Depth::Raised
-                .style(theme, PickerPalette::of(theme).shell)
-                .width(Length::Pct(100.0))
-                .radius(Length::Px(radius)),
-        )
-        .child(content)
-        .build();
-    Container::column()
-        .fill(Oklch::TRANSPARENT)
-        .style(
-            Style::new()
-                .width(Length::Px(width))
-                .radius(Length::Px(radius))
-                .shadows(Surface::Picker(Picker::Sheet).shadows(theme)),
-        )
-        .child(face)
-        .child(editor_ui::carved::face::Outline::of(theme).layer(radius))
-        .build()
+    editor_ui::popover::floating_card(
+        width,
+        radius,
+        Depth::Raised
+            .style(theme, PickerPalette::of(theme).shell)
+            .shadows(Surface::Picker(Picker::Sheet).shadows(theme)),
+        content,
+        editor_ui::carved::face::Outline::of(theme),
+    )
 }
 
 #[expect(

@@ -363,15 +363,17 @@ fn parse_status(
             .and_then(|(start, end)| stdout.get(start..=end))
             .and_then(|span| serde_json::from_str::<serde_json::Value>(span).ok());
         if let Some(json) = json {
-            return if json["loggedIn"].as_bool() == Some(true) {
-                let account = json["email"].as_str().map(str::to_owned);
-                let plan = json["subscriptionType"]
-                    .as_str()
-                    .map(|kind| crate::plan::claude(kind, claude_tier));
-                SignInState::SignedIn { account, plan }
-            } else {
-                SignInState::SignedOut
-            };
+            if json["loggedIn"].as_bool() != Some(true) {
+                return SignInState::SignedOut;
+            }
+            if json["authMethod"] == "api_key" {
+                return crate::credentials::key_status();
+            }
+            let account = json["email"].as_str().map(str::to_owned);
+            let plan = json["subscriptionType"]
+                .as_str()
+                .map(|kind| crate::plan::claude(kind, claude_tier));
+            return SignInState::SignedIn { account, plan };
         }
     } else if lower.contains("not logged in") || lower.contains("not authenticated") {
         return SignInState::SignedOut;
@@ -382,10 +384,7 @@ fn parse_status(
                     .lines()
                     .any(|line| line.trim_start().starts_with("api key configured")))
         {
-            return SignInState::SignedIn {
-                account: Some("API Key".to_owned()),
-                plan: None,
-            };
+            return crate::credentials::key_status();
         }
         let account = text.lines().find_map(|line| {
             let line = line.trim();
@@ -964,6 +963,13 @@ impl SignIn {
     }
 
     #[must_use]
+    pub(crate) fn signed_out_claude_on_wsl(&self, host: crate::wsl::Host) -> bool {
+        host == crate::wsl::Host::Wsl
+            && self.engine == EngineId::Claude
+            && matches!(*self.state.borrow(), SignInState::SignedOut)
+    }
+
+    #[must_use]
     pub(crate) fn subscribe(&self) -> watch::Receiver<SignInState> {
         self.state.subscribe()
     }
@@ -1296,14 +1302,16 @@ impl SignIn {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child =
-            crate::process::owned_command(command, forge_isolation::Containment::Shared).map_err(
-                |source| LoginError::Start {
-                    engine,
-                    args: "login --with-api-key".into(),
-                    source,
-                },
-            )?;
+        let mut child = crate::process::owned_command(
+            command,
+            forge_isolation::Containment::Shared,
+            crate::process::WindowsPrograms::for_checks(),
+        )
+        .map_err(|source| LoginError::Start {
+            engine,
+            args: "login --with-api-key".into(),
+            source,
+        })?;
         let mut stdin = child
             .stdin()
             .take()
@@ -1360,14 +1368,16 @@ impl SignIn {
             .env("NO_OPEN_BROWSER", "1");
         #[cfg(unix)]
         command.env("BROWSER", "true");
-        let mut child =
-            crate::process::owned_command(command, forge_isolation::Containment::Shared).map_err(
-                |source| LoginError::Start {
-                    engine,
-                    args: args.join(" "),
-                    source,
-                },
-            )?;
+        let mut child = crate::process::owned_command(
+            command,
+            forge_isolation::Containment::Shared,
+            crate::process::WindowsPrograms::for_checks(),
+        )
+        .map_err(|source| LoginError::Start {
+            engine,
+            args: args.join(" "),
+            source,
+        })?;
         *stdin_slot.lock().await = child.stdin().take();
         let (chunks, mut received) = mpsc::channel::<String>(16);
         #[expect(

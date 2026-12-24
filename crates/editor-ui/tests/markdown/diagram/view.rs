@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::markdown::DiagramInks;
+use crate::ui::markdown::diagram::{Palette, lay_out, paint};
 use crate::ui::theme::{Contrast, ThemeMode};
 use aqua_core::{PointerEvent, PointerKind, ScrollDelta, Size};
 use aqua_reactive::Runtime;
@@ -8,17 +8,21 @@ use aqua_ui::input::route_input;
 use aqua_ui::layout::NaiveMeasurer;
 use aqua_ui::tree::{UiTree, hash_key};
 
-fn diagram(width: f32, height: f32) -> Arc<DiagramSvg> {
-    Arc::new(DiagramSvg {
-        inks: DiagramInks {
-            dark: Arc::from(""),
-            light: Arc::from(""),
-            dark_high: Arc::from(""),
-            light_high: Arc::from(""),
-        },
-        width_bits: width.to_bits(),
-        height_bits: height.to_bits(),
-        summary: Arc::from(""),
+const SMALL: &str = "flowchart LR\nA --> B";
+
+fn drawn(source: &str) -> Arc<Drawing> {
+    Arc::new(lay_out(source).expect("the diagram lays out"))
+}
+
+fn inked(source: &str, drawing: &Drawing, theme: &ArtisanTheme) -> Arc<str> {
+    paint(source, drawing, Palette::of(theme)).expect("the diagram paints")
+}
+
+fn diagram(width: f32, height: f32) -> Arc<Drawing> {
+    Arc::new(Drawing {
+        width,
+        height,
+        ..lay_out(SMALL).expect("the diagram lays out")
     })
 }
 
@@ -116,6 +120,7 @@ fn mounted() -> (UiTree, Shared, aqua_core::NodeId) {
                 ArtisanTheme::for_mode(ThemeMode::Dark),
                 "diagram",
                 &diagram(400.0, 200.0),
+                Some(&Arc::from("<svg/>")),
                 &state,
                 &invalidate,
             )],
@@ -132,6 +137,7 @@ fn mounted() -> (UiTree, Shared, aqua_core::NodeId) {
 
 fn pointer(x: f32, y: f32, buttons: u8) -> PointerEvent {
     PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(x, y),
@@ -146,8 +152,10 @@ fn wheel_over_diagram_zooms_both_directions_without_modifiers_and_stops_bubbling
         let outcome = route_input(
             &mut tree,
             &InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at: Point::new(100.0, 100.0),
-                delta: ScrollDelta { x: 0.0, y: delta },
+                delta: ScrollDelta::Pixels { x: 0.0, y: delta },
             },
             |_, _| true,
         );
@@ -189,18 +197,14 @@ fn drag_captures_pointer_pans_at_fit_and_releases_outside_diagram() {
 #[test]
 fn the_viewport_describes_the_parsed_nodes_and_links() {
     use aqua_text::{SharedFonts, SharedRuns};
-    let diagram = Arc::new(
-        crate::ui::markdown::diagram::render(
-            "flowchart LR\nA[Start] -->|next| B[Review]\nB --> C[Ship]",
-        )
-        .unwrap(),
-    );
+    let diagram = drawn("flowchart LR\nA[Start] -->|next| B[Review]\nB --> C[Ship]");
     let state = Rc::new(RefCell::new(DiagramState::new()));
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let element = view(
         &ArtisanTheme::resolved(),
         "diagram",
         &diagram,
+        None,
         &state,
         &invalidate,
     );
@@ -226,13 +230,14 @@ fn the_viewport_describes_the_parsed_nodes_and_links() {
 fn the_viewport_shows_a_focus_ring_when_tab_reaches_it() {
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
-    let diagram = Arc::new(crate::ui::markdown::diagram::render("flowchart LR\nA --> B").unwrap());
+    let diagram = drawn(SMALL);
     let state = Rc::new(RefCell::new(DiagramState::new()));
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let element = view(
         &ArtisanTheme::resolved(),
         "diagram",
         &diagram,
+        None,
         &state,
         &invalidate,
     );
@@ -272,19 +277,16 @@ fn the_viewport_shows_a_focus_ring_when_tab_reaches_it() {
     );
 }
 
-fn painted(theme: &ArtisanTheme, diagram: &Arc<DiagramSvg>) -> (Arc<str>, Rect, Rect) {
+fn painted(theme: &ArtisanTheme, diagram: &Arc<Drawing>) -> (Arc<str>, Rect, Rect) {
     painted_in(theme, diagram, 1200.0)
 }
 
-fn painted_in(
-    theme: &ArtisanTheme,
-    diagram: &Arc<DiagramSvg>,
-    width: f32,
-) -> (Arc<str>, Rect, Rect) {
+fn painted_in(theme: &ArtisanTheme, diagram: &Arc<Drawing>, width: f32) -> (Arc<str>, Rect, Rect) {
     use aqua_text::{SharedFonts, SharedRuns};
     let state = Rc::new(RefCell::new(DiagramState::new()));
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let element = view(theme, "diagram", diagram, &state, &invalidate);
+    let ink = inked(SMALL, diagram, theme);
+    let element = view(theme, "diagram", diagram, Some(&ink), &state, &invalidate);
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(move |_| element).unwrap();
     app.set_viewport(width, 1200.0, 1.0);
@@ -310,7 +312,7 @@ fn painted_in(
 
 #[test]
 fn high_contrast_paints_the_diagram_in_high_contrast_ink() {
-    let diagram = Arc::new(crate::ui::markdown::diagram::render("flowchart LR\nA --> B").unwrap());
+    let diagram = drawn(SMALL);
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         let (standard, ..) = painted(
             ArtisanTheme::for_mode_and_contrast(mode, Contrast::Standard),
@@ -329,7 +331,7 @@ fn high_contrast_paints_the_diagram_in_high_contrast_ink() {
 
 #[test]
 fn a_larger_text_size_draws_the_diagram_larger() {
-    let diagram = Arc::new(crate::ui::markdown::diagram::render("flowchart LR\nA --> B").unwrap());
+    let diagram = drawn(SMALL);
     let standard = ArtisanTheme::resolved();
     let mut larger = standard;
     larger.typography = larger.typography.scaled(2.25);
@@ -400,6 +402,7 @@ fn reset_appears_after_pan_or_zoom_and_restores_the_original_view() {
             &ArtisanTheme::resolved(),
             "diagram",
             &diagram,
+            None,
             &state,
             &invalidate,
         )
@@ -452,8 +455,10 @@ fn reset_appears_after_pan_or_zoom_and_restores_the_original_view() {
     update(
         &mut app,
         InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: Point::new(100.0, 100.0),
-            delta: ScrollDelta { x: 0.0, y: -16.0 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: -16.0 },
         },
     );
     assert!(state.borrow().zoom > 1.0);

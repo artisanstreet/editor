@@ -39,12 +39,15 @@ async fn main() -> Result<(), RunError> {
         .ok_or(RunError::Usage)?
         .parse()
         .map_err(RunError::Port)?;
-    let forge = artisan_paths::forge_listen(
-        &artisan_paths::App::Forge
-            .data()
-            .map_err(RunError::ForgeData)?,
-    )
-    .map_err(RunError::ForgeListen)?;
+    let directory = artisan_paths::App::Forge
+        .data()
+        .map_err(RunError::ForgeData)?;
+    let forge = editor_web::LocalForge {
+        address: artisan_paths::forge_listen(&directory)
+            .map_err(RunError::ForgeListen)?
+            .expected(),
+        enrollment: directory.join("ast_account.json"),
+    };
     let router = editor_web::router(
         port,
         PathBuf::from(assets),

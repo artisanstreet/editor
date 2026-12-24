@@ -1,4 +1,5 @@
 use editor_core::SettingsPage;
+use std::borrow::Cow;
 
 const DESCRIBING_WORD: usize = 4;
 
@@ -110,7 +111,7 @@ pub enum Body<T> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Section<T> {
-    pub title: Option<&'static str>,
+    pub title: Option<Cow<'static, str>>,
     pub keywords: &'static str,
     pub action: Option<T>,
     pub body: Body<T>,
@@ -118,9 +119,9 @@ pub struct Section<T> {
 }
 
 impl<T> Section<T> {
-    pub const fn new(title: Option<&'static str>, keywords: &'static str, body: Body<T>) -> Self {
+    pub fn new(title: Option<&'static str>, keywords: &'static str, body: Body<T>) -> Self {
         Self {
-            title,
+            title: title.map(Cow::Borrowed),
             keywords,
             action: None,
             body,
@@ -128,11 +129,18 @@ impl<T> Section<T> {
         }
     }
 
-    pub const fn rows(title: &'static str, rows: Vec<Row<T>>) -> Self {
+    pub fn rows(title: &'static str, rows: Vec<Row<T>>) -> Self {
         Self::new(Some(title), "", Body::Rows(rows))
     }
 
-    pub const fn whole(title: &'static str, keywords: &'static str, content: T) -> Self {
+    pub fn named_rows(title: String, rows: Vec<Row<T>>) -> Self {
+        Self {
+            title: Some(Cow::Owned(title)),
+            ..Self::new(None, "", Body::Rows(rows))
+        }
+    }
+
+    pub fn whole(title: &'static str, keywords: &'static str, content: T) -> Self {
         Self::new(Some(title), keywords, Body::Whole(content))
     }
 
@@ -213,7 +221,10 @@ fn search_section<T>(
     mut section: Section<T>,
     on_page: &Remaining<'_>,
 ) -> Vec<Ranked<T>> {
-    let terms = Terms::named(section.title.unwrap_or_default(), section.keywords);
+    let terms = Terms::named(
+        section.title.as_deref().unwrap_or_default(),
+        section.keywords,
+    );
     let on_section = on_page.after(&terms);
     let rank = if matches!(section.body, Body::Editing(_)) {
         Some(Rank::Editing)

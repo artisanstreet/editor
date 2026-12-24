@@ -10,6 +10,8 @@ pub struct State {
     pub forge_version: String,
     #[serde(default)]
     pub desktop: crate::desktop::Support,
+    #[serde(default)]
+    pub platform: crate::platform::Platform,
     pub protocol: u32,
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
@@ -472,6 +474,8 @@ pub struct InspectorWorkflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub status: crate::Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::WorkflowProgress>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,6 +492,8 @@ pub struct InspectorAgent {
     pub config: Option<EngineConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<crate::SenderMachine>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
 }
@@ -496,6 +502,23 @@ pub struct InspectorAgent {
 pub struct EditTotals {
     pub added: u64,
     pub removed: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ThreadEdits {
+    Unedited,
+    Edited(EditTotals),
+}
+
+impl ThreadEdits {
+    #[must_use]
+    pub fn totals(self) -> Option<EditTotals> {
+        match self {
+            Self::Unedited => None,
+            Self::Edited(totals) => Some(totals),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

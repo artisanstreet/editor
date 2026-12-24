@@ -1,7 +1,8 @@
+use crate::core::PeerAdmission;
 use artisan_account::{
-    AuthenticateFrame, ChannelCtx, ChannelId, Frame, FrameKind, HelloFrame, InitiatorConfirm,
-    NoiseChannel, NoiseError, PROTOCOL_VERSION, Phase, RelayErrorCode, RelayHop, RelayRole,
-    ServerFrame,
+    AuthenticateFrame, ChannelCtx, ChannelId, DirectTicketHash, Frame, FrameKind, HelloFrame,
+    InitiatorConfirm, NoiseChannel, NoiseError, PROTOCOL_VERSION, Phase, RelayErrorCode, RelayHop,
+    RelayRole, ServerFrame, relay_client::RelayClose,
 };
 use artisan_api::Reassembly;
 use futures::{SinkExt as _, StreamExt as _};
@@ -18,7 +19,6 @@ type WsSink = std::pin::Pin<Box<dyn futures::Sink<Ws, Error = WsError> + Send>>;
 type WsSource = std::pin::Pin<Box<dyn futures::Stream<Item = Result<Ws, WsError>> + Send>>;
 
 const QUEUED_BYTES: usize = 64 * 1024 * 1024;
-const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
 const RELAY_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
 const DIRECT_CONNECTIONS: usize = 64;
 const DIRECT_UPGRADE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -74,6 +74,13 @@ pub(crate) enum ServeChannelError {
     LocalControl,
     #[error("a direct client sent a Relay control frame")]
     DirectControl,
+    #[error("read the {bytes}-byte ticket hash for direct channel {channel}")]
+    DirectTicket {
+        channel: ChannelId,
+        bytes: usize,
+        #[source]
+        source: std::array::TryFromSliceError,
+    },
     #[error("a direct client did not authenticate in time")]
     DirectAuthTimeout,
     #[error("a direct client stopped answering pings")]
@@ -85,6 +92,8 @@ pub(crate) enum ServeChannelError {
         code: RelayErrorCode,
         message: String,
     },
+    #[error("Relay closed the tunnel: {0}")]
+    Closed(RelayClose),
     #[error("draw the static key of channel {channel}")]
     StaticKey {
         channel: ChannelId,
@@ -130,6 +139,32 @@ pub(crate) enum ChannelError {
     Frame(#[from] SendFrameError),
 }
 
+impl ServeChannelError {
+    pub(crate) const fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Closed(close) => Some(*close),
+            Self::Connect { .. }
+            | Self::Encode { .. }
+            | Self::Send { .. }
+            | Self::Read(_)
+            | Self::Control(_)
+            | Self::LocalHelloMissing
+            | Self::LocalHello(_)
+            | Self::LocalVersion { .. }
+            | Self::LocalControl
+            | Self::DirectControl
+            | Self::DirectTicket { .. }
+            | Self::DirectAuthTimeout
+            | Self::DirectPongTimeout
+            | Self::Decode(_)
+            | Self::Refused { .. }
+            | Self::StaticKey { .. }
+            | Self::Noise(_)
+            | Self::Frame(_) => None,
+        }
+    }
+}
+
 pub(crate) struct Tunnel {
     pub(crate) ws_url: String,
     pub(crate) ticket: String,
@@ -146,12 +181,32 @@ pub(crate) struct Peer {
     pub(crate) stun_server: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Carrier {
     Relay,
-    LocalClient,
+    LocalClient(DirectTicketHash),
     Direct,
     Punched,
+}
+
+impl Carrier {
+    fn admission(
+        self,
+        channel: ChannelId,
+        payload: &[u8],
+    ) -> Result<PeerAdmission, ServeChannelError> {
+        match self {
+            Self::Relay => Ok(PeerAdmission::Hosted),
+            Self::LocalClient(ticket) => Ok(PeerAdmission::Direct(ticket)),
+            Self::Direct | Self::Punched => DirectTicketHash::try_from(payload)
+                .map(PeerAdmission::Direct)
+                .map_err(|source| ServeChannelError::DirectTicket {
+                    channel,
+                    bytes: payload.len(),
+                    source,
+                }),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -217,7 +272,7 @@ pub(crate) enum ServeDirectError {
 }
 
 enum Client {
-    Awaiting,
+    Awaiting(PeerAdmission),
     Verifying,
     Verified { account: String, plus: bool },
 }
@@ -244,8 +299,14 @@ struct Charged {
 
 enum StreamMsg {
     Unary(Charged),
-    Event(Charged),
-    End { reason: &'static str },
+    Event {
+        generation: u64,
+        frame: Charged,
+    },
+    End {
+        generation: u64,
+        reason: &'static str,
+    },
 }
 
 #[derive(Clone)]
@@ -276,16 +337,23 @@ impl Outbound {
             .is_ok()
     }
 
-    async fn send_event(&self, channel: ChannelId, bytes: Vec<u8>) -> bool {
+    async fn send_event(&self, channel: ChannelId, generation: u64, bytes: Vec<u8>) -> bool {
         let charged = self.charge(bytes).await;
         self.tx
-            .send((channel, StreamMsg::Event(charged)))
+            .send((
+                channel,
+                StreamMsg::Event {
+                    generation,
+                    frame: charged,
+                },
+            ))
             .await
             .is_ok()
     }
 }
 
 struct TunnelSink {
+    generation: u64,
     channel: ChannelId,
     outbound: Outbound,
 }
@@ -295,16 +363,16 @@ impl TunnelSink {
         self.channel.to_string()
     }
 
-    async fn beat(&self) {
+    async fn beat(&self, interval: std::time::Duration) {
         let heartbeat = serde_json::to_vec(&serde_json::json!({"$event": {"stream": self.name()}}))
             .expect("invariant: a stream heartbeat encodes");
-        let mut ticks = tokio::time::interval(STREAM_HEARTBEAT);
+        let mut ticks = tokio::time::interval(interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
             if !self
                 .outbound
-                .send_event(self.channel, heartbeat.clone())
+                .send_event(self.channel, self.generation, heartbeat.clone())
                 .await
             {
                 return;
@@ -313,24 +381,25 @@ impl TunnelSink {
     }
 }
 
+fn event_frame(stream: &str, envelope: &str) -> Vec<u8> {
+    format!(r#"{{"$event":{{"stream":"{stream}","envelope":{envelope}}}}}"#).into_bytes()
+}
+
 impl crate::events::EnvelopeSink for TunnelSink {
-    async fn send(&self, envelope: artisan_api::Envelope) -> Result<(), crate::events::SinkError> {
-        let seq = envelope.seq;
-        let frame = |envelope: &artisan_api::Envelope| {
-            serde_json::to_vec(&serde_json::json!({
-                "$event": {"stream": self.name(), "envelope": envelope},
-            }))
-            .map_err(|source| crate::events::SinkError::Encode { seq, source })
-        };
-        let mut bytes = frame(&envelope)?;
+    async fn send(
+        &self,
+        envelope: crate::events::Outgoing,
+    ) -> Result<(), crate::events::SinkError> {
+        let stream = self.name();
+        let mut bytes = event_frame(&stream, &envelope.json()?);
         if bytes.len() > QUEUED_BYTES {
-            bytes = frame(&artisan_api::Envelope {
-                seq: None,
-                live_revision: 0,
-                event: artisan_api::Event::Reset,
-            })?;
+            bytes = event_frame(&stream, &crate::events::Outgoing::reset().json()?);
         }
-        if self.outbound.send_event(self.channel, bytes).await {
+        if self
+            .outbound
+            .send_event(self.channel, self.generation, bytes)
+            .await
+        {
             Ok(())
         } else {
             Err(crate::events::SinkError::Gone)
@@ -339,6 +408,7 @@ impl crate::events::EnvelopeSink for TunnelSink {
 }
 
 struct Stream {
+    generation: u64,
     _pump: tokio_util::task::AbortOnDropHandle<()>,
 }
 
@@ -501,7 +571,15 @@ where
         },
     )
     .await?;
-    serve_frames(sink, Box::pin(source), peer, Carrier::LocalClient, None).await
+    let ticket = DirectTicketHash::from_ticket(&hello.ticket);
+    serve_frames(
+        sink,
+        Box::pin(source),
+        peer,
+        Carrier::LocalClient(ticket),
+        None,
+    )
+    .await
 }
 
 async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
@@ -536,7 +614,7 @@ async fn handle_ws_message(
         Ws::Text(text) => match carrier {
             Carrier::Relay if text.as_str() == RELAY_PONG => {}
             Carrier::Relay => handle_control(&text, sink, connection).await?,
-            Carrier::LocalClient if text.as_str() == RELAY_PING => {
+            Carrier::LocalClient(_) if text.as_str() == RELAY_PING => {
                 sink.send(Ws::Text(RELAY_PONG.into()))
                     .await
                     .map_err(|source| ServeChannelError::Send {
@@ -544,7 +622,7 @@ async fn handle_ws_message(
                         source: Box::new(source),
                     })?;
             }
-            Carrier::LocalClient => return Err(ServeChannelError::LocalControl),
+            Carrier::LocalClient(_) => return Err(ServeChannelError::LocalControl),
             Carrier::Direct | Carrier::Punched => return Err(ServeChannelError::DirectControl),
         },
         Ws::Binary(bytes) => {
@@ -558,6 +636,11 @@ async fn handle_ws_message(
                     frame: "pong",
                     source: Box::new(source),
                 })?;
+        }
+        Ws::Close(Some(frame)) if carrier == Carrier::Relay => {
+            return Err(ServeChannelError::Closed(RelayClose::from_code(u16::from(
+                frame.code,
+            ))));
         }
         Ws::Close(_) => return Ok(InboundAction::Close),
         Ws::Pong(_) => {
@@ -601,7 +684,7 @@ async fn serve_frames(
                 .as_ref()
                 .map_or(RELAY_PING_INTERVAL, |guard| guard.ping_interval),
         ),
-        Carrier::LocalClient | Carrier::Punched => None,
+        Carrier::LocalClient(_) | Carrier::Punched => None,
     };
     let mut pings = match ping_interval {
         Some(interval) => {
@@ -631,7 +714,7 @@ async fn serve_frames(
             }
             () = next_ping(&mut pings) => {
                 let ping = match carrier {
-                    Carrier::Relay | Carrier::LocalClient => Ws::Text(RELAY_PING.into()),
+                    Carrier::Relay | Carrier::LocalClient(_) => Ws::Text(RELAY_PING.into()),
                     Carrier::Direct => {
                         if let Some(guard) = direct.as_mut() {
                             guard.expect_pong();
@@ -744,6 +827,7 @@ async fn handle_frame(
     let channel = frame.channel;
     match frame.kind {
         FrameKind::Open => {
+            let admission = connection.carrier.admission(channel, &frame.payload)?;
             connection.forget(channel);
             let ctx = ChannelCtx {
                 account: connection.account.clone(),
@@ -756,7 +840,7 @@ async fn handle_frame(
                 Channel {
                     instance: next_channel_instance(),
                     noise,
-                    client: Client::Awaiting,
+                    client: Client::Awaiting(admission),
                     stream: None,
                     stream_encoder: None,
                     requests: tokio::task::JoinSet::new(),
@@ -824,11 +908,11 @@ async fn handle_channel_bytes(
         return Ok(());
     }
     match channel.client {
-        Client::Awaiting => {
+        Client::Awaiting(admission) => {
             let confirm = channel.noise.receive_initiator_confirm(raw)?;
             channel.noise.accept_initiator_confirm(&confirm)?;
             channel.client = Client::Verifying;
-            spawn_admission(id, channel.instance, &confirm, connection);
+            spawn_admission(id, channel.instance, &confirm, admission, connection);
             return Ok(());
         }
         Client::Verifying => return Err(ChannelError::Unverified { channel: id }),
@@ -848,6 +932,7 @@ fn spawn_admission(
     channel: ChannelId,
     instance: u64,
     confirm: &InitiatorConfirm,
+    admission: PeerAdmission,
     connection: &mut Connection,
 ) {
     let core = connection.core.clone();
@@ -856,7 +941,7 @@ fn spawn_admission(
     let client_key = *confirm.client_key();
     connection.admissions.spawn(async move {
         let verified = core
-            .verify_relay_peer(&machine, &secret, &client_key)
+            .verify_relay_peer(&machine, &secret, &client_key, admission)
             .await
             .map_err(|source| ChannelError::Peer { channel, source });
         Admission {
@@ -1153,10 +1238,12 @@ async fn subscribe(
     }
     let response = artisan_api::TunnelResponse::ok(
         &request.id,
-        serde_json::json!({"$stream": {"stream": id.to_string()}}),
+        serde_json::json!({"$stream": {"stream": id.to_string()}, "views": true, "push": true}),
     );
     send_response(id, &response, channels, sink).await?;
+    let generation = next_transfer_id();
     let events = TunnelSink {
+        generation,
         channel: id,
         outbound: connection.outbound.clone(),
     };
@@ -1169,10 +1256,16 @@ async fn subscribe(
                     tracing::debug!(channel = %id, error = diagnostics::chain(&error), "tunneled event stream ended");
                 }
             }
-            () = events.beat() => {}
+            () = events.beat(since.heartbeat()) => {}
         }
         if tx
-            .send((id, StreamMsg::End { reason: "closed" }))
+            .send((
+                id,
+                StreamMsg::End {
+                    generation,
+                    reason: "closed",
+                },
+            ))
             .await
             .is_err()
         {
@@ -1183,6 +1276,7 @@ async fn subscribe(
         .get_mut(&id)
         .ok_or(ChannelError::Unknown { channel: id })?;
     channel.stream = Some(Stream {
+        generation,
         _pump: tokio_util::task::AbortOnDropHandle::new(pump),
     });
     channel.stream_encoder = compress.then(|| {
@@ -1210,10 +1304,20 @@ async fn handle_stream_msg(
     };
     match msg {
         StreamMsg::Unary(Charged { bytes, .. }) => send_payload(id, &bytes, channel, sink).await,
-        StreamMsg::Event(Charged { bytes, .. }) => {
-            send_stream_frame(id, &bytes, channel, sink).await
+        StreamMsg::Event { generation, .. } | StreamMsg::End { generation, .. }
+            if channel
+                .stream
+                .as_ref()
+                .is_none_or(|stream| stream.generation != generation) =>
+        {
+            tracing::trace!(%id, generation, "discarding output from a replaced subscription");
+            Ok(())
         }
-        StreamMsg::End { reason } => {
+        StreamMsg::Event {
+            frame: Charged { bytes, .. },
+            ..
+        } => send_stream_frame(id, &bytes, channel, sink).await,
+        StreamMsg::End { reason, .. } => {
             let bytes = serde_json::to_vec(
                 &serde_json::json!({"$event": {"stream": id.to_string(), "end": reason}}),
             )

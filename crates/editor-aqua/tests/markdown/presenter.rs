@@ -2,6 +2,7 @@ use aqua_text::document::{SelectionDocumentId, SelectionSourceId};
 use editor_aqua::ui::markdown::MarkdownEngine;
 use editor_aqua::ui::markdown::presenter::BodyServices;
 use editor_aqua::ui::markdown::presenter::MarkdownPresenter;
+use editor_aqua::ui::markdown::presenter::ProjectedMarkdown;
 use editor_aqua::ui::markdown::presenter::SelectionPlace;
 use editor_aqua::ui::markdown::visual::BodyContext;
 use editor_aqua::ui::markdown::visual::BodyTone;
@@ -47,7 +48,7 @@ fn completed_image_invalidates_retained_loading_row() {
     presenter
         .prepare(&engine, "[Preview](retained.png)")
         .unwrap();
-    presenter.prepare_document(&engine).unwrap();
+    presenter.prepare_document().unwrap();
     presenter
         .set_media_services(
             "item",
@@ -211,7 +212,7 @@ fn preparation_proof_and_complete_selection_follow_source_revision() {
     let original = presenter
         .prepare(&engine, "## Heading\n\nA **strong** paragraph.")
         .unwrap();
-    presenter.prepare_document(&engine).unwrap();
+    presenter.prepare_document().unwrap();
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
         Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
@@ -252,7 +253,7 @@ fn nested_lists_keep_selection_leaves_in_source_order() {
     presenter
         .prepare(&engine, "Before\n\n- alpha\n  - beta\n- gamma\n\nAfter")
         .unwrap();
-    presenter.prepare_document(&engine).unwrap();
+    presenter.prepare_document().unwrap();
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
         Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
@@ -298,7 +299,7 @@ fn table_cells_register_tab_and_row_separators_in_order() {
     presenter
         .prepare(&engine, "| A | B |\n|---|---|\n| one | two |")
         .unwrap();
-    presenter.prepare_document(&engine).unwrap();
+    presenter.prepare_document().unwrap();
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
         Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
@@ -339,8 +340,20 @@ fn table_cells_register_tab_and_row_separators_in_order() {
     );
 }
 
+fn row_source_id(row: usize, index: usize) -> SelectionSourceId {
+    SelectionSourceId((row * 1024 + index) as u64 + 10)
+}
+
+fn selected(row: &ProjectedMarkdown) -> Vec<String> {
+    row.selection_batch
+        .sources()
+        .iter()
+        .map(|source| source.text.to_string())
+        .collect()
+}
+
 #[test]
-fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
+fn projected_rows_bring_their_own_text() {
     let engine = MarkdownEngine::new();
     let source = "Before\n\n- alpha\n  - beta\n\n| A | B |\n|---|---|\n| one | two |";
     let mut presenter = MarkdownPresenter::default();
@@ -351,20 +364,17 @@ fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
         presenter
             .render_projected(
                 row,
-                BodyContext {
-                    theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(
+                    ArtisanTheme::for_mode(ThemeMode::Dark),
+                    BodyTone::Foreground,
+                ),
                 SelectionPlace {
                     document: SelectionDocumentId(1),
                     order: &[7],
                 },
-                |index| {
+                |row, index| {
                     allocations.set(allocations.get() + 1);
-                    SelectionSourceId(index as u64 + 10)
+                    row_source_id(row, index)
                 },
             )
             .unwrap()
@@ -373,38 +383,18 @@ fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
     assert_eq!(info.list_depth, 2);
     assert!(presenter.projected_leaf_is_current(2, &info));
     let first = render(0);
-    let initial_allocations = allocations.get();
     let nested = render(2);
-    let table = render(4);
-    assert_eq!(allocations.get(), initial_allocations);
+    let last = render(4);
+    assert_eq!(selected(&first), ["Before"]);
+    assert_eq!(selected(&nested), ["beta"]);
+    assert_eq!(selected(&last), ["one", "two"]);
+    let allocated = allocations.get();
+    let again = render(2);
+    assert_eq!(allocations.get(), allocated);
     assert!(std::sync::Arc::ptr_eq(
-        &first.selection_batch,
-        &nested.selection_batch
+        &nested.selection_batch,
+        &again.selection_batch
     ));
-    assert!(std::sync::Arc::ptr_eq(
-        &first.selection_batch,
-        &table.selection_batch
-    ));
-    assert!(std::sync::Arc::ptr_eq(
-        &first.selection_sources,
-        &nested.selection_sources
-    ));
-    assert!(std::sync::Arc::ptr_eq(
-        &first.selection_sources,
-        &table.selection_sources
-    ));
-    let selected = |view: &editor_aqua::ui::markdown::presenter::ProjectedMarkdown| {
-        view.selection_sources
-            .iter()
-            .map(|source| source.text.to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        selected(&first),
-        ["Before", "alpha", "beta", "A", "B", "one", "two"]
-    );
-    assert_eq!(selected(&nested), selected(&first));
-    assert_eq!(selected(&table), selected(&first));
     assert!(
         source
             .get(nested.source_range.clone())
@@ -418,18 +408,15 @@ fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
     let replacement = presenter
         .render_projected(
             0,
-            BodyContext {
-                theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-            },
+            BodyContext::plain(
+                ArtisanTheme::for_mode(ThemeMode::Dark),
+                BodyTone::Foreground,
+            ),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[7],
             },
-            |index| SelectionSourceId(index as u64 + 10),
+            row_source_id,
         )
         .unwrap();
     assert_eq!(
@@ -437,10 +424,6 @@ fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
         replacement.selection_batch.owner()
     );
     assert!(first.selection_batch.revision() < replacement.selection_batch.revision());
-    assert!(!std::sync::Arc::ptr_eq(
-        &first.selection_batch,
-        &replacement.selection_batch
-    ));
 }
 
 #[test]
@@ -458,18 +441,12 @@ fn projected_ready_rich_row_uses_retained_dispatch_and_complete_text_sources() {
         .render_projected_with_code(
             1,
             "item",
-            BodyContext {
-                theme,
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-            },
+            BodyContext::plain(theme, BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[7],
             },
-            |index| SelectionSourceId(index as u64 + 10),
+            row_source_id,
             BodyServices {
                 glyph: &glyph,
                 invalidate: &invalidate,
@@ -478,12 +455,7 @@ fn projected_ready_rich_row_uses_retained_dispatch_and_complete_text_sources() {
             },
         )
         .unwrap();
-    let values: Vec<_> = row
-        .selection_sources
-        .iter()
-        .map(|source| source.text.as_ref())
-        .collect();
-    assert_eq!(values, ["Before", "After"]);
+    assert!(selected(&row).is_empty());
     assert!(
         source
             .get(row.source_range.clone())
@@ -516,18 +488,12 @@ fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
         .render_projected_with_code(
             1,
             "item",
-            BodyContext {
-                theme,
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-            },
+            BodyContext::plain(theme, BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[7],
             },
-            |index| SelectionSourceId(index as u64 + 10),
+            row_source_id,
             BodyServices {
                 glyph: &glyph,
                 invalidate: &invalidate,
@@ -536,12 +502,7 @@ fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
             },
         )
         .unwrap();
-    let values: Vec<_> = row
-        .selection_sources
-        .iter()
-        .map(|source| source.text.as_ref())
-        .collect();
-    assert_eq!(values, ["Before", "let x = 1;", "let y = 2;", "After"]);
+    assert_eq!(selected(&row), ["let x = 1;", "let y = 2;"]);
     assert_eq!(captured.borrow().as_str(), "let x = 1;\nlet y = 2;");
 }
 
@@ -577,7 +538,7 @@ fn retired_blocks_keep_their_source_selectable_without_requesting_media() {
                     document: SelectionDocumentId(1),
                     order: &[1],
                 },
-                |index| SelectionSourceId(index as u64 + 1),
+                row_source_id,
                 BodyServices {
                     glyph: &glyph,
                     invalidate: &invalidate,
@@ -587,9 +548,21 @@ fn retired_blocks_keep_their_source_selectable_without_requesting_media() {
             )
             .unwrap();
         assert!(
-            row.selection_sources
-                .iter()
-                .any(|selected| selected.text.as_ref() == source),
+            row.selection_batch.sources().iter().any(|selected| {
+                use aqua_text::document::{SelectionDocument, SourcePosition};
+                let mut doc = SelectionDocument::new();
+                doc.register(selected.clone()).unwrap();
+                doc.set_selection(
+                    SourcePosition {
+                        source: selected.id,
+                        offset: 0,
+                    },
+                    SourcePosition {
+                        source: selected.id,
+                        offset: selected.text.len(),
+                    },
+                ) && doc.selected_text().as_deref() == Some(source)
+            }),
             "{kind}"
         );
     }
@@ -626,18 +599,15 @@ fn projected_reveal_metadata_tracks_keyed_cells_and_streaming_tail() {
         presenter
             .render_projected(
                 row,
-                BodyContext {
-                    theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(
+                    ArtisanTheme::for_mode(ThemeMode::Dark),
+                    BodyTone::Foreground,
+                ),
                 SelectionPlace {
                     document: SelectionDocumentId(9),
                     order: &[3],
                 },
-                |index| SelectionSourceId(index as u64 + 100),
+                row_source_id,
             )
             .unwrap()
     };
@@ -691,18 +661,12 @@ fn only_unrenderable_mermaid_offers_source_copy_and_text_selection() {
             .render_projected_with_code(
                 row,
                 "item",
-                BodyContext {
-                    theme,
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(theme, BodyTone::Foreground),
                 SelectionPlace {
                     document: SelectionDocumentId(1),
                     order: &[7],
                 },
-                |index| SelectionSourceId(index as u64 + 10),
+                row_source_id,
                 BodyServices {
                     glyph: &glyph,
                     invalidate: &invalidate,
@@ -712,15 +676,16 @@ fn only_unrenderable_mermaid_offers_source_copy_and_text_selection() {
             )
             .unwrap()
     };
-    let drawn = render(1);
-    let texts: Vec<_> = drawn
-        .selection_sources
-        .iter()
-        .map(|source| source.text.as_ref())
-        .collect();
-    assert_eq!(texts, ["Before", "not a diagram {{", "After"]);
+    let waiting = [render(1), render(2)];
+    assert!(waiting.iter().all(|row| selected(row).is_empty()));
+    test_support::wait::wait_until(
+        "both diagrams to be drawn",
+        test_support::wait::LIVENESS,
+        || presenter.arrivals() == [(1, 2), (2, 2)],
+    );
+    assert!(selected(&render(1)).is_empty());
     assert!(copied.borrow().is_empty());
-    render(2);
+    assert_eq!(selected(&render(2)), ["not a diagram {{"]);
     assert_eq!(copied.borrow().as_slice(), ["not a diagram {{"]);
 }
 
@@ -743,18 +708,12 @@ fn streaming_rich_fence_renders_its_placeholder_and_invalid_one_keeps_its_code()
             .render_projected_with_code(
                 row,
                 "item",
-                BodyContext {
-                    theme,
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(theme, BodyTone::Foreground),
                 SelectionPlace {
                     document: SelectionDocumentId(1),
                     order: &[7],
                 },
-                |index| SelectionSourceId(index as u64 + 10),
+                row_source_id,
                 BodyServices {
                     glyph: &glyph,
                     invalidate: &invalidate,
@@ -800,18 +759,15 @@ fn block_quotes_set_each_level_further_in_than_the_prose_around_them() {
         let drawn = presenter
             .render_projected(
                 row,
-                BodyContext {
-                    theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                    tone: BodyTone::Foreground,
-                    on_link: None,
-                    on_color: None,
-                    scope: None,
-                },
+                BodyContext::plain(
+                    ArtisanTheme::for_mode(ThemeMode::Dark),
+                    BodyTone::Foreground,
+                ),
                 SelectionPlace {
                     document: SelectionDocumentId(1),
                     order: &[7],
                 },
-                |index| SelectionSourceId(index as u64 + 10),
+                row_source_id,
             )
             .unwrap();
         let mut app = test_support::editor::ui::mounted(600.0, 200.0, drawn.element);

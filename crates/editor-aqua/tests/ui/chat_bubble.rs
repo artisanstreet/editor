@@ -34,6 +34,62 @@ fn bounds(app: &UiApp, key: &str) -> Rect {
 }
 
 #[test]
+fn outgoing_messages_keep_one_polar_face_across_paragraph_boundaries() {
+    use aqua_core::Size;
+    use aqua_ui::element::Canvas;
+    use editor_aqua::ui::chrome::card::polar_face;
+    use test_support::editor::shell::render_region;
+
+    let size = Size::new(240.0, 192.0);
+    let face = Canvas::new()
+        .style(
+            Style::new()
+                .width(Length::Px(size.w))
+                .height(Length::Px(size.h)),
+        )
+        .on_paint(|bounds| vec![polar_face(bounds, 0.0, 0.0)])
+        .build()
+        .with_key("face");
+    let expected = render_region(size, face, "face");
+    let theme = ArtisanTheme::resolved();
+    for (count, height) in [(1, size.h), (3, size.h / 3.0)] {
+        let rows = (0..count).map(|index| {
+            let position = SegmentPosition::for_index(index, count);
+            ChatBubbleSegment::new(theme, position, Container::new().build())
+                .outgoing()
+                .build()
+                .style(
+                    Style::new()
+                        .height(Length::Px(height))
+                        .width(Length::Px(size.w)),
+                )
+        });
+        let bubble = Container::column()
+            .width(size.w)
+            .height(size.h)
+            .children(rows)
+            .build()
+            .with_key("message");
+        let actual = render_region(size, bubble, "message");
+        let (w, h) = expected.dimensions();
+        assert_ne!(
+            actual[(0, 0)],
+            expected[(0, 0)],
+            "the corner must be clipped"
+        );
+        for x in [w / 4, w / 2] {
+            for y in h / 8..h - h / 8 {
+                assert_eq!(
+                    actual[(x, y)],
+                    expected[(x, y)],
+                    "{count} rows at ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn segments_join_and_resize_to_the_available_width() {
     let theme = ArtisanTheme::resolved();
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());

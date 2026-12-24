@@ -1,5 +1,6 @@
 pub mod fleet;
 pub mod passkeys;
+pub mod push;
 pub mod settings;
 pub mod telemetry;
 
@@ -7,8 +8,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::signin::{
     DesktopRedeemRequest, MagicFinalizeRequest, MagicFinalizeResponse, MagicRequest,
-    MagicRequestResponse, MagicStatusRequest, MagicStatusResponse,
+    MagicRequestResponse, MagicStatusRequest, MagicStatusResponse, PhoneSignInRequest,
 };
+pub use crate::signin::{
+    FinalizeProof, MagicStatus, PhoneApproval, PhoneApprovalState, PhoneSignInResponse, SecondStep,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::signin::{RemoteRedeemRequest, RemoteRedeemResponse};
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteRedeemed {
+    Pending,
+    SignedIn(SessionToken),
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct SessionToken(#[cfg(not(target_arch = "wasm32"))] artisan_api::Secret);
@@ -75,13 +88,60 @@ pub enum NetworkError {
     #[error("{action}: Core refused the call: {code} (request {request_id})")]
     Core {
         action: &'static str,
+        status: u16,
         code: String,
         message: String,
         request_id: String,
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    BadRequest,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Conflict,
+    Gone,
+    PayloadTooLarge,
+    RateLimited,
+    QuotaExceeded,
+    Unavailable,
+    Internal,
+    Unknown,
+}
+
+impl Refusal {
+    #[must_use]
+    pub fn of(code: &str) -> Self {
+        match code {
+            "bad_request" => Self::BadRequest,
+            "unauthorized" => Self::Unauthorized,
+            "forbidden" => Self::Forbidden,
+            "not_found" => Self::NotFound,
+            "conflict" => Self::Conflict,
+            "gone" => Self::Gone,
+            "payload_too_large" => Self::PayloadTooLarge,
+            "rate_limited" => Self::RateLimited,
+            "quota_exceeded" => Self::QuotaExceeded,
+            "unavailable" => Self::Unavailable,
+            "internal" => Self::Internal,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 impl NetworkError {
+    #[must_use]
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.core_code().map(Refusal::of)
+    }
+
+    #[must_use]
+    pub const fn no_connection(&self) -> bool {
+        matches!(self, Self::Transport { .. })
+    }
+
     #[must_use]
     pub const fn is_unreachable(&self) -> bool {
         !matches!(self, Self::Core { .. })
@@ -94,6 +154,19 @@ impl NetworkError {
             Self::Client(_)
             | Self::Transport { .. }
             | Self::UnexpectedStatus { .. }
+            | Self::Decode { .. }
+            | Self::NoSession { .. }
+            | Self::Proof { .. }
+            | Self::Stopped { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> Option<u16> {
+        match self {
+            Self::Core { status, .. } | Self::UnexpectedStatus { status, .. } => Some(*status),
+            Self::Client(_)
+            | Self::Transport { .. }
             | Self::Decode { .. }
             | Self::NoSession { .. }
             | Self::Proof { .. }
@@ -121,8 +194,19 @@ pub struct Jwk {
     pub x: String,
 }
 
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreviewRoute {
+    #[default]
+    Individual,
+    Shared,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineEntry {
+    #[cfg(target_arch = "wasm32")]
+    #[serde(skip)]
+    pub preview: PreviewRoute,
     pub id: String,
     pub label: String,
     pub public_key: Jwk,
@@ -306,6 +390,7 @@ impl CoreSessionClient {
         match serde_json::from_slice::<CoreErrorBody>(&body) {
             Ok(parsed) => Err(NetworkError::Core {
                 action,
+                status,
                 code: parsed.error.code,
                 message: parsed.error.message,
                 request_id: parsed.error.request_id,
@@ -415,22 +500,37 @@ impl CoreSessionClient {
         &self,
         request_id: &str,
         request_secret: &str,
-        totp_code: Option<&str>,
-        recovery_code: Option<&str>,
+        proof: FinalizeProof,
     ) -> Result<(MagicFinalizeResponse, SessionToken), NetworkError> {
         let action = "finish signing in";
         let request =
             self.http
                 .post(self.url("/v1/auth/magic/finalize"))
-                .json(&MagicFinalizeRequest {
-                    request_id: request_id.to_owned(),
-                    request_secret: request_secret.to_owned(),
-                    totp_code: totp_code.map(str::to_owned),
-                    recovery_code: recovery_code.map(str::to_owned),
-                });
+                .json(&MagicFinalizeRequest::new(
+                    request_id.to_owned(),
+                    request_secret.to_owned(),
+                    proof,
+                ));
         Self::opened_session(
             Self::send(Self::authorize(request, None), action).await?,
             action,
+        )
+        .await
+    }
+
+    pub async fn phone_sign_in(
+        &self,
+        request_id: &str,
+        request_secret: &str,
+    ) -> Result<PhoneSignInResponse, NetworkError> {
+        self.post(
+            "/v1/auth/phone",
+            &PhoneSignInRequest {
+                id: request_id.to_owned(),
+                secret: request_secret.to_owned(),
+            },
+            None,
+            "check the phone approval",
         )
         .await
     }
@@ -456,11 +556,27 @@ impl CoreSessionClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    async fn opened_session(
-        response: reqwest::Response,
-        action: &'static str,
-    ) -> Result<(MagicFinalizeResponse, SessionToken), NetworkError> {
-        let token = response
+    pub async fn remote_redeem(&self, verifier: &str) -> Result<RemoteRedeemed, NetworkError> {
+        let action = "collect the approved sign-in";
+        let request =
+            self.http
+                .post(self.url("/v1/auth/remote/redeem"))
+                .json(&RemoteRedeemRequest {
+                    verifier: verifier.to_owned(),
+                });
+        let response = Self::send(Self::authorize(request, None), action).await?;
+        let session = Self::session_cookie(&response);
+        match Self::read(response, action).await? {
+            RemoteRedeemResponse::Pending => Ok(RemoteRedeemed::Pending),
+            RemoteRedeemResponse::SignedIn => session
+                .map(RemoteRedeemed::SignedIn)
+                .ok_or(NetworkError::NoSession { action }),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn session_cookie(response: &reqwest::Response) -> Option<SessionToken> {
+        response
             .headers()
             .get_all(reqwest::header::SET_COOKIE)
             .iter()
@@ -470,11 +586,18 @@ impl CoreSessionClient {
                     .split(';')
                     .next()
                     .and_then(|pair| pair.trim().strip_prefix("ast_session="))
-                    .map(str::to_owned)
+                    .map(|token| SessionToken::new(token.to_owned()))
             })
-            .ok_or(NetworkError::NoSession { action })?;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn opened_session(
+        response: reqwest::Response,
+        action: &'static str,
+    ) -> Result<(MagicFinalizeResponse, SessionToken), NetworkError> {
+        let token = Self::session_cookie(&response).ok_or(NetworkError::NoSession { action })?;
         let finalized: MagicFinalizeResponse = Self::read(response, action).await?;
-        Ok((finalized, SessionToken::new(token)))
+        Ok((finalized, token))
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -492,9 +615,24 @@ impl CoreSessionClient {
     }
 
     pub async fn me(&self, session: &SessionToken) -> Result<AccountProfile, NetworkError> {
-        let mut profile: AccountProfile = self
-            .get("/v1/me", Some(session), "load the account")
-            .await?;
+        let action = "load the account";
+        let request = Self::authorize(self.http.get(self.url("/v1/me")), Some(session));
+        let response = Self::send(request, action).await?;
+        #[cfg(target_arch = "wasm32")]
+        let headers = response.headers().clone();
+        let mut profile: AccountProfile = Self::read(response, action).await?;
+        #[cfg(target_arch = "wasm32")]
+        if headers
+            .get("x-artisan-fleet")
+            .is_some_and(|version| version == "1")
+        {
+            let local = headers.get("x-artisan-local-machine");
+            for machine in &mut profile.machines {
+                if local.is_none_or(|id| id.as_bytes() != machine.id.as_bytes()) {
+                    machine.preview = PreviewRoute::Shared;
+                }
+            }
+        }
         match self
             .get::<AccountDetails>("/v1/account/profile", Some(session), "load the profile")
             .await

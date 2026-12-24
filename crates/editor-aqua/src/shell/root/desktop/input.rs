@@ -1,5 +1,5 @@
 use aqua_core::{ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey};
-use artisan_api::desktop::{Input, Keyboard};
+use artisan_api::desktop::{Chord, FUNCTIONS, Input, Keyboard, PRINTABLE};
 
 pub(super) fn toggle(input: &InputEvent) -> bool {
     matches!(
@@ -11,11 +11,6 @@ pub(super) fn toggle(input: &InputEvent) -> bool {
         }) if *modifiers == Modifiers::CONTROL.union(Modifiers::SHIFT)
     )
 }
-
-const PRINTABLE: &str = "asdfhgzxcv\0bqwerty123465=97-80]ou[ip\0lj'k;\\,/nm.\0 \u{60}";
-const FUNCTIONS: [u16; 20] = [
-    122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
-];
 
 fn mac_code(key: Key) -> Option<u16> {
     match key {
@@ -77,6 +72,8 @@ pub(super) fn translate(input: &InputEvent, keyboard: Keyboard) -> Option<Input>
         InputEvent::PointerMove(_)
         | InputEvent::PointerDown(..)
         | InputEvent::PointerUp(..)
+        | InputEvent::Gesture { .. }
+        | InputEvent::PointerLeft
         | InputEvent::Scroll { .. }
         | InputEvent::ModifiersChanged(_)
         | InputEvent::TextInput { .. }
@@ -107,66 +104,16 @@ pub(super) fn clipboard(input: &InputEvent) -> Option<Clipboard> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Chord {
-    code: u16,
-    flags: u8,
-}
-
-impl Chord {
-    pub(super) fn label(self) -> String {
-        let mut name = String::new();
-        for (mask, modifier) in [(2, "Ctrl"), (4, "Alt"), (1, "Shift"), (8, "Win")] {
-            if self.flags & mask != 0 {
-                name.push_str(modifier);
-                name.push_str(" + ");
-            }
-        }
-        let key = match self.code {
-            36 => "Enter",
-            48 => "Tab",
-            49 => "Space",
-            51 => "Backspace",
-            53 => "Esc",
-            115 => "Home",
-            119 => "End",
-            117 => "Delete",
-            116 => "Page up",
-            121 => "Page down",
-            123 => "Left",
-            124 => "Right",
-            125 => "Down",
-            126 => "Up",
-            code => {
-                if let Some(index) = FUNCTIONS.iter().position(|key| *key == code) {
-                    return format!("{name}F{}", index + 1);
-                }
-                if let Some(c) = PRINTABLE
-                    .chars()
-                    .nth(usize::from(code))
-                    .filter(|&c| c != '\0')
-                {
-                    name.push(c.to_ascii_uppercase());
-                    return name;
-                }
-                return format!("{name}Key {code}");
-            }
-        };
-        name.push_str(key);
-        name
+pub(in crate::shell::root) fn shortcut(event: &InputEvent) -> Option<Chord> {
+    let InputEvent::KeyDown(key) = event else {
+        return None;
+    };
+    if key.repeat || toggle(event) || clipboard(event).is_some() {
+        return None;
     }
-
-    pub(super) fn shortcut(event: &InputEvent) -> Option<Self> {
-        let InputEvent::KeyDown(key) = event else {
-            return None;
-        };
-        if key.repeat || toggle(event) || clipboard(event).is_some() {
-            return None;
-        }
-        match translate(event, Keyboard::Native) {
-            Some(Input::Key { code, flags, .. }) => Some(Self { code, flags }),
-            _ => None,
-        }
+    match translate(event, Keyboard::Native) {
+        Some(Input::Key { code, flags, .. }) => Some(Chord { code, flags }),
+        _ => None,
     }
 }
 
@@ -218,6 +165,8 @@ impl Keys {
             InputEvent::PointerMove(_)
             | InputEvent::PointerDown(..)
             | InputEvent::PointerUp(..)
+            | InputEvent::Gesture { .. }
+            | InputEvent::PointerLeft
             | InputEvent::Scroll { .. }
             | InputEvent::ModifiersChanged(_)
             | InputEvent::TextInput { .. }

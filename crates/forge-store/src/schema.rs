@@ -6,10 +6,19 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 mod backup;
+mod entries;
 mod frozen;
+mod space;
 
-pub use backup::{BackupError, FinishUpgradeError, RollbackError};
-pub(crate) use backup::{Cleared, Rollback};
+#[cfg(test)]
+pub(crate) use backup::safeguarded::{migrate, migrate_to};
+pub use backup::{
+    BackupError, CopiedAhead, CopyAheadError, CopyError, Delay, FinishUpgradeError, HeldCopy,
+    RollbackError, Shape,
+};
+pub(crate) use backup::{Cleared, Rollback, Upgrading, copy_ahead};
+pub use space::SpaceError;
+pub(crate) use space::available;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Upgrade {
@@ -48,6 +57,22 @@ pub enum MigrationFailure {
         #[source]
         source: frozen::OutlineError,
     },
+    #[error("give every item of thread {thread} a position of its own")]
+    Positions {
+        thread: artisan_api::ThreadId,
+        #[source]
+        source: StorageError,
+    },
+    #[error("place the items of thread {thread} in its transcript")]
+    Place {
+        thread: artisan_api::ThreadId,
+        #[source]
+        source: StorageError,
+    },
+    #[error("item {item} of thread {thread} has no place in its transcript")]
+    Unplaced { thread: String, item: String },
+    #[error(transparent)]
+    Space(SpaceError),
     #[error(transparent)]
     Content(#[from] ContentError),
     #[error(transparent)]
@@ -76,8 +101,12 @@ pub enum SchemaError {
     Backup {
         version: usize,
         #[source]
-        source: BackupError,
+        source: Box<BackupError>,
     },
+    #[error(
+        "the database is at schema {found}, but it was made ready at schema {expected}, so there may be no backup to go back to"
+    )]
+    Unsafeguarded { found: usize, expected: usize },
     #[error("report progress while applying schema migration {migration}")]
     Progress {
         migration: usize,
@@ -179,6 +208,14 @@ const MIGRATIONS: &[&[Step]] = &[
     &[sql!("migrations/v41.sql")],
     &[sql!("migrations/v42.sql")],
     &[sql!("migrations/v43.sql")],
+    &[sql!("migrations/v44.sql")],
+    &[
+        Step::Rust(entries::require_space),
+        Step::Rust(entries::separate_positions),
+        sql!("migrations/v45_a.sql"),
+        Step::Rust(entries::place),
+        sql!("migrations/v45_b.sql"),
+    ],
 ];
 
 pub(crate) const fn version() -> usize {
@@ -335,8 +372,56 @@ fn migrate_approvals(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn migrate(conn: &mut Connection, upgrade: &Upgrade) -> Result<(), SchemaError> {
-    migrate_to(conn, MIGRATIONS.len(), upgrade)
+pub(crate) fn has_data_to_upgrade(database: &Path) -> Result<bool, SchemaError> {
+    backup::stored_version(database)
+        .map(|version| (1..MIGRATIONS.len()).contains(&version))
+        .map_err(SchemaError::Version)
+}
+
+pub(crate) fn begin_empty(database: &Path) -> Result<Upgrading<'static>, SchemaError> {
+    match backup::stored_version(database).map_err(SchemaError::Version)? {
+        0 => backup::create(database)
+            .map(Upgrading::Allowed)
+            .map_err(|source| SchemaError::Backup {
+                version: 0,
+                source: Box::new(source),
+            }),
+        _stored => Ok(Upgrading::Unneeded),
+    }
+}
+
+pub(crate) fn safeguard<'lock>(
+    lock: &'lock crate::DataLock,
+    database: &Path,
+    pace: &crate::progress::Progress,
+) -> Result<Upgrading<'lock>, SchemaError> {
+    safeguard_to(lock, database, MIGRATIONS.len(), pace)
+}
+
+fn safeguard_to<'lock>(
+    lock: &'lock crate::DataLock,
+    database: &Path,
+    target: usize,
+    pace: &crate::progress::Progress,
+) -> Result<Upgrading<'lock>, SchemaError> {
+    let version = backup::stored_version(database).map_err(SchemaError::Version)?;
+    if version == 0 || version >= target {
+        return begin_empty(database);
+    }
+    backup::safeguard(lock, database, version, pace)
+        .map(Upgrading::Allowed)
+        .map_err(|source| SchemaError::Backup {
+            version,
+            source: Box::new(source),
+        })
+}
+
+pub(crate) fn upgrade(
+    conn: &mut Connection,
+    upgrading: &Upgrading<'_>,
+    upgrade: &Upgrade,
+) -> Result<(), SchemaError> {
+    upgrade_to(conn, MIGRATIONS.len(), upgrading, upgrade)
 }
 
 pub(crate) fn roll_back(
@@ -364,7 +449,12 @@ pub(crate) fn clear(
     backup::clear(database, at, pace)
 }
 
-fn migrate_to(conn: &mut Connection, target: usize, upgrade: &Upgrade) -> Result<(), SchemaError> {
+fn upgrade_to(
+    conn: &mut Connection,
+    target: usize,
+    upgrading: &Upgrading<'_>,
+    upgrade: &Upgrade,
+) -> Result<(), SchemaError> {
     let version: usize = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(SchemaError::Version)?;
@@ -375,10 +465,43 @@ fn migrate_to(conn: &mut Connection, target: usize, upgrade: &Upgrade) -> Result
         });
     }
     if version < target {
-        backup::before_migrating(conn, version, &upgrade.pace)
-            .map_err(|source| SchemaError::Backup { version, source })?;
+        match upgrading {
+            Upgrading::Allowed(permit) if permit.from() == version => {
+                run(conn, version..target, permit, upgrade)?;
+            }
+            Upgrading::Allowed(permit) => {
+                return Err(SchemaError::Unsafeguarded {
+                    found: version,
+                    expected: permit.from(),
+                });
+            }
+            Upgrading::Unneeded => {
+                return Err(SchemaError::Unsafeguarded {
+                    found: version,
+                    expected: target,
+                });
+            }
+        }
     }
-    for (index, steps) in MIGRATIONS.iter().enumerate().take(target).skip(version) {
+    backup::after_migrating(conn, upgrade.now).map_err(|source| SchemaError::Finish {
+        version: target,
+        source,
+    })
+}
+
+fn run(
+    conn: &mut Connection,
+    versions: std::ops::Range<usize>,
+    permit: &backup::Permit<'_>,
+    upgrade: &Upgrade,
+) -> Result<(), SchemaError> {
+    let target = versions.end;
+    tracing::info!(
+        from = versions.start,
+        target,
+        "upgrading the database; {permit}"
+    );
+    for index in versions {
         let next = index + 1;
         tracing::info!("upgrading the database to schema {next} of {target}");
         let progress = |source| SchemaError::Progress {
@@ -391,19 +514,14 @@ fn migrate_to(conn: &mut Connection, target: usize, upgrade: &Upgrade) -> Result
             &upgrade.pace,
         )
         .map_err(progress)?;
-        let applied = apply(conn, next, steps, upgrade.at);
+        let applied = apply(conn, next, MIGRATIONS[index], upgrade.at);
         crate::progress::unwatch(conn).map_err(progress)?;
         applied.map_err(|source| SchemaError::Step {
             migration: next,
             source,
         })?;
     }
-    backup::after_migrating(conn, upgrade.now, &upgrade.pace).map_err(|source| {
-        SchemaError::Finish {
-            version: target,
-            source,
-        }
-    })
+    Ok(())
 }
 
 fn apply(
@@ -700,3 +818,7 @@ mod outline_revision_migration_tests;
 #[cfg(test)]
 #[path = "../tests/schema/claims_migration.rs"]
 mod claims_migration_tests;
+
+#[cfg(test)]
+#[path = "../tests/schema/entries_migration.rs"]
+mod entries_migration_tests;

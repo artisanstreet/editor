@@ -77,10 +77,6 @@ pub(super) fn action_card(
         .aria_label("Composer actions")
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the text card's radius is concentric with the action card inside the tab card, which no kit radius token covers"
-)]
 fn composer_shell(
     theme: &ArtisanTheme,
     geometry: Rc<RefCell<GeometryCache>>,
@@ -90,8 +86,22 @@ fn composer_shell(
     strip: Option<TabCardStrip>,
     outer_fill: Option<Oklch>,
 ) -> Element {
+    let text_card = text_face(theme, body);
+    tabbed_card(theme, model, places, text_card, strip).build_with_fill(
+        *theme,
+        geometry,
+        outer_fill,
+        SHELL_RADIUS,
+    )
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the text card's radius is concentric with the action card inside the tab card, which no kit radius token covers"
+)]
+fn text_face(theme: &ArtisanTheme, body: Element) -> Element {
     let surfaces = Surfaces::of(theme);
-    let text_card = Container::column()
+    Container::column()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
@@ -100,13 +110,7 @@ fn composer_shell(
         )
         .child(body)
         .child(Carve::of(theme).outline().layer(FACE_RADIUS))
-        .build();
-    tabbed_card(theme, model, places, text_card, strip).build_with_fill(
-        *theme,
-        geometry,
-        outer_fill,
-        SHELL_RADIUS,
-    )
+        .build()
 }
 
 fn tabbed_card(
@@ -203,6 +207,7 @@ impl ComposerOwner {
             current.as_ref(),
             viewport,
             &ModelMenuFrame {
+                alternate: Vec::new(),
                 scroll,
                 shortfall: model_menu::shortfall(viewport.h),
                 spied,
@@ -306,6 +311,19 @@ impl ComposerOwner {
             }
         };
         self.editor.set_suggestion(suggestion);
+        let card = self.card(
+            theme,
+            host,
+            true,
+            placeholder,
+            questionnaires,
+            attachments,
+            mention_overlay,
+            thread_error,
+        );
+        if host.switch(editor_core::HostSwitch::Daemon) {
+            return text_face(theme, card);
+        }
         let (model, places, strip) = {
             let mut controller = self.controller.borrow_mut();
             let project = match &controller.target {
@@ -340,16 +358,6 @@ impl ComposerOwner {
             };
             (model, project.into_iter().chain(machine).collect(), strip)
         };
-        let card = self.card(
-            theme,
-            host,
-            true,
-            placeholder,
-            questionnaires,
-            attachments,
-            mention_overlay,
-            thread_error,
-        );
         composer_shell(
             theme,
             Rc::clone(&self.tab_geometry),
@@ -392,6 +400,7 @@ impl ComposerOwner {
             theme,
             config.as_ref(),
             model,
+            host.settings.model_customizations(),
             fallback,
             Some(Rc::clone(&self.dispatch)),
             match &controller.target {
@@ -475,19 +484,20 @@ impl ComposerOwner {
                         draft_error(theme, ComposerFailure::Notice { message }, &self.dispatch)
                     })
             });
-        let pending_text = controller
-            .session
-            .as_ref()
-            .and_then(|session| session.read(|state| state.sending_text().map(str::to_owned)));
+        let pending_message = controller.sending();
         let pending_editor = self.pending_editor.state();
         let mut pending = pending_editor.borrow_mut();
-        let shown = pending_text.as_deref().unwrap_or("");
+        let (shown, thumbnails) = pending_message.clone().unwrap_or_default();
         if pending.text() != shown {
-            pending.set_text(shown);
+            pending.set_text(&shown);
         }
+        let muted = theme.colors.text_muted;
+        pending.set_styled_tokenizer(Some(Rc::new(move |text| {
+            super::super::mentions::image_tokens(text, &thumbnails, muted)
+        })));
         drop(pending);
         let edges = self.prompt_edges(theme);
-        let prompt = match pending_text {
+        let prompt = match pending_message {
             Some(_) => self.pending_editor.prompt_with_scroll_key(
                 "composer-pending-prompt",
                 theme,
@@ -504,7 +514,12 @@ impl ComposerOwner {
             ),
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let attach = None;
+        let attach = (!controller.questionnaire.writing_answer()).then(|| {
+            let choose = Rc::clone(&self.dispatch);
+            super::attach_button(theme, !controller.draft_editable(), move || {
+                choose(ComposerAction::ChooseFiles);
+            })
+        });
         #[cfg(target_arch = "wasm32")]
         let attach = self
             .browser_files

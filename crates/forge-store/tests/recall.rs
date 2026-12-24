@@ -5,6 +5,11 @@ use artisan_api::{
 };
 use forge_store::{GrepFailure, GrepField, GrepQuery, NewItem, RecallScope, Store};
 
+#[path = "recall/churn.rs"]
+mod churn;
+#[path = "recall/paging.rs"]
+mod paging;
+
 #[expect(
     clippy::unwrap_used,
     reason = "test helper; a failure fails the calling test"
@@ -858,4 +863,166 @@ async fn message_search_says_older_items_may_be_missing_until_the_index_is_built
     let built = search().await.expect("search once the index is built");
     assert_eq!(built.coverage, artisan_api::SearchCoverage::Complete);
     assert_eq!(built.hits.len(), 1, "{built:?}");
+}
+
+fn edited(thread: &ThreadId, paths: &[String]) -> NewItem {
+    item(
+        thread,
+        Status::Done,
+        ItemKind::Tool {
+            tool: ToolKind::Edit {
+                changes: Collection::Inline(
+                    paths
+                        .iter()
+                        .map(|path| FileChange {
+                            path: path.clone(),
+                            op: FileOp::Modify,
+                            diff: None,
+                        })
+                        .collect(),
+                ),
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn saving_a_tool_call_as_its_output_grows_and_ends_indexes_its_text_once() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let index_writes = std::sync::Arc::new(AtomicU64::new(0));
+    let connections = forge_store::Connections::new({
+        let index_writes = std::sync::Arc::clone(&index_writes);
+        move |path| {
+            let mut conn = rusqlite::Connection::open(path)?;
+            let index_writes = std::sync::Arc::clone(&index_writes);
+            conn.update_hook(Some(move |_, _: &str, table: &str, _| {
+                if table.starts_with("item_search") || table.starts_with("message_search") {
+                    index_writes.fetch_add(1, Ordering::SeqCst);
+                }
+            }))?;
+            Ok(conn)
+        }
+    });
+    let store = Store::open_in(
+        dir.path(),
+        forge_store::Environment {
+            connections,
+            ..forge_store::Environment::system()
+        },
+    )
+    .expect("open the store");
+    index_built(&store).await;
+    let home = thread(&store, EngineId::Claude, "Builds").await;
+    let started = item(
+        &home,
+        Status::Running,
+        ItemKind::Tool {
+            tool: ToolKind::Shell {
+                command: "cargo build --workspace".into(),
+                cwd: None,
+                background: false,
+                watch: false,
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+    );
+    let id = started.id.clone();
+    let saved_as = |status: Status, output: &str| {
+        let mut saved = started.clone();
+        saved.status = status;
+        if let ItemKind::Tool {
+            output: shown,
+            exit_code,
+            ..
+        } = &mut saved.kind
+        {
+            *shown = Some(Output::from_text(output));
+            *exit_code = status.is_terminal().then_some(0);
+        }
+        saved
+    };
+    store
+        .upsert_item(started.clone())
+        .await
+        .expect("save the started call");
+    let indexed_once = index_writes.load(Ordering::SeqCst);
+    assert!(indexed_once > 0, "the started call is indexed");
+
+    let mut output = String::new();
+    for number in 0..4 {
+        output = format!("{output}Compiling crate {number}\n");
+        store
+            .upsert_item(saved_as(Status::Running, &output))
+            .await
+            .expect("save the growing output");
+    }
+    output.push_str("Finished in 12 s");
+    store
+        .upsert_item(saved_as(Status::Done, &output))
+        .await
+        .expect("save the finished call");
+
+    assert_eq!(index_writes.load(Ordering::SeqCst), indexed_once);
+    let found =
+        |query: &str| store.recall_search(RecallScope::default(), query.into(), true, 10, None);
+    for query in ["cargo build", "Finished in 12"] {
+        let hits = found(query).await.expect("search recall").hits;
+        assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+        assert_eq!(hits[0].item_id, id);
+    }
+}
+
+#[tokio::test]
+async fn ranked_search_pages_return_every_hit_once_while_other_items_are_saved() {
+    use std::collections::HashSet;
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let store = Store::open(dir.path()).expect("open the store");
+    let home = thread(&store, EngineId::Claude, "Herons").await;
+    let mut matching = HashSet::new();
+    for number in 0..12 {
+        let text = if number % 3 == 0 {
+            "a grey bird, one heron only"
+        } else {
+            "the grey heron waits"
+        };
+        let saved = store
+            .upsert_item(said(&home, text))
+            .await
+            .expect("save a matching note");
+        matching.insert(saved.id);
+    }
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    loop {
+        let page = store
+            .recall_search(
+                RecallScope::default(),
+                "grey heron".into(),
+                false,
+                2,
+                cursor,
+            )
+            .await
+            .expect("search recall");
+        seen.extend(page.hits.into_iter().map(|hit| hit.item_id));
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+        assert!(seen.len() <= matching.len(), "a page repeated: {seen:?}");
+        store
+            .upsert_item(said(&home, "an unrelated note about the weather"))
+            .await
+            .expect("save an item between two pages");
+    }
+    assert_eq!(seen.len(), matching.len(), "{seen:?}");
+    assert_eq!(seen.into_iter().collect::<HashSet<_>>(), matching);
 }

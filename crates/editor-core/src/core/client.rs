@@ -1,5 +1,6 @@
 mod error;
 mod resource;
+mod routes;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::AbortOnDropHandle;
@@ -12,8 +13,8 @@ use artisan_api::{
     Project, ProjectId, SendMessage, State, Thread, ThreadId, UpdateThread,
 };
 pub use error::{
-    CallError, CallFailure, CopyContentError, ExportContentError, ForgeFault, NewClientError,
-    Outdated, RangeError, ReadBodyError, RelayClientError, ResponseError,
+    CallError, CallFailure, CopyContentError, ExportContentError, ForgeFault, ForgeName,
+    NewClientError, Outdated, RangeError, ReadBodyError, RelayClientError, ResponseError,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -33,6 +34,7 @@ enum InitialState {
 
 #[derive(Debug, Clone)]
 pub struct ForgeClient {
+    name: ForgeName,
     http: reqwest::Client,
     transport: Transport,
     initial_state: Arc<std::sync::Mutex<InitialState>>,
@@ -51,7 +53,7 @@ pub enum ForgePath {
 enum Transport {
     #[cfg(not(target_arch = "wasm32"))]
     Direct(String),
-    Relay(Arc<artisan_account::relay_client::RelayClient>),
+    Relay(Arc<routes::Routes>),
 }
 
 impl std::fmt::Debug for Transport {
@@ -138,10 +140,24 @@ impl ForgeClient {
                 source,
             })?;
         Ok(Self {
+            name: ForgeName::Unnamed,
             http,
             transport: Transport::Direct(format!("https://{address}")),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
+    }
+
+    #[must_use]
+    pub(crate) fn on(self, computer: &str) -> Self {
+        Self {
+            name: ForgeName::on(computer),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn name(&self) -> &ForgeName {
+        &self.name
     }
 
     #[must_use]
@@ -151,19 +167,24 @@ impl ForgeClient {
         match &self.transport {
             #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(_) => ForgePath::SameMachine,
-            Transport::Relay(relay) => match relay.carrier() {
-                Carrier::Relay { .. } if relay.hop() == Some(artisan_account::RelayHop::Local) => {
-                    ForgePath::SameMachine
+            Transport::Relay(routes) => {
+                let relay = routes.current();
+                match relay.carrier() {
+                    Carrier::Relay { .. }
+                        if relay.hop() == Some(artisan_account::RelayHop::Local) =>
+                    {
+                        ForgePath::SameMachine
+                    }
+                    Carrier::Relay { .. } => ForgePath::Relay,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Carrier::Punched { .. } => ForgePath::Public,
+                    Carrier::Direct { endpoint } => match endpoint.kind {
+                        EndpointKind::Lan => ForgePath::Lan,
+                        EndpointKind::Overlay => ForgePath::Overlay,
+                        EndpointKind::Public => ForgePath::Public,
+                    },
                 }
-                Carrier::Relay { .. } => ForgePath::Relay,
-                #[cfg(not(target_arch = "wasm32"))]
-                Carrier::Punched { .. } => ForgePath::Public,
-                Carrier::Direct { endpoint } => match endpoint.kind {
-                    EndpointKind::Lan => ForgePath::Lan,
-                    EndpointKind::Overlay => ForgePath::Overlay,
-                    EndpointKind::Public => ForgePath::Public,
-                },
-            },
+            }
         }
     }
 
@@ -173,9 +194,9 @@ impl ForgeClient {
     }
 
     #[must_use]
-    pub(crate) const fn relay(&self) -> Option<&Arc<artisan_account::relay_client::RelayClient>> {
+    pub(crate) fn relay(&self) -> Option<Arc<artisan_account::relay_client::RelayClient>> {
         match &self.transport {
-            Transport::Relay(relay) => Some(relay),
+            Transport::Relay(routes) => Some(routes.current()),
             #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(_) => None,
         }
@@ -199,12 +220,14 @@ impl ForgeClient {
     }
 
     pub(crate) fn close_relay(&self) {
-        if let Some(relay) = self.relay() {
-            relay.close_all();
+        match &self.transport {
+            Transport::Relay(routes) => routes.pause(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Transport::Direct(_) => {}
         }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         let origin = match &self.transport {
             #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(base) => base.as_str(),
@@ -215,10 +238,6 @@ impl ForgeClient {
 
     pub(crate) const fn raw(&self) -> &reqwest::Client {
         &self.http
-    }
-
-    pub(crate) fn events_url(&self, since: artisan_api::Seq) -> String {
-        self.url(&format!("/events?since={since}&browsers=true"))
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> Request {
@@ -243,26 +262,25 @@ impl ForgeClient {
         &self,
         request: Request,
     ) -> Result<T, CallError> {
-        self.call_decoded(request, BodyLimit::ANSWER, None, |bytes| {
+        self.call_decoded(request, BodyLimit::ANSWER, |bytes| {
             serde_json::from_slice(&bytes).map_err(CallFailure::Decode)
         })
         .await
     }
 
     async fn call_empty(&self, request: Request) -> Result<(), CallError> {
-        self.call_decoded(request, BodyLimit::ANSWER, None, |_bytes| Ok(()))
+        self.call_decoded(request, BodyLimit::ANSWER, |_bytes| Ok(()))
             .await
     }
 
     async fn call_bytes(&self, request: Request, limit: BodyLimit) -> Result<Vec<u8>, CallError> {
-        self.call_decoded(request, limit, None, Ok).await
+        self.call_decoded(request, limit, Ok).await
     }
 
     async fn call_decoded<T: Send + 'static>(
         &self,
         request: Request,
         limit: BodyLimit,
-        admission: Option<Arc<tokio::sync::Semaphore>>,
         decode: impl FnOnce(Vec<u8>) -> Result<T, CallFailure> + Send + 'static,
     ) -> Result<T, CallError> {
         let transport = self.transport.clone();
@@ -271,43 +289,33 @@ impl ForgeClient {
             path,
             builder,
         } = request;
-        let perform =
-            async move {
-                let permit =
-                    match admission {
-                        Some(admission) => Some(admission.acquire_owned().await.expect(
-                            "invariant: Forge request admission semaphores are never closed",
-                        )),
-                        None => None,
-                    };
-                let bytes = match transport {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    Transport::Direct(_) => direct_bytes(builder, limit.0).await?,
-                    Transport::Relay(relay) => {
-                        let (method, path, body) = relay_parts(builder)?;
-                        relay
-                            .raw_bytes(&method, &path, body, limit.0)
-                            .await
-                            .map_err(CallFailure::Relay)?
-                    }
-                };
+        let perform = async move {
+            let bytes = match transport {
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    runtime()
-                        .spawn_blocking(move || {
-                            let _permit = permit;
-                            decode(bytes)
-                        })
+                Transport::Direct(_) => direct_bytes(builder, limit.0).await?,
+                Transport::Relay(relay) => {
+                    let (method, path, body) = relay_parts(builder)?;
+                    relay
+                        .current()
+                        .raw_bytes(&method, &path, body, limit.0)
                         .await
-                        .map_err(CallFailure::Task)?
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let _permit = permit;
-                    decode(bytes)
+                        .map_err(CallFailure::Relay)?
                 }
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                runtime()
+                    .spawn_blocking(move || decode(bytes))
+                    .await
+                    .map_err(CallFailure::Task)?
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                decode(bytes)
+            }
+        };
         let failed = |failure| CallError {
+            forge: self.name.clone(),
             method: method.clone(),
             path: path.clone(),
             failure: Box::new(failure),
@@ -334,6 +342,7 @@ impl ForgeClient {
             *slot = InitialState::Pending(rx);
         }
         let client = Self {
+            name: self.name.clone(),
             http: self.http.clone(),
             transport: self.transport.clone(),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
@@ -346,12 +355,44 @@ impl ForgeClient {
         });
     }
 
+    pub(crate) async fn resume_state(
+        &self,
+        since: artisan_api::Seq,
+    ) -> Result<(State, bool), CallError> {
+        #[derive(serde::Deserialize)]
+        struct Coverage {
+            resumed_from: Option<artisan_api::Seq>,
+        }
+        self.call_decoded(
+            self.request(reqwest::Method::GET, "/state")
+                .query(&[("compact", "true"), ("desktop_approval", "true")])
+                .query(&[("resume", since)]),
+            BodyLimit::ANSWER,
+            move |bytes| {
+                let state = decode_state(&bytes)?;
+                let coverage: Coverage =
+                    serde_json::from_slice(&bytes).map_err(CallFailure::Decode)?;
+                Ok((state, coverage.resumed_from == Some(since)))
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn sidebar_state(&self) -> Result<State, CallError> {
+        self.call_decoded(
+            self.request(reqwest::Method::GET, "/state")
+                .query(&[("compact", "true"), ("view", "sidebar")]),
+            BodyLimit::ANSWER,
+            |bytes| decode_state(&bytes),
+        )
+        .await
+    }
+
     async fn fetch_state(&self) -> Result<State, CallError> {
         self.call_decoded(
             self.request(reqwest::Method::GET, "/state")
-                .query(&[("compact", "true")]),
+                .query(&[("compact", "true"), ("desktop_approval", "true")]),
             BodyLimit::ANSWER,
-            None,
             |bytes| decode_state(&bytes),
         )
         .await
@@ -372,6 +413,24 @@ impl ForgeClient {
             },
             InitialState::Empty => self.fetch_state().await,
         }
+    }
+
+    pub async fn refresh_transcript(
+        &self,
+        thread: &ThreadId,
+        query: &ItemsQuery,
+        since: artisan_api::Seq,
+    ) -> Result<Option<ItemsPage>, CallError> {
+        self.call(
+            self.request(
+                reqwest::Method::GET,
+                &format!("/threads/{thread}/transcript"),
+            )
+            .query(query)
+            .query(&[("compact", "true")])
+            .query(&[("resume", since)]),
+        )
+        .await
     }
 
     pub async fn transcript(
@@ -509,6 +568,14 @@ impl ForgeClient {
         .await
     }
 
+    pub async fn manage_daemon(
+        &self,
+        command: &artisan_api::daemon::control::Manage,
+    ) -> Result<artisan_api::daemon::control::Report, CallError> {
+        self.call(self.json(reqwest::Method::POST, "/daemon", command))
+            .await
+    }
+
     pub async fn set_setting(
         &self,
         key: &str,
@@ -517,7 +584,6 @@ impl ForgeClient {
         self.call_decoded(
             self.json(reqwest::Method::PUT, &format!("/settings/{key}"), value),
             BodyLimit::ANSWER,
-            None,
             |bytes| {
                 if bytes.is_empty() {
                     return Ok(SettingAck::Unversioned);
@@ -532,6 +598,11 @@ impl ForgeClient {
 
     pub async fn create_project(&self, request: &CreateProject) -> Result<Project, CallError> {
         self.call(self.json(reqwest::Method::POST, "/projects", request))
+            .await
+    }
+
+    pub async fn remove_project(&self, project: &ProjectId) -> Result<(), CallError> {
+        self.call_empty(self.request(reqwest::Method::DELETE, &format!("/projects/{project}")))
             .await
     }
 
@@ -655,7 +726,6 @@ impl ForgeClient {
                     limit: Some(limit),
                 }),
             BodyLimit::of(limit as usize * 6 + 4096),
-            Some(Arc::clone(source_ranges())),
             move |bytes| {
                 let mut range: artisan_api::ContentRange =
                     serde_json::from_slice(&bytes).map_err(CallFailure::Decode)?;
@@ -718,7 +788,6 @@ impl ForgeClient {
                 limit: Some(limit),
             }),
             BodyLimit::of(artisan_api::COLLECTION_RANGE_BYTES * 6 + 4096),
-            Some(Arc::clone(source_ranges())),
             move |bytes| {
                 let range: artisan_api::CollectionRange<T> =
                     serde_json::from_slice(&bytes).map_err(CallFailure::Decode)?;
@@ -757,8 +826,6 @@ impl ForgeClient {
         offset: Option<u64>,
         limit: u32,
     ) -> Result<artisan_api::SourceIndexRange, RangeError> {
-        static INDEX_REQUESTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
-            std::sync::OnceLock::new();
         let source_id = source.id.clone();
         if !source.id.is_valid() {
             return Err(RangeError::InvalidSource { source_id });
@@ -770,8 +837,6 @@ impl ForgeClient {
                 limit: u64::from(limit),
             });
         }
-        let admission =
-            Arc::clone(INDEX_REQUESTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4))));
         let expected = source.clone();
         self.call_decoded(
             self.request(
@@ -784,7 +849,6 @@ impl ForgeClient {
                 limit: Some(limit),
             }),
             BodyLimit::of(65536),
-            Some(admission),
             move |bytes| {
                 let range: artisan_api::SourceIndexRange =
                     serde_json::from_slice(&bytes).map_err(CallFailure::Decode)?;
@@ -931,10 +995,36 @@ impl ForgeClient {
     #[cfg(target_arch = "wasm32")]
     pub async fn export_content(
         &self,
-        _source: &artisan_api::ContentRef,
+        source: &artisan_api::ContentRef,
         path: std::path::PathBuf,
     ) -> Result<(), ExportContentError> {
-        Err(ExportContentError::BrowserPath { path })
+        let source_id = source.id.clone();
+        let name = path.file_name().map_or_else(
+            || path.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let parts = js_sys::Array::new();
+        let mut offset = 0;
+        while offset < source.bytes {
+            let range = self
+                .content_range(source, offset, artisan_api::CONTENT_RANGE_BYTES)
+                .await
+                .map_err(|source| ExportContentError::Range {
+                    source_id: source_id.clone(),
+                    source,
+                })?;
+            if range.start != offset {
+                return Err(ExportContentError::Noncontiguous {
+                    source_id,
+                    offset,
+                    start: range.start,
+                });
+            }
+            parts.push(&web_sys::wasm_bindgen::JsValue::from_str(&range.text));
+            offset = range.end;
+        }
+        super::browser_download::text(&name, &parts)
+            .map_err(|source| ExportContentError::Download { name, source })
     }
 
     pub async fn item(&self, id: &ItemId) -> Result<Item, CallError> {
@@ -973,6 +1063,19 @@ impl ForgeClient {
     pub async fn cancel(&self, thread: &ThreadId) -> Result<(), CallError> {
         self.call_empty(self.request(reqwest::Method::POST, &format!("/threads/{thread}/cancel")))
             .await
+    }
+
+    pub async fn cancel_restart(
+        &self,
+        thread: &ThreadId,
+        run: &artisan_api::RunId,
+        due: artisan_api::Timestamp,
+    ) -> Result<(), CallError> {
+        self.call_empty(self.request(
+            reqwest::Method::DELETE,
+            &format!("/threads/{thread}/restarts/{run}/{due}"),
+        ))
+        .await
     }
 
     pub async fn continue_turn(&self, thread: &ThreadId) -> Result<(), CallError> {
@@ -1167,6 +1270,39 @@ impl ForgeClient {
             .await
     }
 
+    pub async fn memories(&self) -> Result<Vec<artisan_api::MemorySummary>, CallError> {
+        self.call(self.request(reqwest::Method::GET, "/memories"))
+            .await
+    }
+
+    pub async fn memory(
+        &self,
+        scope: &artisan_api::MemoryScope,
+        name: &str,
+    ) -> Result<artisan_api::Memory, CallError> {
+        self.call(self.request(reqwest::Method::GET, &scope.path(name)))
+            .await
+    }
+
+    pub async fn revise_memory(
+        &self,
+        scope: &artisan_api::MemoryScope,
+        name: &str,
+        revision: &artisan_api::ReviseMemory,
+    ) -> Result<artisan_api::Memory, CallError> {
+        self.call(self.json(reqwest::Method::PUT, &scope.path(name), revision))
+            .await
+    }
+
+    pub async fn forget_memory(
+        &self,
+        scope: &artisan_api::MemoryScope,
+        name: &str,
+    ) -> Result<(), CallError> {
+        self.call_empty(self.request(reqwest::Method::DELETE, &scope.path(name)))
+            .await
+    }
+
     pub async fn desktop(
         &self,
         request: &artisan_api::desktop::Request,
@@ -1316,13 +1452,16 @@ impl ForgeClient {
             &request.endpoints[..]
         };
         let attempts = artisan_account::connector::ladder(reachable, Some(&ctx.relay_base_url));
+        let mut admission = artisan_account::relay_client::InitialTicket::Issued {
+            ticket: &request.ticket,
+            cnf_secret: &request.cnf_secret,
+        };
         let (carrier, relay) = artisan_account::connector::race(attempts, |carrier| {
             artisan_account::relay_client::RelayClient::connect(
                 carrier,
                 &request.account_id,
                 &request.machine_id,
-                &request.ticket,
-                &request.cnf_secret,
+                admission.take(),
                 &request.forge_ed25519_b64u,
                 artisan_account::relay_client::TicketIssuer::Person {
                     core: ctx.core.clone(),
@@ -1363,8 +1502,9 @@ impl ForgeClient {
             });
         }
         Ok(Self {
+            name: ForgeName::Unnamed,
             http: reqwest::Client::new(),
-            transport: Transport::Relay(relay),
+            transport: Transport::Relay(Arc::new(routes::Routes::new(relay, None))),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
     }
@@ -1421,11 +1561,6 @@ async fn read_body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>,
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-fn source_ranges() -> &'static Arc<tokio::sync::Semaphore> {
-    static RANGES: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    RANGES.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
 }
 
 #[cfg(test)]

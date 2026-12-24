@@ -6,6 +6,7 @@ use super::{
 };
 use aqua_core::TextPurpose;
 use aqua_ui::element::{Container, Element};
+use editor_core::account::BrowserSignIn;
 use editor_core::account::Provider;
 use editor_core::{AccountLink, AccountPhase, Core};
 use editor_ui::{
@@ -94,7 +95,7 @@ fn sign_in(
     };
     let mut body = ui::stack(Space::S8);
     match core.account().phase() {
-        AccountPhase::SignedOut
+        AccountPhase::SignedOut { .. }
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
         | AccountPhase::Passkey
@@ -129,6 +130,20 @@ fn sign_in(
                         ))
                         .build(),
                 );
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            if !busy {
+                body = body.child(
+                    ui::actions()
+                        .child(action(
+                            "sign-in-browser",
+                            "Continue in browser",
+                            ButtonTone::Neutral,
+                            false,
+                            ViewAction::AccountBrowser(BrowserSignIn::ExistingSession),
+                        ))
+                        .build(),
+                );
+            }
             if let AccountPhase::Error { message } = core.account().phase() {
                 body = body.child(
                     ui::problem(
@@ -140,6 +155,15 @@ fn sign_in(
                     .build(),
                 );
             }
+        }
+        AccountPhase::DeviceApproval { code } => {
+            body = body
+                .child(text(
+                    theme,
+                    format!("Approve in your browser only if the code is {code}."),
+                    false,
+                ))
+                .child(ui::actions().child(start()).build());
         }
         AccountPhase::Restoring => {
             body = body.child(text(theme, "This device's sign-in was saved by an earlier Editor. Checking it with the account service…", true))
@@ -156,19 +180,11 @@ fn sign_in(
                 .child(ui::actions().child(start()).build());
         }
         AccountPhase::EmailApproved { approval, .. } => {
-            let (email, totp_required) = (&approval.email, &approval.totp_required);
+            let (email, challenge) = (&approval.email, &approval.challenge);
             body = body
                 .child(text(theme, format!("Approved for {email}"), false))
-                .child(text(
-                    theme,
-                    if *totp_required {
-                        "Enter the 6-digit code from your authenticator app, or a recovery code."
-                    } else {
-                        "Finish signing in on this device."
-                    },
-                    true,
-                ));
-            if *totp_required {
+                .child(text(theme, challenge.instruction(), true));
+            if challenge.needs_code() {
                 body = body.child(editor(
                     false,
                     Rc::clone(&controller.sign_in.second_factor),
@@ -304,7 +320,7 @@ fn upgrade(
 ) -> Section<Element> {
     let providers = matches!(
         core.account().phase(),
-        AccountPhase::SignedOut | AccountPhase::Error { .. }
+        AccountPhase::SignedOut { .. } | AccountPhase::Error { .. }
     )
     .then(|| {
         ui::actions()
@@ -315,7 +331,7 @@ fn upgrade(
                     &format!("Continue with {}", provider.name()),
                     ButtonTone::Neutral,
                     false,
-                    ViewAction::AccountProvider(provider),
+                    ViewAction::AccountBrowser(BrowserSignIn::Provider(provider)),
                     Rc::clone(emit),
                 )
             }))

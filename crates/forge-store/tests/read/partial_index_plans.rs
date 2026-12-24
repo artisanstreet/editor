@@ -11,6 +11,15 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_seq", "SCAN items\n"],
     ),
     (
+        "state/changes_page.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/changes_page.sql")
+        ),
+        "items_seq",
+        &["TEMP B-TREE", "SCAN items"],
+    ),
+    (
         "items/running.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
@@ -59,6 +68,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         "pending/running_inputs.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/pending/ready_inputs.sql"),
             include_str!("../../src/sql/pending/running_inputs.sql")
         ),
         "items_pending_input",
@@ -74,49 +84,157 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_kind_position", "SCAN items"],
     ),
     (
-        "transcript/rows_backward.sql",
+        "entries/lane_backward.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/transcript/rows_backward.sql")
+            include_str!("../../src/sql/entries/lane_backward.sql")
         ),
-        "items_transcript_rows",
-        &["SCAN items", "SCAN work_spans", "TEMP B-TREE"],
+        "INTEGER PRIMARY KEY",
+        &["SCAN", "TEMP B-TREE"],
     ),
     (
-        "transcript/rows_forward.sql",
+        "entries/shape_backward.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/transcript/rows_forward.sql")
+            include_str!("../../src/sql/entries/shape_backward.sql")
         ),
-        "work_spans_last",
-        &["SCAN items", "SCAN work_spans", "TEMP B-TREE"],
+        "COVERING INDEX entries_shape",
+        &["SCAN", "TEMP B-TREE"],
     ),
     (
-        "transcript/work_forward.sql",
+        "entries/bodies_backward.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/transcript/work_forward.sql")
+            include_str!("../../src/sql/entries/bodies_backward.sql")
         ),
-        "items_work_spans",
-        &["SCAN items", "TEMP B-TREE"],
+        "items_thread_position (thread_id=? AND position=?)",
+        &["SCAN", "TEMP B-TREE"],
     ),
     (
-        "transcript/work_page.sql",
+        "entries/children_backward.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/transcript/work_page.sql")
+            include_str!("../../src/sql/entries/children_backward.sql")
         ),
-        "items_work_spans",
-        &["items_thread_parent_position", "SCAN items"],
+        "entries_children (parent_id=? AND key>? AND key<?)",
+        &["SCAN", "TEMP B-TREE"],
     ),
     (
-        "transcript/work_rows.sql",
+        "entries/messages_backward.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/transcript/work_rows.sql")
+            include_str!("../../src/sql/entries/messages_backward.sql")
         ),
-        "items_work_spans",
-        &["items_thread_parent_position", "SCAN items"],
+        "entries_messages (target=? AND position>? AND position<?)",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "entries/lane_forward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/entries/lane_forward.sql")
+        ),
+        "INTEGER PRIMARY KEY",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "entries/shape_forward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/entries/shape_forward.sql")
+        ),
+        "COVERING INDEX entries_shape",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "entries/bodies_forward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/entries/bodies_forward.sql")
+        ),
+        "items_thread_position (thread_id=? AND position=?)",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "entries/children_forward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/entries/children_forward.sql")
+        ),
+        "entries_children (parent_id=? AND key>? AND key<?)",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "entries/messages_forward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/entries/messages_forward.sql")
+        ),
+        "entries_messages (target=? AND position>? AND position<?)",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "transcript/spans_backward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/transcript/spans_backward.sql")
+        ),
+        "PRIMARY KEY (thread_id=? AND first>? AND first<?)",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "transcript/spans_forward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/transcript/spans_forward.sql")
+        ),
+        "work_spans_last (thread_id=? AND last>? AND last<?)",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "work_spans/members.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/work_spans/members.sql")
+        ),
+        "COVERING INDEX entries_shape",
+        &["SCAN", "TEMP B-TREE"],
+    ),
+    (
+        "inspector/agents.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/inspector/agents.sql")
+        ),
+        "runs_session (thread_id=? AND <expr>=?)",
+        &["SCAN items", "items_thread_kind_position"],
+    ),
+    (
+        "inspector/goal.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/inspector/goal.sql")
+        ),
+        "entries_notices",
+        &["SCAN"],
+    ),
+    (
+        "inspector/max_seq.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/inspector/max_seq.sql")
+        ),
+        "runs_thread_seq",
+        &["SCAN items", "SCAN runs"],
+    ),
+    (
+        "state/transcript_unchanged.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/transcript_unchanged.sql")
+        ),
+        "runs_thread_seq",
+        &["SCAN items", "SCAN runs"],
     ),
     (
         "discovery.sql",

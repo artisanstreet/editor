@@ -63,7 +63,7 @@ async fn generation(data: &std::path::Path, registry: &forge_runs::runtime::Regi
     let server = forge_http::start_generation(
         forge_http::ServeConfig {
             data_dir: data.to_owned(),
-            listen: test_support::net::free_port_pair(),
+            listen: test_support::net::free_port_pair().into(),
         },
         registry.clone(),
         std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
@@ -200,7 +200,7 @@ fn idle_wakeups(listen: std::net::SocketAddr) -> u64 {
     runtime.block_on(async {
         let server = forge_http::start(forge_http::ServeConfig {
             data_dir: directory.path().to_owned(),
-            listen,
+            listen: listen.into(),
         })
         .await
         .expect("Forge starts");
@@ -703,7 +703,7 @@ fn data_transport_payloads_stay_within_wire_budgets() {
     runtime.block_on(async {
         let server = forge_http::start(forge_http::ServeConfig {
             data_dir: directory.path().to_owned(),
-            listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            listen: "127.0.0.1:0".parse().unwrap(),
         })
         .await
         .expect("Forge starts");

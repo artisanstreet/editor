@@ -3,8 +3,8 @@ use crate::tools::{CallToolError, forge};
 use artisan_api::{ProjectId, ThreadId};
 use forge_runs::{Hub, Refused};
 use forge_store::memories::{
-    Memory, MemoryEntry, MemoryKind, MemoryName, MemoryScope, NewMemory, RememberFailure,
-    Remembered,
+    Memory, MemoryEntry, MemoryKind, MemoryName, MemoryOrigin, MemoryScope, NewMemory,
+    RememberFailure, Remembered, Revision,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,6 +42,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                     "name": { "type": "string", "description": "Short kebab-case slug, unique within the scope" },
                     "kind": { "type": "string", "enum": ["user", "feedback", "project", "reference"] },
                     "description": { "type": "string", "maxLength": 200, "description": "One line used to decide relevance from the index" },
+                    "inferred": { "type": "boolean", "description": "True for an inference. Leave false for a fact the user stated." },
                     "body": { "type": "string", "description": "The fact. For feedback and project, follow it with Why: and How to apply: lines" },
                     "scope": scope_schema(),
                 })
@@ -59,6 +60,24 @@ pub(crate) fn tools() -> Vec<Tool> {
             output_schema: None,
             read_only: false,
             destructive: true,
+        },
+        Tool {
+            name: "search_memories",
+            description: "Find relevant current memories by topic in this project and global preferences. Returns the most relevant matches with sources. Use memory_history for superseded facts.",
+            properties: || json!({ "query": { "type": "string", "minLength": 1, "maxLength": 512 } }),
+            required: &["query"],
+            output_schema: None,
+            read_only: true,
+            destructive: false,
+        },
+        Tool {
+            name: "memory_history",
+            description: "Inspect the current and previous versions of a memory, newest first, with their sources. Correct a fact using remember with the same name and scope. Forget deletes its entire history.",
+            properties: || json!({ "name": { "type": "string" }, "scope": scope_schema() }),
+            required: &["name"],
+            output_schema: None,
+            read_only: true,
+            destructive: false,
         },
         Tool {
             name: "recall",
@@ -80,12 +99,14 @@ pub(crate) async fn call(
     hub: &Hub,
     caller: &ThreadId,
     name: &str,
-    arguments: Value,
+    arguments: &mut Value,
 ) -> Result<Option<String>> {
     let text = match name {
-        "remember" => remember(hub, caller, arguments).await?,
-        "forget" => forget(hub, caller, arguments).await?,
-        "recall" => recall(hub, caller, arguments).await?,
+        "remember" => remember(hub, caller, arguments.take()).await?,
+        "forget" => forget(hub, caller, arguments.take()).await?,
+        "search_memories" => search(hub, caller, arguments.take()).await?,
+        "memory_history" => history(hub, caller, arguments.take()).await?,
+        "recall" => recall(hub, caller, arguments.take()).await?,
         _ => return Ok(None),
     };
     Ok(Some(text))
@@ -126,6 +147,8 @@ async fn remember(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<Stri
         description: String,
         body: String,
         #[serde(default)]
+        inferred: bool,
+        #[serde(default)]
         scope: Reach,
     }
     let asked: Remember = args(arguments)?;
@@ -139,12 +162,23 @@ async fn remember(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<Stri
     )
     .map_err(refuse)?;
     let name = memory.entry().name.clone();
-    match hub.store().remember(memory).await {
+    let origin = if asked.inferred {
+        MemoryOrigin::Inferred {
+            thread: caller.clone(),
+        }
+    } else {
+        MemoryOrigin::Stated {
+            thread: caller.clone(),
+        }
+    };
+    match hub.store().remember_from(memory, origin).await {
         Ok(Remembered::Saved) => Ok(format!("Remembered {name}.")),
         Ok(Remembered::Replaced) => Ok(format!("Replaced {name}.")),
         Err(error) => match *error.cause {
             RememberFailure::Full { .. } => Err(refuse(&error.cause)),
-            RememberFailure::Storage(_) => Err(forge("save the memory")(error)),
+            RememberFailure::Storage(_) | RememberFailure::Invalidate(_) => {
+                Err(forge("save the memory")(error))
+            }
         },
     }
 }
@@ -255,4 +289,70 @@ fn render_memories(found: &[Memory], missing: &[MemoryName]) -> String {
         writeln!(out, "No memory named {}.", names.join(", ")).expect(STRING_WRITE);
     }
     out
+}
+
+fn render_revisions(revisions: &[Revision], history: bool) -> String {
+    if revisions.is_empty() {
+        return "No matching memories.".to_owned();
+    }
+    let mut text = String::new();
+    for (position, revision) in revisions.iter().enumerate() {
+        let current = if history && position > 0 {
+            "superseded"
+        } else {
+            "current"
+        };
+        let source = match &revision.origin {
+            MemoryOrigin::Existing => "source unknown".to_owned(),
+            MemoryOrigin::Stated { thread } => format!("stated in thread {thread}"),
+            MemoryOrigin::Inferred { thread } => format!("inferred in thread {thread}"),
+        };
+        writeln!(
+            text,
+            "{current} · {source} · {} ms UTC",
+            revision.memory.updated_at
+        )
+        .expect(STRING_WRITE);
+        text.push_str(&render_memories(
+            std::slice::from_ref(&revision.memory),
+            &[],
+        ));
+    }
+    text
+}
+
+async fn search(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Search {
+        query: String,
+    }
+    let asked: Search = args(arguments)?;
+    if asked.query.trim().is_empty() || asked.query.chars().count() > 512 {
+        return Err(refuse("Search using 1 to 512 characters"));
+    }
+    let project = project_of(hub, caller).await?;
+    let found = hub
+        .store()
+        .search_memories(&project, &asked.query, 8)
+        .await
+        .map_err(forge("search current memories"))?;
+    Ok(render_revisions(&found, false))
+}
+
+async fn history(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String> {
+    #[derive(Deserialize)]
+    struct History {
+        name: String,
+        #[serde(default)]
+        scope: Reach,
+    }
+    let asked: History = args(arguments)?;
+    let name = MemoryName::parse(&asked.name).map_err(refuse)?;
+    let scope = scope_of(hub, caller, asked.scope).await?;
+    let found = hub
+        .store()
+        .memory_history(&scope, &name)
+        .await
+        .map_err(forge("read corrections"))?;
+    Ok(render_revisions(&found, true))
 }

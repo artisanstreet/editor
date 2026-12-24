@@ -8,4 +8,3 @@ WHERE t.kind IN ('user', 'assistant')
   AND COALESCE(json_extract(h.body, '$.archived'), 0) = 0
   AND json_extract(h.body, '$.parent_thread_id') IS NULL
 ORDER BY t.rowid DESC
-LIMIT ?1

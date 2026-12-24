@@ -3,7 +3,10 @@ use crate::core::{
     ConnectionStatus, Core, ForgeClient, HostId, Screen, SetSettingError, Settings, SettingsPage,
     config_file::ReadConfigError, store::RemoveHostError,
 };
-use artisan_api::{EditorCall, EditorReply, SettingOwner, setting_decl};
+use artisan_api::{
+    CURATED_MODELS_KEY, EditorCall, EditorReply, HIDE_BAD_MODEL_OPTIONS_KEY, SHOW_ALL_MODELS_KEY,
+    SettingOwner, setting_decl,
+};
 use serde_json::{Value, json};
 
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +23,10 @@ enum EditorCallError {
     UnknownSetting { key: String },
     #[error("{key} is a Forge setting, not one of this Editor's.")]
     ForgeSetting { key: String },
+    #[error(
+        "{key} is controlled by curated_models. Set curated_models to null to edit the individual model choices."
+    )]
+    ControlledByCuratedModels { key: String },
     #[error(
         "The Editor's settings.json could not be read, so {key} is unknown until it is recovered"
     )]
@@ -121,7 +128,15 @@ impl Core {
         answer(client, id, reply);
     }
     fn setting_set_call(&mut self, client: ForgeClient, id: String, key: String, value: Value) {
-        let revision = editor_setting(&key).and_then(|_| {
+        let revision = editor_setting(&key).and_then(|decl| {
+            if matches!(decl.key, SHOW_ALL_MODELS_KEY | HIDE_BAD_MODEL_OPTIONS_KEY)
+                && self
+                    .settings
+                    .get(CURATED_MODELS_KEY)
+                    .is_some_and(Value::is_boolean)
+            {
+                return Err(EditorCallError::ControlledByCuratedModels { key: key.clone() });
+            }
             self.put_setting(&key, value.clone())
                 .map_err(|source| EditorCallError::Save {
                     key: key.clone(),
@@ -196,7 +211,13 @@ impl Core {
                 if let Some(source) = self.settings.rejected(&key) {
                     return Err(EditorCallError::Stored { key, source: std::sync::Arc::clone(source) });
                 }
-                Ok(self.settings.get(&key).cloned().unwrap_or_else(|| decl.default_value()))
+                let preferences = self.settings.preferences();
+                Ok(match decl.key {
+                    CURATED_MODELS_KEY => preferences.curated_models().into(),
+                    SHOW_ALL_MODELS_KEY => preferences.show_all_models.on().into(),
+                    HIDE_BAD_MODEL_OPTIONS_KEY => preferences.hide_bad_model_options.on().into(),
+                    _ => self.settings.get(&key).cloned().unwrap_or_else(|| decl.default_value()),
+                })
             }
             ImmediateCall::OpenThread { thread } => { self.navigate(Screen::Thread { host: from.clone(), thread: thread.clone() }); Ok(json!({ "opened": thread })) },
             ImmediateCall::OpenSettings { page } => { let found = SettingsPage::from_name(&page).ok_or_else(|| { let names: Vec<_> = SettingsPage::ALL.iter().map(|(_, name)| *name).collect(); EditorCallError::NoPage { page: page.clone(), pages: names.join(", ") } })?; self.navigate(Screen::Settings(found)); Ok(json!({ "opened": page })) },

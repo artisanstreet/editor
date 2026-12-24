@@ -72,92 +72,58 @@ impl Entry {
     }
 }
 
-fn settings_entries() -> Vec<Entry> {
-    let mut entries = Vec::new();
-    let pages = [
-        SettingsPage::General,
-        SettingsPage::Section(crate::core::SettingsSection::Appearance),
-        SettingsPage::Section(crate::core::SettingsSection::Streaming),
-        SettingsPage::Section(crate::core::SettingsSection::Notifications),
-        SettingsPage::Section(crate::core::SettingsSection::Performance),
-        SettingsPage::Threads,
-        SettingsPage::Section(crate::core::SettingsSection::Automation),
-        SettingsPage::Section(crate::core::SettingsSection::Assistance),
-        SettingsPage::Section(crate::core::SettingsSection::Archive),
-        SettingsPage::GlobalPrompt,
-        SettingsPage::Extensions,
-        SettingsPage::Section(crate::core::SettingsSection::McpServers),
-        SettingsPage::Section(crate::core::SettingsSection::Skills),
-        SettingsPage::Section(crate::core::SettingsSection::Browser),
-        SettingsPage::Account,
-        SettingsPage::Hosts,
-        SettingsPage::About,
-        SettingsPage::Engine(artisan_api::EngineId::Claude),
-        SettingsPage::Engine(artisan_api::EngineId::Codex),
-        SettingsPage::Engine(artisan_api::EngineId::OpenCode),
-        SettingsPage::Engine(artisan_api::EngineId::Antigravity),
-    ];
-    for (index, page) in pages.into_iter().enumerate() {
-        entries.push(Entry {
-            id: SETTINGS_IDS[index],
-            label: SETTINGS_LABELS[index],
-            group: "Settings",
-            detail: page.label(),
-            tab: Tab::Views,
-            target: Target::Screen(ScreenTarget::Settings(page)),
-            coverage: Coverage::Mounted,
-        });
-    }
-    entries
+fn settings_entries() -> impl Iterator<Item = Entry> {
+    use crate::core::{
+        SettingsPage::{Engine, Section},
+        SettingsSection,
+    };
+    use artisan_api::EngineId;
+
+    [
+        ("settings-general", SettingsPage::General),
+        ("settings-appearance", Section(SettingsSection::Appearance)),
+        ("settings-streaming", Section(SettingsSection::Streaming)),
+        (
+            "settings-model-options",
+            Section(SettingsSection::ModelOptions),
+        ),
+        (
+            "settings-notifications",
+            Section(SettingsSection::Notifications),
+        ),
+        (
+            "settings-performance",
+            Section(SettingsSection::Performance),
+        ),
+        ("settings-threads", SettingsPage::Threads),
+        ("settings-automation", Section(SettingsSection::Automation)),
+        ("settings-assistance", Section(SettingsSection::Assistance)),
+        ("settings-archive", Section(SettingsSection::Archive)),
+        ("settings-global-prompt", SettingsPage::GlobalPrompt),
+        ("settings-memory", SettingsPage::Memory),
+        ("settings-extensions", SettingsPage::Extensions),
+        ("settings-mcps", Section(SettingsSection::McpServers)),
+        ("settings-skills", Section(SettingsSection::Skills)),
+        ("settings-browser", Section(SettingsSection::Browser)),
+        ("settings-account", SettingsPage::Account),
+        ("settings-hosts", SettingsPage::Hosts),
+        ("settings-about", SettingsPage::About),
+        ("settings-claude", Engine(EngineId::Claude)),
+        ("settings-codex", Engine(EngineId::Codex)),
+        ("settings-opencode", Engine(EngineId::OpenCode)),
+        ("settings-antigravity", Engine(EngineId::Antigravity)),
+    ]
+    .into_iter()
+    .map(|(id, page)| Entry {
+        id,
+        label: page.label(),
+        group: "Settings",
+        detail: page.label(),
+        tab: Tab::Views,
+        target: Target::Screen(ScreenTarget::Settings(page)),
+        coverage: Coverage::Mounted,
+    })
 }
-
-const SETTINGS_IDS: [&str; 21] = [
-    "settings-general",
-    "settings-appearance",
-    "settings-streaming",
-    "settings-notifications",
-    "settings-performance",
-    "settings-threads",
-    "settings-automation",
-    "settings-assistance",
-    "settings-archive",
-    "settings-global-prompt",
-    "settings-extensions",
-    "settings-mcps",
-    "settings-skills",
-    "settings-browser",
-    "settings-account",
-    "settings-hosts",
-    "settings-about",
-    "settings-claude",
-    "settings-codex",
-    "settings-opencode",
-    "settings-antigravity",
-];
-
-const SETTINGS_LABELS: [&str; 21] = [
-    "General",
-    "Appearance",
-    "Text streaming",
-    "Notifications",
-    "Performance",
-    "Threads",
-    "Recovery & continuation",
-    "Assistance",
-    "Archive",
-    "Global prompt",
-    "Extensions",
-    "MCPs",
-    "Skills",
-    "Browser",
-    "Account",
-    "Computers",
-    "About",
-    "Claude Code",
-    "ChatGPT",
-    "OpenCode",
-    "Antigravity",
-];
 
 #[expect(
     clippy::too_many_lines,

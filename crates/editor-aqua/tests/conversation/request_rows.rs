@@ -57,7 +57,8 @@ fn approval_pointer_dispatch_and_stored_source_are_fenced_by_item_and_host_lifet
                         id: ContentId("a".repeat(64)),
                         bytes: 10,
                         lines: 1,
-                    }),
+                    })
+                    .into(),
                 },
                 reason: None,
                 options: vec![Decision::AllowOnce],

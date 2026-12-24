@@ -22,6 +22,7 @@ pub(crate) enum InlineLayer {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FlatInline {
     pub(crate) source: String,
+    pub(super) breaks: Vec<Range<usize>>,
     pub(crate) runs: Vec<(Range<usize>, usize)>,
     pub(crate) chains: Vec<Vec<InlineLayer>>,
     pub(crate) links: Vec<InlineLink>,
@@ -29,10 +30,36 @@ pub(crate) struct FlatInline {
     pub(crate) file_icons: Vec<(usize, (editor_assets::AssetId, editor_assets::AssetId))>,
     pub(crate) file_slots: Vec<Range<usize>>,
     pub(crate) mention_slots: Vec<MentionSlot>,
+    pub(crate) image_slots: Vec<(Range<usize>, usize)>,
     pub(crate) swatches: bool,
     pub(crate) colors: Vec<InlineColor>,
 }
 
+pub(super) fn wrap_tokens(source: &str, output: &mut String, breaks: &mut Vec<Range<usize>>) {
+    use unicode_segmentation::UnicodeSegmentation;
+    for word in source.split_inclusive(char::is_whitespace) {
+        if word.len() <= 16 || word.graphemes(true).nth(16).is_none() {
+            output.push_str(word);
+            continue;
+        }
+        for (index, cluster) in word.graphemes(true).enumerate() {
+            if index > 0 && index % 6 == 0 && !cluster.starts_with(char::is_whitespace) {
+                let start = output.len();
+                output.push('\u{200b}');
+                breaks.push(start..output.len());
+            }
+            output.push_str(cluster);
+        }
+    }
+}
+
+impl FlatInline {
+    fn push_text(&mut self, text: &str) {
+        wrap_tokens(text, &mut self.source, &mut self.breaks);
+    }
+}
+
+const IMAGE_SLOT: char = '\u{fffc}';
 pub(crate) const SWATCH_SLOT: &str = "\u{2060}\u{2003}\u{2060}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,14 +110,14 @@ fn push_prose(flat: &mut FlatInline, text: &str, chain: &[InlineLayer]) {
     let mut cursor = 0;
     for color in colors {
         let start = flat.source.len();
-        flat.source.push_str(slice(text, cursor..color.start));
+        flat.push_text(slice(text, cursor..color.start));
         let end = flat.source.len();
         emit(flat, start, end, chain);
         push_swatch(flat, slice(text, color.clone()), true);
         cursor = color.end;
     }
     let start = flat.source.len();
-    flat.source.push_str(slice(text, cursor..));
+    flat.push_text(slice(text, cursor..));
     let end = flat.source.len();
     emit(flat, start, end, chain);
 }
@@ -111,7 +138,7 @@ fn push_code(flat: &mut FlatInline, code: &str, chain: &mut Vec<InlineLayer>, in
     let start = flat.source.len();
     let mut cursor = 0;
     for color in colors {
-        flat.source.push_str(slice(code, cursor..color.start));
+        flat.push_text(slice(code, cursor..color.start));
         let slot = push_swatch(flat, slice(code, color.clone()), false);
         flat.source.push_str(slice(code, color.clone()));
         flat.colors.push(InlineColor {
@@ -122,7 +149,7 @@ fn push_code(flat: &mut FlatInline, code: &str, chain: &mut Vec<InlineLayer>, in
         });
         cursor = color.end;
     }
-    flat.source.push_str(slice(code, cursor..));
+    flat.push_text(slice(code, cursor..));
     let end = flat.source.len();
     if start < end {
         flat.code_ranges.push(start..end);
@@ -167,7 +194,7 @@ fn flatten(spans: &[Span], chain: &mut Vec<InlineLayer>, flat: &mut FlatInline, 
                 }
                 if in_link {
                     let start = flat.source.len();
-                    flat.source.push_str(inline);
+                    flat.push_text(inline);
                     let end = flat.source.len();
                     emit(flat, start, end, chain);
                 } else {
@@ -178,16 +205,21 @@ fn flatten(spans: &[Span], chain: &mut Vec<InlineLayer>, flat: &mut FlatInline, 
             Span::Command(command) => {
                 chain.push(InlineLayer::Command);
                 let start = flat.source.len();
-                flat.source.push_str(command);
+                flat.push_text(command);
                 let end = flat.source.len();
                 emit(flat, start, end, chain);
                 chain.pop();
             }
             Span::MentionLead { kind, name } => push_mention(flat, *kind, name, chain),
+            Span::Image { .. }
+            | Span::MentionTail {
+                kind: artisan_mentions::MentionKind::Image(_),
+                ..
+            } => {}
             Span::MentionTail { kind, text } => {
                 chain.push(InlineLayer::Mention(*kind));
                 let start = flat.source.len();
-                flat.source.push_str(text);
+                flat.push_text(text);
                 let end = flat.source.len();
                 emit(flat, start, end, chain);
                 chain.pop();
@@ -202,7 +234,6 @@ fn flatten(spans: &[Span], chain: &mut Vec<InlineLayer>, flat: &mut FlatInline, 
                 flatten(inner, chain, flat, in_link);
                 chain.pop();
             }
-            Span::Image { .. } => {}
             Span::Link { label, destination } => {
                 if is_openable_link_destination(destination) {
                     flatten_link(label, destination, chain, flat);
@@ -221,9 +252,22 @@ fn push_mention(
     chain: &mut Vec<InlineLayer>,
 ) {
     let start = flat.source.len();
+    if let artisan_mentions::MentionKind::Image(index) = kind {
+        flat.source.push(IMAGE_SLOT);
+        let end = flat.source.len();
+        flat.image_slots.push((start..end, index));
+        flat.mention_slots.push(MentionSlot {
+            sigil: start..end,
+            kind,
+        });
+        chain.push(InlineLayer::MentionSigil(kind));
+        emit(flat, start, end, chain);
+        chain.pop();
+        return;
+    }
     flat.source.push(kind.sigil());
     let sigil_end = flat.source.len();
-    flat.source.push_str(name);
+    flat.push_text(name);
     let end = flat.source.len();
     flat.mention_slots.push(MentionSlot {
         sigil: start..sigil_end,

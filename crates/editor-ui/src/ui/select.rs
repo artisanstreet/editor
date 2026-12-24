@@ -441,6 +441,44 @@ impl<V: Clone + Eq + 'static> std::fmt::Debug for Select<V> {
     }
 }
 
+pub(crate) fn select_button(theme: &ArtisanTheme, lead: Option<Element>, label: Element) -> Button {
+    let carve = super::carved::Carve::of(theme);
+    let icon =
+        super::carved::glyph::glyph(super::carved::glyph::Icon::ChevronDown, 13.0, carve.ink_dim);
+    let mut button = bare_button()
+        .height(super::carved::button::HEIGHT)
+        .gap(10.0)
+        .radius(super::carved::RADIUS_MD)
+        .fill(carve.well.to_paint())
+        .style(
+            Style::new()
+                .min_width(Length::Px(if theme.form == super::form::Form::Narrow {
+                    96.0
+                } else {
+                    148.0
+                }))
+                .padding_insets(aqua_core::Insets {
+                    left: 13.0,
+                    right: 11.0,
+                    top: 0.0,
+                    bottom: 0.0,
+                })
+                .shadows(carve.inset())
+                .align(aqua_ui::AlignItems::CENTER)
+                .justify(aqua_ui::JustifyContent::SPACE_BETWEEN),
+        );
+    if let Some(lead) = lead {
+        button = button.child(lead);
+    }
+    button
+        .child(label)
+        .child(icon)
+        .child(super::carved::face::outline_layer(
+            &carve,
+            super::carved::RADIUS_MD,
+        ))
+}
+
 impl<V: Clone + Eq + 'static> Select<V> {
     #[expect(
         clippy::large_types_passed_by_value,
@@ -502,46 +540,13 @@ impl<V: Clone + Eq + 'static> Select<V> {
                     .text_wrap(false),
             )
             .build();
-        let icon = super::carved::glyph::glyph(
-            super::carved::glyph::Icon::ChevronDown,
-            13.0,
-            carve.ink_dim,
-        );
-        let mut button = bare_button()
-            .width(Length::Pct(100.0))
-            .height(super::carved::button::HEIGHT)
-            .gap(10.0)
-            .radius(super::carved::RADIUS_MD)
-            .fill(carve.well.to_paint())
-            .style(
-                Style::new()
-                    .min_width(Length::Px(if theme.form == super::form::Form::Narrow {
-                        96.0
-                    } else {
-                        148.0
-                    }))
-                    .padding_insets(aqua_core::Insets {
-                        left: 13.0,
-                        right: 11.0,
-                        top: 0.0,
-                        bottom: 0.0,
-                    })
-                    .shadows(carve.inset())
-                    .align(aqua_ui::AlignItems::CENTER)
-                    .justify(aqua_ui::JustifyContent::SPACE_BETWEEN),
-            );
-        if let Some((index, entry)) = selected
-            && let Some(picture) = &entry.picture
-        {
-            button = button.child(thumbnail(&theme, picture.clone(), index).aria_hidden());
-        }
-        button
-            .child(label)
-            .child(icon)
-            .child(super::carved::face::outline_layer(
-                &carve,
-                super::carved::RADIUS_MD,
-            ))
+        let lead = selected.and_then(|(index, entry)| {
+            entry
+                .picture
+                .as_ref()
+                .map(|picture| thumbnail(&theme, picture.clone(), index).aria_hidden())
+        });
+        select_button(&theme, lead, label).width(Length::Pct(100.0))
     }
 
     #[expect(

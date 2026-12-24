@@ -90,6 +90,7 @@ impl ForgeClient {
         self.receive_resource(thread, query, Destination::Preview(&mut preview))
             .await?;
         preview.finish().await.map_err(|source| CallError {
+            forge: self.name.clone(),
             method: Method::GET,
             path: format!("/threads/{thread}/resource"),
             failure: Box::new(CallFailure::Preview(source)),
@@ -123,6 +124,7 @@ impl ForgeClient {
     ) -> Result<(), CallError> {
         let route = format!("/threads/{thread}/resource");
         let failed = |failure| CallError {
+            forge: self.name.clone(),
             method: Method::GET,
             path: route.clone(),
             failure: Box::new(failure),

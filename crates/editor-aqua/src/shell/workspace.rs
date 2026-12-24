@@ -1,8 +1,18 @@
-use crate::core::{Attention, Core, CoreEvent, HostEvent, Screen, SettingsPage};
+use crate::core::HostId;
+use crate::core::{
+    Attention, Core, CoreEvent, HostChange, HostEvent, Screen, SettingsPage, ThreadChange,
+};
 use crate::shell::notifications::Notifications;
 use crate::shell::palette::{HostSnapshot, Palette, SearchHost};
+use crate::shell::refresh::{Cause, Invalidation};
+use crate::sidebar::controller::ThreadChange as ListChange;
 use aqua::prelude::Notification;
-use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+use artisan_api::ThreadId;
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, VecDeque},
+    rc::Rc,
+};
 
 #[derive(Debug, Default)]
 pub struct NotificationEffects {
@@ -14,7 +24,6 @@ pub struct NotificationEffects {
 #[derive(Debug)]
 pub enum SettingsPlatformEffect {
     OpenUrl(String),
-    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
     BrowserSignIn(String),
     ExportDiagnostics,
     CopyText(String),
@@ -23,20 +32,13 @@ pub enum SettingsPlatformEffect {
 }
 
 impl SettingsPlatformEffect {
-    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
-    pub(crate) const fn sign_in(url: String) -> Self {
-        Self::BrowserSignIn(url)
-    }
-
-    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-    pub(crate) const fn sign_in(url: String) -> Self {
-        Self::OpenUrl(url)
-    }
-
-    fn provider_sign_in(core: &mut Core, provider: crate::core::account::Provider) -> Option<Self> {
+    pub(crate) fn browser_sign_in(
+        core: &mut Core,
+        method: crate::core::account::BrowserSignIn,
+    ) -> Option<Self> {
         core.account_mut()
-            .sign_in_with(provider, crate::core::AUTH_ORIGIN)
-            .map(Self::sign_in)
+            .begin_browser_sign_in(method, crate::core::AUTH_ORIGIN)
+            .map(Self::BrowserSignIn)
     }
 
     #[expect(
@@ -47,7 +49,7 @@ impl SettingsPlatformEffect {
         use crate::settings::view::ViewAction;
         match action {
             ViewAction::OpenUrl(url) => Some(Self::OpenUrl(url.clone())),
-            ViewAction::AccountProvider(provider) => Self::provider_sign_in(core, *provider),
+            ViewAction::AccountBrowser(method) => Self::browser_sign_in(core, *method),
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
             #[cfg(target_os = "ios")]
@@ -57,11 +59,13 @@ impl SettingsPlatformEffect {
             #[cfg(not(target_arch = "wasm32"))]
             ViewAction::MicrophoneMenu(_)
             | ViewAction::ChooseMicrophone(_)
-            | ViewAction::KeptSpeech(..) => None,
-            ViewAction::Navigate(_)
+            | ViewAction::KeptSpeech(..)
             | ViewAction::SetVoice(_)
-            | ViewAction::SetSharing(..)
             | ViewAction::DownloadSpeech(_)
+            | ViewAction::Speak(_)
+            | ViewAction::SpeechMenu(_) => None,
+            ViewAction::Navigate(_)
+            | ViewAction::SetSharing(..)
             | ViewAction::SearchChanged
             | ViewAction::ShowAllFound(..)
             | ViewAction::ToggleLicence(_)
@@ -108,6 +112,13 @@ impl SettingsPlatformEffect {
             | ViewAction::McpCancel
             | ViewAction::McpEdited
             | ViewAction::McpPresentationChanged
+            | ViewAction::ModelOptions(_)
+            | ViewAction::MemoryOpen(_)
+            | ViewAction::MemoryForget(_)
+            | ViewAction::MemorySave
+            | ViewAction::MemoryCancel
+            | ViewAction::MemoryPresentationChanged
+            | ViewAction::ReloadMemories
             | ViewAction::McpSignIn(_)
             | ViewAction::McpCancelSignIn(_)
             | ViewAction::McpSignOut(_)
@@ -121,8 +132,6 @@ impl SettingsPlatformEffect {
             | ViewAction::RetryPrompt
             | ViewAction::ResolvePrompt(_)
             | ViewAction::FontMenu(_)
-            | ViewAction::Speak(_)
-            | ViewAction::SpeechMenu(_)
             | ViewAction::SetFont(_)
             | ViewAction::SetDarkMode(_)
             | ViewAction::SetTheme(_)
@@ -130,6 +139,8 @@ impl SettingsPlatformEffect {
             | ViewAction::SetShowAllModels(_)
             | ViewAction::SetHideBadModelOptions(_)
             | ViewAction::SetHighContrast(_)
+            | ViewAction::MotionMenu(_)
+            | ViewAction::SetReducedMotion(_)
             | ViewAction::ZoomMenu(_)
             | ViewAction::SetZoom(_)
             | ViewAction::StreamingMenu(_)
@@ -142,8 +153,10 @@ impl SettingsPlatformEffect {
             | ViewAction::SetRelayEnabled(_)
             | ViewAction::ReloadSettings
             | ViewAction::SetHostSetting(..)
+            | ViewAction::Daemon(_)
             | ViewAction::RetryHostSetting(_)
             | ViewAction::SetCacheWarnings(_)
+            | ViewAction::Desktop(_)
             | ViewAction::DismissHostSetting(_) => None,
         }
     }
@@ -153,7 +166,7 @@ type OptionDetailAction = ((u64, u64), crate::sources::ContentAction);
 
 #[derive(PartialEq, Eq)]
 struct QuestionSourceIdentity {
-    host: crate::core::HostId,
+    host: HostId,
     instance: crate::core::HostInstance,
     item: artisan_api::ItemId,
     step: usize,
@@ -191,9 +204,26 @@ pub(crate) struct SettingsList {
     pub(crate) chosen: Rc<dyn Fn()>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Sync {
+    DaemonProjects,
+    Repository,
+    Screen,
+    Composer,
+    Marketplace,
+    Mentions,
+    Palette,
+    Attention,
+}
+
+enum TitleSync {
+    Threads(BTreeSet<ThreadId>),
+    All,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent dirty and pending flags for separate subsystems, each cleared on its own"
+    reason = "independent focus and editor flags for separate surfaces, each cleared on its own"
 )]
 pub struct Workspace {
     clock: crate::core::Clock,
@@ -208,9 +238,8 @@ pub struct Workspace {
     code_deadline: Option<aqua::Instant>,
     inspector_actions: Rc<RefCell<VecDeque<crate::inspector::OwnerAction>>>,
     pub(crate) titles: crate::frame::projects::Titles,
-    titles_dirty: bool,
+    title_sync: TitleSync,
     pub(crate) sidebar: crate::sidebar::controller::Sidebar,
-    pub(crate) settings_sidebar: crate::sidebar::controller::Sidebar,
     pub(crate) usage: crate::sidebar::usage::controller::UsagePage,
     usage_actions: Rc<RefCell<VecDeque<crate::sidebar::usage::view::Action>>>,
     pub(crate) conversation: crate::conversation::controller::Conversation,
@@ -221,13 +250,14 @@ pub struct Workspace {
     )>,
     draft_sessions: crate::composer::persistence::DraftSessions,
     composer_actions: Rc<RefCell<VecDeque<crate::composer::view::ComposerAction>>>,
-    sent_new_thread: Option<artisan_api::ThreadId>,
+    #[cfg(not(target_arch = "wasm32"))]
+    composer_file_request: Option<(editor_core::HostInstance, u64)>,
+    sent_new_thread: Option<ThreadId>,
     composer_effects: Vec<crate::composer::view::ComposerEffect>,
     composer_editor_dirty: bool,
     composer_focus_pending: bool,
     composer_was_focused: bool,
     composer_focus: PromptFocus,
-    composer_mentions_dirty: bool,
     retiring_tooltips: Vec<crate::ui::hover_tooltip::TooltipHost>,
     composer_tooltip: Option<(
         crate::composer::picker::TooltipContent,
@@ -247,7 +277,7 @@ pub struct Workspace {
     pub(crate) home: crate::settings::controller::SettingsController,
     home_actions: Rc<RefCell<VecDeque<crate::settings::view::ViewAction>>>,
     sidebar_actions: Rc<RefCell<VecDeque<crate::sidebar::view::ViewAction>>>,
-    settings_sidebar_actions: Rc<RefCell<VecDeque<crate::sidebar::view::ViewAction>>>,
+    settings_pages: Rc<RefCell<VecDeque<SettingsPage>>>,
     marketplace_actions: Rc<RefCell<VecDeque<crate::marketplace::view::ViewAction>>>,
     settings_actions: Rc<RefCell<VecDeque<crate::settings::view::ViewAction>>>,
     theme_transition: Option<bool>,
@@ -257,8 +287,8 @@ pub struct Workspace {
     notifications: Notifications,
     repository: crate::shell::repository::RepositoryContext,
     start_pending: bool,
-    composer_retarget: bool,
-    repository_pending: bool,
+    daemon_quote: super::daemon::Draft,
+    pending: BTreeSet<Sync>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -317,9 +347,8 @@ impl Workspace {
             code_deadline: None,
             inspector_actions: Rc::new(RefCell::new(VecDeque::new())),
             titles: crate::frame::projects::Titles::default(),
-            titles_dirty: true,
-            sidebar: workspace_sidebar(true),
-            settings_sidebar: workspace_sidebar(false),
+            title_sync: TitleSync::All,
+            sidebar: workspace_sidebar(),
             usage: crate::sidebar::usage::controller::UsagePage::default(),
             usage_actions: Rc::new(RefCell::new(VecDeque::new())),
             conversation: crate::conversation::controller::Conversation::new(core),
@@ -332,13 +361,14 @@ impl Workspace {
                 ),
             ),
             composer_actions: Rc::new(RefCell::new(VecDeque::new())),
+            #[cfg(not(target_arch = "wasm32"))]
+            composer_file_request: None,
             sent_new_thread: None,
             composer_effects: Vec::new(),
             composer_editor_dirty: false,
             composer_focus_pending: false,
             composer_was_focused: false,
             composer_focus: PromptFocus::Elsewhere,
-            composer_mentions_dirty: true,
             retiring_tooltips: Vec::new(),
             composer_tooltip: None,
             question_option_actions: Rc::new(RefCell::new(VecDeque::new())),
@@ -356,7 +386,7 @@ impl Workspace {
             home: crate::settings::controller::SettingsController::default(),
             home_actions: Rc::new(RefCell::new(VecDeque::new())),
             sidebar_actions: Rc::new(RefCell::new(VecDeque::new())),
-            settings_sidebar_actions: Rc::new(RefCell::new(VecDeque::new())),
+            settings_pages: Rc::new(RefCell::new(VecDeque::new())),
             marketplace_actions,
             settings_actions: Rc::new(RefCell::new(VecDeque::new())),
             theme_transition: None,
@@ -366,8 +396,8 @@ impl Workspace {
             notifications: Notifications::default(),
             repository: crate::shell::repository::RepositoryContext::default(),
             start_pending: true,
-            composer_retarget: false,
-            repository_pending: true,
+            daemon_quote: Rc::new(RefCell::new(None)),
+            pending: BTreeSet::from([Sync::Repository, Sync::Screen, Sync::Mentions]),
         };
         workspace.sidebar.error = failure;
         let effects = workspace.follow_hosts(core);
@@ -445,7 +475,7 @@ impl Workspace {
         {
             self.composer_editor_dirty = true;
             self.composer_focus_pending = true;
-            self.composer_mentions_dirty = true;
+            self.pending.insert(Sync::Mentions);
         }
     }
 
@@ -455,7 +485,7 @@ impl Workspace {
         {
             self.composer_editor_dirty = true;
             self.composer_focus_pending = true;
-            self.composer_mentions_dirty = true;
+            self.pending.insert(Sync::Mentions);
         }
     }
 
@@ -465,108 +495,174 @@ impl Workspace {
         event: &CoreEvent,
         window_active: bool,
     ) -> NotificationEffects {
-        let mut effects = NotificationEffects::default();
         match event {
-            CoreEvent::HostsChanged => effects = self.follow_hosts(core),
-            CoreEvent::Host { host: id, event } => {
-                if let Some(host) = core.host(id) {
-                    match event {
-                        HostEvent::ThreadChanged { thread_id } => {
-                            let watching = match core.screen() {
-                                Screen::Thread { host, thread } if window_active && host == id => {
-                                    Some(thread)
-                                }
-                                Screen::Home
-                                | Screen::Thread { .. }
-                                | Screen::NewThread { .. }
-                                | Screen::Settings(_)
-                                | Screen::Marketplace
-                                | Screen::Computers
-                                | Screen::RemoteDesktop { .. }
-                                | Screen::Usage => None,
-                            };
-                            let enabled = core.settings().preferences().notifications.on();
-                            let changes = self
-                                .notifications
-                                .thread_changed(host, thread_id, watching, enabled);
-                            effects.withdraw = changes.withdraw;
-                            effects.show.extend(changes.show);
-                            effects.badge = Some(Self::attention(core));
-                        }
-                        HostEvent::Reset => {
-                            effects.withdraw = self.notifications.host_reset(host);
-                            effects.badge = Some(Self::attention(core));
-                        }
-                        HostEvent::Changed => {
-                            self.notifications.sync_connection(host);
-                            effects.badge = Some(Self::attention(core));
-                        }
-                        HostEvent::Item(item) => self.reclaim_cancelled(host, item),
-                        HostEvent::ImagesChanged
-                        | HostEvent::EngineInstall { .. }
-                        | HostEvent::ThreadSummaryChanged { .. }
-                        | HostEvent::WslDistro { .. }
-                        | HostEvent::Live { .. }
-                        | HostEvent::EditorCall { .. }
-                        | HostEvent::Snapshot(_) => {}
-                    }
-                }
+            CoreEvent::HostsChanged => {
+                self.pending.extend([Sync::Repository, Sync::Screen]);
+                self.palette_changed();
+                self.follow_hosts(core)
             }
-            CoreEvent::ScreenChanged
-            | CoreEvent::SettingsChanged
-            | CoreEvent::AccessChanged
-            | CoreEvent::McpSignInChanged
-            | CoreEvent::OpenUrl(_)
-            | CoreEvent::Account(_) => {}
-        }
-        if matches!(
-            event,
-            CoreEvent::HostsChanged
-                | CoreEvent::Host {
-                    event: HostEvent::Changed | HostEvent::Reset | HostEvent::ThreadChanged { .. },
-                    ..
-                }
-        ) {
-            self.refresh_palette(core);
-        }
-        match event {
-            CoreEvent::ScreenChanged | CoreEvent::HostsChanged => self.repository_pending = true,
-            CoreEvent::Host {
-                host,
-                event: HostEvent::Reset,
-            } => {
-                if core.screen().host() == Some(host) {
-                    self.repository.reset();
-                    self.repository_pending = true;
-                }
+            CoreEvent::ScreenChanged => {
+                self.pending.extend([Sync::Repository, Sync::Screen]);
+                NotificationEffects::default()
             }
-            CoreEvent::Host {
-                host,
-                event: HostEvent::Changed,
-            } => {
-                if core.screen().host() == Some(host) {
-                    self.repository_pending = true;
-                }
-            }
-            CoreEvent::Host {
-                host,
-                event: HostEvent::ThreadChanged { thread_id },
-            } if core.screen().host() == Some(host)
-                && core.screen().thread() == Some(thread_id) =>
-            {
-                self.repository_pending = true;
+            CoreEvent::Host { host, event } => {
+                self.follow_host(core, host, event);
+                self.notify(core, host, event, window_active)
             }
             CoreEvent::SettingsChanged
             | CoreEvent::AccessChanged
             | CoreEvent::McpSignInChanged
             | CoreEvent::OpenUrl(_)
-            | CoreEvent::Account(_)
-            | CoreEvent::Host { .. } => {}
+            | CoreEvent::Account(_) => NotificationEffects::default(),
         }
-        effects
     }
 
-    pub fn finish_events(&mut self, core: &mut Core, ui: &mut aqua::UiApp) {
+    fn notify(
+        &mut self,
+        core: &Core,
+        id: &HostId,
+        event: &HostEvent,
+        window_active: bool,
+    ) -> NotificationEffects {
+        let Some(host) = core.host(id) else {
+            return NotificationEffects::default();
+        };
+        let watching = core
+            .screen()
+            .thread()
+            .filter(|_| window_active && core.screen().host() == Some(id));
+        let enabled = core.settings().preferences().notifications.on();
+        match event {
+            HostEvent::ThreadChanged { thread_id, change } if change.moves_lists() => {
+                self.pending.insert(Sync::Attention);
+                let changes = self
+                    .notifications
+                    .thread_changed(host, thread_id, watching, enabled);
+                NotificationEffects {
+                    withdraw: changes.withdraw,
+                    show: changes.show.into_iter().collect(),
+                    badge: None,
+                }
+            }
+            HostEvent::Reset => {
+                self.pending.insert(Sync::Attention);
+                NotificationEffects {
+                    withdraw: self.notifications.host_reset(host),
+                    ..NotificationEffects::default()
+                }
+            }
+            HostEvent::Changed(_) => {
+                self.pending.insert(Sync::Attention);
+                NotificationEffects {
+                    show: self.notifications.sync_connection(host, watching, enabled),
+                    ..NotificationEffects::default()
+                }
+            }
+            HostEvent::Item(item) => {
+                self.reclaim_cancelled(host, item);
+                NotificationEffects::default()
+            }
+            HostEvent::ThreadChanged { .. }
+            | HostEvent::ImagesChanged
+            | HostEvent::EngineInstall { .. }
+            | HostEvent::ThreadSummaryChanged { .. }
+            | HostEvent::WslDistro { .. }
+            | HostEvent::Live { .. }
+            | HostEvent::EditorCall { .. } => NotificationEffects::default(),
+        }
+    }
+
+    fn palette_changed(&mut self) {
+        if self.palette.is_some() {
+            self.pending.insert(Sync::Palette);
+        }
+    }
+
+    fn follow_host(&mut self, core: &Core, host: &HostId, event: &HostEvent) {
+        let on_screen = core.screen().host() == Some(host);
+        match event {
+            HostEvent::Reset => {
+                self.pending.extend([Sync::Screen, Sync::DaemonProjects]);
+                self.palette_changed();
+                if on_screen {
+                    self.repository.reset();
+                    self.pending.insert(Sync::Repository);
+                }
+            }
+            HostEvent::Changed(change) => match change {
+                HostChange::Connection | HostChange::Metadata => {
+                    self.pending.extend([Sync::Screen, Sync::DaemonProjects]);
+                    self.palette_changed();
+                    if on_screen {
+                        self.pending.insert(Sync::Repository);
+                    }
+                }
+                HostChange::Projects | HostChange::Settings => {
+                    self.pending.insert(Sync::DaemonProjects);
+                    self.palette_changed();
+                    if on_screen {
+                        self.pending.insert(Sync::Repository);
+                    }
+                }
+                HostChange::Threads | HostChange::Wsl => self.palette_changed(),
+                HostChange::Activity
+                | HostChange::Repository
+                | HostChange::Engines
+                | HostChange::EngineUsage
+                | HostChange::Skills
+                | HostChange::Prompt
+                | HostChange::Browsers
+                | HostChange::Preferences
+                | HostChange::Rollback
+                | HostChange::ForgeUpdate
+                | HostChange::Icons => {}
+            },
+            HostEvent::ThreadChanged { thread_id, change } => {
+                let open = on_screen && core.screen().thread() == Some(thread_id);
+                match change {
+                    ThreadChange::Presence | ThreadChange::Project => {
+                        self.palette_changed();
+                        if open {
+                            self.pending.insert(Sync::Repository);
+                        }
+                    }
+                    ThreadChange::Run | ThreadChange::Waiting | ThreadChange::BackgroundWork => {
+                        if open {
+                            self.pending.insert(Sync::Repository);
+                        }
+                    }
+                    ThreadChange::Title
+                    | ThreadChange::Archived
+                    | ThreadChange::Activity
+                    | ThreadChange::Lineage => self.palette_changed(),
+                    ThreadChange::Config
+                    | ThreadChange::Reading
+                    | ThreadChange::Parked
+                    | ThreadChange::Usage
+                    | ThreadChange::Tools
+                    | ThreadChange::Suggestion
+                    | ThreadChange::Sending
+                    | ThreadChange::Editing => {}
+                }
+            }
+            HostEvent::Item(_)
+            | HostEvent::Live { .. }
+            | HostEvent::ImagesChanged
+            | HostEvent::EngineInstall { .. }
+            | HostEvent::ThreadSummaryChanged { .. }
+            | HostEvent::WslDistro { .. }
+            | HostEvent::EditorCall { .. } => {}
+        }
+    }
+
+    pub fn finish_events(
+        &mut self,
+        core: &mut Core,
+        ui: &mut aqua::UiApp,
+    ) -> Option<NotificationEffects> {
+        if core.daemon_enabled() {
+            self.start_pending = false;
+        }
         if self.start_pending {
             match core.screen() {
                 Screen::Home => {
@@ -587,20 +683,33 @@ impl Workspace {
                 | Screen::Usage => self.start_pending = false,
             }
         }
-        if std::mem::take(&mut self.composer_retarget) {
-            self.sync_composer(core, ui);
+        if self.pending.remove(&Sync::DaemonProjects) && core.daemon_enabled() {
+            core.load_daemon_projects();
         }
-        if self.repository_pending {
-            self.repository_pending = false;
+        if self.pending.remove(&Sync::Repository) {
             self.repository.sync(core);
-            self.sidebar.mark_dirty();
-            self.settings_sidebar.mark_dirty();
+        }
+        if self.pending.remove(&Sync::Screen) {
             self.conversation.sync_screen(core);
-            self.sync_composer(core, ui);
-            self.marketplace.sync(core);
+            self.pending.extend([Sync::Composer, Sync::Marketplace]);
             self.usage.sync(core);
             self.settings.sync(core);
         }
+        if self.pending.remove(&Sync::Composer) {
+            self.sync_composer(core, ui);
+        }
+        if self.pending.remove(&Sync::Marketplace) {
+            self.marketplace.sync(core);
+        }
+        self.conversation.finish_events(core);
+        self.settings.finish_events(core);
+        self.home.finish_events(core);
+        self.pending
+            .remove(&Sync::Attention)
+            .then(|| NotificationEffects {
+                badge: Some(Self::attention(core)),
+                ..NotificationEffects::default()
+            })
     }
 
     pub(crate) fn handle_domain_event(
@@ -610,41 +719,140 @@ impl Workspace {
         window_active: bool,
         ui: &mut aqua::UiApp,
     ) {
-        if matches!(
-            event,
-            CoreEvent::Host {
-                event: HostEvent::Live { .. },
-                ..
-            }
-        ) {
-            self.conversation.core_event(core, event, window_active);
-            self.inspector
-                .on_core_event(core, &self.conversation, ui, event);
-            return;
+        self.follow_lists(core, event);
+        if self.moves_mentions(event) {
+            self.pending.insert(Sync::Mentions);
         }
-        self.titles_dirty = true;
-        self.sidebar.mark_dirty();
-        if matches!(core.screen(), Screen::Settings(_)) {
-            self.settings_sidebar.mark_dirty();
-        }
-        if matches!(
-            event,
-            CoreEvent::SettingsChanged | CoreEvent::HostsChanged | CoreEvent::ScreenChanged
-        ) || matches!(event, CoreEvent::Host { host, event: HostEvent::Changed | HostEvent::Reset | HostEvent::ThreadChanged { .. } } if self.composer_target.as_ref().is_some_and(|(target, _)| target.host() == host))
-        {
-            self.composer_mentions_dirty = true;
+        if self.marketplace.follows(event) {
+            self.pending.insert(Sync::Marketplace);
         }
         self.conversation.core_event(core, event, window_active);
         self.inspector
             .on_core_event(core, &self.conversation, ui, event);
-        if matches!(event, CoreEvent::ScreenChanged | CoreEvent::HostsChanged) {
-            self.sync_composer(core, ui);
-        }
-        self.marketplace.core_event(core, event);
-        self.usage.sync(core);
         self.settings.core_event(core, event);
         self.home.core_event(core, event);
-        self.sync_question_pages(core);
+    }
+
+    fn follow_lists(&mut self, core: &Core, event: &CoreEvent) {
+        match event {
+            CoreEvent::ScreenChanged => {
+                self.title_sync = TitleSync::All;
+                self.sidebar.threads_changed(ListChange::None);
+            }
+            CoreEvent::HostsChanged => {
+                self.title_sync = TitleSync::All;
+                self.sidebar.mark_dirty();
+            }
+            CoreEvent::Host { host, event } => match event {
+                HostEvent::ThreadChanged { thread_id, change } => {
+                    if change.moves_lists() {
+                        self.sidebar
+                            .threads_changed(ListChange::Thread(host, thread_id));
+                    }
+                    if matches!(change, ThreadChange::Title | ThreadChange::Presence)
+                        && core.active_host().is_some_and(|active| active.id == *host)
+                        && let TitleSync::Threads(threads) = &mut self.title_sync
+                    {
+                        threads.insert(thread_id.clone());
+                    }
+                }
+                HostEvent::Reset => {
+                    self.title_sync = TitleSync::All;
+                    self.sidebar.mark_dirty();
+                }
+                HostEvent::Changed(change) => {
+                    if matches!(change, HostChange::Metadata | HostChange::Threads) {
+                        self.title_sync = TitleSync::All;
+                    }
+                    if *change == HostChange::Repository {
+                        self.sidebar.threads_changed(ListChange::Repositories);
+                    } else if change.moves_lists() {
+                        self.sidebar.mark_dirty();
+                    }
+                }
+                HostEvent::Item(_)
+                | HostEvent::Live { .. }
+                | HostEvent::ImagesChanged
+                | HostEvent::EngineInstall { .. }
+                | HostEvent::ThreadSummaryChanged { .. }
+                | HostEvent::WslDistro { .. }
+                | HostEvent::EditorCall { .. } => {}
+            },
+            CoreEvent::SettingsChanged
+            | CoreEvent::AccessChanged
+            | CoreEvent::Account(_)
+            | CoreEvent::McpSignInChanged
+            | CoreEvent::OpenUrl(_) => {
+                self.sidebar.threads_changed(ListChange::None);
+            }
+        }
+    }
+
+    fn moves_mentions(&self, event: &CoreEvent) -> bool {
+        match event {
+            CoreEvent::SettingsChanged | CoreEvent::HostsChanged | CoreEvent::ScreenChanged => true,
+            CoreEvent::Host { host, event } => {
+                self.composer_target
+                    .as_ref()
+                    .is_some_and(|(target, _)| target.host() == host)
+                    && match event {
+                        HostEvent::Reset | HostEvent::ImagesChanged => true,
+                        HostEvent::Changed(change) => match change {
+                            HostChange::Connection
+                            | HostChange::Metadata
+                            | HostChange::Settings
+                            | HostChange::Projects
+                            | HostChange::Threads
+                            | HostChange::Engines
+                            | HostChange::Skills
+                            | HostChange::Preferences => true,
+                            HostChange::Activity
+                            | HostChange::Repository
+                            | HostChange::EngineUsage
+                            | HostChange::Prompt
+                            | HostChange::Browsers
+                            | HostChange::Wsl
+                            | HostChange::Rollback
+                            | HostChange::ForgeUpdate
+                            | HostChange::Icons => false,
+                        },
+                        HostEvent::ThreadChanged { change, .. } => match change {
+                            ThreadChange::Presence
+                            | ThreadChange::Title
+                            | ThreadChange::Project
+                            | ThreadChange::Archived
+                            | ThreadChange::Config
+                            | ThreadChange::Lineage
+                            | ThreadChange::Tools => true,
+                            ThreadChange::Activity
+                            | ThreadChange::Reading
+                            | ThreadChange::Parked
+                            | ThreadChange::BackgroundWork
+                            | ThreadChange::Run
+                            | ThreadChange::Usage
+                            | ThreadChange::Waiting
+                            | ThreadChange::Suggestion
+                            | ThreadChange::Sending
+                            | ThreadChange::Editing => false,
+                        },
+                        HostEvent::Item(_)
+                        | HostEvent::Live { .. }
+                        | HostEvent::EngineInstall { .. }
+                        | HostEvent::ThreadSummaryChanged { .. }
+                        | HostEvent::WslDistro { .. }
+                        | HostEvent::EditorCall { .. } => false,
+                    }
+            }
+            CoreEvent::AccessChanged
+            | CoreEvent::McpSignInChanged
+            | CoreEvent::OpenUrl(_)
+            | CoreEvent::Account(_) => false,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn sidebar_shown(core: &Core) -> bool {
+        core.sidebar_visible() && !matches!(core.screen(), Screen::Settings(_))
     }
 
     pub(crate) fn dispose_composer_popups(&mut self, ui: &mut aqua::UiApp) {
@@ -972,12 +1180,6 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn sync_switch_dialog_input(&self, ui: &mut aqua::UiApp) {
-        if let Some(owner) = &self.composer {
-            owner.sync_switch_dialog_input(ui);
-        }
-    }
-
     pub(crate) fn drain_inspector(
         &mut self,
         core: &mut Core,
@@ -985,10 +1187,11 @@ impl Workspace {
         ui: &mut aqua::UiApp,
         ctx: &mut aqua::AppCtx<'_>,
         window: aqua::prelude::AquaWindowId,
-    ) -> bool {
-        let mut changed = false;
+    ) -> Invalidation {
+        let mut causes = Invalidation::default();
+        let agent = self.conversation.agent.clone();
         for action in std::mem::take(&mut *self.inspector_actions.borrow_mut()) {
-            changed |= self.inspector.dispatch_action(
+            let changed = self.inspector.dispatch_action(
                 core,
                 &mut self.conversation,
                 ui,
@@ -997,8 +1200,14 @@ impl Workspace {
                 window,
                 action,
             );
+            causes.note(Cause::Inspector, changed);
         }
-        changed | self.inspector.drain(core, ctx)
+        causes.note(Cause::Inspector, self.inspector.drain(core, ctx));
+        causes.note(
+            Cause::ConversationInvalidated,
+            agent != self.conversation.agent,
+        );
+        causes
     }
 
     pub fn sync_composer(&mut self, core: &Core, ui: &mut aqua::UiApp) {
@@ -1060,7 +1269,7 @@ impl Workspace {
         self.composer_actions.borrow_mut().clear();
         self.composer_editor_dirty = true;
         self.composer_focus_pending = keep_focus;
-        self.composer_mentions_dirty = true;
+        self.pending.insert(Sync::Mentions);
         self.composer_target = identity;
         if let Some((target, _)) = &self.composer_target {
             if let Some(owner) = &self.composer {
@@ -1085,7 +1294,7 @@ impl Workspace {
         &mut self,
         core: &mut Core,
         theme: &crate::ui::theme::ArtisanTheme,
-    ) {
+    ) -> bool {
         if let (Some(owner), Some((target, Some(instance)))) =
             (&self.composer, &self.composer_target)
             && let Some(host) = core.host_mut_if_instance(target.host(), *instance)
@@ -1115,16 +1324,19 @@ impl Workspace {
         {
             host.load_skill_catalog(false);
         }
-        if !self.composer_mentions_dirty {
-            return;
+        if !self.pending.contains(&Sync::Mentions) {
+            return false;
         }
         if let (Some(owner), Some((target, Some(instance)))) =
             (&self.composer, &self.composer_target)
             && let Some(host) = core.host_if_instance(target.host(), *instance)
         {
             owner.refresh_mentions(host, theme);
-            self.composer_mentions_dirty = false;
+            self.pending.remove(&Sync::Mentions);
+            let composer = owner.controller.borrow();
+            return composer.picker.menu.is_some() || !composer.mentions.rows.is_empty();
         }
+        false
     }
 
     fn sync_question_pages(&mut self, core: &Core) {
@@ -1192,6 +1404,11 @@ impl Workspace {
                         }
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                ComposerEffect::ChooseFiles {
+                    instance,
+                    generation,
+                } => self.composer_file_request = Some((instance, generation)),
                 effect @ (ComposerEffect::OpenImage(_)
                 | ComposerEffect::CloseNote
                 | ComposerEffect::RetryThreadSettings) => {
@@ -1205,7 +1422,7 @@ impl Workspace {
         &self,
         key: u64,
     ) -> Option<(
-        crate::core::HostId,
+        HostId,
         crate::core::HostInstance,
         aqua::images::ImageHandle,
         String,
@@ -1226,6 +1443,37 @@ impl Workspace {
             image,
             format!("composer-attachment-{key}"),
         ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn choose_composer_files(
+        &mut self,
+        routes: &crate::ui::dialogs::DialogRoutes,
+        ctx: &mut aqua::AppCtx<'_>,
+        window: aqua::prelude::AquaWindowId,
+    ) {
+        use crate::composer::view::ComposerAction;
+        let Some((instance, generation)) = self.composer_file_request.take() else {
+            return;
+        };
+        let actions = Rc::clone(&self.composer_actions);
+        let request = ctx.dialog(window, crate::ui::dialogs::attach_files_spec());
+        routes.route(request, move |outcome| {
+            let action = match outcome {
+                aqua_protocol::DialogOutcome::Chosen(paths) => ComposerAction::PickedPaths {
+                    paths: paths.into_iter().map(Into::into).collect(),
+                    instance,
+                    generation,
+                },
+                aqua_protocol::DialogOutcome::Dismissed => return,
+                aqua_protocol::DialogOutcome::Failed(reason) => ComposerAction::FilePickerFailed {
+                    reason,
+                    instance,
+                    generation,
+                },
+            };
+            actions.borrow_mut().push_back(action);
+        });
     }
 
     pub(crate) fn take_composer_effects(&mut self) -> Vec<crate::composer::view::ComposerEffect> {
@@ -1346,7 +1594,7 @@ impl Workspace {
             .map(Some)
     }
 
-    pub(crate) const fn take_sent_new_thread(&mut self) -> Option<artisan_api::ThreadId> {
+    pub(crate) const fn take_sent_new_thread(&mut self) -> Option<ThreadId> {
         self.sent_new_thread.take()
     }
 
@@ -1591,12 +1839,8 @@ impl Workspace {
         Rc::new(move |action| actions.borrow_mut().push_back(action))
     }
 
-    pub fn sidebar_emit(&self, settings: bool) -> Rc<dyn Fn(crate::sidebar::view::ViewAction)> {
-        let actions = Rc::clone(if settings {
-            &self.settings_sidebar_actions
-        } else {
-            &self.sidebar_actions
-        });
+    pub fn sidebar_emit(&self) -> Rc<dyn Fn(crate::sidebar::view::ViewAction)> {
+        let actions = Rc::clone(&self.sidebar_actions);
         Rc::new(move |action| actions.borrow_mut().push_back(action))
     }
 
@@ -1613,16 +1857,14 @@ impl Workspace {
         list: SettingsList,
     ) -> aqua_ui::element::Element {
         let SettingsList { results, chosen } = list;
-        let emit = self.sidebar_emit(true);
+        let pages = Rc::clone(&self.settings_pages);
         let open: Rc<dyn Fn(SettingsPage)> = Rc::new(move |page| {
             chosen();
-            emit(crate::sidebar::view::ViewAction::Navigate(
-                Screen::Settings(page),
-            ));
+            pages.borrow_mut().push_back(page);
         });
         let navigation = results.unwrap_or_else(|| {
             crate::sidebar::settings_nav::build(
-                self.settings_sidebar.host_data(core),
+                core.active_host(),
                 (!self.settings.searching()).then_some(page),
                 theme,
                 &open,
@@ -1661,12 +1903,47 @@ impl Workspace {
         Rc::new(move |action| actions.borrow_mut().push_back(action))
     }
 
+    pub(super) fn history_footer(
+        &self,
+        core: &Core,
+        host: &crate::core::HostData,
+        theme: &crate::ui::theme::ArtisanTheme,
+    ) -> Option<aqua_ui::element::Element> {
+        let thread = core.workspace_screen().thread()?;
+        if !core.daemon_enabled() || thread.is_daemon() || host.is_waiting(thread) {
+            return None;
+        }
+        let actions = Rc::clone(&self.composer_actions);
+        Some(super::daemon::history(
+            host,
+            host.threads.get(thread)?,
+            theme,
+            &self.sidebar_emit(),
+            &self.daemon_quote,
+            move || {
+                actions
+                    .borrow_mut()
+                    .push_back(crate::composer::view::ComposerAction::Stop);
+            },
+        ))
+    }
+
     pub(crate) fn home_view(
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
         clearance: crate::shell::duo::Clearance,
     ) -> aqua_ui::element::Element {
+        if let Some(host) = core.daemon_host() {
+            return super::daemon::home(
+                core,
+                host,
+                theme,
+                clearance,
+                &self.sidebar_emit(),
+                &self.daemon_quote,
+            );
+        }
         crate::shell::view::home(
             theme,
             crate::settings::account_view::forges(core, theme, &self.home_emit()),
@@ -1688,33 +1965,26 @@ impl Workspace {
             }
             changed |= crate::sidebar::view::dispatch(&mut self.sidebar, core, action);
         }
-        let settings_sidebar = std::mem::take(&mut *self.settings_sidebar_actions.borrow_mut());
-        for action in settings_sidebar {
-            if matches!(
-                &action,
-                crate::sidebar::view::ViewAction::Navigate(Screen::Settings(_))
-            ) {
-                changed |= self.settings.clear_search();
-            }
-            if let crate::sidebar::view::ViewAction::SetDarkMode(dark) = &action {
-                self.theme_transition = Some(*dark);
-            }
-            changed |= crate::sidebar::view::dispatch(&mut self.settings_sidebar, core, action);
-        }
         changed
     }
 
-    pub fn dispatch_actions(&mut self, core: &mut Core) -> bool {
-        let mut changed = false;
+    pub fn dispatch_actions(&mut self, core: &mut Core) -> Invalidation {
+        let mut causes = Invalidation::default();
         let options = std::mem::take(&mut *self.question_option_actions.borrow_mut());
         for action in options {
-            changed |= self.handle_question_option(core, action);
+            causes.note(
+                Cause::ComposerState,
+                self.handle_question_option(core, action),
+            );
         }
-        changed |= self.dispatch_composer_actions(core);
-        changed |= self.dispatch_sidebar_actions(core);
+        causes.note(Cause::ComposerState, self.dispatch_composer_actions(core));
+        causes.note(Cause::SidebarActions, self.dispatch_sidebar_actions(core));
         let usage = std::mem::take(&mut *self.usage_actions.borrow_mut());
         for action in usage {
-            changed |= crate::sidebar::usage::view::dispatch(&mut self.usage, core, action);
+            causes.note(
+                Cause::PageActions,
+                crate::sidebar::usage::view::dispatch(&mut self.usage, core, action),
+            );
         }
         let marketplace = std::mem::take(&mut *self.marketplace_actions.borrow_mut());
         for action in marketplace {
@@ -1726,13 +1996,24 @@ impl Workspace {
             ) {
                 self.marketplace_reveal_pending = true;
             }
-            changed |= crate::marketplace::view::dispatch(&mut self.marketplace, core, action);
+            causes.note(
+                Cause::PageActions,
+                crate::marketplace::view::dispatch(&mut self.marketplace, core, action),
+            );
         }
         let home = std::mem::take(&mut *self.home_actions.borrow_mut());
         for action in home {
             self.settings_platform_effects
                 .extend(SettingsPlatformEffect::of(core, &action));
-            changed |= crate::settings::view::dispatch(&mut self.home, core, action);
+            causes.note(
+                Cause::PageActions,
+                crate::settings::view::dispatch(&mut self.home, core, action),
+            );
+        }
+        let pages = std::mem::take(&mut *self.settings_pages.borrow_mut());
+        for page in pages {
+            causes.note(Cause::SettingsActions, self.settings.clear_search());
+            core.navigate(Screen::Settings(page));
         }
         let settings = std::mem::take(&mut *self.settings_actions.borrow_mut());
         for action in settings {
@@ -1741,9 +2022,12 @@ impl Workspace {
             }
             self.settings_platform_effects
                 .extend(SettingsPlatformEffect::of(core, &action));
-            changed |= crate::settings::view::dispatch(&mut self.settings, core, action);
+            causes.note(
+                Cause::SettingsActions,
+                crate::settings::view::dispatch(&mut self.settings, core, action),
+            );
         }
-        changed
+        causes
     }
 
     pub(crate) fn take_settings_platform_effects(&mut self) -> Vec<SettingsPlatformEffect> {
@@ -1756,9 +2040,9 @@ impl Workspace {
 
     pub fn follow_sent(
         core: &mut Core,
-        host: &crate::core::HostId,
-        thread: &artisan_api::ThreadId,
-        replaced: &[artisan_api::ThreadId],
+        host: &HostId,
+        thread: &ThreadId,
+        replaced: &[ThreadId],
     ) -> Followed {
         let composing = match core.workspace_screen() {
             Screen::NewThread { host: shown, .. } => shown == host,
@@ -1790,12 +2074,29 @@ impl Workspace {
         }
     }
 
+    fn apply_daemon_quote(&mut self, core: &Core) -> bool {
+        let Some(draft) = self.daemon_quote.borrow_mut().take() else {
+            return false;
+        };
+        if !draft.current(core) {
+            return false;
+        }
+        if !self.composer.as_ref().is_some_and(|owner| {
+            let composer = owner.controller.borrow();
+            draft.matches(&composer.target) && composer.draft_restored()
+        }) {
+            *self.daemon_quote.borrow_mut() = Some(draft);
+            return false;
+        }
+        self.quote_in_composer(&draft.text);
+        true
+    }
+
     pub fn drain_domains(
         &mut self,
         core: &mut Core,
         assets: &aqua::images::ImageAssets,
-    ) -> crate::shell::refresh::Invalidation {
-        use crate::shell::refresh::Cause;
+    ) -> Invalidation {
         let conversation_changed = self.conversation.drain(core);
         let question_changed = self.conversation.question_pages.drain(core);
         self.sync_question_pages(core);
@@ -1820,12 +2121,13 @@ impl Workspace {
             }
             self.route_composer_effects(core, result.effects);
         }
+        composer_changed |= self.apply_daemon_quote(core);
         if let Some((target, thread)) = accepted {
             if matches!(
                 target,
                 crate::composer::controller::ComposerTarget::NewThread { .. }
             ) {
-                self.composer_retarget = true;
+                self.pending.insert(Sync::Composer);
                 core.wake();
             }
             if core.workspace_screen().thread() == Some(&thread) {
@@ -1833,44 +2135,56 @@ impl Workspace {
             }
         }
         self.sync_question_pages(core);
-        if std::mem::take(&mut self.titles_dirty)
-            && let Some(host) = core.active_host()
-        {
-            let now = core.clock().now();
-            #[expect(
-                clippy::iter_over_hash_type,
-                reason = "each title advances independently at the same timestamp"
-            )]
-            for thread in host.threads.values() {
-                self.titles
-                    .observe(&thread.id, thread.title.as_deref(), now);
-            }
-        }
+        self.observe_titles(core);
         let now = self.clock.timestamp();
         let revision = self.sidebar.picker_revision();
-        let sidebar = self.sidebar.drain(core, now);
-        let picker_changed = revision != self.sidebar.picker_revision();
-        let settings_sidebar = if matches!(core.screen(), Screen::Settings(_)) {
-            self.settings_sidebar.drain(core, now)
+        let sidebar = if Self::sidebar_shown(core) {
+            self.sidebar.drain(core, now)
         } else {
-            self.settings_sidebar.drain_hidden(core)
+            self.sidebar.drain_hidden(core)
         };
+        let picker_changed = revision != self.sidebar.picker_revision();
         let usage = self.usage.drain(core);
         let marketplace = self.marketplace.drain(core);
         let settings = self.settings.drain(core);
         let home = self.home.drain(core);
         let images_changed = self.images.drain(assets) | self.images.poll_assets();
-        let mut causes = crate::shell::refresh::Invalidation::default();
+        let mut causes = Invalidation::default();
         causes.note(Cause::ConversationState, conversation_changed);
         causes.note(Cause::ConversationImages, images_changed);
         causes.note(Cause::ComposerState, composer_changed);
         causes.note(Cause::QuestionPages, question_changed);
         causes.note(Cause::SidebarState, sidebar);
-        causes.note(
-            Cause::ScreenState,
-            picker_changed || settings_sidebar || usage || marketplace || settings || home,
-        );
+        causes.note(Cause::SidebarPicker, picker_changed);
+        causes.note(Cause::PageState, usage || marketplace || home);
+        causes.note(Cause::SettingsState, settings);
         causes
+    }
+
+    fn observe_titles(&mut self, core: &Core) {
+        let Some(host) = core.active_host() else {
+            return;
+        };
+        let now = core.clock().now();
+        match std::mem::replace(&mut self.title_sync, TitleSync::Threads(BTreeSet::new())) {
+            TitleSync::Threads(threads) => {
+                for thread in threads.iter().filter_map(|id| host.threads.get(id)) {
+                    self.titles
+                        .observe(&thread.id, thread.title.as_deref(), now);
+                }
+            }
+            TitleSync::All =>
+            {
+                #[expect(
+                    clippy::iter_over_hash_type,
+                    reason = "each title advances independently at the same timestamp"
+                )]
+                for thread in host.threads.values() {
+                    self.titles
+                        .observe(&thread.id, thread.title.as_deref(), now);
+                }
+            }
+        }
     }
 
     pub(crate) fn sync_editor_ui(&mut self, ui: &mut aqua::UiApp, settings_visible: bool) {
@@ -1926,7 +2240,7 @@ impl Workspace {
         crate::marketplace::view::build(&self.marketplace, core, theme, self.marketplace_emit())
     }
 
-    pub(crate) fn load_artwork_thumbnails(
+    pub(crate) fn load_artwork(
         &mut self,
         assets: &aqua::images::ImageAssets,
         selected: editor_core::DisplayedArtwork,
@@ -1939,7 +2253,7 @@ impl Workspace {
             if let std::collections::hash_map::Entry::Vacant(slot) =
                 self.settings.artwork_thumbnails.entry(artwork)
             {
-                match crate::frame::imprint::thumbnail(assets, artwork) {
+                match crate::frame::imprint::load(assets, artwork) {
                     Ok(image) => {
                         slot.insert(image);
                     }
@@ -1997,10 +2311,11 @@ impl Workspace {
     }
 
     pub(crate) fn drain_palette(&mut self, core: &Core) -> bool {
-        let changed = self
-            .palette
-            .as_mut()
-            .is_some_and(|palette| palette.drain(core));
+        let changed = self.pending.remove(&Sync::Palette)
+            | self
+                .palette
+                .as_mut()
+                .is_some_and(|palette| palette.drain(core));
         if changed {
             self.refresh_palette(core);
         }
@@ -2021,7 +2336,7 @@ impl Workspace {
                     projects: &host.projects,
                 })
                 .collect();
-            palette.refresh(active, &hosts);
+            palette.refresh(active, core.daemon_enabled(), &hosts);
         }
     }
 
@@ -2036,7 +2351,11 @@ impl Workspace {
     }
 
     pub(crate) fn open_settings(core: &mut Core) {
-        core.navigate(Screen::Settings(SettingsPage::General));
+        core.navigate(Screen::Settings(if core.daemon_enabled() {
+            SettingsPage::Daemon
+        } else {
+            SettingsPage::General
+        }));
     }
 }
 
@@ -2089,10 +2408,8 @@ fn keyed_descendant(
     found
 }
 
-impl Workspace {}
-
-fn workspace_sidebar(background: bool) -> crate::sidebar::controller::Sidebar {
-    let sidebar = crate::sidebar::controller::Sidebar::new(background);
+fn workspace_sidebar() -> crate::sidebar::controller::Sidebar {
+    let sidebar = crate::sidebar::controller::Sidebar::new();
     #[cfg(all(not(target_arch = "wasm32"), feature = "capture"))]
     if std::env::var_os("ARTISAN_EDITOR_SCRIPT").is_some() {
         return sidebar;

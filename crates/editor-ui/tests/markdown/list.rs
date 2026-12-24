@@ -23,7 +23,7 @@ fn prepared(source: &str) -> MarkdownPresenter {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, source).unwrap();
-    presenter.prepare_document(&engine).unwrap();
+    presenter.prepare_document().unwrap();
     presenter
 }
 
@@ -60,6 +60,7 @@ fn rendered_lists_expose_items_nesting_and_task_state() {
                 on_link: None,
                 on_color: None,
                 scope: None,
+                images: &[],
             },
             SelectionPlace {
                 document: SelectionDocumentId(1),
@@ -109,12 +110,13 @@ fn streamed_list_rows_expose_items_and_task_state() {
                         on_link: None,
                         on_color: None,
                         scope: None,
+                        images: &[],
                     },
                     SelectionPlace {
                         document: SelectionDocumentId(1),
                         order: &[0],
                     },
-                    |index| SelectionSourceId(index as u64 + 1),
+                    |row, index| SelectionSourceId((row * 1024 + index) as u64 + 1),
                 )
                 .unwrap();
             semantics(rendered.element)
@@ -149,7 +151,9 @@ fn text_width(element: Element, needle: &str, viewport_width: f32) -> f32 {
         .find_map(|id| {
             let node = app.tree().get(id)?;
             match &node.kind {
-                aqua_ui::tree::NodeKind::Text(text) if text.text() == needle => {
+                aqua_ui::tree::NodeKind::Text(text)
+                    if text.text().replace('\u{200b}', "") == needle =>
+                {
                     Some(app.tree().rect(id)?.w)
                 }
                 aqua_ui::tree::NodeKind::Text(_)
@@ -178,7 +182,7 @@ fn list_item_text_fills_available_width_instead_of_shrinking_to_content() {
                 document: SelectionDocumentId(1),
                 order: &[0],
             },
-            |index| SelectionSourceId(index as u64 + 1),
+            |row, index| SelectionSourceId((row * 1024 + index) as u64 + 1),
         )
         .unwrap();
     assert!(

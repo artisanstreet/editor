@@ -3,8 +3,8 @@ use super::{
     ConfigureRowsError, RealizedRow, RevealResources, RowFactory, RowServices, RowSource,
     SnapshotRow, WorkResources,
 };
-use crate::conversation::fold::{Row, RowKey};
-use crate::conversation::presentation::{BodyKey, MarkdownOwners, PresentationScope};
+use crate::conversation::fold::{Row, RowKey, Slot};
+use crate::conversation::presentation::{BodyKey, LoadedBody, MarkdownOwners, PresentationScope};
 use aqua_text::document::SelectionSourceId;
 use editor_ui::markdown::visual::LinkAction;
 use editor_ui::rich::actions::ShowCopyMenu;
@@ -12,6 +12,7 @@ use editor_ui::theme::ArtisanTheme;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use web_time::Instant;
 
 impl RowFactory {
@@ -62,7 +63,8 @@ impl RowFactory {
             work,
             engine: Rc::new(RefCell::new(None)),
             projection_versions: HashMap::new(),
-            shape_counts: HashMap::new(),
+            loaded: HashMap::new(),
+            arrivals: HashMap::new(),
             pending_projections: RefCell::new(Vec::new()),
             pending_live: RefCell::new(Vec::new()),
             observations: None,
@@ -187,6 +189,10 @@ impl RowFactory {
             .mention_epochs()
             .map(|(key, epoch)| (key.clone(), epoch))
             .collect();
+        self.arrivals = stored
+            .arrivals()
+            .chain(self.markdown.borrow().arrivals())
+            .collect();
         drop(stored);
         self.mention_epochs = self.markdown.borrow().mention_epochs();
         let frontier = conversation
@@ -209,8 +215,20 @@ impl RowFactory {
                     item: id.clone(),
                     slot: *slot,
                 };
-                if let Some(count) = conversation.body_shape_count(&key) {
-                    self.shape_counts.insert(key.clone(), count);
+                if let Some(shape) = conversation.body_shape(&key) {
+                    let streaming = *slot == Slot::Prose
+                        && conversation
+                            .view
+                            .as_ref()
+                            .and_then(|view| view.item(id))
+                            .is_some_and(|item| item.status == artisan_api::Status::Running);
+                    self.loaded.insert(
+                        key.clone(),
+                        LoadedBody {
+                            source: Arc::clone(shape),
+                            streaming,
+                        },
+                    );
                 }
                 if let Some(version) = conversation.body_version(&key) {
                     self.projection_versions.insert(key, version);

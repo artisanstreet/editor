@@ -468,6 +468,7 @@ fn scrolling_down_from_a_jump_restores_live_text_without_rebuilding_for_hidden_u
                 conversation.core_event(core, &event, true);
             }
         });
+        conversation.finish_events(&stub.core);
         seen
     });
     assert_eq!(conversation.rows_epoch(), previous);

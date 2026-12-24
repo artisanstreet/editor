@@ -1,7 +1,10 @@
+pub mod activity;
 mod agent_names;
+pub mod antigravity;
 mod browser;
 mod clock;
 mod content;
+pub mod daemon;
 pub mod desktop;
 mod engine;
 mod event;
@@ -11,10 +14,13 @@ mod ids;
 mod image;
 mod item;
 pub mod media;
+mod memory;
 mod model;
+pub mod platform;
 mod reassembly;
 mod request;
 mod resource;
+mod rows;
 mod search;
 mod secret;
 mod settings;
@@ -22,7 +28,9 @@ mod source_index;
 mod thread;
 #[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
 pub mod tls;
+mod tool_names;
 mod tunnel;
+mod workflow;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
 pub use browser::{
@@ -32,7 +40,7 @@ pub use browser::{
 pub use clock::WallClock;
 pub use content::{
     CONTENT_RANGE_BYTES, ContentId, ContentQuery, ContentRange, ContentRef, INLINE_TEXT_BYTES,
-    TextContent,
+    TextContent, ToolBody,
 };
 pub use engine::{
     AccountId, AccountStatus, Capacity, ContextWindow, EffortNote, EngineConfig, EngineId,
@@ -42,12 +50,12 @@ pub use engine::{
     UsageForecast, UsageLimits, UsageSpend, UsageWindow, Variant, model_config_key,
     saved_model_config,
 };
-pub use event::{Envelope, Event, LiveCoverage, LiveTarget};
+pub use event::{Activity, Envelope, Event, LiveCoverage, LiveTarget};
 pub use extensions::{
-    CatalogSkill, EngineCommand, GlobalPrompt, InstallListing, Listing, MCP_AUTH_KEY,
-    McpAuthStatus, McpMutation, McpServer, McpSignInFinish, McpSignInStart, McpSignInStarted,
-    McpSignOut, PromptCandidate, PromptEngineState, PromptEngineStatus, ResolvePrompt, SavePrompt,
-    SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin,
+    CallbackIssuer, CatalogSkill, EngineCommand, GlobalPrompt, InstallListing, Listing,
+    MCP_AUTH_KEY, McpAuthStatus, McpMutation, McpServer, McpSignInFinish, McpSignInStart,
+    McpSignInStarted, McpSignOut, PromptCandidate, PromptEngineState, PromptEngineStatus,
+    ResolvePrompt, SavePrompt, SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin,
 };
 pub use failure::{
     AgentFailure, AnswerRefusal, ApiError, AuthFailure, DraftFailure, EngineFailure,
@@ -57,17 +65,18 @@ pub use failure::{
 pub use ids::{BlobHash, DeviceId, ItemId, ProjectId, RunId, Seq, ThreadId};
 pub use image::{Edge, ImageSize, MAX_MESSAGE_IMAGES};
 pub use item::{
-    AgentAction, Approval, ApprovalRequest, Decision, ErrorKind, FileChange, FileOp, Item,
-    ItemKind, McpServerIssue, McpServerOrigin, McpServerProblem, MessageDirection, ModelSwitch,
-    NamedModel, NoticeKind, Output, Phase, PlanStep, Question, QuestionAnswer, QuestionOption,
-    SearchMode, Sender, SenderMachine, Status, StepStatus, ToolKind,
+    AgentAction, Approval, ApprovalRequest, Decision, ElidedItem, ErrorKind, FileChange, FileOp,
+    Item, ItemKind, McpServerIssue, McpServerOrigin, McpServerProblem, MessageDirection,
+    ModelSwitch, NamedModel, NoticeKind, Output, Phase, PlanStep, Question, QuestionAnswer,
+    QuestionOption, SearchMode, Sender, SenderMachine, Status, StepStatus, ToolKind,
 };
+pub use memory::{Memory, MemoryKind, MemoryScope, MemorySummary, ReviseMemory};
 pub use model::{
     Capability, ChoiceSemantic, ConfigBinding, CustomizationScope, DiscoveryState, FieldSource,
     HIDE_BAD_MODEL_OPTIONS_KEY, MODEL_CUSTOMIZATIONS_KEY, ModelAxis, ModelChoice, ModelControl,
     ModelCustomization, ModelCustomizationsError, ModelEvidence, ModelIdentity, ModelSpecification,
     OptionOrigin, ResolutionChange, ResolvedModelConfig, SpeedLevel, ThinkingLevel,
-    model_customizations, token_label,
+    model_customizations, model_customizations_value, token_label,
 };
 pub use reassembly::{Reassembly, ReassemblyError};
 pub use request::{
@@ -76,16 +85,19 @@ pub use request::{
     InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow,
     ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerAgent,
     PeerMessage, PeerRead, PeerWatch, PendingItem, ProjectRepository, SendMessage, SettleThread,
-    Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
-    ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile, WorkSpan, WriteDraft,
+    Skill, State, Steer, ThreadCursor, ThreadEdits, ThreadGoal, ThreadGoalState,
+    ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile,
+    WorkSpan, WriteDraft,
 };
 pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
+pub use rows::{PageRow, RowsPage, RowsView, WorkChain};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{
-    EditorCall, EditorReply, EngineBehaviour, SETTINGS, SHOW_ALL_MODELS_KEY, SUBAGENT_LIMIT_KEY,
-    SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingValueError, SubagentLimit, Switch,
-    THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl, switch_decl,
+    CURATED_MODELS_KEY, EditorCall, EditorReply, EngineBehaviour, SETTINGS, SHOW_ALL_MODELS_KEY,
+    SUBAGENT_LIMIT_KEY, SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingValueError,
+    SubagentLimit, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl,
+    superseded_setting, switch_decl,
 };
 pub use source_index::{
     SOURCE_INDEX_PAGE_LEAVES, SOURCE_INDEX_VERSION, SourceIndexFormat, SourceIndexHeader,
@@ -95,12 +107,14 @@ pub use thread::{
     Continuation, Project, Run, RunAlreadyFinished, RunOutcome, RunState, RunStatus, Thread,
     TokenBucket, Usage,
 };
+pub use tool_names::canonical_tool_name;
 pub use tunnel::{
     BYTES_ENVELOPE_KEY, BodyDecodeError, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE, STREAM_EVENT_KEY,
     StreamEvent, StreamStart, TUNNEL_BODY_MAX_BYTES, TUNNEL_PLAINTEXT_BUDGET, TunnelBytes,
     TunnelChunk, TunnelRequest, TunnelResponse, chunk_at, chunk_bytes, chunk_count,
     request_body_bytes,
 };
+pub use workflow::{WorkflowAgent, WorkflowAgentState, WorkflowPhase, WorkflowProgress};
 
 pub type Timestamp = i64;
 

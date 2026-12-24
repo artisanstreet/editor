@@ -28,13 +28,20 @@ artisan-payload.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+editor-composer.workspace = true
 editor-core.workspace = true
 editor-speech.workspace = true
 editor-ui.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aqua-media.workspace = true
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "File", "FileList", "HtmlElement", "HtmlInputElement", "Node", "Window"] }
 
 [lints]
 workspace = true

@@ -7,7 +7,8 @@ pub fn isolate(command: &mut Command, sandbox: &Path) {
         .env("XDG_DATA_HOME", sandbox.join("data"))
         .env("XDG_CONFIG_HOME", sandbox.join("config"))
         .env("XDG_STATE_HOME", sandbox.join("state"))
-        .env("XDG_CACHE_HOME", sandbox.join("cache"));
+        .env("XDG_CACHE_HOME", sandbox.join("cache"))
+        .env_remove("WSL_DISTRO_NAME");
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::DirBuilderExt as _;

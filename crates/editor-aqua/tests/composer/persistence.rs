@@ -926,6 +926,20 @@ const fn kept_on_this_device_at_the_deadline() -> editor_aqua::composer::persist
     }
 }
 
+fn paste_at(
+    composer: &mut editor_aqua::composer::controller::Composer,
+    directory: &std::path::Path,
+    text: &str,
+    at: usize,
+) {
+    composer.editor.borrow_mut().set_text(text);
+    composer.editor.borrow_mut().set_selection(at..at, false);
+    composer.edited();
+    let pasted = directory.join("cover.png");
+    std::fs::write(&pasted, pasted_png()).unwrap();
+    composer.add_paths(vec![pasted]);
+}
+
 #[test]
 fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text() {
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
@@ -946,7 +960,6 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "recovering-image");
-        let client = core.host(&host).unwrap().client.clone();
         let target = ComposerTarget::NewThread {
             host: host.clone(),
             project: Some(artisan_api::ProjectId::from("project")),
@@ -960,12 +973,7 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
         drop(socket);
         wait_for_session(composer.session.as_ref().unwrap(), DraftSession::is_loaded).await;
         composer.sync(&core);
-        composer
-            .editor
-            .borrow_mut()
-            .set_text("written before closing");
-        composer.edited();
-        hand_over_pasted_image(composer.session.as_ref().unwrap(), client);
+        paste_at(&mut composer, directory.path(), "written before closing", 8);
         drop(composer);
         drop(sessions);
         let mut held = Vec::new();
@@ -1006,9 +1014,13 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
         })
         .await;
         composer.sync(&core);
+        let text = composer.editor.borrow().text().to_owned();
+        let marks: Vec<_> = editor_aqua::composer::image_marks::marked(&text)
+            .into_iter()
+            .collect();
         assert_eq!(
-            composer.editor.borrow().text(),
-            "written before closing",
+            editor_aqua::composer::image_marks::written(&text, &marks),
+            "written [Image 1] before closing",
             "the text kept with the draft shows although its image finished uploading first"
         );
         assert_eq!(
@@ -1022,7 +1034,7 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
                 .as_ref()
                 .unwrap()
                 .read(|state| state.body().text.clone()),
-            "written before closing",
+            "written [Image 1] before closing",
             "showing the draft does not replace its text"
         );
         drop(loading);
@@ -1608,7 +1620,7 @@ fn an_image_still_uploading_when_leaving_the_draft_is_kept() {
         .await;
         drop(socket);
         assert!(lease.drain_events().iter().any(
-            |event| matches!(event, SessionEvent::ImageAdopted(adopted) if adopted.0 == hash)
+            |event| matches!(event, SessionEvent::ImageAdopted(adopted) if adopted.hash.0 == hash)
         ));
     });
 }
@@ -1829,6 +1841,117 @@ fn too_many_pixels() -> Value {
     });
     let message = failure.to_string();
     serde_json::to_value(artisan_api::ApiError::new(failure, message)).unwrap()
+}
+
+async fn accept_cover_draft(
+    listener: &TcpListener,
+    acceptor: &TlsAcceptor,
+) -> (TlsStream<TcpStream>, usize) {
+    let mut upload = None;
+    for _ in 0..2 {
+        let (mut socket, route, body) = draft_or_blob_request(listener, acceptor).await;
+        if route.starts_with("PUT /blobs") {
+            upload = Some((socket, body.len()));
+        } else {
+            assert!(route.starts_with("PUT /drafts/"), "{route}");
+            let draft: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(draft["body"]["text"], "Use this for the cover.");
+            respond(
+                &mut socket,
+                json!({"saved": true, "current": {"revision": 1, "body": draft["body"]}}),
+            )
+            .await;
+        }
+    }
+    upload.expect("the unfinished upload")
+}
+
+#[test]
+fn a_pasted_image_finishing_after_return_keeps_its_place_through_new_edits() {
+    use editor_aqua::composer::controller::{Composer, ComposerTarget};
+    use editor_aqua::composer::draft_session::DraftSession;
+    use editor_aqua::composer::image_marks;
+
+    let (directory, mut core, _config, _client) = fixture();
+    run(async {
+        let (listener, acceptor, pin) = pinned_server().await;
+        let host = connect_host(&mut core, &listener, &pin, "inline-return");
+        let target = ComposerTarget::NewThread {
+            host: host.clone(),
+            project: Some(artisan_api::ProjectId::from("here")),
+        };
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
+        let mut composer = Composer::new(&core, &mut sessions, target.clone());
+        recovered(composer.session.as_ref().unwrap()).await;
+        answer_empty_draft(&listener, &acceptor, 0).await;
+        let session = DraftHandle::clone(composer.session.as_ref().unwrap());
+        wait_for_session(&session, DraftSession::is_loaded).await;
+        composer.sync(&core);
+        paste_at(
+            &mut composer,
+            directory.path(),
+            "Use this for the cover.",
+            9,
+        );
+        drop(composer);
+        let (mut socket, bytes) = accept_cover_draft(&listener, &acceptor).await;
+        let mut composer = Composer::new(&core, &mut sessions, target);
+        composer.sync(&core);
+        assert_eq!(composer.editor.borrow().text(), "Use this for the cover.");
+        assert!(matches!(
+            composer.send(core.host(&host).unwrap()),
+            Err(editor_aqua::composer::controller::SendRefusal::ImageUploading)
+        ));
+        composer.editor.borrow_mut().replace(0..0, "★ ");
+        composer.edited();
+        let hash = "a".repeat(64);
+        respond(&mut socket, json!({"hash": hash, "bytes": bytes})).await;
+        drop(socket);
+        let (mut socket, route, body) = draft_or_blob_request(&listener, &acceptor).await;
+        assert!(route.starts_with("PUT /drafts/"), "{route}");
+        let draft: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(draft["body"]["text"], "★ Use this [Image 1] for the cover.");
+        assert!(matches!(
+            composer.send(core.host(&host).unwrap()),
+            Err(editor_aqua::composer::controller::SendRefusal::ImageUploading)
+        ));
+        composer
+            .editor
+            .borrow_mut()
+            .replace("★ ".len().."★ ".len(), "Please ");
+        composer.edited();
+        composer.sync(&core);
+        respond(
+            &mut socket,
+            json!({"saved": true, "current": {"revision": 2, "body": draft["body"]}}),
+        )
+        .await;
+        drop(socket);
+        let text = composer.editor.borrow().text().to_owned();
+        let marks: Vec<_> = image_marks::marked(&text).into_iter().collect();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(
+            image_marks::written(&text, &marks),
+            "★ Please Use this [Image 1] for the cover."
+        );
+        assert_eq!(
+            composer.editor.borrow().selection(),
+            "★ Please ".len().."★ Please ".len()
+        );
+        let (mut socket, route, body) = draft_or_blob_request(&listener, &acceptor).await;
+        assert!(route.starts_with("PUT /drafts/"), "{route}");
+        let draft: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(draft["body"]["images"], json!([hash]));
+        assert_eq!(
+            draft["body"]["text"],
+            "★ Please Use this [Image 1] for the cover."
+        );
+        respond(
+            &mut socket,
+            json!({"saved": true, "current": {"revision": 3, "body": draft["body"]}}),
+        )
+        .await;
+    });
 }
 
 #[test]
@@ -2444,7 +2567,14 @@ fn an_image_pasted_after_a_send_fails_but_before_the_composer_catches_up_stays()
         let mut composer = owner.controller.borrow_mut();
         composer.sync(&core);
 
-        assert_eq!(composer.editor.borrow().text(), "send me");
+        let text = composer.editor.borrow().text().to_owned();
+        let pasted = text.strip_prefix("send me").expect("the failed message");
+        assert!(
+            pasted
+                .chars()
+                .eq(editor_aqua::composer::image_marks::marked(&text)),
+            "the pasted image is marked where the caret was"
+        );
         assert_eq!(
             composer
                 .attachments

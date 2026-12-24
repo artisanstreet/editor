@@ -360,6 +360,28 @@ fn opencode_models_are_grouped_by_gateway_and_credited_to_their_lab() {
 }
 
 #[test]
+fn opencode_models_listed_only_by_id_take_their_published_names() {
+    let digest = models_dev_digest(&json!({
+        "opencode": { "name": "OpenCode", "models": {
+            "big-pickle": { "name": "Big Pickle" },
+            "mimo-v2.6-flash-free": { "name": "MiMo-V2.6-Flash Free" },
+            "unnamed-1": { "name": " " }
+        } }
+    }));
+    let ids = "opencode/big-pickle\nopencode/mimo-v2.6-flash-free\nopencode/unnamed-1\n";
+    let listing = finish(
+        EngineId::OpenCode,
+        opencode_model_ids(ids, Some(&digest)).unwrap(),
+    );
+    let names: Vec<_> = listing
+        .models
+        .iter()
+        .map(|model| model.name.as_str())
+        .collect();
+    assert_eq!(names, ["Big Pickle", "MiMo V2.6 Flash Free", "unnamed 1"]);
+}
+
+#[test]
 fn opencode_default_is_reported_or_unknown_never_guessed() {
     let meta = json!({"data":[{"id":"toggle", "providerID":"test", "variants":[{"id":"none"},{"id":"thinking"}]}]});
     let listing = opencode_listing(&meta, None, None);

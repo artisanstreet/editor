@@ -530,8 +530,10 @@ fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
         .unwrap();
     let bounds = mounted.app.tree().rect(scroller).unwrap();
     mounted.app.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-        delta: aqua_core::ScrollDelta { x: 0.0, y: 2_000.0 },
+        delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y: 2_000.0 },
     });
     mounted.app.build_frame().unwrap();
     let last = mounted
@@ -598,7 +600,10 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     )));
     let selected = &options[2].apply;
     assert_eq!(selected.speed.as_deref(), Some("ultrafast"));
-    assert_eq!(super::model_details(selected, Some(&model)), ["Superfast"]);
+    assert_eq!(
+        super::model_details(selected, Some(&model), &[]),
+        ["Superfast"]
+    );
     let reopened = picker.axis_options(Axis::Speed, selected, Some(&model));
     assert!(reopened[2].selected);
     assert!(!reopened[0].selected);
@@ -623,8 +628,202 @@ fn model_trigger_shows_context_and_default_or_fixed_effort() {
         ..artisan_api::EngineConfig::new(artisan_api::EngineId::Antigravity)
     };
     assert_eq!(
-        super::model_details(&config, Some(&model)),
+        super::model_details(&config, Some(&model), &[]),
         ["128K", "Medium"]
+    );
+}
+
+#[test]
+fn the_closed_picker_keeps_scoped_labels_and_effective_defaults_when_a_model_is_selected() {
+    use crate::composer::picker::{Axis, PickerState};
+    use artisan_api::{CustomizationScope, EngineConfig, EngineId, Model, ModelCustomization};
+
+    let model = Model {
+        id: "review".into(),
+        efforts: vec!["medium".into(), "high".into()],
+        default_effort: Some("high".into()),
+        context_window: Some(262_144),
+        speeds: speed_tiers(),
+        ..Model::default()
+    };
+    let config = EngineConfig {
+        model: Some(model.id.clone()),
+        speed: Some("ultrafast".into()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    let scoped = |axis: Axis, id: &str, label: &str| ModelCustomization {
+        name: label.into(),
+        scope: CustomizationScope {
+            harness: Some(config.engine),
+            model: Some(model.id.clone()),
+        },
+        axis,
+        native_id: id.into(),
+        label: Some(label.into()),
+        semantic: None,
+        hidden: None,
+    };
+    let mut picker = PickerState::default();
+    picker.customizations = vec![
+        scoped(Axis::Context, "262144", "Full"),
+        scoped(Axis::Thinking, "high", "Detailed"),
+        scoped(Axis::Speed, "ultrafast", "Sprint"),
+        ModelCustomization {
+            scope: CustomizationScope::default(),
+            ..scoped(Axis::Thinking, "high", "Thorough")
+        },
+    ];
+    let details = |selected| super::model_details(selected, Some(&model), &picker.customizations);
+    let selected = |axis| {
+        picker
+            .axis_options(axis, &config, Some(&model))
+            .into_iter()
+            .find(|choice| choice.selected)
+            .unwrap()
+    };
+    let options = [Axis::Context, Axis::Thinking, Axis::Speed].map(selected);
+    assert_eq!(options[1].apply.effort.as_deref(), Some("high"));
+    assert_eq!(options[2].apply.speed.as_deref(), Some("ultrafast"));
+    assert_eq!(
+        details(&config),
+        options.each_ref().map(|option| option.label.as_str())
+    );
+    assert_eq!(details(&options[1].apply), ["Full", "Detailed", "Sprint"]);
+    let other = Model {
+        id: "draft".into(),
+        ..model.clone()
+    };
+    let draft = EngineConfig {
+        model: Some(other.id.clone()),
+        ..config
+    };
+    assert_eq!(
+        super::model_details(&draft, Some(&other), &picker.customizations),
+        ["256K", "Thorough", "Superfast"]
+    );
+}
+
+#[test]
+fn regrouping_a_default_variant_keeps_its_binding_and_does_not_change_the_fallback() {
+    use crate::composer::picker::{Axis, PickerState};
+    use artisan_api::{
+        ChoiceSemantic, CustomizationScope, EngineConfig, EngineId, Model, ModelCustomization,
+        ThinkingLevel, Variant,
+    };
+
+    let model = Model {
+        id: "solver".into(),
+        variants: vec![Variant {
+            id: "analysis".into(),
+            label: "Analyze".into(),
+        }],
+        default_variant: Some("analysis".into()),
+        ..Model::default()
+    };
+    let config = EngineConfig {
+        model: Some(model.id.clone()),
+        ..EngineConfig::new(EngineId::OpenCode)
+    };
+    let mut picker = PickerState::default();
+    picker.customizations.push(ModelCustomization {
+        name: "Solve".into(),
+        scope: CustomizationScope::default(),
+        axis: Axis::Variant,
+        native_id: "analysis".into(),
+        label: None,
+        semantic: Some(ChoiceSemantic::Intensity(ThinkingLevel::High)),
+        hidden: None,
+    });
+    let selected = picker
+        .axis_options(Axis::Thinking, &config, Some(&model))
+        .into_iter()
+        .find(|choice| choice.selected)
+        .unwrap();
+    assert_eq!(selected.apply.variant.as_deref(), Some("analysis"));
+    assert_eq!(
+        super::model_details(&config, Some(&model), &picker.customizations),
+        [selected.label]
+    );
+    assert_eq!(
+        super::model_details(&selected.apply, Some(&model), &[]),
+        ["Analyze"]
+    );
+}
+
+#[test]
+fn the_only_custom_compaction_window_can_be_reset_without_resetting_context_or_effort() {
+    use super::model_options::tunings;
+    use crate::composer::picker::{Axis, PickerState};
+    use artisan_api::{
+        ContextWindow, CustomizationScope, EngineConfig, EngineId, Model, ModelCustomization,
+    };
+
+    let model = Model {
+        id: "review".into(),
+        context_window: Some(1_000_000),
+        context_windows: vec![
+            ContextWindow {
+                tokens: 1_000_000,
+                override_tokens: None,
+            },
+            ContextWindow {
+                tokens: 500_000,
+                override_tokens: Some(500_000),
+            },
+        ],
+        efforts: vec!["high".into(), "medium".into()],
+        ..Model::default()
+    };
+    let mut config = EngineConfig {
+        model: Some(model.id.clone()),
+        effort: Some("high".into()),
+        ..EngineConfig::new(EngineId::Claude)
+    };
+    config
+        .options
+        .insert("context_window".into(), 500_000.into());
+    let mut picker = PickerState::default();
+    picker.customizations.push(ModelCustomization {
+        name: "Review limit".into(),
+        scope: CustomizationScope::default(),
+        axis: Axis::Compaction,
+        native_id: "120000".into(),
+        label: Some("Early".into()),
+        semantic: None,
+        hidden: None,
+    });
+    let compaction = |config| {
+        tunings(&picker, config, &model)
+            .into_iter()
+            .find(|row| row.axis == Axis::Compaction)
+            .unwrap()
+    };
+    let pinned = compaction(&config)
+        .options
+        .into_iter()
+        .find(|option| option.apply.compaction_window_override().is_some())
+        .unwrap()
+        .apply;
+    assert_eq!(pinned.compaction_window_override(), Some(120_000));
+    assert!(
+        super::model_details(&pinned, Some(&model), &picker.customizations)
+            .iter()
+            .any(|label| label == "Early compact")
+    );
+    let reopened = compaction(&pinned);
+    assert!(reopened.choosable());
+    let restored = reopened
+        .options
+        .into_iter()
+        .find(|option| !option.selected && option.apply.compaction_window_override().is_none())
+        .unwrap()
+        .apply;
+    assert_eq!(restored, config);
+    assert!(
+        compaction(&restored)
+            .options
+            .iter()
+            .any(|option| option.selected && option.apply.compaction_window_override().is_none())
     );
 }
 
@@ -748,8 +947,10 @@ fn models_scroll_to_the_card_edge_behind_the_engine_bar() {
     let row = rect(app, first);
     assert!(row.y >= tab.bottom());
     app.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: row.center(),
-        delta: ScrollDelta {
+        delta: ScrollDelta::Pixels {
             x: 0.0,
             y: row.center().y - tab.center().y,
         },
@@ -761,6 +962,7 @@ fn models_scroll_to_the_card_edge_behind_the_engine_bar() {
     assert!(rect(app, first).contains(tab.center()));
 
     let pointer = |buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: tab.center(),
@@ -891,6 +1093,7 @@ fn mount_model_picker_in(
             Some(current),
             viewport,
             &super::ModelMenuFrame {
+                alternate: Vec::new(),
                 scroll: 0.0,
                 shortfall: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
@@ -1351,8 +1554,10 @@ fn scrolling_a_draft_with_images_shades_the_card_past_the_send_button() {
         (10000.0, true, false),
     ] {
         app.handle_input(&InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: scroll.center(),
-            delta: aqua_core::ScrollDelta { x: 0.0, y },
+            delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y },
         });
         app.build_frame().unwrap();
         owner.advance_edges(app, &theme, true, std::time::Instant::now());
@@ -1454,8 +1659,10 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
             (-1000.0, false, true),
         ] {
             mounted.app.handle_input(&InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-                delta: aqua_core::ScrollDelta { x: 0.0, y },
+                delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y },
             });
             mounted.app.build_frame().unwrap();
             owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
@@ -1515,7 +1722,8 @@ fn projects_scroll_behind_the_actions_inside_the_menu_and_return_to_the_top() {
         assert!(aqua_ui::events::dispatch_scroll(
             app.tree_mut(),
             first.center(),
-            aqua_core::ScrollDelta { x: 0.0, y },
+            aqua_core::ScrollDelta::Pixels { x: 0.0, y },
+            aqua_core::ScrollSource::Wheel,
         ));
         app.build_frame().unwrap();
     };
@@ -1527,6 +1735,7 @@ fn projects_scroll_behind_the_actions_inside_the_menu_and_return_to_the_top() {
     );
     let click = |app: &mut aqua::UiApp, position| {
         let pointer = |buttons| PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 1,
             kind: PointerKind::Mouse,
             position,
@@ -1593,8 +1802,10 @@ fn a_short_project_list_stays_clear_of_the_actions_without_scrolling() {
     let menu = rect("composer-project-menu");
     assert!(menu.y < actions.y && actions.bottom() <= first.y && last.bottom() <= menu.bottom());
     app.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: first.center(),
-        delta: aqua_core::ScrollDelta { x: 0.0, y: 200.0 },
+        delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y: 200.0 },
     });
     app.build_frame().unwrap();
     let row = keyed(app, "composer-project-project-0").unwrap();
@@ -1778,12 +1989,13 @@ fn row_inset(mounted: &Mounted, menu: &str, row: &str) -> (f32, f32) {
 }
 
 #[test]
-fn the_model_project_and_machine_menus_inset_their_rows_alike() {
+fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card() {
     use crate::composer::{
         hosts::host_choices,
         picker::{Menu, PickerState},
     };
     use artisan_api::{EngineConfig, EngineId, Model};
+    use editor_ui::tab_card::TAB_CARD_PADDING_PX;
 
     let mut fixture = ProjectsHost::with_projects(2);
     let machines = host_choices(&fixture.core);
@@ -1834,6 +2046,7 @@ fn the_model_project_and_machine_menus_inset_their_rows_alike() {
             Some(&config),
             viewport,
             &super::ModelMenuFrame {
+                alternate: Vec::new(),
                 scroll: 0.0,
                 shortfall: 0.0,
                 spied: Some(EngineId::Codex),
@@ -1850,6 +2063,7 @@ fn the_model_project_and_machine_menus_inset_their_rows_alike() {
         "composer-host-menu",
         &format!("composer-host-{machine}"),
     );
+    assert!((machine_row.0 - TAB_CARD_PADDING_PX).abs() < 0.01);
     for (name, mounted, menu, row) in [
         (
             "New project",
@@ -1972,11 +2186,15 @@ impl OpenModelMenu {
     }
 
     fn act(&mut self, action: ComposerAction) {
+        self.act_at(action, 0.0);
+    }
+
+    fn act_at(&mut self, action: ComposerAction, now: f64) {
         self.owner
             .dispatch_with_change(&mut self.fixture.core, action, None);
         let host = self.fixture.core.host(&self.fixture.id).unwrap();
         self.owner
-            .sync_model_options(&mut self.app, &ArtisanTheme::resolved(), host, 0.0)
+            .sync_model_options(&mut self.app, &ArtisanTheme::resolved(), host, now)
             .unwrap();
         self.app.build_frame().unwrap();
     }
@@ -1987,6 +2205,14 @@ impl OpenModelMenu {
 
     fn rect(&self, key: &str) -> aqua_core::Rect {
         self.app.tree().rect(self.node(key).unwrap()).unwrap()
+    }
+
+    fn drawn_card(&mut self, now: f64) -> aqua_core::Rect {
+        self.owner.advance_popups(&mut self.app, now).unwrap();
+        self.app.build_frame().unwrap();
+        let card = self.node("composer-model-tuning").unwrap();
+        let face = self.app.tree().get(card).unwrap().children[0];
+        self.app.tree().visual_rect(face).unwrap()
     }
 
     fn press(&mut self, key: NamedKey) -> Option<aqua_core::NodeId> {
@@ -2002,6 +2228,7 @@ impl OpenModelMenu {
     fn click_dismisses(&mut self, position: aqua_core::Point) -> bool {
         let event = InputEvent::PointerDown(
             aqua_core::PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
                 contact: 1,
                 kind: aqua_core::PointerKind::Mouse,
                 position,
@@ -2030,6 +2257,47 @@ fn model_options_open_beside_the_list_and_only_clicks_outside_both_close_them() 
     assert!(!open.click_dismisses(list.center()));
     assert!(open.click_dismisses(aqua_core::Point::new(890.0, 690.0)));
     assert_eq!(open.sent.borrow().as_slice(), [ComposerAction::ClosePicker]);
+}
+
+#[test]
+fn the_options_card_glides_between_models_and_turns_back_from_where_it_is_drawn() {
+    let mut open = OpenModelMenu::new();
+    let gpt = crate::composer::model_hover::ModelTarget {
+        id: "gpt-oss-120b-medium".into(),
+        ..argon()
+    };
+    open.show_argon_options();
+    let start = open.drawn_card(1.0);
+    open.act_at(ComposerAction::ShowModelOptions(gpt.clone()), 1.0);
+    assert_eq!(open.drawn_card(1.0), start, "leaves from the old card");
+    let end = open.rect(&gpt.row_key()).y;
+    let steps: Vec<_> = (1..25)
+        .map(|step| open.drawn_card(f64::from(step).mul_add(0.01, 1.0)).y)
+        .collect();
+    let distance = |y: f32| (y - end).abs();
+    assert!(
+        steps
+            .windows(2)
+            .all(|pair| distance(pair[1]) <= distance(pair[0]) + 0.01),
+        "{steps:?} runs straight to {end}"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|y| distance(*y) > 1.0 && (y - start.y).abs() > 1.0)
+    );
+    let there = open.drawn_card(1.3);
+    assert!((there.y - end).abs() < 0.01);
+    assert!((there.h - open.rect("composer-model-tuning").h).abs() < 0.01);
+
+    open.act_at(ComposerAction::ShowModelOptions(argon()), 2.0);
+    let midway = open.drawn_card(2.03);
+    open.act_at(ComposerAction::ShowModelOptions(gpt), 2.03);
+    let turned = open.drawn_card(2.03);
+    assert!((turned.y - midway.y).abs() < 0.01 && (turned.h - midway.h).abs() < 0.01);
+    assert!((midway.y - end).abs() > 1.0);
+    assert!((open.drawn_card(2.5).y - end).abs() < 0.01);
+    assert!(!open.owner.needs_animation(&open.app));
 }
 
 #[test]
@@ -2092,6 +2360,7 @@ fn moving_diagonally_into_the_open_options_keeps_them_and_stopping_short_switche
         open.owner.steer_model_options(
             &open.app,
             &InputEvent::PointerMove(aqua_core::PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
                 contact: 1,
                 kind: aqua_core::PointerKind::Mouse,
                 position,
@@ -2155,4 +2424,34 @@ fn a_setting_menu_opened_from_the_keyboard_starts_at_the_current_choice() {
     let record = open.app.tree().get(focused).unwrap();
     assert_eq!(record.semantics.role, aqua_core::Role::RadioButton);
     assert!(record.semantics.selected);
+}
+
+#[test]
+fn the_x_on_the_model_switch_warning_cancels_the_switch() {
+    use crate::composer::model_switch::{Compaction, SwitchChoice, SwitchPrompt};
+    let mut open = OpenModelMenu::new();
+    open.owner.controller.borrow_mut().switch_prompt = Some(SwitchPrompt {
+        config: artisan_api::EngineConfig::new(artisan_api::EngineId::Claude),
+        from: "Neon".into(),
+        to: "Argon".into(),
+        context_tokens: 400_000,
+        compaction: Compaction::Available,
+    });
+    let mut app = test_support::editor::ui::mounted(
+        900.0,
+        700.0,
+        Container::new()
+            .width(900.0)
+            .height(700.0)
+            .build()
+            .debug_selector("workspace-root"),
+    );
+    let theme = ArtisanTheme::resolved();
+    open.owner.sync_switch_dialog(&mut app, &theme);
+    app.build_frame().unwrap();
+    test_support::editor::ui::click(&mut app, "dialog-close");
+    assert_eq!(
+        open.sent.borrow().as_slice(),
+        [ComposerAction::ResolveSwitch(SwitchChoice::Cancel)]
+    );
 }

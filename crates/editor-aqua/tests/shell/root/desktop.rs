@@ -69,8 +69,8 @@ fn releasing_control_before_the_mapped_key_still_releases_the_remote_shortcut() 
     let to = InputEvent::KeyDown(key('k', Modifiers::LOGO));
     let mut keys = input::Keys::default();
     let mappings = [(
-        input::Chord::shortcut(&from).unwrap(),
-        input::Chord::shortcut(&to).unwrap(),
+        input::shortcut(&from).unwrap(),
+        input::shortcut(&to).unwrap(),
     )];
     let down = keys.action(&from, Keyboard::Native, &mappings);
     let up = keys.action(

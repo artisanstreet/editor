@@ -14,7 +14,7 @@ fn answer(source: &str, on_link: impl Fn(LinkAction) + 'static) -> aqua::UiApp {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, source).unwrap();
-    presenter.prepare_document(&engine).unwrap();
+    presenter.prepare_document().unwrap();
     let glyph: crate::ui::markdown::GlyphFactory = Rc::new(|_, _, _| ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let on_color: Rc<dyn Fn(ShowCopyMenu)> = Rc::new(|_| {});
@@ -27,6 +27,7 @@ fn answer(source: &str, on_link: impl Fn(LinkAction) + 'static) -> aqua::UiApp {
                 on_link: Some(&on_link),
                 on_color: Some(&on_color),
                 scope: None,
+                images: &[],
             },
             SelectionPlace {
                 document: SelectionDocumentId(1),
@@ -123,6 +124,7 @@ fn answer_headings_are_exposed_with_their_level() {
             | Role::Checkbox
             | Role::Switch
             | Role::RadioButton
+            | Role::TextArea
             | Role::TextField
             | Role::List
             | Role::ListBox
@@ -173,12 +175,16 @@ fn each_answer_paragraph_tells_assistive_tech_its_language() {
         "# Wie der Parser die einzelnen Wörter zerlegt und prüft\n\nDer Parser zerlegt den Text in einzelne Wörter und baut daraus einen Baum, den der Übersetzer anschließend prüft.\n\nThe parser splits the text into separate words and builds a tree that the compiler checks afterwards.\n\nOK",
         |_| {},
     );
+    let mut spoken = semantics(&app);
+    crate::ui::markdown::SpokenLanguages::default()
+        .read(aqua::prelude::AquaWindowId::new(1).unwrap(), &mut spoken);
     let language = |start: &str| {
-        semantics(&app)
-            .into_iter()
+        spoken
+            .iter()
             .find(|node| node.label.starts_with(start))
             .unwrap_or_else(|| panic!("{start:?} is in the answer"))
             .language
+            .clone()
     };
     assert_eq!(language("Wie der Parser").as_deref(), Some("de"));
     assert_eq!(language("Der Parser").as_deref(), Some("de"));

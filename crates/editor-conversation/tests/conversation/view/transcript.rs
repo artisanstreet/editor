@@ -91,6 +91,10 @@ fn open_tail(
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the landing is followed from its first row to the last paint"
+)]
 fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
     use crate::conversation::controller::Conversation;
     use crate::conversation::presentation::PresentationScope;
@@ -185,6 +189,7 @@ fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
         },
         true,
     );
+    conversation.finish_events(&stub.core);
     let current = conversation.rows.last().unwrap().1;
     assert_ne!(version, current);
     paint(current, false);

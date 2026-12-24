@@ -1,9 +1,9 @@
 use super::realize::{RowContext, RowOutput};
-use super::{Part, RealizeRowError, RowFactory, Staleness, media_width, user_bubble};
+use super::{Part, RealizeRowError, RowFactory, Staleness, user_bubble};
 use crate::conversation::fold::{self, Slot};
 use crate::conversation::live::LiveBinding;
 use crate::conversation::presentation::{
-    BodyError, BodyKey, BodyText, MarkdownOwners, MarkdownRender, PreparedProjectedRow,
+    BodyError, BodyKey, BodySource, BodyText, MarkdownOwners, MarkdownRender, PreparedProjectedRow,
 };
 use crate::conversation::view::reveal::{MountedReveal, RevealHandle};
 use aqua_ui::element::Element;
@@ -49,8 +49,8 @@ impl RowFactory {
             item: id.clone(),
             slot,
         };
-        let shape_count = self.shape_counts.get(&key).copied();
-        let sealed = shape_count.is_some_and(|count| block + 1 < count);
+        let shape = self.loaded.get(&key).map(|loaded| &loaded.source);
+        let sealed = shape.is_some_and(|shape| block + 1 < shape.len());
         let fresh =
             slot == Slot::Prose && row.model.ui.get(id).is_some_and(|ui| ui.fresh(self.now));
         if !(reveal.is_some() || (!running && !fresh)) {
@@ -63,20 +63,26 @@ impl RowFactory {
         };
         let live = self.prose_live(cx, id, running, saved)?;
         self.content_keyed
-            .set(shape_count.is_some() && (live.is_none() || sealed));
-        let live_source = live
+            .set(shape.is_some() && (live.is_none() || sealed));
+        let bytes = live
             .as_ref()
-            .map(|binding| self.live_text(&binding.text))
-            .or_else(|| {
-                saved
-                    .filter(|_| running)
-                    .map(|text| self.inline_text(item, text))
-            });
-        let source = live_source
-            .as_ref()
-            .map(BodyText::Streaming)
-            .or_else(|| saved.map(BodyText::Borrowed))
+            .map(|binding| binding.text.len_bytes())
+            .or_else(|| saved.map(str::len))
             .ok_or(RealizeRowError::Unavailable(Part::LiveSource))?;
+        let live_text = match (shape.filter(|shape| shape.source_bytes() == bytes), &live) {
+            (None, Some(binding)) => Some(self.live_text(&binding.text)),
+            (Some(_), _) | (None, None) => None,
+        };
+        let text = shape
+            .filter(|shape| shape.source_bytes() == bytes)
+            .map(BodySource::Shaped)
+            .or_else(|| live_text.as_deref().or(saved).map(BodySource::Text))
+            .ok_or(RealizeRowError::Unavailable(Part::LiveSource))?;
+        let source = match super::blobs::sent_images(item).len() {
+            _ if running => BodyText::Streaming(text),
+            0 => BodyText::Settled(text),
+            images => BodyText::Sent { text, images },
+        };
         self.begin_prose_reveal(reveal, item, running && !sealed);
         let body = ProseBody {
             key,
@@ -109,7 +115,7 @@ impl RowFactory {
             Some(engine) => engine,
             absent @ None => absent.insert(editor_ui::markdown::MarkdownEngine::new()),
         };
-        let shaped = self.shape_counts.contains_key(&body.key);
+        let shaped = self.loaded.contains_key(&body.key);
         let (count, revision) = match self.prepare_prose(&mut owners, engine, body, reveal)? {
             Preparation::Empty => {
                 drop(owners);
@@ -153,6 +159,7 @@ impl RowFactory {
                 body.live.clone().filter(|_| !body.sealed),
             )
         } else {
+            row_owner.inline_leaf.replace(Some(prepared.lease));
             prepared.row
         };
         out.batches = prepared.batches;
@@ -182,6 +189,53 @@ impl RowFactory {
         }
     }
 
+    pub(super) fn message_frame(
+        &self,
+        cx: &RowContext<'_>,
+        item: &Item,
+        slot: Slot,
+        element: Element,
+        position: editor_ui::chat_bubble::SegmentPosition,
+        empty: bool,
+    ) -> Element {
+        let RowContext {
+            row,
+            owner: row_owner,
+            ..
+        } = *cx;
+        if slot.is_bubble() {
+            let arrived = row.model.ui.get(&item.id).and_then(|ui| ui.arrived);
+            user_bubble(
+                element,
+                position,
+                empty,
+                if position.first() {
+                    self.user_attachments(cx, item)
+                } else {
+                    None
+                },
+                item,
+                self.bubble_arrival(row_owner, arrived),
+                &self.theme,
+            )
+        } else if self.assistant_bubble(slot) {
+            use editor_ui::chat_bubble::ChatBubbleSegment;
+            let segment = ChatBubbleSegment::new(self.theme, position, element)
+                .assistant()
+                .arrival(self.bubble_arrival(
+                    row_owner,
+                    row.model.ui.get(&item.id).and_then(|ui| ui.arrived),
+                ));
+            aqua_ui::element::Container::column()
+                .width(aqua_ui::style::Length::Pct(100.0))
+                .style(aqua_ui::style::Style::new().align(aqua_ui::AlignItems::START))
+                .child(segment.build())
+                .build()
+        } else {
+            element
+        }
+    }
+
     fn prose_frame(
         &self,
         cx: &RowContext<'_>,
@@ -189,30 +243,18 @@ impl RowFactory {
         element: Element,
         count: usize,
     ) -> Element {
-        let RowContext {
-            row,
-            owner: row_owner,
-            ..
-        } = *cx;
         let (item, block) = (body.item, body.block);
         let preview_notice = (block + 1 == count)
             .then(|| body.live.as_ref().and_then(LiveBinding::preview_notice))
             .flatten();
-        if body.key.slot.is_bubble() {
-            let arrived = row.model.ui.get(&item.id).and_then(|ui| ui.arrived);
-            user_bubble(
-                element,
-                block,
-                count,
-                body.source.as_str().is_empty(),
-                if block == 0 {
-                    self.user_attachments(row_owner, item)
-                } else {
-                    None
-                },
+        if body.key.slot.is_bubble() || self.assistant_bubble(body.key.slot) {
+            self.message_frame(
+                cx,
                 item,
-                self.bubble_arrival(row_owner, arrived),
-                &self.theme,
+                body.key.slot,
+                element,
+                editor_ui::chat_bubble::SegmentPosition::for_index(block, count),
+                body.source.source().is_empty(),
             )
         } else if let Some(notice) = preview_notice {
             aqua_ui::element::Container::new()
@@ -307,7 +349,10 @@ impl RowFactory {
                     }
                     let copy_source = super::super::source_actions::CopySource::from_parts(
                         body.live.as_ref().map(|binding| Arc::clone(&binding.text)),
-                        Arc::from(source.as_str()),
+                        match source.source() {
+                            BodySource::Text(text) => Arc::from(text),
+                            BodySource::Shaped(shape) => Arc::from(shape.source()),
+                        },
                     );
                     Ok(Preparation::Failed(
                         super::super::source_actions::failed_body(
@@ -344,11 +389,7 @@ impl RowFactory {
         if !owners.projected_leaf_is_current(&self.scope, body_key, block, &info) {
             return Err(RealizeRowError::Stale(Staleness::LeafGeometry));
         }
-        let width = media_width(
-            super::super::reading_width(width, self.theme.form),
-            slot,
-            info.list_depth,
-        );
+        let width = self.media_width(width, slot, info.list_depth, info.quote_depth);
         if width.is_nan() || width <= 0.0 {
             return Err(RealizeRowError::Unmeasured);
         }
@@ -370,7 +411,7 @@ impl RowFactory {
         let (body_key, item, source, block) = (
             body.key.clone(),
             body.item,
-            body.source.as_str(),
+            body.source.source(),
             body.block,
         );
         let slot = body_key.slot;
@@ -384,7 +425,13 @@ impl RowFactory {
         )?;
         let order = fold::selection_order(self.scope.agent.is_some(), item.position, slot);
         let id = item.id.to_string();
+        let images = self.inline_images(item);
         let services = HeatmapServices::new(self.theme);
+        let mut theme = self.theme;
+        if slot.is_bubble() && super::bubbles::outgoing(item) {
+            theme.colors.text = theme.colors.action_text;
+            theme.colors.link = theme.colors.action_text;
+        }
         let projected_span = editor_core::diagnostics::rebuild_stats::span("f_md_project");
         let prepared = owners.prepare_projected_row_with_geometry(
             &self.scope,
@@ -392,7 +439,7 @@ impl RowFactory {
                 key: body_key,
                 id: &id,
                 source,
-                theme: &self.theme,
+                theme: &theme,
                 tone: BodyTone::Foreground,
                 order: &order,
                 glyph: editor_ui::markdown::glyph_painter(),
@@ -404,6 +451,7 @@ impl RowFactory {
                     thread: self.scope.thread.clone(),
                 }),
                 heatmap: &services,
+                images: &images,
             },
             block,
             Some(&code),

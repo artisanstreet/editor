@@ -5,6 +5,7 @@ pub mod list;
 pub mod machines;
 pub mod overlay;
 pub mod picker;
+mod project_reads;
 pub mod usage;
 
 pub mod avatar;

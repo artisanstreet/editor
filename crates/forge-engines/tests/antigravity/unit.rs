@@ -472,8 +472,8 @@ struct Replayed {
 }
 
 impl Replayed {
-    fn start(case: &str, model: &str, effort: &str, gates: &[&str]) -> (Self, Vec<std::fs::File>) {
-        use crate::{Harness as _, RunIo, Turn, UserInput};
+    fn prepare(case: &str, model: &str, effort: &str) -> (tempfile::TempDir, crate::Turn) {
+        use crate::{Turn, UserInput};
         use artisan_api::{EngineConfig, EngineId, ThreadId};
         let dir = tempfile::tempdir().unwrap();
         let engine = dir
@@ -487,14 +487,6 @@ impl Replayed {
             dir.path().join("transcript.jsonl"),
         )
         .unwrap();
-        let held = gates
-            .iter()
-            .map(|name| {
-                let file = std::fs::File::create(dir.path().join(format!("{name}.gate"))).unwrap();
-                file.lock().unwrap();
-                file
-            })
-            .collect();
         let turn = Turn {
             thread_id: ThreadId::new(),
             engine: EngineId::Antigravity,
@@ -515,6 +507,20 @@ impl Replayed {
             launch: crate::Launch::default(),
             trace_dir: None,
         };
+        (dir, turn)
+    }
+
+    fn start(case: &str, model: &str, effort: &str, gates: &[&str]) -> (Self, Vec<std::fs::File>) {
+        use crate::{Harness as _, RunIo};
+        let (dir, turn) = Self::prepare(case, model, effort);
+        let held = gates
+            .iter()
+            .map(|name| {
+                let file = std::fs::File::create(dir.path().join(format!("{name}.gate"))).unwrap();
+                file.lock().unwrap();
+                file
+            })
+            .collect();
         let (_inputs, inbox) = tokio::sync::mpsc::channel(8);
         let (events, received) = tokio::sync::mpsc::channel(256);
         let running = tokio::spawn(super::AntigravityHarness.run(
@@ -1780,7 +1786,7 @@ fn a_long_script_is_titled_by_its_summary_and_keeps_the_whole_command() {
     let artisan_api::ToolKind::Shell { command, .. } = tool else {
         panic!("the command row is not a shell row: {tool:?}");
     };
-    assert_eq!(command.inline(), Some(script.as_str()));
+    assert_eq!(command.shown(), Some(script.as_str()));
 }
 
 #[test]
@@ -1795,6 +1801,168 @@ fn a_long_script_without_a_summary_is_not_titled_by_its_own_text() {
         "rawInput": { "CommandLine": script },
     }));
     assert_eq!(title, None);
+}
+
+fn mcp_rows(servers: &[&str], updates: Vec<Value>) -> Vec<(Option<String>, artisan_api::ToolKind)> {
+    let mut decoder = Decoder::serving(servers.iter().map(|server| (*server).to_owned()));
+    updates
+        .into_iter()
+        .flat_map(|update| decoder.update(change(update), Instant::now()))
+        .filter_map(|event| {
+            if let EngineEvent::Item {
+                kind: artisan_api::ItemKind::Tool { title, tool, .. },
+                ..
+            } = event
+            {
+                Some((title, tool))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn mcp_update(name: &str, status: &str, input: &Value) -> Value {
+    serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_8669259549384317672",
+        "name": name,
+        "args": input,
+        "status": status,
+        "kind": "other",
+        "title": format!("Run {name}"),
+        "rawInput": input,
+    })
+}
+
+#[test]
+fn an_mcp_call_is_a_row_of_its_server_and_tool_titled_by_its_summary() {
+    let input =
+        serde_json::json!({ "pageId": 13, "toolSummary": "Take a11y snapshot of web preview" });
+    let rows = mcp_rows(
+        &["helium", "artisan"],
+        vec![
+            mcp_update("mcp_helium_take_snapshot", "in_progress", &input),
+            mcp_update("mcp_helium_take_snapshot", "completed", &input),
+        ],
+    );
+    for (title, tool) in rows {
+        assert_eq!(title.as_deref(), Some("Take a11y snapshot of web preview"));
+        assert_eq!(
+            tool,
+            artisan_api::ToolKind::Mcp {
+                server: "helium".to_owned(),
+                tool: "take_snapshot".to_owned(),
+                input: Some(input.to_string().into()),
+            }
+        );
+    }
+}
+
+#[test]
+fn an_mcp_call_without_a_summary_drops_the_run_title() {
+    let rows = mcp_rows(
+        &["artisan"],
+        vec![mcp_update(
+            "mcp_artisan_list_skills",
+            "in_progress",
+            &serde_json::json!({}),
+        )],
+    );
+    assert_eq!(
+        rows,
+        vec![(
+            None,
+            artisan_api::ToolKind::Mcp {
+                server: "artisan".to_owned(),
+                tool: "list_skills".to_owned(),
+                input: None,
+            }
+        )]
+    );
+}
+
+#[test]
+fn artisan_calls_leave_their_title_to_the_thread_they_name() {
+    let rows = mcp_rows(
+        &["artisan"],
+        vec![mcp_update(
+            "mcp_artisan_read_thread",
+            "in_progress",
+            &serde_json::json!({
+                "thread": "01a248c5-7545-7c60-ace0-38a998166fc5",
+                "toolSummary": "Read Artisan editor data transport thread",
+            }),
+        )],
+    );
+    assert_eq!(rows[0].0, None);
+    assert!(
+        matches!(&rows[0].1, artisan_api::ToolKind::Mcp { server, tool, .. } if server == "artisan" && tool == "read_thread"),
+        "{:?}",
+        rows[0].1
+    );
+}
+
+#[test]
+fn a_server_whose_name_holds_an_underscore_keeps_its_whole_name() {
+    let rows = mcp_rows(
+        &["artisan", "artisan_browser"],
+        vec![mcp_update(
+            "mcp_artisan_browser_take_snapshot",
+            "in_progress",
+            &serde_json::json!({}),
+        )],
+    );
+    let artisan_api::ToolKind::Mcp { server, tool, .. } = &rows[0].1 else {
+        panic!("the call is not an MCP row: {:?}", rows[0].1);
+    };
+    assert_eq!(
+        (server.as_str(), tool.as_str()),
+        ("artisan_browser", "take_snapshot")
+    );
+}
+
+#[test]
+fn an_mcp_call_keeps_its_identity_when_a_later_update_omits_the_name() {
+    let rows = mcp_rows(
+        &["helium"],
+        vec![
+            mcp_update(
+                "mcp_helium_click",
+                "in_progress",
+                &serde_json::json!({ "uid": "1_2" }),
+            ),
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_8669259549384317672",
+                "status": "completed",
+                "kind": "other",
+                "title": "Run mcp_helium_click",
+                "rawOutput": "clicked",
+            }),
+        ],
+    );
+    let artisan_api::ToolKind::Mcp { server, tool, .. } = &rows[1].1 else {
+        panic!("the finished call is not an MCP row: {:?}", rows[1].1);
+    };
+    assert_eq!((server.as_str(), tool.as_str()), ("helium", "click"));
+}
+
+#[test]
+fn built_in_tools_without_the_mcp_prefix_stay_plain_tool_rows() {
+    let rows = mcp_rows(
+        &["helium"],
+        vec![mcp_update(
+            "update_steps",
+            "in_progress",
+            &serde_json::json!({ "steps": [] }),
+        )],
+    );
+    assert!(
+        matches!(&rows[0].1, artisan_api::ToolKind::Other { name, .. } if name == "update_steps"),
+        "{:?}",
+        rows[0].1
+    );
 }
 
 fn long_script() -> String {
@@ -1828,9 +1996,6 @@ fn background_notifications_never_stream_as_the_assistants_words() {
     let notice = "USER_INTERVENTION: Wait for the build!\nuser\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-13T07:03:54Z sender=build/task-467 priority=MESSAGE_PRIORITY_HIGH content=Task finished\nCommand output:\nCompiling aqua\n</SYSTEM_MESSAGE>";
     let reply = format!("Waiting for the build.\n{notice}\nBuild passed.");
     let expected = "Waiting for the build.\n\nBuild passed.";
-    let mut saved = reply.clone();
-    super::clean_saved_reply(&mut saved);
-    assert_eq!(saved, expected);
     for split in 0..=reply.len() {
         let mut turn = Turn::prompt();
         let (first, second) = reply.split_at(split);
@@ -1870,5 +2035,37 @@ fn prose_that_resembles_a_notification_survives_message_boundaries() {
     assert_eq!(
         turn.messages(),
         [(prose.to_owned(), artisan_api::Phase::Final)]
+    );
+}
+
+#[tokio::test]
+async fn maintenance_uses_a_fresh_session_and_returns_only_the_answer_and_usage() {
+    use crate::Harness as _;
+    let (_dir, mut turn) = Replayed::prepare("adjustable-effort", "gemini-3.8-flash", "low");
+    turn.session_id = Some("previous-chat".into());
+    let reply = tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        super::AntigravityHarness.maintenance(turn, tokio_util::sync::CancellationToken::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(reply.text, "pong");
+    assert_eq!(reply.usage.input, 8949);
+    assert_eq!(reply.usage.output, 1);
+}
+
+#[tokio::test]
+async fn a_tool_call_aborts_an_antigravity_maintenance_turn_even_on_a_full_access_profile() {
+    use crate::Harness as _;
+    let (_dir, turn) = Replayed::prepare("background-wake", "gemini-3.8-flash", "low");
+    let result = tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        super::AntigravityHarness.maintenance(turn, tokio_util::sync::CancellationToken::new()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result, Err(crate::SideQueryError::Antigravity{source,..}) if matches!(*source,super::SummaryError::Interaction))
     );
 }

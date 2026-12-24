@@ -114,11 +114,15 @@ pub(super) fn refused_as_removed(error: &NetworkError) -> bool {
     error.core_code() == Some("unauthorized")
 }
 
-pub(super) fn show(core: Option<&str>) -> Result<(), ShowError> {
+pub(super) fn show(core: Option<&str>, json: bool) -> Result<(), ShowError> {
     let account = load_account(&account_path().map_err(ReadAccountError::from)?)
         .map_err(ReadAccountError::from)?;
     let report = AccountReport::of(account.clone());
     let Some(client) = machine_client(core, &account).map_err(ShowError::Client)? else {
+        if json {
+            crate::report::write(&report);
+            return Ok(());
+        }
         crate::ui::print("This computer isn't paired. Run `ae account login` to pair it.");
         return Ok(());
     };
@@ -131,13 +135,24 @@ pub(super) fn show(core: Option<&str>) -> Result<(), ShowError> {
                 .into_iter()
                 .find(|machine| machine.id == client.machine_id())
                 .map_or_else(|| client.machine_id().to_owned(), |machine| machine.label);
-            crate::ui::print(format_args!("{label} is {report}."));
+            if json {
+                crate::report::write(&report);
+            } else {
+                crate::ui::print(format_args!("{label} is {report}."));
+            }
+        }
+        Err(error) if refused_as_removed(&error) && json => {
+            crate::report::write(&serde_json::json!({"state": "removed"}));
         }
         Err(error) if refused_as_removed(&error) => crate::ui::print(
             "This computer was removed from its account. Run `ae account login` to pair it again.",
         ),
         Err(error) => {
-            crate::ui::print(format_args!("This computer is {report}."));
+            if json {
+                crate::report::write(&serde_json::json!({"state": "unverified", "local": report}));
+            } else {
+                crate::ui::print(format_args!("This computer is {report}."));
+            }
             crate::ui::warning(format_args!(
                 "Couldn't check that with the account: {}",
                 diagnostics::chain(&error)

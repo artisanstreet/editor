@@ -31,13 +31,20 @@ const GROUP_GAP: f32 = 36.0;
 const INSET: f32 = 16.0;
 const LABEL: Type = Type::sans(14.4, 20.0, 400);
 
-const TOOLS: [(SettingsPage, Icon); 10] = [
+const TOOLS: &[(SettingsPage, Icon)] = &[
     (SettingsPage::General, Icon::Gear),
     (SettingsPage::Account, Icon::User),
     (SettingsPage::About, Icon::Info),
     (SettingsPage::Hosts, Icon::Laptop),
+    (SettingsPage::RemoteDesktops, Icon::Terminal),
+    (SettingsPage::Experiments, Icon::Terminal),
+    (SettingsPage::Daemon, Icon::Messages),
+    (SettingsPage::DaemonModels, Icon::Tool),
+    (SettingsPage::DaemonActivity, Icon::FileText),
     (SettingsPage::Threads, Icon::Messages),
     (SettingsPage::GlobalPrompt, Icon::FileText),
+    (SettingsPage::Memory, Icon::Brain),
+    #[cfg(not(target_arch = "wasm32"))]
     (SettingsPage::Speech, Icon::Microphone),
     (
         SettingsPage::Section(SettingsSection::McpServers),
@@ -170,11 +177,14 @@ pub fn build(
             )
             .build()
     };
+    let daemon = host.is_some_and(|host| host.switch(editor_core::HostSwitch::Daemon));
     let tools = TOOLS
         .iter()
+        .filter(|(page, _)| page.available(daemon))
         .filter(|(page, _)| {
-            *page != SettingsPage::Hosts
-                || host.is_none_or(|host| host.id != editor_core::HostId::local())
+            (*page != SettingsPage::Hosts
+                || host.is_none_or(|host| host.id != editor_core::HostId::local()))
+                && (*page != SettingsPage::RemoteDesktops || !cfg!(target_arch = "wasm32"))
         })
         .map(|&(page, icon)| Entry {
             page,
@@ -186,6 +196,7 @@ pub fn build(
         .width(Length::Pct(100.0))
         .style(
             Style::new()
+                .flex_shrink(0.0)
                 .gap(GROUP_GAP)
                 .padding_insets(aqua_core::Insets {
                     left: INSET,
@@ -198,8 +209,10 @@ pub fn build(
         .children((!engines.is_empty()).then(|| group(engines)))
         .build();
     Scroll::new()
+        .preserve_offset(true)
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
+        .style(Style::new().column())
         .child(rail)
         .build()
         .with_key("settings-dialog-nav")

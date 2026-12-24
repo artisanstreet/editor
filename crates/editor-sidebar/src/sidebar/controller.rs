@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
 use artisan_api::{Project, ProjectId, ThreadId, Timestamp};
@@ -11,10 +12,12 @@ use editor_core::{
 };
 
 use super::geometry::{
-    HistoryPane, PageDirection, PageLoad, PageState, PaneDistances, PaneViewports, ThreadPane,
+    OlderThreads, PageDirection, PageLoad, PageState, PaneDistances, PaneViewport, PaneViewports,
+    ThreadPane, page_direction,
 };
-use super::list::Lists;
+use super::list::{HitRow, Lists, RowState, Scene};
 use super::picker::{self, FolderPicker};
+use super::project_reads::ProjectReads;
 use super::row::rename_value;
 
 const MIN_TEXT_QUERY: usize = 3;
@@ -33,6 +36,11 @@ enum Completion {
         picker: PickerIdentity,
         result: Result<Project, picker::OperationError>,
     },
+    RemoveProject {
+        key: CompletionKey,
+        project: ProjectId,
+        error: CallError,
+    },
     Search {
         key: CompletionKey,
         query: String,
@@ -42,7 +50,7 @@ enum Completion {
 
 struct TextHits {
     query: String,
-    rows: Vec<super::list::HitRow>,
+    rows: std::rc::Rc<[HitRow]>,
     gap: Option<SearchGap>,
 }
 
@@ -69,8 +77,65 @@ pub enum TextSearchStatus<'a> {
     Failed(&'a editor_core::Problem),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum ThreadChange<'a> {
+    None,
+    Thread(&'a HostId, &'a ThreadId),
+    Repositories,
+    Any,
+}
+
+#[derive(Default)]
+struct Moved {
+    threads: BTreeSet<(HostId, ThreadId)>,
+    repositories: bool,
+}
+
+impl Moved {
+    fn note(&mut self, change: ThreadChange<'_>) {
+        match change {
+            ThreadChange::Thread(host, thread) => {
+                self.threads.insert((host.clone(), thread.clone()));
+            }
+            ThreadChange::Repositories => self.repositories = true,
+            ThreadChange::None | ThreadChange::Any => {}
+        }
+    }
+}
+
+enum Unsynced {
+    Unreported,
+    Reported(Moved),
+    Any,
+}
+
+impl Unsynced {
+    fn report(&mut self, change: ThreadChange<'_>) {
+        match (&mut *self, change) {
+            (Self::Any, _) => {}
+            (_, ThreadChange::Any) => *self = Self::Any,
+            (Self::Reported(moved), change) => moved.note(change),
+            (Self::Unreported, change) => {
+                let mut moved = Moved::default();
+                moved.note(change);
+                *self = Self::Reported(moved);
+            }
+        }
+    }
+}
+
+struct RowLook {
+    theme: editor_ui::theme::ArtisanTheme,
+    reduced_motion: bool,
+    epoch: u64,
+}
+
+static NEXT_ROW_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+type RowEmitter = std::rc::Rc<dyn Fn(super::view::ViewAction)>;
+
 struct SyncState {
-    dirty: bool,
+    unsynced: Unsynced,
     restart_search: bool,
     synced_revision: Option<u64>,
     sync_count: u64,
@@ -79,11 +144,18 @@ struct SyncState {
 impl SyncState {
     const fn new() -> Self {
         Self {
-            dirty: true,
+            unsynced: Unsynced::Any,
             restart_search: false,
             synced_revision: None,
             sync_count: 0,
         }
+    }
+}
+
+const fn pane_of(face: super::faces::Face) -> ThreadPane {
+    match face {
+        super::faces::Face::Working => ThreadPane::Inbox,
+        super::faces::Face::Settled => ThreadPane::Settled,
     }
 }
 
@@ -93,12 +165,9 @@ pub struct Sidebar {
     pub open: Option<ThreadId>,
     pub lists: Lists,
     pub search: std::rc::Rc<std::cell::RefCell<editor_ui::text::Editor>>,
-    pub(crate) history_open: bool,
-    pub history_fraction: f32,
     pub thread_turn: super::faces::Turn,
     thread_gesture: super::faces::Gesture,
     pub(super) thread_press: super::row::ThreadPress,
-    history_motion: Option<(web_time::Instant, f32)>,
     motion_live: bool,
     pub(crate) rail_motion: super::rail::RailMotion,
     pub threads_edges: editor_ui::scroll_edge::ScrollEdges,
@@ -108,9 +177,12 @@ pub struct Sidebar {
         >,
     >,
     thread_viewports: PaneViewports,
+    row_look: std::cell::RefCell<Option<RowLook>>,
+    pub(super) drawn_lists: super::view::DrawnLists,
+    row_emitter: std::rc::Rc<std::cell::RefCell<Option<RowEmitter>>>,
     pub error: Option<editor_core::Problem>,
-    pub(crate) menu: Option<ThreadMenu>,
-    pub(crate) menu_generation: u64,
+    pub(crate) menu: Option<RowMenu>,
+    pub menu_generation: u64,
     pub rename: Option<ThreadTarget>,
     pub rename_generation: u64,
     pub(super) drag: Option<(HostId, HostInstance, ThreadId)>,
@@ -124,9 +196,9 @@ pub struct Sidebar {
     actions: CompletionScope,
     text_results: TextResults,
     completions: Delivery<Completion>,
-    workspace_background: bool,
     sync_state: SyncState,
-    left_out: std::collections::BTreeSet<HostId>,
+    left_out: BTreeSet<HostId>,
+    project_reads: ProjectReads,
 }
 
 #[derive(Clone, Debug)]
@@ -136,7 +208,7 @@ pub enum SidebarEffect {
         offset: aqua_core::Point,
     },
     HideDragPreview,
-    Reveal(super::list::HitRow),
+    Reveal(HitRow),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,11 +230,37 @@ pub struct ThreadMenu {
     pub(crate) position: aqua_core::Point,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectMenuStage {
+    Actions,
+    ConfirmingRemoval,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectMenu {
+    pub(crate) group: super::grouping::GroupKey,
+    pub(crate) label: String,
+    pub(crate) position: aqua_core::Point,
+    pub(crate) stage: ProjectMenuStage,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowMenu {
+    Thread(ThreadMenu),
+    Project(ProjectMenu),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickerIdentity {
     host: HostId,
     instance: HostInstance,
     generation: u64,
+}
+
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Sidebar {
@@ -186,6 +284,8 @@ impl Sidebar {
         theme: &editor_ui::theme::ArtisanTheme,
         reduced_motion: bool,
     ) -> super::view::ThreadVisualFactory {
+        let reduced_motion =
+            reduced_motion || theme.interaction.motion == editor_ui::theme::Motion::Reduced;
         let pulses = std::rc::Rc::clone(&self.working_pulses);
         let theme = *theme;
         let truncate: super::row::TruncatedText = std::rc::Rc::new(
@@ -202,7 +302,7 @@ impl Sidebar {
                     .debug_selector(selector)
             },
         );
-        std::rc::Rc::new(move |row, image, host| {
+        std::rc::Rc::new(move |row, title| {
             let id = (row.host.clone(), row.id.clone());
             let pulses = std::rc::Rc::clone(&pulses);
             let pulse: super::row::WorkingPulse = std::rc::Rc::new(move |child| {
@@ -210,15 +310,48 @@ impl Sidebar {
                     .borrow_mut()
                     .entry(id.clone())
                     .or_default()
-                    .wrap(child, false)
+                    .wrap(child, reduced_motion)
             });
-            super::row::visual_factory(&theme, reduced_motion, std::rc::Rc::clone(&truncate), pulse)(
-                row, image, host,
-            )
+            super::row::visual_factory(&theme, std::rc::Rc::clone(&truncate), pulse)(row, title)
         })
     }
 
-    pub fn new(workspace_background: bool) -> Self {
+    pub(super) fn row_epoch(
+        &self,
+        theme: &editor_ui::theme::ArtisanTheme,
+        reduced_motion: bool,
+    ) -> u64 {
+        let mut look = self.row_look.borrow_mut();
+        match &*look {
+            Some(look) if look.reduced_motion == reduced_motion && look.theme == *theme => {
+                look.epoch
+            }
+            Some(_) | None => {
+                let epoch = NEXT_ROW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                *look = Some(RowLook {
+                    theme: *theme,
+                    reduced_motion,
+                    epoch,
+                });
+                epoch
+            }
+        }
+    }
+
+    pub(super) fn row_emit(&self, emit: RowEmitter) -> RowEmitter {
+        self.row_emitter.replace(Some(emit));
+        let current = std::rc::Rc::clone(&self.row_emitter);
+        std::rc::Rc::new(move |action| {
+            let emit = current
+                .borrow()
+                .as_ref()
+                .map(std::rc::Rc::clone)
+                .expect("invariant: a thread row is drawn with an emitter");
+            emit(action);
+        })
+    }
+
+    pub fn new() -> Self {
         Self {
             host: None,
             host_instance: None,
@@ -228,17 +361,17 @@ impl Sidebar {
                 "",
                 editor_ui::text::Mode::SingleLine,
             ))),
-            history_open: false,
-            history_fraction: 0.0,
             thread_turn: super::faces::Turn::default(),
             thread_gesture: super::faces::Gesture::Idle,
             thread_press: std::rc::Rc::default(),
-            history_motion: None,
             motion_live: false,
             rail_motion: super::rail::RailMotion::default(),
             threads_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             working_pulses: std::rc::Rc::default(),
             thread_viewports: PaneViewports::default(),
+            row_look: std::cell::RefCell::default(),
+            drawn_lists: super::view::DrawnLists::default(),
+            row_emitter: std::rc::Rc::default(),
             error: None,
             menu: None,
             menu_generation: 0,
@@ -257,21 +390,25 @@ impl Sidebar {
             completions: Delivery::new(
                 NonZeroUsize::new(64).expect("invariant: the completion capacity is non-zero"),
             ),
-            workspace_background,
             sync_state: SyncState::new(),
-            left_out: std::collections::BTreeSet::new(),
+            left_out: BTreeSet::new(),
+            project_reads: ProjectReads::default(),
         }
     }
 
-    pub fn leave_out(&mut self, hosts: &std::collections::BTreeSet<HostId>) {
+    pub fn leave_out(&mut self, hosts: &BTreeSet<HostId>) {
         if self.left_out != *hosts {
             self.left_out.clone_from(hosts);
             self.mark_dirty();
         }
     }
 
-    pub const fn mark_dirty(&mut self) {
-        self.sync_state.dirty = true;
+    pub fn mark_dirty(&mut self) {
+        self.threads_changed(ThreadChange::Any);
+    }
+
+    pub fn threads_changed(&mut self, change: ThreadChange<'_>) {
+        self.sync_state.unsynced.report(change);
     }
 
     #[must_use]
@@ -286,14 +423,6 @@ impl Sidebar {
     pub fn host_data<'a>(&self, core: &'a Core) -> Option<&'a editor_core::HostData> {
         let (id, instance) = self.host.as_ref().zip(self.host_instance)?;
         core.host_if_instance(id, instance)
-    }
-
-    pub(crate) fn screen<'a>(&self, core: &'a Core) -> &'a Screen {
-        if self.workspace_background {
-            core.workspace_screen()
-        } else {
-            core.screen()
-        }
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -335,15 +464,10 @@ impl Sidebar {
         }
     }
 
-    fn reconcile_target(&mut self, core: &Core, allow_text_search: bool) {
+    fn reconcile_target(&mut self, core: &Core, allow_text_search: bool) -> bool {
         let host = core.active_host().map(|host| host.id.clone());
         let instance = core.active_host().map(editor_core::HostData::instance);
-        let screen = if self.workspace_background {
-            core.workspace_screen()
-        } else {
-            core.screen()
-        };
-        let open = match screen {
+        let open = match core.workspace_screen() {
             Screen::Thread { thread, .. } => Some(thread.clone()),
             Screen::Home
             | Screen::NewThread { .. }
@@ -354,6 +478,7 @@ impl Sidebar {
             | Screen::Usage => None,
         };
         let host_changed = self.host != host || self.host_instance != instance;
+        let mut changed = host_changed || self.open != open;
         if host_changed {
             if self.drag.take().is_some() {
                 self.effects.push(SidebarEffect::HideDragPreview);
@@ -362,14 +487,13 @@ impl Sidebar {
             self.menu = None;
             self.rename = None;
             self.error = None;
-            self.thread_viewports = PaneViewports::default();
             self.thread_turn = super::faces::Turn::default();
             self.thread_gesture = super::faces::Gesture::Idle;
             self.thread_press = std::rc::Rc::default();
             self.text_search.cancel();
             self.text_results = TextResults::Idle;
             self.actions.renew();
-            self.sync_state.dirty = true;
+            self.mark_dirty();
         }
         if self.picker.as_ref().is_some_and(|picker| {
             let key = &picker.identity;
@@ -378,7 +502,8 @@ impl Sidebar {
         }) {
             self.picker = None;
             self.browse_task = None;
-            self.sync_state.dirty = true;
+            self.mark_dirty();
+            changed = true;
         }
         self.host = host;
         self.host_instance = instance;
@@ -393,31 +518,53 @@ impl Sidebar {
         } else if allow_text_search && std::mem::take(&mut self.sync_state.restart_search) {
             self.search_text(core);
         }
+        changed
     }
 
     pub fn sync(&mut self, core: &Core, now: Timestamp) {
         self.reconcile_target(core, true);
-        let query = self.search.borrow().text().to_owned();
-        self.lists = Lists::combined(
-            core.hosts()
-                .map(|(_, host)| host)
-                .filter(|host| !self.left_out.contains(&host.id)),
-            self.host.as_ref().zip(self.open.as_ref()),
+        self.mark_dirty();
+        self.sync_lists(core, now);
+    }
+
+    fn sync_lists(&mut self, core: &Core, now: Timestamp) -> bool {
+        let hosts: Vec<_> = core
+            .hosts()
+            .map(|(_, host)| host)
+            .filter(|host| !self.left_out.contains(&host.id))
+            .collect();
+        let search = self.search.borrow();
+        let scene = Scene {
+            selected: self.host.as_ref().zip(self.open.as_ref()),
+            query: search.text(),
             now,
-        )
-        .searched(&query);
-        if let TextResults::Found(hits) = &self.text_results
-            && hits.query == query.trim()
-        {
-            self.lists.hits.clone_from(&hits.rows);
+        };
+        let listed = match std::mem::replace(&mut self.sync_state.unsynced, Unsynced::Unreported) {
+            Unsynced::Reported(moved) => {
+                let regrouped = moved.repositories && self.lists.follow_repositories(&hosts);
+                self.lists.update(&hosts, &moved.threads, scene) || regrouped
+            }
+            Unsynced::Any | Unsynced::Unreported => self.lists.reconcile(&hosts, scene),
+        };
+        let found = self.lists.show_hits(match &self.text_results {
+            TextResults::Found(hits) if hits.query == scene.query.trim() => Some(&hits.rows),
+            TextResults::Idle
+            | TextResults::Searching(_)
+            | TextResults::Found(_)
+            | TextResults::Failed { .. } => None,
+        });
+        if listed {
+            self.working_pulses
+                .borrow_mut()
+                .retain(|(host, thread), _| {
+                    self.lists
+                        .row(host, thread)
+                        .is_some_and(|row| row.state == RowState::Working)
+                });
         }
-        let working = self.lists.working();
-        self.working_pulses
-            .borrow_mut()
-            .retain(|id, _| working.contains(id));
-        self.sync_state.dirty = false;
         self.sync_state.synced_revision = Some(core.state_revision());
         self.sync_state.sync_count = self.sync_state.sync_count.saturating_add(1);
+        listed || found
     }
 
     fn finish_text_search(
@@ -430,11 +577,7 @@ impl Sidebar {
             Ok(page) => {
                 self.text_results = TextResults::Found(TextHits {
                     query,
-                    rows: page
-                        .hits
-                        .iter()
-                        .filter_map(super::list::HitRow::of)
-                        .collect(),
+                    rows: page.hits.iter().filter_map(HitRow::of).collect(),
                     gap: match page.coverage {
                         artisan_api::SearchCoverage::Complete => None,
                         artisan_api::SearchCoverage::Indexing => Some(SearchGap::Indexing),
@@ -522,10 +665,24 @@ impl Sidebar {
                         }
                     }
                 }
+                Completion::RemoveProject {
+                    key,
+                    project,
+                    error,
+                } if self.actions.accepts(core, &key) => {
+                    accepted = true;
+                    let host = key.host();
+                    tracing::error!(%host, %project, error = %diagnostics::chain(&error), "removing a project failed");
+                    self.error = Some(editor_core::Problem::calling_forge(
+                        "Couldn't remove this project.",
+                        &error,
+                    ));
+                }
                 Completion::Action { .. }
                 | Completion::Browse { .. }
                 | Completion::Search { .. }
-                | Completion::Create { .. } => {}
+                | Completion::Create { .. }
+                | Completion::RemoveProject { .. } => {}
             }
         }
         if accepted {
@@ -536,29 +693,45 @@ impl Sidebar {
 
     pub fn drain(&mut self, core: &mut Core, now: Timestamp) -> bool {
         let completions = self.completions.drain();
-        let tick_due = self.lists.next_tick.is_some_and(|at| at <= now);
-        let core_changed = self.sync_state.synced_revision != Some(core.state_revision());
-        let needs_sync = self.sync_state.dirty || core_changed || tick_due;
-        if !needs_sync && completions.is_empty() {
-            return false;
+        let retry_moved = self.project_reads.follow(core);
+        if self.sync_state.synced_revision != Some(core.state_revision())
+            && matches!(self.sync_state.unsynced, Unsynced::Unreported)
+        {
+            self.mark_dirty();
         }
-        let before = super::view::visible_state(self, core);
-        self.reconcile_target(core, true);
+        if self.lists.next_tick().is_some_and(|at| at <= now) {
+            self.threads_changed(ThreadChange::None);
+        }
+        if completions.is_empty() && matches!(self.sync_state.unsynced, Unsynced::Unreported) {
+            return retry_moved;
+        }
+        let load = super::view::visible_load_state(self, core);
+        let retargeted = self.reconcile_target(core, true);
         let accepted = self.apply_completions(core, completions);
-        if needs_sync || accepted || self.sync_state.dirty {
-            self.sync(core, now);
-        }
+        let projects_moved = match &self.sync_state.unsynced {
+            Unsynced::Unreported => false,
+            Unsynced::Reported(moved) => moved.repositories,
+            Unsynced::Any => true,
+        };
+        let listed = match self.sync_state.unsynced {
+            Unsynced::Unreported => false,
+            Unsynced::Reported(_) | Unsynced::Any => self.sync_lists(core, now),
+        };
+        let retry_moved = retry_moved | (projects_moved && self.read_shown_projects(core));
         self.page_at_viewport(core, false);
-        before != super::view::visible_state(self, core)
+        retargeted
+            || accepted
+            || listed
+            || retry_moved
+            || load != super::view::visible_load_state(self, core)
     }
 
     pub fn drain_hidden(&mut self, core: &mut Core) -> bool {
         let completions = self.completions.drain();
-        if completions.is_empty() {
-            return false;
-        }
+        let shown = (self.host_instance, self.open.clone());
         self.reconcile_target(core, false);
-        self.apply_completions(core, completions)
+        let changed = shown.0 != self.host_instance || shown.1 != self.open;
+        self.apply_completions(core, completions) || changed
     }
 
     pub fn open_thread(&self, core: &mut Core, thread: ThreadId) {
@@ -611,6 +784,53 @@ impl Sidebar {
         );
     }
 
+    pub(crate) fn project_members(
+        &self,
+        core: &Core,
+        group: &super::grouping::GroupKey,
+    ) -> BTreeSet<(HostId, ProjectId)> {
+        if core.daemon_enabled() {
+            return super::grouping::conversation_groups(core)
+                .into_iter()
+                .filter_map(|(member, identity)| (&identity.key == group).then_some(member))
+                .collect();
+        }
+        self.lists
+            .members(group)
+            .map(|(host, project)| (host.clone(), project.clone()))
+            .collect()
+    }
+
+    pub fn remove_project(&mut self, core: &Core, group: &super::grouping::GroupKey) {
+        for (host, project) in self.project_members(core, group) {
+            if let Some(current) = core
+                .host(&host)
+                .filter(|current| !super::machines::offline(current))
+            {
+                let key = self.actions.key(&current.id, current.instance());
+                let client = current.client.clone();
+                let sender = self.completions.sender();
+                editor_core::runtime::runtime().spawn(async move {
+                    if let Err(error) = client.remove_project(&project).await {
+                        sender
+                            .offer(Completion::RemoveProject {
+                                key,
+                                project,
+                                error,
+                            })
+                            .await;
+                    }
+                });
+            } else {
+                tracing::error!(%host, %project, "a project cannot be removed from a computer that is not connected");
+                self.error = Some(editor_core::Problem::new(
+                    "Couldn't remove this project from a computer that isn't connected.",
+                ));
+            }
+        }
+        self.mark_dirty();
+    }
+
     pub fn settle(&self, core: &mut Core, thread: &ThreadId, observed_seq: artisan_api::Seq) {
         if let Some(host) = self.host_data(core) {
             let target = ThreadTarget {
@@ -636,35 +856,43 @@ impl Sidebar {
     pub(crate) fn report_thread_viewport(
         &mut self,
         core: &mut Core,
-        host_id: &HostId,
-        instance: HostInstance,
         pane: ThreadPane,
         viewport: aqua_ui::collection_runtime::CollectionViewport,
-        visible_projects: &[(HostId, ProjectId)],
-    ) {
-        if self.host.as_ref() != Some(host_id)
-            || self.host_instance != Some(instance)
-            || core.host_if_instance(host_id, instance).is_none()
-        {
-            return;
-        }
+    ) -> bool {
         self.thread_viewports.report(
             pane,
-            PaneDistances {
-                viewport_height: viewport.viewport_height,
-                above: viewport.distance_from_start,
-                below: viewport.distance_from_end,
+            PaneViewport {
+                distances: PaneDistances {
+                    viewport_height: viewport.viewport_height,
+                    above: viewport.distance_from_start,
+                    below: viewport.distance_from_end,
+                },
+                shown: viewport.visible.start..viewport.visible.end,
             },
         );
-        Self::load_visible_projects(core, visible_projects);
-        for (id, project) in self.lists.merged_projects() {
-            if let Some(host) = core.host_mut(&id)
-                && !host.repository_checked(&project)
-            {
-                host.load_repository(&project, false);
+        let shown = self.projects_on(core, pane);
+        for (id, project) in &shown {
+            if let Some(host) = core.host_mut(id) {
+                host.load_repository(project, false);
             }
         }
+        let retry_moved = self.read_projects(core, shown);
         self.page_at_viewport(core, false);
+        retry_moved
+    }
+
+    fn projects_on(&self, core: &Core, pane: ThreadPane) -> BTreeSet<(HostId, ProjectId)> {
+        let face = match pane {
+            ThreadPane::Inbox => super::faces::Face::Working,
+            ThreadPane::Settled => super::faces::Face::Settled,
+        };
+        self.host_data(core)
+            .zip(self.thread_viewports.on(pane))
+            .map_or_else(BTreeSet::new, |(host, viewport)| {
+                self.lists
+                    .entries(host, face)
+                    .projects(viewport.shown.clone())
+            })
     }
 
     pub fn page_at_viewport(&self, core: &mut Core, scrolled: bool) {
@@ -701,24 +929,19 @@ impl Sidebar {
             (false, Some(_)) => PageLoad::Failed { scrolled },
             (false, None) => PageLoad::Ready,
         };
-        let history = if face == super::faces::Face::Settled || self.history_open {
-            HistoryPane::Open
-        } else if self.lists.has_working_history(host) {
-            HistoryPane::Closed
+        let older = if face == super::faces::Face::Working && self.lists.hides_threads_of(&host.id)
+        {
+            OlderThreads::Hidden
         } else {
-            HistoryPane::Empty
+            OlderThreads::Shown
         };
         let state = PageState {
             load,
             at_latest: page.at_latest(),
             has_older: page.has_older(),
-            history,
+            older,
         };
-        let shown = match face {
-            super::faces::Face::Working => ThreadPane::Inbox,
-            super::faces::Face::Settled => ThreadPane::Settled,
-        };
-        self.thread_viewports.direction_on(shown, state)
+        page_direction(self.thread_viewports.on(pane_of(face))?.distances, state)
     }
 
     pub(crate) fn settle_thread_face(&mut self, now: web_time::Instant, direction: f32) {
@@ -774,68 +997,39 @@ impl Sidebar {
         }
     }
 
-    pub fn toggle_history(&mut self, core: &mut Core) {
-        self.history_motion = Some((core.clock().now(), self.history_fraction));
-        self.history_open = !self.history_open;
-        if !self.history_open {
-            self.thread_viewports.forget(ThreadPane::History);
-        }
-        if !self.history_open
-            && let Some(host) = self
-                .host
-                .as_ref()
-                .zip(self.host_instance)
-                .and_then(|(id, instance)| core.host_mut_if_instance(id, instance))
-            && !host.thread_page(false).at_latest()
-        {
-            host.load_threads(false, ThreadPageDirection::Latest);
-        }
-    }
-
-    pub fn history_visible(&self) -> bool {
-        self.history_open || self.history_motion.is_some()
-    }
-
-    fn advance_history(&mut self, now: web_time::Instant, reduced_motion: bool) -> bool {
-        let Some((started, from)) = self.history_motion else {
-            return false;
-        };
-        let (fraction, finished) = super::geometry::history_fraction(
-            self.history_open,
-            from,
-            now.saturating_duration_since(started).as_secs_f64(),
-            reduced_motion,
-        );
-        self.history_fraction = fraction;
-        if finished {
-            self.history_motion = None;
-        }
-        !finished
-    }
-
     pub fn advance_motion(&mut self, now: web_time::Instant, reduced_motion: bool) -> bool {
-        let history = self.history_motion.is_some();
-        self.advance_history(now, reduced_motion);
         self.thread_turn = self.thread_turn.advance(now, reduced_motion);
         let turning = matches!(self.thread_turn, super::faces::Turn::Settle { .. });
-        let live = history || turning || self.rail_motion.animating(now);
+        let live = turning || self.rail_motion.animating(now);
         std::mem::replace(&mut self.motion_live, live) || live
     }
 
     pub fn next_tick(&self) -> Option<Timestamp> {
-        self.lists.next_tick
+        self.lists
+            .next_tick()
+            .into_iter()
+            .chain(self.project_reads.next_retry())
+            .min()
     }
 
-    fn load_visible_projects(core: &mut Core, projects: &[(HostId, ProjectId)]) {
-        for (id, project) in projects {
-            if let Some(host) = core.host_mut(id) {
+    fn read_shown_projects(&mut self, core: &mut Core) -> bool {
+        let shown = self.projects_on(core, pane_of(self.thread_turn.face(core.clock().now())));
+        self.read_projects(core, shown)
+    }
+
+    fn read_projects(&mut self, core: &mut Core, shown: BTreeSet<(HostId, ProjectId)>) -> bool {
+        let now = core.clock().now();
+        for (id, project) in self.lists.merged_projects() {
+            if let Some(host) = core.host_mut(id)
+                && host.repository_standing(project).wants_read(now)
+            {
                 host.load_repository(project, false);
-                host.load_project_icon(project);
             }
         }
+        self.project_reads.show(core, shown)
     }
 
-    pub(crate) fn retry_project_icons(&self, core: &mut Core) {
+    pub(crate) fn retry_project_icons(&mut self, core: &mut Core) {
         if let Some(host) = self
             .host
             .as_ref()
@@ -843,6 +1037,7 @@ impl Sidebar {
             .and_then(|(id, instance)| core.host_mut_if_instance(id, instance))
         {
             host.retry_project_icons();
+            self.read_shown_projects(core);
         }
     }
 
@@ -968,13 +1163,14 @@ impl Sidebar {
     }
 
     pub fn text_search_status(&self) -> TextSearchStatus<'_> {
-        let query = self.search.borrow().text().trim().to_owned();
+        let search = self.search.borrow();
+        let query = search.text().trim();
         match &self.text_results {
-            TextResults::Searching(searched) if *searched == query => TextSearchStatus::Searching,
+            TextResults::Searching(searched) if searched == query => TextSearchStatus::Searching,
             TextResults::Failed {
                 query: searched,
                 cause,
-            } if *searched == query => TextSearchStatus::Failed(cause),
+            } if searched == query => TextSearchStatus::Failed(cause),
             TextResults::Idle
             | TextResults::Searching(_)
             | TextResults::Found(_)
@@ -983,7 +1179,8 @@ impl Sidebar {
     }
 
     pub fn text_search_gap(&self) -> Option<SearchGap> {
-        let query = self.search.borrow().text().trim().to_owned();
+        let search = self.search.borrow();
+        let query = search.text().trim();
         match &self.text_results {
             TextResults::Found(found) if found.query == query => found.gap,
             TextResults::Idle

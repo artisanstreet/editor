@@ -2,7 +2,7 @@ use aqua::images::ImageAssets;
 use artisan_api::{BlobHash, Event, GlobalPrompt};
 use axum::http::StatusCode;
 use editor_aqua::core::{
-    BlobImage, Core, CoreEvent, EditorFiles, HostEvent, HostId, runtime::runtime,
+    BlobImage, Core, CoreEvent, EditorFiles, HostEvent, HostId, ThreadChange, runtime::runtime,
 };
 use editor_sources::SourceProviderExt;
 use std::sync::Arc;
@@ -71,6 +71,29 @@ fn admitted(core: &Core, count: usize) {
     }
 }
 
+fn rename_and_archive(core: &mut Core, forge: &StubForge) {
+    let thread = |seq: u64, title: &str, archived: bool| Event::Thread {
+        thread: serde_json::from_value(serde_json::json!({
+            "id": "chat",
+            "project_id": "project",
+            "title": title,
+            "config": {"engine": "claude"},
+            "activity_seq": 1,
+            "read_seq": 1,
+            "seq": seq,
+            "created_at": 0,
+            "updated_at": 0,
+            "archived": archived,
+        }))
+        .expect("a thread"),
+    };
+    forge.publish(thread(1, "Water", false));
+    admitted(core, 1);
+    core.drain_with(|_, _| {});
+    forge.publish(thread(2, "Fire", true));
+    admitted(core, 1);
+}
+
 fn setting(key: &str, value: serde_json::Value) -> Event {
     Event::Setting {
         key: key.into(),
@@ -115,7 +138,7 @@ fn admitted_stream_and_projection_results_apply_in_order_before_invalidation() {
             if matches!(
                 event,
                 CoreEvent::Host {
-                    event: HostEvent::Changed,
+                    event: HostEvent::Changed(_),
                     ..
                 }
             ) {
@@ -651,12 +674,12 @@ fn observer_mutations_dispatch_before_next_transition_and_nested_drain_is_deferr
     let mut nested = false;
     core.drain_with(|core, event| match event {
         CoreEvent::Host {
-            event: HostEvent::Changed,
+            event: HostEvent::Changed(_),
             ..
         } => {
             events.push("host-first");
-            core.set_setting("browser", "Helium".into())
-                .expect("the browser setting saves");
+            core.set_setting("font_set", "system".into())
+                .expect("the font setting saves");
             core.drain_with(|_, _| nested = true);
         }
         CoreEvent::SettingsChanged => events.push("settings"),
@@ -675,7 +698,7 @@ fn observer_mutations_dispatch_before_next_transition_and_nested_drain_is_deferr
         if matches!(
             event,
             CoreEvent::Host {
-                event: HostEvent::Changed,
+                event: HostEvent::Changed(_),
                 ..
             }
         ) {
@@ -690,24 +713,29 @@ fn observer_effect_follows_sibling_effects_from_the_same_transition() {
     let (_directory, mut core) = core();
     let (_id, forge) = host(&mut core, "first");
     flush_initial(&mut core);
-    forge.publish(Event::ThreadRemoved {
-        thread_id: "removed".into(),
-    });
-    admitted(&core, 1);
+    rename_and_archive(&mut core, &forge);
     let mut events = Vec::new();
     core.drain_with(|core, event| match event {
         CoreEvent::Host {
-            event: HostEvent::ThreadChanged { .. },
+            event:
+                HostEvent::ThreadChanged {
+                    change: ThreadChange::Title,
+                    ..
+                },
             ..
         } => {
-            events.push("thread");
-            core.set_setting("browser", "Helium".into())
-                .expect("the browser setting saves");
+            events.push("renamed");
+            core.set_setting("font_set", "system".into())
+                .expect("the font setting saves");
         }
         CoreEvent::Host {
-            event: HostEvent::Changed,
+            event:
+                HostEvent::ThreadChanged {
+                    change: ThreadChange::Archived,
+                    ..
+                },
             ..
-        } => events.push("host"),
+        } => events.push("archived"),
         CoreEvent::SettingsChanged => events.push("settings"),
         CoreEvent::ScreenChanged
         | CoreEvent::HostsChanged
@@ -717,7 +745,7 @@ fn observer_effect_follows_sibling_effects_from_the_same_transition() {
         | CoreEvent::Account(_)
         | CoreEvent::Host { .. } => {}
     });
-    assert_eq!(events, ["thread", "host", "settings"]);
+    assert_eq!(events, ["renamed", "archived", "settings"]);
 }
 
 #[test]
@@ -725,23 +753,38 @@ fn observer_cross_domain_effects_follow_existing_siblings_and_see_final_state() 
     let (_directory, mut core) = core();
     let (id, forge) = host(&mut core, "first");
     flush_initial(&mut core);
-    forge.publish(Event::ThreadRemoved {
-        thread_id: "removed".into(),
-    });
-    admitted(&core, 1);
+    rename_and_archive(&mut core, &forge);
     let mut events = Vec::new();
     core.drain_with(|core, event| match event {
         CoreEvent::Host {
-            event: HostEvent::ThreadChanged { .. },
+            event:
+                HostEvent::ThreadChanged {
+                    change: ThreadChange::Archived,
+                    ..
+                },
             ..
         } => {
-            events.push("thread");
-            core.host_mut(&id).unwrap().load_prompt(false);
-            core.set_setting("browser", "Helium".into())
-                .expect("the browser setting saves");
+            assert!(
+                core.host(&id).unwrap().prompt_load().loading,
+                "a sibling sees what the first observer did"
+            );
+            events.push("archived");
         }
         CoreEvent::Host {
-            event: HostEvent::Changed,
+            event:
+                HostEvent::ThreadChanged {
+                    change: ThreadChange::Title,
+                    ..
+                },
+            ..
+        } => {
+            events.push("renamed");
+            core.host_mut(&id).unwrap().load_prompt(false);
+            core.set_setting("font_set", "system".into())
+                .expect("the font setting saves");
+        }
+        CoreEvent::Host {
+            event: HostEvent::Changed(_),
             ..
         } => {
             assert!(core.host(&id).unwrap().prompt_load().loading);
@@ -756,7 +799,7 @@ fn observer_cross_domain_effects_follow_existing_siblings_and_see_final_state() 
         | CoreEvent::Account(_)
         | CoreEvent::Host { .. } => {}
     });
-    assert_eq!(events, ["thread", "host", "host", "settings"]);
+    assert_eq!(events, ["renamed", "archived", "host", "settings"]);
 }
 
 #[test]
@@ -768,9 +811,9 @@ fn host_list_changes_only_when_a_host_crosses_the_live_boundary() {
     admitted(&core, 1);
     core.drain_with(|_, _| {});
     forge.close_streams();
-    admitted(&core, 3);
+    admitted(&core, 4);
     let mut counts = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let mut count = 0;
         core.drain_with(|_, event| {
             if matches!(event, CoreEvent::HostsChanged) {
@@ -779,7 +822,7 @@ fn host_list_changes_only_when_a_host_crosses_the_live_boundary() {
         });
         counts.push(count);
     }
-    assert_eq!(counts, [1, 0, 1]);
+    assert_eq!(counts, [1, 0, 0, 1]);
 }
 
 #[test]

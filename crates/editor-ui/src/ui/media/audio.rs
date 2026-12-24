@@ -17,8 +17,6 @@ impl ResourceLoader for Loader {
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum AudioLoadError {
-    #[error("remote audio requires consent")]
-    Remote,
     #[error("no Forge is connected to read the file from")]
     NoHost,
     #[error(transparent)]
@@ -70,12 +68,10 @@ impl AudioAssets {
     ) -> Option<Result<Arc<[u8]>, AudioLoadError>> {
         self.loads.discard_stale();
         match (source.parsed(), fetcher) {
-            (Parsed::Url(_), Some(scope)) if !scope.waits_for_consent(source) => {}
-            (Parsed::Url(_), _) => return Some(Err(AudioLoadError::Remote)),
             (Parsed::Invalid, _) => return Some(Err(MediaLoadError::Invalid.into())),
             (Parsed::File { .. }, None) => return Some(Err(AudioLoadError::NoHost)),
             (Parsed::Data(payload), _) => return Some(Ok(Arc::clone(&payload.bytes))),
-            (Parsed::File { .. }, Some(_)) => {}
+            (Parsed::Url(_), _) | (Parsed::File { .. }, Some(_)) => {}
         }
         let key = Self::key(fetcher, source, part);
         let cache = self.loads.cache(fetcher);

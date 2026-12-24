@@ -201,7 +201,7 @@ async fn a_failed_item_save_says_which_step_of_saving_it_failed() {
     refusal.store(ALLOW, Ordering::SeqCst);
 
     assert_eq!(failed_step(checking), "state/thread_exists.sql");
-    assert_eq!(failed_step(saving), "items/save.sql");
+    assert_eq!(failed_step(saving), "items/insert.sql");
     store
         .upsert_item(reply)
         .await
@@ -375,7 +375,7 @@ async fn a_queued_agent_report_holds_its_text_against_the_write_budget() {
         queued >= 8 * MIB,
         "a queued 8 MiB agent report counted as {queued} bytes"
     );
-    assert_eq!(settled.unwrap().0.thread_id, stalled.parent);
+    assert_eq!(settled.unwrap().unwrap().0.thread_id, stalled.parent);
 }
 
 #[tokio::test]

@@ -337,3 +337,104 @@ fn recreated_stored_source_rejects_old_export_even_when_picker_generation_repeat
 fn records(digit: char) -> String {
     format!("/content/{}/records", digit.to_string().repeat(64))
 }
+
+#[test]
+fn a_mounted_notice_replaces_the_loading_row_when_its_page_arrives() {
+    use artisan_api::{ContentRange, Event, NoticeKind, TextContent};
+    use editor_aqua::conversation::view::transcript::{
+        TranscriptObservations, layout_batched_list,
+    };
+    use test_support::editor::rows::services;
+    use test_support::editor::ui::painted_texts;
+    use test_support::wait::wait_until;
+
+    let timeout = Duration::from_secs(10);
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = Conversation::new(&stub.core);
+    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let StubbedHost {
+        mut core, forge, ..
+    } = stub;
+    let text = "Ålesund to Reykjavík at 09:15";
+    let source = ContentRef::from_text(text);
+    let notice = item(
+        "schedule",
+        "thread",
+        1,
+        ItemKind::Notice {
+            kind: NoticeKind::Info,
+            text: TextContent::Stored(source.clone()),
+        },
+    );
+    let id = notice.id.clone();
+    forge.publish(Event::Item { item: notice });
+    wait_until("the notice is in the transcript", timeout, || {
+        core.drain_with(|core, event| {
+            conversation.core_event(core, &event, false);
+        });
+        conversation.finish_events(&core);
+        conversation
+            .view
+            .as_ref()
+            .is_some_and(|view| view.item(&id).is_some())
+    });
+    let scope = PresentationScope::capture(&conversation, &core).unwrap();
+    let provider = core.source_provider(&scope.host, scope.instance).unwrap();
+    let cache = Rc::new(RefCell::new(RowCache::default()));
+    let settled = Rc::default();
+    let markdown = Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(416))));
+    let (_ids, allocate) = source_ids(0);
+    let make_list = || {
+        let factory = Rc::new(
+            row_factory(
+                services(&core, &scope),
+                vec![],
+                scope.clone(),
+                Rc::clone(&markdown),
+                true,
+                Rc::clone(&allocate),
+            )
+            .with_lazy_rows(&conversation, &core, None)
+            .unwrap()
+            .with_observations(TranscriptObservations::default())
+            .with_row_cache(Rc::clone(&cache))
+            .with_settled(Rc::clone(&settled), 0),
+        );
+        let revisions = Rc::clone(&factory);
+        layout_batched_list(
+            &conversation,
+            24.0,
+            factory.layout_callback(),
+            Rc::new(move |index, key| revisions.revision(index, key)),
+            factory.viewport_callback(&conversation).unwrap(),
+            factory.initial_heights(&conversation, 1.0),
+        )
+        .with_key("notice-list")
+    };
+    let mut app = mounted(800.0, 600.0, make_list());
+    assert!(painted_texts(&app).contains(&"Loading source…".to_owned()));
+    forge
+        .take("GET", &format!("/content/{}", source.id))
+        .respond(ContentRange {
+            id: source.id.clone(),
+            start: 0,
+            end: source.bytes,
+            total: source.bytes,
+            text: text.into(),
+        });
+    let owner = cache.borrow().get(&RowKey::Item(id)).unwrap();
+    let view = conversation.view.as_ref().unwrap();
+    wait_until("the notice received its first page", timeout, || {
+        owner
+            .drain_sources(&core, &scope, &provider, |id| view.shared_item(id))
+            .0
+    });
+    assert!(app.refresh_subtree("notice-list", make_list()).unwrap());
+    app.build_frame().unwrap();
+    let labels = painted_texts(&app);
+    assert!(
+        labels.iter().any(|label| label.contains(text)),
+        "{labels:?}"
+    );
+    assert!(!labels.iter().any(|label| label == "Loading source…"));
+}

@@ -300,7 +300,6 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
                         .height(Length::Px(32.0)),
                 )
                 .build(),
-            8.0,
             Rc::new(move || notification.set(true)),
         )
         .with_key("entrance-test");
@@ -331,7 +330,6 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
                         .height(Length::Px(32.0)),
                 )
                 .build(),
-            8.0,
             Rc::new(|| {}),
         )
         .with_key("entrance-test");
@@ -354,13 +352,13 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
     let height = next.tree().pre_transform_rect(node).unwrap().h;
     assert!(
         32.0f32
-            .mul_add(-MotionCurve::SmoothOut.sample_f32(0.5), height)
+            .mul_add(-MotionCurve::EaseInOut.sample_f32(0.5), height)
             .abs()
             < 0.01
     );
 
     let scale = 1.25_f32;
-    let grow = MotionCurve::SmoothOut.sample_f32(0.5);
+    let grow = MotionCurve::EaseInOut.sample_f32(0.5);
     let element = motion
         .entrance(
             key.clone(),
@@ -378,7 +376,6 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
                         .height(Length::Px(32.0)),
                 )
                 .build(),
-            8.0,
             Rc::new(|| {}),
         )
         .with_key("entrance-scaled");
@@ -409,11 +406,8 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
         .unwrap();
     let bounds = scaled.tree().pre_transform_rect(node).unwrap();
     let snap = |value: f32| (value.abs() - 0.5).ceil().copysign(value);
-    let origin = snap(-8.0 * (1.0 - grow) * scale);
-    let extent = snap(32.0 * grow * scale);
-    let expected = (snap(origin + extent) - snap(origin)) / scale;
-    assert!((bounds.y - origin / scale).abs() < 0.01);
-    assert!((bounds.h - expected).abs() < 0.01);
+    assert!(bounds.y.abs() < 0.01);
+    assert!((bounds.h - snap(32.0 * grow * scale) / scale).abs() < 0.01);
     assert!(
         motion
             .entrance(
@@ -739,4 +733,26 @@ fn a_new_outgoing_message_bounces_with_all_its_text_visible_and_preserves_the_ro
     assert!(finished.is_none());
     set_frame.set(finished);
     assert_eq!(measure(&mut app), (layout, rest));
+}
+
+#[test]
+fn typing_advances_from_left_to_right_and_reduced_motion_needs_no_frames() {
+    use editor_aqua::conversation::view::motion::RowMotion;
+    let now = Instant::now();
+    let mut motion = RowMotion::default();
+    let still = motion.typing(now, true);
+    assert!(
+        motion
+            .typing(now + Duration::from_millis(150), true)
+            .iter()
+            .zip(still)
+            .all(|(a, b)| (*a - b).abs() < f32::EPSILON)
+    );
+    assert!(!motion.animating());
+    motion.typing(now, false);
+    for (index, elapsed) in [250, 400, 550].into_iter().enumerate() {
+        let dots = motion.typing(now + Duration::from_millis(elapsed), false);
+        assert!(dots[index] > dots[(index + 1) % 3]);
+    }
+    assert!(motion.animating());
 }

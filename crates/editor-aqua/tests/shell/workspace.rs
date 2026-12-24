@@ -173,25 +173,22 @@ fn removing_host_keeps_the_composers_draft_and_unfinished_image_on_this_device()
 }
 
 #[test]
-fn sidebar_theme_changes_request_the_snapshot_sweep_in_both_sidebars() {
-    for settings in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
-        let mut core = test_support::editor::core::test_core(directory.path());
-        let (mut workspace, _) =
-            Workspace::new(&core, None, SelectionAllocator::default().workspace());
-        let emit = workspace.sidebar_emit(settings);
+fn sidebar_theme_changes_request_the_snapshot_sweep() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let (mut workspace, _) = Workspace::new(&core, None, SelectionAllocator::default().workspace());
+    let emit = workspace.sidebar_emit();
 
-        for dark in [false, true] {
-            emit(editor_aqua::sidebar::view::ViewAction::SetDarkMode(dark));
-            workspace.dispatch_actions(&mut core);
+    for dark in [false, true] {
+        emit(editor_aqua::sidebar::view::ViewAction::SetDarkMode(dark));
+        workspace.dispatch_actions(&mut core);
 
-            assert_eq!(
-                core.settings().get("dark_mode"),
-                Some(&serde_json::Value::Bool(dark))
-            );
-            assert_eq!(workspace.take_theme_transition(), Some(dark));
-            assert_eq!(workspace.take_theme_transition(), None);
-        }
+        assert_eq!(
+            core.settings().get("dark_mode"),
+            Some(&serde_json::Value::Bool(dark))
+        );
+        assert_eq!(workspace.take_theme_transition(), Some(dark));
+        assert_eq!(workspace.take_theme_transition(), None);
     }
 }
 

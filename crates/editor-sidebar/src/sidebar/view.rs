@@ -2,7 +2,11 @@ use std::rc::Rc;
 
 use aqua_core::{Point, Size};
 use aqua_ui::{
-    element::{Container, Element},
+    collection_runtime::{
+        Change, CollectionDescriptor, CollectionError, CollectionLayout, CollectionRole,
+        CollectionSnapshot, CollectionSource, SnapshotLineage,
+    },
+    element::{Container, Element, Key},
     popup::PopupOptions,
     style::{Length, Style},
 };
@@ -10,7 +14,9 @@ use artisan_api::{ProjectId, ThreadId};
 use editor_assets::AssetId;
 
 use super::{
-    controller::{PickerIdentity, Sidebar, ThreadMenu, ThreadTarget},
+    controller::{
+        PickerIdentity, ProjectMenu, ProjectMenuStage, RowMenu, Sidebar, ThreadMenu, ThreadTarget,
+    },
     geometry::ThreadPane,
     row::{MenuAction, menu_actions},
 };
@@ -26,6 +32,13 @@ pub const FOLDER_SCROLL: &str = "sidebar-folder-list";
 mod folders;
 pub(crate) use folders::project_picker_dialog;
 const COLUMN_GAP: Space = Space::S12;
+const ROWS_BEFORE_LAYOUT: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectAction {
+    Remove,
+    ConfirmRemoval,
+}
 
 #[derive(Clone, Debug)]
 pub enum ViewAction {
@@ -61,6 +74,19 @@ pub enum ViewAction {
         generation: u64,
         action: MenuAction,
     },
+    OpenProjectMenu {
+        group: super::grouping::GroupKey,
+        label: String,
+        position: Point,
+    },
+    DismissProjectMenu {
+        generation: u64,
+    },
+    ProjectMenuAction {
+        group: super::grouping::GroupKey,
+        generation: u64,
+        action: ProjectAction,
+    },
     SubmitRename(String),
     SubmitRenameFor {
         host: HostId,
@@ -76,7 +102,6 @@ pub enum ViewAction {
         thread: ThreadId,
         generation: u64,
     },
-    ToggleHistory,
     SettleThreads(f32),
     AddProject,
     BrowseFolder {
@@ -95,16 +120,10 @@ pub enum ViewAction {
     RailHover(super::rail::Glyph),
     SetDarkMode(bool),
     ThreadViewport {
-        host: HostId,
-        instance: HostInstance,
         pane: ThreadPane,
         viewport: aqua_ui::collection_runtime::CollectionViewport,
-        visible_projects: Vec<(HostId, ProjectId)>,
     },
-    ThreadWheel {
-        host: HostId,
-        instance: HostInstance,
-    },
+    ThreadWheel,
     ThreadDragStarted {
         payload: editor_core::DraggedThread,
         instance: HostInstance,
@@ -117,10 +136,6 @@ pub enum ViewAction {
     },
 }
 
-type PageMark = (Option<editor_core::Problem>, bool, bool);
-
-type EntryRenderer = Rc<dyn Fn(usize, &super::geometry::Entry, f32) -> Element>;
-
 #[derive(PartialEq, Eq)]
 enum SearchMark {
     Idle,
@@ -128,7 +143,7 @@ enum SearchMark {
     Failed(editor_core::Problem),
 }
 
-fn visible_load_state(sidebar: &Sidebar, core: &Core) -> (Option<PageMark>, SearchMark) {
+pub(super) fn visible_load_state(sidebar: &Sidebar, core: &Core) -> impl PartialEq + use<> {
     let page = sidebar
         .host_data(core)
         .filter(|host| host.is_live())
@@ -148,7 +163,7 @@ fn visible_load_state(sidebar: &Sidebar, core: &Core) -> (Option<PageMark>, Sear
     (page, search)
 }
 
-pub(super) fn visible_state(sidebar: &Sidebar, core: &Core) -> impl PartialEq + use<> {
+fn visible_state(sidebar: &Sidebar, core: &Core) -> impl PartialEq + use<> {
     (
         (
             core.screen().clone(),
@@ -162,11 +177,10 @@ pub(super) fn visible_state(sidebar: &Sidebar, core: &Core) -> impl PartialEq + 
             sidebar.rename.as_ref().map(|_| sidebar.rename_generation),
             sidebar.error.clone(),
         ),
-        sidebar.history_open,
         (
             sidebar.host.clone(),
             sidebar.open.clone(),
-            sidebar.lists.clone(),
+            sidebar.lists.revision(),
         ),
         (visible_load_state(sidebar, core), sidebar.text_search_gap()),
         sidebar
@@ -183,33 +197,14 @@ fn editable(core: &Core, host: &HostId, instance: HostInstance) -> bool {
 
 pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
     match &action {
-        ViewAction::ThreadViewport {
-            host,
-            instance,
-            pane,
-            viewport,
-            visible_projects,
-        } => {
+        ViewAction::ThreadViewport { pane, viewport } => {
             let before = visible_load_state(sidebar, core);
-            sidebar.report_thread_viewport(
-                core,
-                host,
-                *instance,
-                *pane,
-                *viewport,
-                visible_projects,
-            );
-            before != visible_load_state(sidebar, core)
+            let retry_moved = sidebar.report_thread_viewport(core, *pane, *viewport);
+            retry_moved || before != visible_load_state(sidebar, core)
         }
-        ViewAction::ThreadWheel { host, instance } => {
+        ViewAction::ThreadWheel => {
             let before = visible_load_state(sidebar, core);
-            if sidebar
-                .host_data(core)
-                .map(|current| (&current.id, current.instance()))
-                == Some((host, *instance))
-            {
-                sidebar.page_at_viewport(core, true);
-            }
+            sidebar.page_at_viewport(core, true);
             before != visible_load_state(sidebar, core)
         }
         ViewAction::ThreadDragStarted {
@@ -250,11 +245,13 @@ pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> b
         | ViewAction::DismissThreadMenu
         | ViewAction::DismissThreadMenuFor { .. }
         | ViewAction::ThreadMenuAction { .. }
+        | ViewAction::OpenProjectMenu { .. }
+        | ViewAction::DismissProjectMenu { .. }
+        | ViewAction::ProjectMenuAction { .. }
         | ViewAction::SubmitRename(_)
         | ViewAction::SubmitRenameFor { .. }
         | ViewAction::DismissRename
         | ViewAction::DismissRenameFor { .. }
-        | ViewAction::ToggleHistory
         | ViewAction::SettleThreads(_)
         | ViewAction::AddProject
         | ViewAction::BrowseFolder { .. }
@@ -327,14 +324,14 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
         } => {
             if editable(core, &host, instance) {
                 sidebar.menu_generation = sidebar.menu_generation.wrapping_add(1);
-                sidebar.menu = Some(ThreadMenu {
+                sidebar.menu = Some(RowMenu::Thread(ThreadMenu {
                     target: ThreadTarget {
                         host,
                         instance,
                         thread,
                     },
                     position,
-                });
+                }));
             }
         }
         ViewAction::DismissThreadMenu => sidebar.menu = None,
@@ -344,9 +341,11 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             generation,
         } => {
             if sidebar.menu_generation == generation
-                && sidebar.menu.as_ref().is_some_and(|menu| {
-                    menu.target.host == host && menu.target.instance == instance
-                })
+                && matches!(
+                    &sidebar.menu,
+                    Some(RowMenu::Thread(menu))
+                        if menu.target.host == host && menu.target.instance == instance
+                )
             {
                 sidebar.menu = None;
             }
@@ -365,7 +364,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                 thread,
             };
             if sidebar.menu_generation != generation
-                || sidebar.menu.as_ref().map(|menu| &menu.target) != Some(&target)
+                || !matches!(&sidebar.menu, Some(RowMenu::Thread(menu)) if menu.target == target)
                 || !editable(core, &target.host, instance)
             {
                 return false;
@@ -388,6 +387,51 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                     sidebar.edit(core, &target, ThreadEdit::Archive);
                     sidebar.mark_dirty();
                 }
+            }
+        }
+        ViewAction::OpenProjectMenu {
+            group,
+            label,
+            position,
+        } => {
+            if !sidebar.project_members(core, &group).is_empty() {
+                sidebar.menu_generation = sidebar.menu_generation.wrapping_add(1);
+                sidebar.menu = Some(RowMenu::Project(ProjectMenu {
+                    group,
+                    label,
+                    position,
+                    stage: ProjectMenuStage::Actions,
+                }));
+            }
+        }
+        ViewAction::DismissProjectMenu { generation } => {
+            if sidebar.menu_generation == generation
+                && matches!(sidebar.menu, Some(RowMenu::Project(_)))
+            {
+                sidebar.menu = None;
+            }
+        }
+        ViewAction::ProjectMenuAction {
+            group,
+            generation,
+            action,
+        } => {
+            let Some(RowMenu::Project(menu)) = &mut sidebar.menu else {
+                return false;
+            };
+            if sidebar.menu_generation != generation || menu.group != group {
+                return false;
+            }
+            match (menu.stage, action) {
+                (ProjectMenuStage::Actions, ProjectAction::Remove) => {
+                    menu.stage = ProjectMenuStage::ConfirmingRemoval;
+                }
+                (ProjectMenuStage::ConfirmingRemoval, ProjectAction::ConfirmRemoval) => {
+                    sidebar.menu = None;
+                    sidebar.remove_project(core, &group);
+                }
+                (ProjectMenuStage::Actions, ProjectAction::ConfirmRemoval)
+                | (ProjectMenuStage::ConfirmingRemoval, ProjectAction::Remove) => return false,
             }
         }
         ViewAction::SubmitRename(text) => sidebar.submit_rename(core, &text),
@@ -429,7 +473,6 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                 sidebar.rename = None;
             }
         }
-        ViewAction::ToggleHistory => sidebar.toggle_history(core),
         ViewAction::SettleThreads(direction) => {
             sidebar.settle_thread_face(core.clock().now(), direction);
             return true;
@@ -490,7 +533,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             }
         }
         ViewAction::ThreadViewport { .. }
-        | ViewAction::ThreadWheel { .. }
+        | ViewAction::ThreadWheel
         | ViewAction::ThreadDragStarted { .. }
         | ViewAction::ThreadDragEnded { .. } => {}
     }
@@ -504,21 +547,12 @@ pub(crate) fn thread_menu(
     viewport: Size,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<(Element, PopupOptions)> {
-    let menu = sidebar.menu.as_ref()?;
+    let Some(RowMenu::Thread(menu)) = &sidebar.menu else {
+        return None;
+    };
     let host = menu.target.owner(core)?;
     let thread = host.threads.get(&menu.target.thread)?;
-    let row = sidebar
-        .lists
-        .inbox
-        .iter()
-        .chain(
-            sidebar
-                .lists
-                .history
-                .iter()
-                .flat_map(|group| group.rows.iter()),
-        )
-        .find(|row| row.host == host.id && row.id == menu.target.thread)?;
+    let row = sidebar.lists.row(&host.id, &menu.target.thread)?;
     let actions = menu_actions(row, thread);
     let mut content = Container::column().style(Style::new().width(Length::Px(THREAD_MENU_WIDTH)));
     for action in actions {
@@ -598,6 +632,111 @@ pub(crate) fn thread_menu(
         )
         .into_parts(),
     )
+}
+
+pub(crate) fn project_menu(
+    daemon: bool,
+    sidebar: &Sidebar,
+    theme: &ArtisanTheme,
+    viewport: Size,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Option<(Element, PopupOptions)> {
+    let Some(RowMenu::Project(menu)) = &sidebar.menu else {
+        return None;
+    };
+    let generation = sidebar.menu_generation;
+    let (id, label, action) = match menu.stage {
+        ProjectMenuStage::Actions => (
+            "sidebar-menu-remove-project",
+            if daemon {
+                "Archive Project"
+            } else {
+                "Remove Project"
+            },
+            ProjectAction::Remove,
+        ),
+        ProjectMenuStage::ConfirmingRemoval => (
+            "sidebar-menu-confirm-remove-project",
+            if daemon { "Archive" } else { "Remove" },
+            ProjectAction::ConfirmRemoval,
+        ),
+    };
+    let selected_group = menu.group.clone();
+    let selected_emit = Rc::clone(emit);
+    let item = RowItem::new(id, *theme, Row::MenuItem, Surface::Menu, label)
+        .trailing(IconSize::Md.glyph(
+            if daemon {
+                AssetId::TABLER_ARCHIVE
+            } else {
+                AssetId::TABLER_TRASH
+            },
+            theme.colors.destructive_text.to_reference_paint(),
+        ))
+        .on_activate(move || {
+            selected_emit(ViewAction::ProjectMenuAction {
+                group: selected_group.clone(),
+                generation,
+                action,
+            });
+        })
+        .destructive()
+        .build();
+    let content = Container::column()
+        .style(Style::new().width(Length::Px(THREAD_MENU_WIDTH)))
+        .children(match menu.stage {
+            ProjectMenuStage::Actions => None,
+            ProjectMenuStage::ConfirmingRemoval => Some(removal_notice(theme, &menu.label, daemon)),
+        })
+        .child(item);
+    let dismiss = Rc::clone(emit);
+    Some(
+        Popover::new(
+            "sidebar-menu",
+            "Project actions",
+            menu.position,
+            *theme,
+            content.build().with_key("thread-menu-hover-surface"),
+            viewport,
+            move || dismiss(ViewAction::DismissProjectMenu { generation }),
+        )
+        .into_parts(),
+    )
+}
+
+fn removal_notice(theme: &ArtisanTheme, label: &str, daemon: bool) -> Element {
+    use editor_ui::kit::TextRole;
+    Container::column()
+        .child(
+            Container::column()
+                .spaced(Space::S4)
+                .padded(Space::S12)
+                .child(
+                    TextRole::Label
+                        .text(
+                            theme,
+                            if daemon {
+                                format!("Archive {label}?")
+                            } else {
+                                format!("Remove {label}?")
+                            },
+                        )
+                        .wrap(true)
+                        .build(),
+                )
+                .child(
+                    TextRole::Caption
+                        .text(
+                            theme,
+                            "Its threads disappear from the list. The folder and its files stay.",
+                        )
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                        .wrap(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .child(Divider::Rule.build(theme, Surface::Menu.padding_px()))
+        .build()
 }
 
 pub(crate) fn rename_editor(
@@ -781,113 +920,6 @@ pub fn thread_face_keys(sidebar: &Sidebar, area: Element, emit: Rc<dyn Fn(ViewAc
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a pane's entries are sized from the theme's text scale alongside the sidebar, core, viewport, pane, renderer and emitter"
-)]
-fn thread_entries(
-    sidebar: &Sidebar,
-    core: &Core,
-    theme: &ArtisanTheme,
-    viewport: ThreadViewport,
-    entries: &[super::geometry::Entry],
-    pane: ThreadPane,
-    render: EntryRenderer,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> Option<Element> {
-    use super::geometry::{Entry, READ_AHEAD, entry_keys, history_spacer, listed};
-    use aqua_ui::{
-        collection::List,
-        input::{EventPhase, InputKind, InputResponse},
-    };
-
-    let host = sidebar.host_data(core)?;
-    let host_id = host.id.clone();
-    let instance = host.instance();
-    let spacer = history_spacer(
-        theme,
-        entries,
-        viewport.height - viewport.top,
-        sidebar.history_fraction,
-    );
-    let keys = entry_keys(entries);
-    let items: Vec<_> = listed(entries)
-        .into_iter()
-        .enumerate()
-        .map(|(position, listed)| {
-            let inset = if position == 0 { viewport.top } else { 0.0 };
-            (
-                keys[listed.entry].clone(),
-                listed.entry,
-                entries[listed.entry].clone(),
-                listed.lead(spacer) + inset,
-            )
-        })
-        .collect();
-    let heights: Vec<_> = items
-        .iter()
-        .map(|(_, _, entry, lead)| lead + entry.height(theme))
-        .collect();
-    let viewport_entries: Rc<Vec<Entry>> =
-        Rc::new(items.iter().map(|(_, _, entry, _)| entry.clone()).collect());
-    let viewport_emit = Rc::clone(&emit);
-    let viewport_host = host_id.clone();
-    let wheel_emit = emit;
-    let fraction = sidebar.history_fraction;
-    Some(
-        List::new()
-            .items(items)
-            .key(|(key, _, _, _)| key.clone())
-            .row(move |(_, index, entry, lead)| {
-                let row = render(*index, entry, fraction);
-                thread_list_item(*lead, row)
-            })
-            .style(
-                Style::new()
-                    .width(Length::Pct(100.0))
-                    .height(Length::Pct(100.0)),
-            )
-            .estimated_row_height(Length::Px(
-                super::geometry::ThreadLayout::Standalone.height(theme),
-            ))
-            .initial_height(move |index| heights.get(index).copied().unwrap_or(0.0))
-            .virtualize()
-            .overscan_pixels(READ_AHEAD)
-            .on_viewport(move |viewport| {
-                let start = viewport.visible.start.min(viewport_entries.len());
-                let end = viewport.visible.end.min(viewport_entries.len()).max(start);
-                let visible_projects = viewport_entries[start..end]
-                    .iter()
-                    .filter_map(|entry| match entry {
-                        Entry::Thread(row, _) => Some((row.host.clone(), row.project.clone())),
-                        Entry::Hit(_)
-                        | Entry::Project { .. }
-                        | Entry::History
-                        | Entry::Heading(_)
-                        | Entry::Gap(_)
-                        | Entry::Spacer => None,
-                    })
-                    .collect();
-                viewport_emit(ViewAction::ThreadViewport {
-                    host: viewport_host.clone(),
-                    instance,
-                    pane,
-                    viewport,
-                    visible_projects,
-                });
-            })
-            .build()
-            .with_key(pane.scroller())
-            .on_input(InputKind::Scroll, EventPhase::Bubble, move |_| {
-                wheel_emit(ViewAction::ThreadWheel {
-                    host: host_id.clone(),
-                    instance,
-                });
-                InputResponse::default()
-            }),
-    )
-}
-
 fn thread_list_item(lead: f32, row: Element) -> Element {
     if lead <= 0.0 {
         return row;
@@ -904,40 +936,378 @@ fn project_header(
     group: &super::grouping::GroupKey,
     label: String,
     mark: Option<Element>,
+    emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let row = RowItem::new(
         format!("sidebar-project-{group}"),
         *theme,
         super::geometry::HEADING,
         super::geometry::LIST,
-        label,
+        label.clone(),
     );
-    match mark {
-        Some(mark) => row.leading(mark).build(),
-        None => row.build(),
+    project_actions(
+        match mark {
+            Some(mark) => row.leading(mark).build(),
+            None => row.build(),
+        },
+        group,
+        label,
+        emit,
+    )
+}
+
+pub fn project_actions(
+    row: Element,
+    group: &super::grouping::GroupKey,
+    label: String,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    use aqua_core::{InputEvent, PointerButton};
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
+    let open = {
+        let emit = Rc::clone(emit);
+        let group = group.clone();
+        Rc::new(move |position: Point| {
+            emit(ViewAction::OpenProjectMenu {
+                group: group.clone(),
+                label: label.clone(),
+                position,
+            });
+            InputResponse {
+                stop_propagation: true,
+                ..InputResponse::handled()
+            }
+        })
+    };
+    let open_by_key = Rc::clone(&open);
+    row.aria_description("Project actions: Shift+F10")
+        .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+            if let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input
+                && super::row::opens_aqua_keyboard_menu(key)
+            {
+                open_by_key(Point::new(event.bounds.x, event.bounds.bottom()))
+            } else {
+                InputResponse::default()
+            }
+        })
+        .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+            if let RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Secondary)) =
+                &event.input
+            {
+                open(pointer.position)
+            } else {
+                InputResponse::default()
+            }
+        })
+}
+
+pub type ThreadVisualFactory = Rc<dyn Fn(&super::list::RowData, &str) -> super::row::RowVisuals>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Typing {
+    pub title: String,
+    pub shown: String,
+}
+
+pub type TypedTitles = std::collections::HashMap<ThreadId, Typing>;
+
+struct DrawnList {
+    version: CollectionSnapshot,
+    look: u64,
+    typed: Rc<TypedTitles>,
+    entries: super::geometry::Entries,
+}
+
+#[derive(Default)]
+struct DrawnPane {
+    lineage: SnapshotLineage,
+    last: Option<DrawnList>,
+}
+
+#[derive(Default)]
+pub(super) struct DrawnLists {
+    inbox: std::cell::RefCell<DrawnPane>,
+    settled: std::cell::RefCell<DrawnPane>,
+}
+
+struct Edition {
+    version: CollectionSnapshot,
+    changes: Option<(u64, Vec<Change>)>,
+}
+
+impl DrawnLists {
+    fn edition(
+        &self,
+        pane: ThreadPane,
+        look: u64,
+        lists: &super::list::Lists,
+        entries: &super::geometry::Entries,
+        typed: &Rc<TypedTitles>,
+    ) -> Edition {
+        let mut drawn = match pane {
+            ThreadPane::Inbox => &self.inbox,
+            ThreadPane::Settled => &self.settled,
+        }
+        .borrow_mut();
+        let revision = drawn.last.as_ref().map_or(0, |last| last.version.revision);
+        let changes = drawn
+            .last
+            .as_ref()
+            .filter(|last| last.look == look)
+            .map(|last| {
+                let retyped: std::collections::BTreeSet<_> = typed
+                    .keys()
+                    .chain(last.typed.keys())
+                    .flat_map(|thread| lists.rows_named(thread))
+                    .filter_map(|row| entries.find(row))
+                    .collect();
+                entries.changes_since(&last.entries, retyped.into_iter())
+            });
+        let version = drawn.lineage.at(match &changes {
+            Some(changes) if changes.is_empty() => revision,
+            Some(_) | None => revision + 1,
+        });
+        drawn.last = Some(DrawnList {
+            version,
+            look,
+            typed: Rc::clone(typed),
+            entries: entries.clone(),
+        });
+        Edition {
+            version,
+            changes: changes.map(|changes| (revision, changes)),
+        }
     }
 }
 
-pub type ThreadVisualFactory = Rc<
-    dyn Fn(
-        &super::list::RowData,
-        Option<std::sync::Arc<aqua::images::ImageHandle>>,
-        editor_ui::project_mark::Forge,
-    ) -> super::row::RowVisuals,
->;
-
-#[derive(Clone)]
-struct ThreadMetadata {
+#[derive(Clone, Copy, Hash)]
+struct Computer {
     instance: HostInstance,
     offline: bool,
-    icon: Option<std::sync::Arc<aqua::images::ImageHandle>>,
-    forge: editor_ui::project_mark::Forge,
-    drag: Option<editor_core::DraggedThread>,
+}
+
+struct ProjectIcon {
+    mark: editor_ui::project_mark::Mark,
+    drawn: (Option<aqua_core::ImageId>, Option<AssetId>),
+}
+
+impl ProjectIcon {
+    fn of(host: &editor_core::HostData, project: &ProjectId, theme: &ArtisanTheme) -> Self {
+        use editor_ui::project_mark::{Forge, Mark, icon};
+        let mode = theme.colors.mode;
+        Self {
+            mark: Mark::of(host, project, mode),
+            drawn: (
+                icon(host, project, mode).map(|image| image.id()),
+                match Forge::of(host.repository(project), mode) {
+                    Forge::Folder => None,
+                    Forge::Repository { asset, .. } => Some(asset),
+                },
+            ),
+        }
+    }
+}
+
+struct ThreadList {
+    owner: (HostId, HostInstance),
+    computers: std::collections::BTreeMap<HostId, Computer>,
+    icons: std::collections::BTreeMap<super::grouping::GroupKey, ProjectIcon>,
+    epoch: u64,
+    theme: ArtisanTheme,
+    viewport: ThreadViewport,
+    visuals: ThreadVisualFactory,
+    typed: Rc<TypedTitles>,
+    edition: Edition,
+    press: super::row::ThreadPress,
+    emit: Rc<dyn Fn(ViewAction)>,
+    entries: super::geometry::Entries,
+}
+
+impl ThreadList {
+    fn lead(&self, index: usize) -> f32 {
+        let inset = if index == 0 { self.viewport.top } else { 0.0 };
+        self.entries.lead(index) + inset
+    }
+
+    fn height(&self, index: usize) -> f32 {
+        self.lead(index) + self.entries.height(index, &self.theme)
+    }
+
+    fn typed(&self, row: &super::list::RowData) -> Option<&str> {
+        self.typed
+            .get(&row.id)
+            .filter(|typing| row.matched.is_empty() && typing.title == row.title.as_str())
+            .map(|typing| typing.shown.as_str())
+    }
+
+    fn revision(&self, index: usize) -> u64 {
+        use super::geometry::Entry;
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut drawn = DefaultHasher::new();
+        (
+            self.epoch,
+            self.lead(index).to_bits(),
+            self.viewport.left.to_bits(),
+            &self.owner,
+        )
+            .hash(&mut drawn);
+        match self.entries.at(index) {
+            Entry::Thread(row) => {
+                row.drawn().hash(&mut drawn);
+                self.typed(row).hash(&mut drawn);
+                self.computers
+                    .get(&row.host)
+                    .map(|computer| (computer.instance, computer.offline))
+                    .hash(&mut drawn);
+            }
+            Entry::Project(section) => {
+                (&section.group.key, &section.group.label).hash(&mut drawn);
+                self.icons
+                    .get(&section.group.key)
+                    .map(|icon| &icon.drawn)
+                    .hash(&mut drawn);
+            }
+            Entry::Hit(hit) => hit.hash(&mut drawn),
+            Entry::Heading(label) => label.hash(&mut drawn),
+        }
+        drawn.finish()
+    }
+
+    fn content(&self, index: usize) -> Element {
+        use super::geometry::Entry;
+        let entry = self.entries.at(index);
+        let content = match entry {
+            Entry::Thread(row) => self.thread(row),
+            Entry::Hit(hit) => self.hit(hit),
+            Entry::Project(section) => project_header(
+                &self.theme,
+                &section.group.key,
+                section.group.label.clone(),
+                self.icons
+                    .get(&section.group.key)
+                    .map(|icon| icon.mark.view(self.theme.colors.text_muted)),
+                &self.emit,
+            ),
+            Entry::Heading(label) => RowItem::new(
+                format!("sidebar-heading-{label}"),
+                self.theme,
+                super::geometry::HEADING,
+                super::geometry::LIST,
+                label,
+            )
+            .build(),
+        };
+        let lamp = match entry {
+            Entry::Thread(row) if row.selected => Some(editor_ui::carved::lamp::Lamp::Left.layer(
+                &self.theme,
+                0.0,
+                self.entries.height(index, &self.theme) / 2.0,
+                &row.id,
+            )),
+            Entry::Thread(_) | Entry::Hit(_) | Entry::Project(_) | Entry::Heading(_) => None,
+        };
+        thread_list_item(
+            self.lead(index),
+            Container::column()
+                .width(Length::Pct(100.0))
+                .style(self.viewport.content_style())
+                .children(lamp)
+                .child(content)
+                .build(),
+        )
+    }
+
+    fn thread(&self, row: &super::list::RowData) -> Element {
+        let Some(computer) = self.computers.get(&row.host) else {
+            return Container::new().build().aria_hidden();
+        };
+        let theme = if computer.offline {
+            super::machines::greyed(&self.theme)
+        } else {
+            self.theme
+        };
+        let title = self.typed(row).unwrap_or(row.title.as_str());
+        super::row::build(
+            row,
+            computer.instance,
+            (!computer.offline)
+                .then(|| super::row::drag(row))
+                .flatten()
+                .map(|payload| (payload, Rc::clone(&self.press))),
+            (self.visuals)(row, title),
+            &theme,
+            &self.emit,
+        )
+    }
+
+    fn hit(&self, hit: &super::list::HitRow) -> Element {
+        let emit = Rc::clone(&self.emit);
+        let (host, instance) = self.owner.clone();
+        let opened = hit.clone();
+        super::row::hit(&self.theme, hit, move || {
+            emit(ViewAction::OpenHit {
+                host: host.clone(),
+                instance,
+                hit: opened.clone(),
+            });
+        })
+    }
+}
+
+impl CollectionSource for ThreadList {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn key(&self, index: usize) -> Key {
+        Key::U64(self.entries.key(index))
+    }
+
+    fn row_revision(&self, index: usize) -> Option<u64> {
+        Some(self.revision(index))
+    }
+
+    fn snapshot(&self) -> Option<CollectionSnapshot> {
+        Some(self.edition.version)
+    }
+
+    fn changes_since(&self, revision: u64) -> Option<Vec<Change>> {
+        self.edition
+            .changes
+            .as_ref()
+            .filter(|(since, _)| *since == revision)
+            .map(|(_, changes)| changes.clone())
+    }
+
+    fn layout(&self, available_width: f32) -> CollectionLayout {
+        CollectionLayout {
+            content_width: available_width,
+            column_widths: Vec::new(),
+        }
+    }
+
+    fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
+        Container::new()
+            .child(self.content(index))
+            .build()
+            .role(aqua_core::Role::ListItem)
+    }
+
+    fn header(&self, _layout: &CollectionLayout) -> Option<Element> {
+        None
+    }
+
+    fn role(&self) -> CollectionRole {
+        CollectionRole::List
+    }
+
+    fn validate(&self) -> Result<(), CollectionError> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ThreadViewport {
-    pub height: f32,
     pub left: f32,
     pub top: f32,
 }
@@ -965,257 +1335,163 @@ impl ThreadViewport {
     }
 }
 
-fn thread_list_view(
+#[derive(Debug)]
+pub struct ShownThreads {
+    pub viewport: ThreadViewport,
+    pub entries: super::geometry::Entries,
+    pub pane: ThreadPane,
+    pub reduced_motion: bool,
+    pub typed: Rc<TypedTitles>,
+}
+
+pub fn thread_list(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    viewport_height: f32,
-    visuals: ThreadVisualFactory,
+    shown: ShownThreads,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> Option<Element> {
-    thread_entries_view(
-        sidebar,
-        core,
-        theme,
-        ThreadViewport {
-            height: viewport_height,
-            left: 0.0,
-            top: 0.0,
-        },
-        super::geometry::entries(&sidebar.lists, sidebar.history_visible()),
-        ThreadPane::Inbox,
-        visuals,
-        emit,
-    )
+) -> Option<CollectionDescriptor> {
+    let ShownThreads {
+        viewport,
+        entries,
+        pane,
+        reduced_motion,
+        typed,
+    } = shown;
+    let host = sidebar.host_data(core)?;
+    let owner = (host.id.clone(), host.instance());
+    let epoch = sidebar.row_epoch(theme, reduced_motion);
+    let computers: std::collections::BTreeMap<_, _> = core
+        .hosts()
+        .map(|(_, host)| {
+            (
+                host.id.clone(),
+                Computer {
+                    instance: host.instance(),
+                    offline: super::machines::offline(host),
+                },
+            )
+        })
+        .collect();
+    let icons: std::collections::BTreeMap<_, ProjectIcon> = entries
+        .sections()
+        .filter_map(|section| {
+            Some((
+                section.group.key.clone(),
+                ProjectIcon::of(core.host(&section.host)?, &section.project, theme),
+            ))
+        })
+        .collect();
+    let look = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut look = DefaultHasher::new();
+        (&owner, epoch, &computers).hash(&mut look);
+        (viewport.left.to_bits(), viewport.top.to_bits()).hash(&mut look);
+        for (group, icon) in &icons {
+            (group, &icon.drawn).hash(&mut look);
+        }
+        look.finish()
+    };
+    let edition = sidebar
+        .drawn_lists
+        .edition(pane, look, &sidebar.lists, &entries, &typed);
+    let list = Rc::new(ThreadList {
+        owner,
+        computers,
+        icons,
+        epoch,
+        theme: *theme,
+        viewport,
+        visuals: sidebar.thread_visual_factory(theme, reduced_motion),
+        typed,
+        edition,
+        press: Rc::clone(&sidebar.thread_press),
+        emit: sidebar.row_emit(emit),
+        entries,
+    });
+    let mut descriptor = CollectionDescriptor::new(
+        Rc::<ThreadList>::clone(&list),
+        vec![
+            Style::new()
+                .width(Length::Pct(100.0))
+                .height(Length::Pct(100.0)),
+        ],
+        true,
+        super::geometry::THREAD.height(theme),
+        ROWS_BEFORE_LAYOUT,
+    );
+    descriptor.overscan_pixels = Some(super::geometry::READ_AHEAD);
+    descriptor.initial_height = Some({
+        let list = Rc::clone(&list);
+        Rc::new(move |index| list.height(index))
+    });
+    descriptor.on_viewport = Some({
+        let emit = Rc::clone(&list.emit);
+        Rc::new(move |viewport| emit(ViewAction::ThreadViewport { pane, viewport }))
+    });
+    Some(descriptor)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "each thread pane is rendered with its own entries, viewport height, pane and visual factory alongside the sidebar, core, theme and emitter; the pane renderer closure handles thread, project, history and spacer entries in one place"
-)]
 pub fn thread_entries_view(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    viewport: ThreadViewport,
-    entries: Vec<super::geometry::Entry>,
-    pane: ThreadPane,
-    visuals: ThreadVisualFactory,
+    shown: ShownThreads,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Option<Element> {
-    use super::geometry::Entry;
-    use aqua_core::Transform2D;
-    use std::collections::HashMap;
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse};
 
-    let host = sidebar.host_data(core)?;
-    let host_id = host.id.clone();
-    let instance = host.instance();
-    let history_index = entries
-        .iter()
-        .position(|entry| matches!(entry, Entry::History));
-    let metadata: HashMap<_, _> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let Entry::Thread(row, _) = entry else {
-                return None;
-            };
-            let host = core.host(&row.host)?;
-            let thread = host.threads.get(&row.id)?;
-            let offline = super::machines::offline(host);
-            Some((
-                index,
-                ThreadMetadata {
-                    instance: host.instance(),
-                    offline,
-                    icon: editor_ui::project_mark::icon(host, &row.project, theme.colors.mode),
-                    forge: editor_ui::project_mark::Forge::of(
-                        host.repository(&row.project),
-                        theme.colors.mode,
-                    ),
-                    drag: if offline {
-                        None
-                    } else {
-                        super::row::drag(host.id.clone(), thread)
-                    },
-                },
-            ))
-        })
-        .collect();
-    let project_marks: HashMap<_, _> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let Entry::Project { host, id, .. } = entry else {
-                return None;
-            };
-            Some((
-                index,
-                editor_ui::project_mark::Mark::of(core.host(host)?, id, theme.colors.mode),
-            ))
-        })
-        .collect();
-    let row_entries = entries;
-    let press = Rc::clone(&sidebar.thread_press);
-    let row_emit = Rc::clone(&emit);
-    let row_host = host_id;
-    let row_theme = *theme;
-    let renderer = Rc::new(move |index: usize, entry: &Entry, fraction: f32| {
-        let theme = &row_theme;
-        let content = match entry {
-            Entry::Thread(data, layout) => {
-                let Some(meta) = metadata.get(&index).cloned() else {
-                    return Container::new().build().aria_hidden();
-                };
-                let grey;
-                let theme = if meta.offline {
-                    grey = super::machines::greyed(theme);
-                    &grey
-                } else {
-                    theme
-                };
-                let row_visuals = visuals(data, meta.icon, meta.forge);
-                super::row::build(
-                    data,
-                    data.host.clone(),
-                    meta.instance,
-                    meta.drag.map(|payload| (payload, Rc::clone(&press))),
-                    row_visuals,
-                    *layout,
-                    theme,
-                    &row_emit,
-                )
-            }
-            Entry::Hit(data) => {
-                let emit = Rc::clone(&row_emit);
-                let host = row_host.clone();
-                let hit = data.clone();
-                super::row::hit(theme, data, move || {
-                    emit(ViewAction::OpenHit {
-                        host: host.clone(),
-                        instance,
-                        hit: hit.clone(),
-                    });
-                })
-            }
-            Entry::Project { group, label, .. } => project_header(
-                theme,
-                group,
-                label.clone(),
-                project_marks
-                    .get(&index)
-                    .map(|mark| mark.view(theme.colors.text_muted)),
-            ),
-            Entry::Gap(_) | Entry::Spacer => Container::new().build().aria_hidden(),
-            Entry::Heading(label) => RowItem::new(
-                format!("sidebar-heading-{label}"),
-                *theme,
-                super::geometry::HEADING,
-                super::geometry::LIST,
-                *label,
-            )
-            .build(),
-            Entry::History => history_toggle(theme, fraction, &row_emit),
-        };
-        let content = Container::column()
-            .width(Length::Pct(100.0))
-            .style(viewport.content_style())
-            .children(match entry {
-                Entry::Thread(row, layout) if row.selected => {
-                    Some(editor_ui::carved::lamp::Lamp::Left.layer(
-                        theme,
-                        0.0,
-                        layout.height(theme) / 2.0,
-                        &row.id,
-                    ))
-                }
-                Entry::Thread(..)
-                | Entry::Hit(_)
-                | Entry::Project { .. }
-                | Entry::History
-                | Entry::Heading(_)
-                | Entry::Gap(_)
-                | Entry::Spacer => None,
-            })
-            .child(content)
-            .build();
-        if history_index.is_some_and(|history| index > history) {
-            Container::new()
-                .height(entry.height(theme))
-                .clip(true)
-                .child(
-                    Container::new()
-                        .height(entry.height(theme))
-                        .opacity(fraction)
-                        .style(Style::new().transform(Transform2D::translate(
-                            0.0,
-                            Space::S8.px() * (1.0 - fraction),
-                        )))
-                        .child(content)
-                        .build(),
-                )
-                .build()
-        } else {
-            content
-        }
-    });
-    thread_entries(
-        sidebar,
-        core,
-        theme,
-        viewport,
-        &row_entries,
-        pane,
-        renderer,
-        emit,
+    let pane = shown.pane;
+    let wheeled = sidebar.row_emit(Rc::clone(&emit));
+    let list = thread_list(sidebar, core, theme, shown, emit)?;
+    Some(
+        Element::collection(list)
+            .with_key(pane.scroller())
+            .on_input(InputKind::Scroll, EventPhase::Bubble, move |_| {
+                wheeled(ViewAction::ThreadWheel);
+                InputResponse::default()
+            }),
     )
 }
 
-fn history_toggle(theme: &ArtisanTheme, fraction: f32, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
-    let toggle = Rc::clone(emit);
-    let caret = editor_ui::icon::disclosure_chevron(
-        fraction,
-        IconSize::Sm.px(),
-        theme.colors.text_muted.to_reference_paint(),
-    );
-    Container::column()
-        .width(Length::Pct(100.0))
-        .child(Divider::Rule.build(theme, 0.0))
-        .child(
-            RowItem::new(
-                "sidebar-history",
-                *theme,
-                super::geometry::TOGGLE,
-                super::geometry::LIST,
-                "History",
-            )
-            .leading(IconSize::Md.glyph(
-                AssetId::TABLER_ARCHIVE,
-                theme.colors.text_muted.to_reference_paint(),
-            ))
-            .trailing(caret)
-            .on_activate(move || toggle(ViewAction::ToggleHistory))
-            .build(),
-        )
-        .build()
+fn working_threads(
+    sidebar: &Sidebar,
+    core: &Core,
+    theme: &ArtisanTheme,
+    reduced_motion: bool,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Option<Element> {
+    let entries = sidebar
+        .lists
+        .entries(sidebar.host_data(core)?, super::faces::Face::Working);
+    thread_entries_view(
+        sidebar,
+        core,
+        theme,
+        ShownThreads {
+            viewport: ThreadViewport {
+                left: 0.0,
+                top: 0.0,
+            },
+            entries,
+            pane: ThreadPane::Inbox,
+            reduced_motion,
+            typed: Rc::default(),
+        },
+        Rc::clone(emit),
+    )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the sidebar frame takes the viewport, visibility and clock from the workspace each frame"
-)]
 pub fn build(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    viewport: Size,
     visible: bool,
     now: web_time::Instant,
-    visuals: ThreadVisualFactory,
+    reduced_motion: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    if let Screen::Settings(page) = sidebar.screen(core) {
+    if let Screen::Settings(page) = core.workspace_screen() {
         let navigate = Rc::clone(emit);
         let navigate_to: Rc<dyn Fn(editor_core::SettingsPage)> =
             Rc::new(move |page| navigate(ViewAction::Navigate(Screen::Settings(page))));
@@ -1237,9 +1513,7 @@ pub fn build(
                 .min_height(Length::Pct(0.0)),
         );
     if visible {
-        let list_height =
-            (viewport.h - editor_ui::chrome::TITLEBAR_HEIGHT - COLUMN_GAP.px()).max(0.0);
-        let list = thread_list_view(sidebar, core, theme, list_height, visuals, Rc::clone(emit))
+        let list = working_threads(sidebar, core, theme, reduced_motion, emit)
             .unwrap_or_else(|| Container::new().style(Style::new().flex_grow(1.0)).build());
         column = column.child(
             Container::new()

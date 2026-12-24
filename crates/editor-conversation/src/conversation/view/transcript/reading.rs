@@ -50,6 +50,7 @@ pub(super) fn reading(conversation: &Conversation) -> bool {
             .is_some_and(|view| !view.viewport.state().is_following())
 }
 
+#[derive(Clone)]
 struct Line {
     key: RowKey,
     y: f32,
@@ -71,7 +72,8 @@ impl Rows {
 }
 
 pub(super) struct Position {
-    epoch: u64,
+    rendered: Rows,
+    end: usize,
     structure: u64,
     lines: Vec<Line>,
 }
@@ -110,14 +112,48 @@ impl Position {
             })
             .collect();
         Some(Self {
-            epoch: rendered.epoch,
+            rendered: rendered.clone(),
+            end: viewport.visible.end,
             structure: app.tree().structure_epoch(),
             lines,
         })
     }
 
     pub(super) fn needs_layout(&self, conversation: &Conversation, app: &UiApp) -> bool {
-        self.epoch != conversation.rows_epoch() || self.structure != app.tree().structure_epoch()
+        self.rendered.epoch != conversation.rows_epoch()
+            || self.structure != app.tree().structure_epoch()
+    }
+
+    pub(super) fn folded_away(&self, conversation: &Conversation) -> bool {
+        self.lines
+            .iter()
+            .all(|line| conversation.row_position(&line.key).is_none())
+    }
+
+    fn anchor(&self, conversation: &Conversation) -> Option<(Line, usize)> {
+        self.lines
+            .iter()
+            .find_map(|line| Some((line.clone(), conversation.row_position(&line.key)?)))
+            .or_else(|| self.replacement(conversation))
+    }
+
+    fn replacement(&self, conversation: &Conversation) -> Option<(Line, usize)> {
+        let y = self
+            .lines
+            .iter()
+            .map(|line| line.y)
+            .find(|y| *y >= 0.0)
+            .unwrap_or(0.0);
+        let next = self
+            .rendered
+            .rows
+            .iter()
+            .skip(self.end)
+            .find_map(|(row, _)| conversation.row_position(&row.key()))
+            .unwrap_or(conversation.rows.len());
+        let index = next.saturating_sub(1);
+        let (row, _) = conversation.rows.get(index)?;
+        Some((Line { key: row.key(), y }, index))
     }
 
     pub(super) fn restore(
@@ -129,10 +165,7 @@ impl Position {
         let delta = previous
             .zip(viewport(app))
             .map_or(0.0, |(start, (_, offset))| offset.y - start);
-        let (line, index) = self
-            .lines
-            .iter()
-            .find_map(|line| Some((line, conversation.row_position(&line.key)?)))?;
+        let (line, index) = self.anchor(conversation)?;
         if let Err(error) = app.layout() {
             tracing::warn!(%error, index, key = ?line.key, "could not measure the transcript after reflow");
             return None;

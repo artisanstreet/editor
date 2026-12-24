@@ -3,6 +3,7 @@ pub enum Spot {
     Trigger,
     Identity,
     Theme,
+    Commands,
     Settings,
     SignOut,
 }
@@ -16,6 +17,7 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
     FlipTheme,
+    OpenPalette,
     OpenSettings,
     OpenAccount,
     SignOut,
@@ -46,6 +48,7 @@ impl Menu {
             ),
             Event::Pick(Spot::Theme) => (*self, Some(Effect::FlipTheme)),
             Event::Pick(Spot::Identity) => (Self::Closed, Some(Effect::OpenAccount)),
+            Event::Pick(Spot::Commands) => (Self::Closed, Some(Effect::OpenPalette)),
             Event::Pick(Spot::Settings) => (Self::Closed, Some(Effect::OpenSettings)),
             Event::Pick(Spot::SignOut) => (Self::Closed, Some(Effect::SignOut)),
             Event::Dismissed => (Self::Closed, None),

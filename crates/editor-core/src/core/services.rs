@@ -20,6 +20,7 @@ pub struct Services {
     pub(crate) core_url: Option<String>,
     pub(crate) ae: Ae,
     pub(crate) relay: RelayRoute,
+    pub(super) background: super::connection::BackgroundStarts,
     pub(crate) clock: Clock,
     pub(crate) wsl: Wsl,
     pub(crate) passkeys: PasskeyPrompt,
@@ -27,6 +28,10 @@ pub struct Services {
 }
 
 pub trait DialRelay: Send + Sync {
+    fn fleet(&self) -> Option<(&str, &artisan_account::relay_client::Fleet)> {
+        None
+    }
+
     fn dial(
         &self,
         request: RelayDialRequest,
@@ -37,10 +42,15 @@ pub trait DialRelay: Send + Sync {
 
 #[derive(Debug, Clone)]
 pub struct HostedRelay {
+    fleet: artisan_account::relay_client::Fleet,
     url: String,
 }
 
 impl DialRelay for HostedRelay {
+    fn fleet(&self) -> Option<(&str, &artisan_account::relay_client::Fleet)> {
+        Some((&self.url, &self.fleet))
+    }
+
     fn dial(
         &self,
         request: RelayDialRequest,
@@ -73,6 +83,7 @@ impl Services {
     pub(crate) fn installed() -> Self {
         #[cfg(target_arch = "wasm32")]
         let relay = RelayRoute::dial(HostedRelay {
+            fleet: artisan_account::relay_client::Fleet::default(),
             url: crate::core::account::loopback_origin()
                 .unwrap_or_else(|| RELAY_URL_DEFAULT.to_owned()),
         });
@@ -80,9 +91,11 @@ impl Services {
         let relay = match std::env::var("AST_RELAY_URL") {
             Ok(url) if url.trim().is_empty() => RelayRoute::Off,
             Ok(url) => RelayRoute::dial(HostedRelay {
+                fleet: artisan_account::relay_client::Fleet::default(),
                 url: url.trim().to_owned(),
             }),
             Err(_) => RelayRoute::dial(HostedRelay {
+                fleet: artisan_account::relay_client::Fleet::default(),
                 url: RELAY_URL_DEFAULT.to_owned(),
             }),
         };
@@ -92,6 +105,7 @@ impl Services {
             core_url: None,
             ae: Ae::new(InstalledAe),
             relay,
+            background: super::connection::BackgroundStarts::default(),
             clock: Clock::system(),
             wsl: Wsl::new(InstalledWsl),
             passkeys: PasskeyPrompt::installed(),
@@ -109,6 +123,7 @@ impl Services {
             core_url: Some(core_url.to_owned()),
             ae,
             relay,
+            background: super::connection::BackgroundStarts::default(),
             clock,
             wsl,
             passkeys: PasskeyPrompt::Unsupported,
@@ -175,6 +190,18 @@ pub enum OpenRelayError {
     },
 }
 
+impl OpenRelayError {
+    pub(crate) fn relay_close(&self) -> Option<artisan_account::relay_client::RelayClose> {
+        match self {
+            Self::Ticket { source, .. } => {
+                artisan_account::relay_client::RelayClose::of_ticket_refusal(source)
+            }
+            Self::Dial { source, .. } => source.relay_close(),
+            Self::Off { .. } | Self::Key { .. } => None,
+        }
+    }
+}
+
 pub(crate) async fn open_relay(
     route: RelayRoute,
     core: CoreSessionClient,
@@ -187,6 +214,22 @@ pub(crate) async fn open_relay(
         return Err(OpenRelayError::Off {
             machine: machine_id,
         });
+    }
+    #[cfg(target_arch = "wasm32")]
+    let shared = crate::core::account::loopback_origin().is_none()
+        || machine.preview == artisan_account::network::PreviewRoute::Shared;
+    #[cfg(not(target_arch = "wasm32"))]
+    let shared = true;
+    if shared
+        && let RelayRoute::Dial(dial) = &route
+        && let Some((url, fleet)) = dial.fleet()
+    {
+        return ForgeClient::hosted(url, fleet, core, session, &account_id, &machine).map_err(
+            |source| OpenRelayError::Dial {
+                machine: machine_id,
+                source: Box::new(source),
+            },
+        );
     }
     let keypair =
         artisan_account::MachineKeypair::generate().map_err(|source| OpenRelayError::Key {

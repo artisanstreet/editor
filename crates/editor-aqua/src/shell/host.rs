@@ -1,5 +1,6 @@
 use crate::core::{
     Core, CoreEvent, EditorFiles, HostEvent, HostId, Screen, SettingsPage, SettingsSection,
+    ThreadChange,
 };
 use crate::settings::about::BuildInfo;
 use crate::shell::entry::Entry;
@@ -26,12 +27,13 @@ pub struct Shell {
     pub(crate) audio_assets: crate::ui::media::audio::AudioAssets,
     pub(crate) models: crate::ui::media::model::load::ModelAssets,
     pub(crate) meshes_supported: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+    pub(crate) grooving: bool,
     pub(crate) meshes_changed: std::cell::Cell<bool>,
     pub dialogs: crate::ui::dialogs::DialogRoutes,
     pub(crate) live: crate::shell::live_throttle::LiveThrottle,
     pub(crate) build: BuildInfo,
     images: ImageAssets,
-    window_active: bool,
+    pub(crate) window_active: bool,
     pub(crate) insets: aqua_protocol::ViewInsets,
     pub(crate) posture: aqua_protocol::Posture,
 }
@@ -214,6 +216,7 @@ impl Shell {
                 audio_assets: crate::ui::media::audio::AudioAssets::new(),
                 models: crate::ui::media::model::load::ModelAssets::new(),
                 meshes_supported: std::rc::Rc::default(),
+                grooving: false,
                 meshes_changed: std::cell::Cell::new(false),
                 dialogs: crate::ui::dialogs::DialogRoutes::default(),
                 live: crate::shell::live_throttle::LiveThrottle::default(),
@@ -285,9 +288,6 @@ impl Shell {
             if let Some(mailbox) = workspace.sidebar.wake_mailbox() {
                 ctx.bind_mailbox(window, mailbox);
             }
-            if let Some(mailbox) = workspace.settings_sidebar.wake_mailbox() {
-                ctx.bind_mailbox(window, mailbox);
-            }
             if let Some(owner) = &workspace.composer {
                 if let Some(mailbox) = owner.answer_wake_mailbox() {
                     ctx.bind_mailbox(window, mailbox);
@@ -346,10 +346,9 @@ impl Shell {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "one bounded drain over core, entry and live events sharing the frame budget"
+        reason = "one drain over core, entry and live events sharing the frame's time"
     )]
     pub(crate) fn drain(&mut self, window_active: bool, ui: &mut aqua::UiApp) -> ShellUpdates {
-        const MESSAGES_PER_DRAIN: usize = 256;
         const DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
         let mut notifications = Vec::new();
         let mut causes = Invalidation::default();
@@ -357,6 +356,7 @@ impl Shell {
             Cause::MediaAssets,
             self.audio_assets.drain() | self.models.drain() | self.meshes_changed.replace(false),
         );
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         if window_active && !self.window_active {
             self.core.reconnect_now();
         }
@@ -366,10 +366,7 @@ impl Shell {
         causes.note(Cause::EntryActions, entry_changed);
         let (theme_transition, mut settings_platform_effects) =
             if let Some(workspace) = self.entry.workspace_mut() {
-                causes.note(
-                    Cause::WorkspaceActions,
-                    workspace.dispatch_actions(&mut self.core),
-                );
+                causes.extend(workspace.dispatch_actions(&mut self.core));
                 (
                     workspace.take_theme_transition(),
                     workspace.take_settings_platform_effects(),
@@ -379,28 +376,41 @@ impl Shell {
             };
         entry_effects.append(&mut settings_platform_effects);
         let mut settings_platform_effects = entry_effects;
-        let watched = entry_watched_thread(&self.entry);
-        let searching_settings = self
-            .entry
-            .workspace()
-            .is_some_and(|workspace| workspace.settings.shows(&self.core, SettingsPage::Threads));
-        let threads_shown = if searching_settings {
-            ThreadsShown::Listed
-        } else {
-            ThreadsShown::on(self.core.screen())
+        let open = entry_watched_thread(&self.entry);
+        let shown = {
+            let workspace = self.entry.workspace();
+            let managing = workspace.is_some_and(|workspace| {
+                workspace.settings.shows(&self.core, SettingsPage::Threads)
+            });
+            Shown {
+                open: open.as_ref(),
+                threads: if managing {
+                    ThreadsShown::Managed
+                } else {
+                    ThreadsShown::on(self.core.screen())
+                },
+                assistant: self.core.daemon_enabled(),
+                mentions: workspace
+                    .is_some_and(|workspace| workspace.conversation.mentions_threads()),
+            }
         };
         let entry = &mut self.entry;
         let live = &mut self.live;
         let clock = self.core.clock().clone();
         let now = clock.now();
-        let mut exhausted = true;
         let mut live_events = super::live_batch::LiveBatch::default();
         let mut apply_event = |core: &mut Core, event: CoreEvent| {
-            match event_cause(&event, watched.as_ref(), threads_shown) {
-                Some(Cause::LiveText) => causes.note(Cause::LiveText, live.arrive(now)),
+            match event_cause(&event, &shown) {
+                Some(cause @ (Cause::LiveText | Cause::ThreadItems)) => {
+                    causes.note(cause, live.arrive(now));
+                    causes.note(
+                        Cause::AssistantItems,
+                        shown.assistant && cause == Cause::ThreadItems,
+                    );
+                }
                 Some(cause) => causes.note(cause, true),
-                None => false,
-            };
+                None => {}
+            }
             preferences_changed |= matches!(event, CoreEvent::SettingsChanged);
             if let CoreEvent::OpenUrl(url) = &event {
                 settings_platform_effects.push(
@@ -414,38 +424,34 @@ impl Shell {
                 workspace.handle_domain_event(core, &event, window_active, ui);
             }
         };
-        for _ in 0..MESSAGES_PER_DRAIN {
+        loop {
             let mut received = false;
             let pending = self.core.drain_step(|core, event| {
                 received = true;
                 if let Some(event) = live_events.push(event) {
-                    for pending in live_events.take() {
-                        apply_event(core, pending);
-                    }
                     apply_event(core, event);
                 }
             });
             if !received && !pending {
-                exhausted = false;
                 break;
             }
-            if pending && clock.now().saturating_duration_since(now) >= DRAIN_BUDGET {
+            if clock.now().saturating_duration_since(now) >= DRAIN_BUDGET {
+                self.core.wake();
                 break;
             }
         }
         for event in live_events.take() {
             apply_event(&mut self.core, event);
         }
-        if exhausted {
-            self.core.wake();
-        }
         causes.note(Cause::LiveText, self.live.due(now));
         let unrevealed = self.reveals.drain();
-        causes.note(Cause::FileReveals, !unrevealed.is_empty());
+        causes.note(Cause::ActionFailures, !unrevealed.is_empty());
         for error in unrevealed {
             self.failures.file(error.path(), &error);
         }
-        self.entry.finish_events(&mut self.core, ui);
+        let switched = self.entry.workspace().is_some() && self.core.reconcile_daemon();
+        causes.note(Cause::Daemon, switched);
+        notifications.extend(self.entry.finish_events(&mut self.core, ui));
         causes.note(Cause::EntryState, self.entry.drain(&mut self.core));
         if preferences_changed {
             self.preferences = Preferences {
@@ -454,7 +460,10 @@ impl Shell {
             };
         }
         if let Some(workspace) = self.entry.workspace_mut() {
-            workspace.refresh_composer_mentions(&mut self.core, &self.preferences.theme());
+            causes.note(
+                Cause::ComposerState,
+                workspace.refresh_composer_mentions(&mut self.core, &self.preferences.theme()),
+            );
             causes.extend(workspace.drain_domains(&mut self.core, &self.images));
             causes.note(
                 Cause::MarkdownMedia,
@@ -466,9 +475,7 @@ impl Shell {
             notifications,
             preferences_changed,
             theme_transition: theme_transition.or_else(|| {
-                self.entry
-                    .setup
-                    .take_reveal()
+                (self.entry.setup.take_reveal() || (switched && self.core.daemon_enabled()))
                     .then(|| self.preferences.theme.is_dark())
             }),
             settings_platform_effects,
@@ -596,6 +603,7 @@ fn entry_watched_thread(entry: &Entry) -> Option<(HostId, ThreadId)> {
 pub enum ThreadsShown {
     Transcript,
     Listed,
+    Managed,
     Covered,
 }
 
@@ -605,9 +613,11 @@ impl ThreadsShown {
         match screen {
             Screen::Thread { .. } => Self::Transcript,
             Screen::Settings(
-                SettingsPage::Threads | SettingsPage::Section(SettingsSection::Archive),
-            )
-            | Screen::Home
+                SettingsPage::Threads
+                | SettingsPage::Daemon
+                | SettingsPage::Section(SettingsSection::Archive),
+            ) => Self::Managed,
+            Screen::Home
             | Screen::NewThread { .. }
             | Screen::Marketplace
             | Screen::Computers
@@ -618,60 +628,84 @@ impl ThreadsShown {
     }
 }
 
-pub fn event_cause(
-    event: &CoreEvent,
-    watched: Option<&(HostId, ThreadId)>,
-    threads_shown: ThreadsShown,
-) -> Option<Cause> {
+#[derive(Clone, Copy, Debug)]
+pub struct Shown<'a> {
+    pub open: Option<&'a (HostId, ThreadId)>,
+    pub threads: ThreadsShown,
+    pub assistant: bool,
+    pub mentions: bool,
+}
+
+impl Shown<'_> {
+    fn reads(&self, host: &HostId, thread: &ThreadId) -> bool {
+        self.threads == ThreadsShown::Transcript
+            && self
+                .open
+                .is_some_and(|(open_host, open_thread)| open_host == host && open_thread == thread)
+    }
+
+    fn thread_cause(
+        &self,
+        host: &HostId,
+        thread: &ThreadId,
+        change: ThreadChange,
+    ) -> Option<Cause> {
+        match self.threads {
+            ThreadsShown::Covered => None,
+            ThreadsShown::Managed => Some(Cause::ManagedThread(change)),
+            ThreadsShown::Transcript | ThreadsShown::Listed => Some(if self.reads(host, thread) {
+                Cause::OpenThread(change)
+            } else if self.assistant {
+                Cause::AssistantThread(change)
+            } else if self.mentions
+                && matches!(change, ThreadChange::Title | ThreadChange::Presence)
+            {
+                Cause::MentionedThread(change)
+            } else {
+                Cause::ListedThread(change)
+            }),
+        }
+        .filter(|cause| !cause.sections().is_empty())
+    }
+}
+
+#[must_use]
+pub fn event_cause(event: &CoreEvent, shown: &Shown<'_>) -> Option<Cause> {
     match event {
-        CoreEvent::Host {
-            event:
-                HostEvent::Live { .. }
-                | HostEvent::Item(_)
-                | HostEvent::ThreadChanged { .. }
-                | HostEvent::ThreadSummaryChanged { .. },
-            ..
-        } if threads_shown == ThreadsShown::Covered => None,
-        CoreEvent::Host {
-            host,
-            event: HostEvent::Live { thread_id, .. },
-        } => is_watched(watched, host, thread_id).then_some(Cause::LiveText),
-        CoreEvent::Host {
-            host,
-            event: HostEvent::Item(item),
-        } => match (
-            is_watched(watched, host, &item.thread_id),
-            is_streaming_prose(item),
-        ) {
-            (false, _) => None,
-            (true, true) => Some(Cause::LiveText),
-            (true, false) => Some(Cause::ThreadItems),
+        CoreEvent::ScreenChanged => Some(Cause::Screen),
+        CoreEvent::HostsChanged => Some(Cause::Hosts),
+        CoreEvent::SettingsChanged | CoreEvent::AccessChanged => Some(Cause::EditorSettings),
+        CoreEvent::Account(_) => Some(Cause::Account),
+        CoreEvent::McpSignInChanged => Some(Cause::McpSignIn),
+        CoreEvent::OpenUrl(_) => None,
+        CoreEvent::Host { host, event } => match event {
+            HostEvent::Reset => Some(Cause::HostReset),
+            HostEvent::Changed(change) => Some(Cause::Host(*change)),
+            HostEvent::ThreadChanged { thread_id, change } => {
+                shown.thread_cause(host, thread_id, *change)
+            }
+            HostEvent::ThreadSummaryChanged { thread_id, change } => shown
+                .reads(host, thread_id)
+                .then_some(Cause::ThreadSummary(*change)),
+            HostEvent::Live { thread_id, .. } => {
+                shown.reads(host, thread_id).then_some(Cause::LiveText)
+            }
+            HostEvent::Item(item) => shown.reads(host, &item.thread_id).then(|| {
+                if is_streaming_prose(item) {
+                    Cause::LiveText
+                } else {
+                    Cause::ThreadItems
+                }
+            }),
+            HostEvent::ImagesChanged => Some(Cause::HostImages),
+            HostEvent::EngineInstall { .. } => Some(Cause::EngineInstall),
+            HostEvent::WslDistro { .. } => Some(Cause::WslDistro),
+            HostEvent::EditorCall { .. } => None,
         },
-        CoreEvent::Host {
-            host,
-            event:
-                HostEvent::ThreadChanged { thread_id } | HostEvent::ThreadSummaryChanged { thread_id },
-        } => match (threads_shown, is_watched(watched, host, thread_id)) {
-            (ThreadsShown::Transcript, false) => Some(Cause::ListedThreads),
-            (ThreadsShown::Listed | ThreadsShown::Covered, _)
-            | (ThreadsShown::Transcript, true) => Some(Cause::OpenThread),
-        },
-        CoreEvent::ScreenChanged
-        | CoreEvent::HostsChanged
-        | CoreEvent::SettingsChanged
-        | CoreEvent::AccessChanged
-        | CoreEvent::McpSignInChanged
-        | CoreEvent::OpenUrl(_)
-        | CoreEvent::Account(_)
-        | CoreEvent::Host { .. } => Some(Cause::HostState),
     }
 }
 
 fn is_streaming_prose(item: &artisan_api::Item) -> bool {
     item.status == artisan_api::Status::Running
         && matches!(item.kind, artisan_api::ItemKind::AssistantMessage { .. })
-}
-
-fn is_watched(watched: Option<&(HostId, ThreadId)>, host: &HostId, thread: &ThreadId) -> bool {
-    watched.is_some_and(|(open_host, open_thread)| open_host == host && open_thread == thread)
 }

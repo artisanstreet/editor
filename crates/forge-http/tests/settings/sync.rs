@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use forge_store::memories::{MemoryKind, MemoryName, MemoryScope, NewMemory};
+use forge_store::memories::{MemoryKind, MemoryName, MemoryRevision, MemoryScope, NewMemory};
 use serde_json::json;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -215,7 +215,7 @@ async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back(
     let server = serve(Arc::clone(&core)).await;
     let mut desktop = Computer::new(server.url(), 1);
     let mut mini = Computer::new(server.url(), 2);
-    desktop.set("computer_use", json!(true)).await;
+    desktop.set("suggestions", json!(false)).await;
     desktop.set("thread_retention_days", json!(7)).await;
     desktop.write_prompt("Keep it short.").await;
     add_extensions(&desktop).await;
@@ -235,7 +235,7 @@ async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back(
     desktop.sync().await;
     mini.sync().await;
 
-    assert_eq!(mini.setting("computer_use").await, Some(json!(true)));
+    assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
     assert_eq!(mini.setting("thread_retention_days").await, Some(json!(7)));
     assert_eq!(
         mini.setting("global_prompt").await,
@@ -290,6 +290,45 @@ async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back(
     desktop.sync().await;
     mini.sync().await;
     assert_eq!(core.lock().unwrap().head, settled);
+}
+
+#[tokio::test]
+async fn a_memory_revised_on_one_computer_reaches_the_others() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    desktop
+        .remember(MemoryScope::Global, "tone", "plain words")
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(
+        mini.memories().await,
+        [(MemoryScope::Global, "plain words".to_owned())]
+    );
+
+    let revision = MemoryRevision::new("how to write", "short sentences").unwrap();
+    let name = MemoryName::parse("tone").unwrap();
+    mini.hub()
+        .store()
+        .revise_memory(&MemoryScope::Global, &name, revision)
+        .await
+        .unwrap()
+        .unwrap();
+    mini.sync().await;
+    desktop.sync().await;
+
+    let revised = desktop
+        .hub()
+        .store()
+        .memory(&MemoryScope::Global, &name)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (revised.entry.description.as_str(), revised.body.as_str()),
+        ("how to write", "short sentences")
+    );
 }
 
 #[tokio::test]

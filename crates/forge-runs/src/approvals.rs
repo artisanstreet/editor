@@ -80,6 +80,16 @@ impl Hub {
             .await
     }
 
+    pub async fn ask_user(
+        &self,
+        thread: &ThreadId,
+        tool: &str,
+        description: String,
+    ) -> Result<(), ApprovalError> {
+        self.ask_user_on(forge_engines::ARTISAN_MCP, thread, tool, description)
+            .await
+    }
+
     pub async fn ask_approval_on(
         &self,
         server: &str,

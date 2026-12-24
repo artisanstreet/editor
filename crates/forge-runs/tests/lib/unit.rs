@@ -10,6 +10,10 @@ mod agent_spawn;
 mod agent_status;
 #[path = "../run/cancellation.rs"]
 mod cancellation;
+#[path = "../daemon/route.rs"]
+mod daemon_route;
+#[path = "../daemon/service.rs"]
+mod daemon_service;
 #[path = "../disk/guard.rs"]
 mod disk_guard;
 #[path = "../run/durability.rs"]
@@ -47,6 +51,8 @@ mod parked;
 mod resource_beneath;
 #[path = "../resources/limit.rs"]
 mod resource_limit;
+#[path = "../resources/nested.rs"]
+mod resource_nested;
 #[path = "../resources/paths.rs"]
 mod resource_paths;
 #[path = "../resources/snapshot.rs"]
@@ -170,6 +176,7 @@ async fn fixture_with_parts(
         engine,
         harness_for,
         Surroundings {
+            catalog: Engines::status,
             disk,
             stop_deadline: STOP_DEADLINE,
         },
@@ -184,6 +191,7 @@ async fn fixture_stopping_within(script: Script, stop_deadline: Duration) -> Fix
         EngineId::Claude,
         Arc::new(move |_| Arc::clone(&harness)),
         Surroundings {
+            catalog: Engines::status,
             disk: disk::Probe::system(),
             stop_deadline,
         },
@@ -208,6 +216,7 @@ async fn fixture_in_generation(script: Script) -> Fixture {
         EngineId::Claude,
         Arc::new(move |_| Arc::clone(&harness)),
         Surroundings {
+            catalog: Engines::status,
             disk: disk::Probe::system(),
             stop_deadline: STOP_DEADLINE,
         },
@@ -459,7 +468,7 @@ async fn clients_catch_up_on_engine_statuses_after_a_burst_of_changes() {
 
     tokio::time::timeout(test_support::wait::LIVENESS, async {
         loop {
-            if let Event::Engine { status, .. } = events.recv().await.unwrap().event
+            if let Event::Engine { status, .. } = &events.recv().await.unwrap().event
                 && status.engine == EngineId::Codex
             {
                 return;
@@ -484,7 +493,7 @@ async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
             fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&harness))).await;
         fixture
             .hub
-            .set_gateway("http://127.0.0.1:9/mcp/".to_owned(), false);
+            .set_gateway("http://127.0.0.1:9/mcp/".to_owned());
         let store = fixture.hub.store();
         store
             .set_setting(
@@ -2338,7 +2347,7 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Native reply","usa
     assert!(items.iter().any(|item| item.id == question.id && item.status == Status::Done && matches!(&item.kind, ItemKind::Question { answers: Some(answers), .. } if answers.inline() == Some(vec![Some(artisan_api::QuestionAnswer::Choices { ids: vec!["option-0".into()].into() })].as_slice()))));
     let mut full_prose_saves = 0;
     while let Ok(envelope) = events.try_recv() {
-        if matches!(envelope.event, Event::Item { item } if matches!(&item.kind, ItemKind::AssistantMessage { text, .. } if text.inline() == Some("Native reply")))
+        if matches!(&envelope.event, Event::Item { item } if matches!(&item.kind, ItemKind::AssistantMessage { text, .. } if text.inline() == Some("Native reply")))
         {
             full_prose_saves += 1;
         }
@@ -2441,10 +2450,10 @@ async fn new_input_during_failed_preparation_allows_one_new_attempt() {
     assert!(latest.input_cutoff > earlier.seq);
     let mut attempts = std::collections::HashSet::new();
     while let Ok(event) = events.try_recv() {
-        if let Event::Run { run } = event.event
+        if let Event::Run { run } = &event.event
             && run.status() == RunStatus::Running
         {
-            attempts.insert(run.id);
+            attempts.insert(run.id.clone());
         }
     }
     assert_eq!(attempts.len(), 2);
@@ -3505,6 +3514,7 @@ fn previewed(fixture: &Fixture, target: &LiveTarget) -> String {
             | Event::EngineDiscovery { .. }
             | Event::EngineSignIn { .. }
             | Event::Browsers { .. }
+            | Event::Activity { .. }
             | Event::SettledThreads { .. }
             | Event::EditorCall { .. }
             | Event::Reset => None,
@@ -3551,7 +3561,7 @@ async fn a_full_shell_preview_is_not_resent_whole_for_every_small_chunk() {
     let mut published = 0;
     let mut drain = |events: &mut forge_store::Subscription| {
         while let Ok(envelope) = events.try_recv() {
-            if let Event::Live { text, .. } = envelope.event {
+            if let Event::Live { text, .. } = &envelope.event {
                 published += text.len();
             }
         }
@@ -3823,8 +3833,8 @@ async fn a_suggested_next_message_lasts_until_the_thread_runs_again() {
     let mut next_suggestion = async move || {
         tokio::time::timeout(test_support::wait::LIVENESS, async {
             loop {
-                if let Event::Suggestion { thread_id, text } = events.recv().await.unwrap().event {
-                    return (thread_id, text);
+                if let Event::Suggestion { thread_id, text } = &events.recv().await.unwrap().event {
+                    return (thread_id.clone(), text.clone());
                 }
             }
         })
@@ -4952,7 +4962,7 @@ async fn an_agents_message_to_a_full_access_thread_goes_without_asking_and_names
     let target = second_thread(&fixture, Permissions::Full).await;
     let delivered = fixture
         .hub
-        .send_as_agent(&caller, &target, "/compact and fix #1".into())
+        .send_as_agent(&caller, &target, ThreadMessage::text("/compact and fix #1"))
         .await
         .unwrap();
     assert!(
@@ -5692,6 +5702,7 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
         EngineId::Claude,
         Arc::new(move |_| Arc::clone(&harness)),
         Surroundings {
+            catalog: Engines::status,
             disk: disk::Probe::system(),
             stop_deadline: Duration::from_millis(200),
         },

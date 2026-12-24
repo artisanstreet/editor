@@ -82,25 +82,6 @@ impl StatsState {
 pub(crate) type HintFactory = Rc<dyn Fn(&ArtisanTheme, &str, &str, f32) -> Element>;
 
 impl Stats {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        let figure = |value: &Figure| match value {
-            Figure::Text(text) => text.capacity(),
-            Figure::Number(_) => 0,
-        };
-        size_of::<Self>()
-            + size_of_val(self.tiles.as_ref())
-            + self
-                .tiles
-                .iter()
-                .map(|tile| {
-                    tile.label.capacity()
-                        + figure(&tile.value)
-                        + tile.delta.as_ref().map_or(0, figure)
-                        + size_of_val(tile.sparkline.0.as_ref())
-                        + kit::retained_optional(tile.hint.as_ref())
-                })
-                .sum::<usize>()
-    }
     pub(crate) fn view(
         &self,
         id: String,

@@ -1,5 +1,5 @@
 use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, ThreadId};
-use forge_store::{OpenStoreError, Store};
+use forge_store::{BlobCollection, OpenStoreError, Store};
 use std::path::Path;
 
 const NEWER: usize = 1000;
@@ -200,12 +200,199 @@ async fn an_image_only_the_set_aside_database_uses_survives_blob_collection() {
         .expect("open the image")
         .set_modified(SystemTime::now() - Duration::from_hours(2))
         .expect("age the image past the collection grace");
-    store.gc_blobs().await.expect("collect unreferenced images");
+    let unused = store
+        .put_blob(
+            webp::Encoder::from_rgb(&[7, 7, 7], 1, 1)
+                .encode_lossless()
+                .to_vec(),
+        )
+        .await
+        .expect("store an image nothing uses")
+        .hash;
+    std::fs::File::options()
+        .write(true)
+        .open(store.blob_path(&unused).expect("the image is on disk"))
+        .expect("open the image")
+        .set_modified(SystemTime::now() - Duration::from_hours(2))
+        .expect("age the image past the collection grace");
 
+    assert!(
+        matches!(
+            store.gc_blobs().await.expect("collect unreferenced images"),
+            BlobCollection::Awaits { kept } if kept.len() == 1
+        ),
+        "no image goes while the set-aside database's images aren't listed"
+    );
+    assert!(store.blob_path(&hash).is_some());
+    assert!(store.blob_path(&unused).is_some());
+
+    store
+        .list_kept_images()
+        .await
+        .expect("list what the set-aside database uses");
+    assert_eq!(
+        store.gc_blobs().await.expect("collect unreferenced images"),
+        BlobCollection::Removed(1)
+    );
     assert!(
         store.blob_path(&hash).is_some(),
         "the image the set-aside database shows is still on disk"
     );
+    assert!(store.blob_path(&unused).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_backup_is_reported_and_does_not_keep_unused_images_forever() {
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().expect("create the data folder");
+    let store = Store::open(dir.path()).expect("this Forge creates its database");
+    let backup = dir
+        .path()
+        .join(format!("forge.sqlite3.schema-{}", Store::schema_version()));
+    std::fs::write(&backup, "a disk lost this backup".repeat(400)).expect("damage a backup");
+    let image = webp::Encoder::from_rgb(&[9, 9, 9], 1, 1)
+        .encode_lossless()
+        .to_vec();
+    let hash = store.put_blob(image).await.expect("store the image").hash;
+    std::fs::File::options()
+        .write(true)
+        .open(store.blob_path(&hash).expect("the image is on disk"))
+        .expect("open the image")
+        .set_modified(SystemTime::now() - Duration::from_hours(2))
+        .expect("age the image past the collection grace");
+
+    store
+        .list_kept_images()
+        .await
+        .expect("find the backup damaged");
+
+    assert_eq!(
+        store.gc_blobs().await.expect("collect unreferenced images"),
+        BlobCollection::Removed(1)
+    );
+    let damaged = forge_store::admin::unreadable_kept_databases(dir.path())
+        .expect("name the damaged databases");
+    assert_eq!(
+        damaged.iter().map(|kept| &kept.path).collect::<Vec<_>>(),
+        [&backup]
+    );
+}
+
+#[cfg(unix)]
+fn permit(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .expect("change who may read the backup");
+}
+
+#[cfg(unix)]
+async fn put_unused(store: &Store, shade: u8) {
+    use std::time::{Duration, SystemTime};
+    let image = webp::Encoder::from_rgb(&[shade; 3], 1, 1)
+        .encode_lossless()
+        .to_vec();
+    let hash = store.put_blob(image).await.expect("store the image").hash;
+    std::fs::File::options()
+        .write(true)
+        .open(store.blob_path(&hash).expect("the image is on disk"))
+        .expect("open the image")
+        .set_modified(SystemTime::now() - Duration::from_hours(2))
+        .expect("age the image past the collection grace");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_forge_cannot_read_keeps_unused_images_for_a_day_and_is_listed_once_it_can() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    const HOUR: i64 = 60 * 60 * 1000;
+    let dir = tempfile::tempdir().expect("create the data folder");
+    drop(Store::open(dir.path()).expect("this Forge creates its database"));
+    let backup = dir
+        .path()
+        .join(format!("forge.sqlite3.schema-{}", Store::schema_version()));
+    raw(dir.path())
+        .execute(
+            include_str!("rollbacks/back_up.sql"),
+            [backup.to_str().expect("a Unicode temp path")],
+        )
+        .expect("an upgrade leaves a backup");
+    let clock = Arc::new(AtomicI64::new(1_000 * HOUR));
+    let reading = Arc::clone(&clock);
+    let lock = forge_store::DataLock::acquire(dir.path()).expect("hold the data lock");
+    let store = Store::open_restoring_in(
+        &lock,
+        forge_store::Environment {
+            clock: artisan_api::WallClock::new(move || reading.load(Ordering::SeqCst)),
+            ..forge_store::Environment::system()
+        },
+    )
+    .expect("Forge opens");
+    put_unused(&store, 9).await;
+    permit(&backup, 0o000);
+    if std::fs::File::open(&backup).is_ok() {
+        test_support::skipped(format_args!("this user may read every file"));
+        return;
+    }
+    let unreadable = || {
+        forge_store::admin::unreadable_kept_databases(dir.path())
+            .expect("name the unreadable databases")
+            .into_iter()
+            .map(|kept| kept.path)
+            .collect::<Vec<_>>()
+    };
+
+    for _hourly in 0..2 {
+        store.list_kept_images().await.expect("look at the backup");
+        assert!(
+            matches!(
+                store.gc_blobs().await.expect("collect unreferenced images"),
+                BlobCollection::Awaits { .. }
+            ),
+            "a disk that fails for an hour loses no image a backup may use"
+        );
+        assert_eq!(
+            unreadable(),
+            std::slice::from_ref(&backup),
+            "`ae status` names it at once"
+        );
+        clock.fetch_add(HOUR, Ordering::SeqCst);
+    }
+    clock.fetch_add(24 * HOUR, Ordering::SeqCst);
+    store.list_kept_images().await.expect("look a day later");
+    assert_eq!(
+        store.gc_blobs().await.expect("collect unreferenced images"),
+        BlobCollection::Removed(1)
+    );
+
+    permit(&backup, 0o600);
+    clock.fetch_add(24 * HOUR, Ordering::SeqCst);
+    store.list_kept_images().await.expect("look again");
+    assert_eq!(unreadable(), Vec::<std::path::PathBuf>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_never_starts_while_another_forge_holds_the_data() {
+    let dir = tempfile::tempdir().expect("create the data folder");
+    thread(
+        &Store::open(dir.path()).expect("this Forge creates its database"),
+        "Kept as it was",
+    )
+    .await;
+    let older = Store::schema_version() - 1;
+    raw(dir.path())
+        .pragma_update(None, "user_version", older)
+        .expect("stamp the schema of an older Forge");
+    let held = forge_store::DataLock::acquire(dir.path()).expect("another Forge holds the data");
+
+    let refused = Store::open(dir.path()).expect_err("the upgrade waits for the other Forge");
+
+    assert!(
+        matches!(refused, OpenStoreError::HoldUpgrade { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(version(dir.path()), older);
+    drop(held);
 }
 
 #[tokio::test(flavor = "multi_thread")]

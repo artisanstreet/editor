@@ -22,6 +22,7 @@ pub enum Surface {
     Transcript,
     Threads,
     SettledThreads,
+    Conversations,
     Model,
     Select,
     Tree,
@@ -79,13 +80,6 @@ pub fn repaint(ui: &mut UiApp, key: &str) -> bool {
 }
 
 #[must_use]
-pub(crate) fn viewport_height(ui: &UiApp, key: &str) -> Option<f32> {
-    keyed_node(ui, key)
-        .and_then(|node| ui.tree().rect(node))
-        .map(|rect| rect.h)
-}
-
-#[must_use]
 pub fn kept_offset(ui: &UiApp, key: &str) -> Point {
     keyed_node(ui, key)
         .and_then(|node| ui.tree().scroll_offset(node))
@@ -93,7 +87,7 @@ pub fn kept_offset(ui: &UiApp, key: &str) -> Point {
 }
 
 impl Surface {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Select,
         Self::Model,
         Self::Tree,
@@ -104,6 +98,7 @@ impl Surface {
         Self::SettingsPage,
         Self::Threads,
         Self::SettledThreads,
+        Self::Conversations,
         Self::Transcript,
     ];
 
@@ -120,6 +115,7 @@ impl Surface {
             Self::Transcript => 8,
             Self::SettledThreads => 9,
             Self::Select => 10,
+            Self::Conversations => 11,
         }
     }
 
@@ -128,6 +124,7 @@ impl Surface {
             Self::Transcript => "conversation-transcript",
             Self::Threads => THREADS,
             Self::SettledThreads => SETTLED_THREADS,
+            Self::Conversations => "daemon-projects",
             Self::Model => MODEL_MENU,
             Self::Select => editor_ui::select::SCROLLER,
             Self::Tree => PROJECT_TREE,
@@ -171,6 +168,7 @@ impl Surface {
                 ui.scroll_collection_to(self.key(), Point::new(metrics.x, offset))
             }
             Self::Select
+            | Self::Conversations
             | Self::Model
             | Self::Tree
             | Self::SettingsPage
@@ -241,10 +239,11 @@ fn closer_scroller(ui: &UiApp, hit: Option<NodeId>, surface: NodeId, delta_y: f3
 
 impl WheelGlides {
     pub(super) fn beyond_transcript(&self, ui: &UiApp, input: &InputEvent) -> Option<f32> {
-        let InputEvent::Scroll { at, delta } = input else {
+        let InputEvent::Scroll { at, delta, .. } = input else {
             return None;
         };
-        let wheel = WheelInput::classify(delta.y)?;
+        let wheel = WheelInput::classify(*delta)?;
+        let delta = delta.logical();
         let metrics = Surface::metrics(ui, Surface::Transcript.node(ui)?)?;
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let distance = if reduced || delta.x != 0.0 {
@@ -263,8 +262,8 @@ impl WheelGlides {
     }
 
     pub fn offer(&mut self, ui: &UiApp, input: &InputEvent, now: Instant) -> Option<Surface> {
-        let (at, delta) = match input {
-            InputEvent::Scroll { at, delta } => (at, delta),
+        let (at, scroll) = match input {
+            InputEvent::Scroll { at, delta, .. } => (at, delta),
             InputEvent::PointerMove(pointer) | InputEvent::PointerUp(pointer, _) => {
                 self.pointer = Some(*pointer);
                 return None;
@@ -275,12 +274,15 @@ impl WheelGlides {
             }
             InputEvent::PointerDown(..)
             | InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft
             | InputEvent::Focused(false) => {
                 self.glide(Surface::Select).cancel();
+                self.glide(Surface::Conversations).cancel();
                 self.pointer = None;
                 return None;
             }
-            InputEvent::KeyUp(_)
+            InputEvent::Gesture { .. }
+            | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)
             | InputEvent::Focused(true)
             | InputEvent::TextInput { .. }
@@ -288,6 +290,7 @@ impl WheelGlides {
             | InputEvent::ImeReplace { .. }
             | InputEvent::ImeSelect { .. } => return None,
         };
+        let delta = scroll.logical();
         let hit = {
             let _tm = crate::shell::application::Tm::new("wheel.hit");
             aqua_ui::events::hit_test(ui.tree(), *at)
@@ -318,7 +321,7 @@ impl WheelGlides {
         let (surface, metrics) = chosen.or(fallback)?;
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let glide = self.glide(surface);
-        match WheelInput::classify(delta.y) {
+        match WheelInput::classify(*scroll) {
             Some(input) if !reduced && delta.x == 0.0 => {
                 glide.push_down(metrics.offset, input, metrics.max, now);
                 Some(surface)
@@ -351,8 +354,8 @@ impl WheelGlides {
         let next = glide.step_down(metrics.offset, metrics.max, now);
         let active = glide.active();
         let moved = next.is_some_and(|next| surface.write(ui, metrics, next));
-        if moved && surface == Surface::Select {
-            self.refresh_select_hover(ui);
+        if moved && matches!(surface, Surface::Select | Surface::Conversations) {
+            self.refresh_hover(ui);
         }
         Advance {
             moved,
@@ -370,7 +373,7 @@ impl WheelGlides {
         self.glides.iter().any(WheelGlide::active)
     }
 
-    pub(super) fn refresh_select_hover(&self, ui: &mut UiApp) {
+    pub(super) fn refresh_hover(&self, ui: &mut UiApp) {
         let Some(pointer) = self.pointer else {
             return;
         };
@@ -378,15 +381,18 @@ impl WheelGlides {
         if pointer.buttons == 0
             && tree.pointer_position() == Some(pointer.position)
             && !tree.input_is_captured()
-            && let Some(menu) = Surface::Select.node(ui)
-            && tree
-                .visual_rect(menu)
-                .is_some_and(|rect| rect.contains(pointer.position))
-            && aqua_ui::events::hit_test(tree, pointer.position)
-                .is_some_and(|hit| tree.is_within(hit, menu))
+            && let Some(rows) = [Surface::Select, Surface::Conversations]
+                .into_iter()
+                .filter_map(|surface| surface.node(ui))
+                .find(|&node| {
+                    tree.visual_rect(node)
+                        .is_some_and(|rect| rect.contains(pointer.position))
+                        && aqua_ui::events::hit_test(tree, pointer.position)
+                            .is_some_and(|hit| tree.is_within(hit, node))
+                })
         {
             ui.handle_input(&InputEvent::PointerMove(pointer));
-            editor_ui::kit::live::settle_within(ui, menu);
+            editor_ui::kit::live::settle_within(ui, rows);
         }
     }
 }

@@ -1,6 +1,7 @@
 use forge_store::{
     AnswerFailure, ContentError, CreateProjectFailure, CreateThreadError, GrepFailure,
-    InputFailure, SendRejected, SettingFailure, SpawnFailure, UpdateThreadFailure, WriteFailure,
+    InputFailure, SearchFailure, SendRejected, SettingFailure, SpawnFailure, UpdateThreadFailure,
+    WriteFailure,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +83,7 @@ pub const fn content(error: &ContentError) -> ErrorClass {
         | ContentError::AnswerDisplayTooLarge => ErrorClass::BadRequest,
         ContentError::Damaged { .. }
         | ContentError::SavedAnswerCount { .. }
+        | ContentError::Elided(_)
         | ContentError::Storage(_) => ErrorClass::Internal,
     }
 }
@@ -126,7 +128,7 @@ pub const fn update_thread(failure: &UpdateThreadFailure) -> ErrorClass {
         UpdateThreadFailure::InvalidConfig
         | UpdateThreadFailure::ConfigTooLarge { .. }
         | UpdateThreadFailure::TitleTooLong { .. } => ErrorClass::BadRequest,
-        UpdateThreadFailure::Storage(_) => ErrorClass::Internal,
+        UpdateThreadFailure::Cleanup(_) | UpdateThreadFailure::Storage(_) => ErrorClass::Internal,
     }
 }
 
@@ -149,9 +151,17 @@ pub(crate) const fn create_thread(error: &CreateThreadError) -> ErrorClass {
 #[must_use]
 pub(crate) const fn spawn(failure: &SpawnFailure) -> ErrorClass {
     match failure {
-        SpawnFailure::AtCapacity { .. } => ErrorClass::Conflict,
+        SpawnFailure::AtCapacity { .. } | SpawnFailure::Accepted { .. } => ErrorClass::Conflict,
         SpawnFailure::Thread(thread) => create_thread(thread),
         SpawnFailure::Input(input) => self::input(input),
+    }
+}
+
+#[must_use]
+pub const fn recall_search(failure: &SearchFailure) -> ErrorClass {
+    match failure {
+        SearchFailure::CursorOfAnotherQuery { .. } => ErrorClass::BadRequest,
+        SearchFailure::Content(content) => self::content(content),
     }
 }
 

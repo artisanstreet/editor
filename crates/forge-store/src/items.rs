@@ -7,8 +7,8 @@ use crate::{
     content, fresh_item, read,
 };
 use artisan_api::{
-    CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, Run, RunId, RunStatus,
-    SendMessage, Seq, Status, Thread, ThreadId,
+    CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, RowsPage, RowsView, Run,
+    RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
 };
 use rusqlite::{OptionalExtension as _, params};
 
@@ -22,6 +22,8 @@ pub struct Acceptance {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnFailure {
+    #[error("task {agent} was already accepted")]
+    Accepted { agent: ItemId },
     #[error(
         "thread {parent} already has {limit} active subagents. Wait for one to finish before starting another"
     )]
@@ -42,6 +44,51 @@ fn check_capacity(conn: &rusqlite::Connection, parent: &ThreadId) -> Result<(), 
         return Err(SpawnFailure::AtCapacity {
             parent: parent.clone(),
             limit,
+        });
+    }
+    Ok(())
+}
+
+fn check_daemon_capacity(
+    conn: &rusqlite::Connection,
+    project: &artisan_api::ProjectId,
+    parent: &ThreadId,
+    agent: &ItemId,
+) -> Result<(), SpawnFailure> {
+    let profile: artisan_api::daemon::Profile = read::setting(conn, artisan_api::daemon::PROFILE)?
+        .map_or_else(
+            || Ok(artisan_api::daemon::Profile::default()),
+            read::from_value,
+        )?;
+    let mut active = conn
+        .prepare_cached(include_str!("sql/daemon/active_workers.sql"))
+        .at("daemon/active_workers.sql")?;
+    let workers = active
+        .query_map([project.as_str()], |row| {
+            row.get::<_, String>(0).map(ItemId)
+        })
+        .at("daemon/active_workers.sql")?;
+    let repair =
+        |id: &ItemId| id.announcement() == Some(artisan_api::daemon::board::Announcement::Incident);
+    let mut exclusive = repair(agent);
+    let mut count = 0;
+    for worker in workers {
+        let worker = worker.at("daemon/active_workers.sql")?;
+        count += 1;
+        exclusive |= repair(&worker);
+    }
+    let limit = if exclusive {
+        1
+    } else {
+        profile.concurrency(project)
+    };
+    if count >= limit {
+        return Err(SpawnFailure::AtCapacity {
+            parent: parent.clone(),
+            limit: std::num::NonZeroU32::new(
+                u32::try_from(limit).expect("invariant: concurrency is a byte"),
+            )
+            .expect("invariant: validated concurrency is at least one"),
         });
     }
     Ok(())
@@ -246,7 +293,7 @@ impl Store {
         &self,
         agent: Option<NewItem>,
         report: crate::AgentReport,
-    ) -> Result<(Item, EngineId), SettleAgentError> {
+    ) -> Result<Option<(Item, EngineId)>, SettleAgentError> {
         let blob_dir = self.inner.blob_dir.clone();
         let parent = report.thread.clone();
         let bytes = agent
@@ -254,8 +301,19 @@ impl Store {
             .map_or(0, |agent| crate::encoded::len(&agent.kind))
             .saturating_add(crate::encoded::len(&report.message));
         self.write_carrying(bytes, move |tx| {
+            let muted = read::thread(tx, &report.thread)?
+                .is_some_and(|parent| parent.archived || parent.settled_seq >= parent.activity_seq);
+            if report.thread.is_daemon()
+                && let Some(id) = &report.acceptance.from_agent
+                && read::item(tx, id)?.is_none_or(|item| item.status.is_terminal())
+            {
+                return Ok(None);
+            }
             if let Some(agent) = agent {
                 tx.upsert_item(agent)?;
+            }
+            if muted {
+                return Ok(None);
             }
             let crate::AgentReport {
                 thread,
@@ -263,7 +321,7 @@ impl Store {
                 acceptance,
             } = report;
             let (item, _, engine) = tx.send_message(thread, message, acceptance, &blob_dir)?;
-            Ok((item, engine))
+            Ok(Some((item, engine)))
         })
         .await
         .map_err(|cause| SettleAgentError {
@@ -290,6 +348,12 @@ impl Store {
             .saturating_add(crate::encoded::len(&child))
             .saturating_add(crate::encoded::len(&prompt));
         self.write_carrying(bytes, move |tx| {
+            if agent.thread_id.is_daemon() {
+                if read::item(tx, &agent.id)?.is_some() {
+                    return Err(SpawnFailure::Accepted { agent: agent.id });
+                }
+                check_daemon_capacity(tx, &child.project_id, &agent.thread_id, &agent.id)?;
+            }
             check_capacity(tx, &agent.thread_id)?;
             let agent = tx.upsert_item(agent)?;
             let child = tx.create_thread(child)?;
@@ -386,12 +450,19 @@ impl Store {
 
     pub async fn request_wake(&self, thread: ThreadId) -> Result<(), RequestContinueError> {
         let asked = thread.clone();
-        self.write(move |tx| tx.request_continue(&thread, artisan_api::Continuation::Background))
-            .await
-            .map_err(|cause| RequestContinueError {
-                thread: asked,
-                cause: Box::new(cause),
-            })
+        self.write(move |tx| {
+            if read::thread(tx, &thread)?
+                .is_some_and(|saved| !saved.archived && saved.settled_seq < saved.activity_seq)
+            {
+                tx.request_continue(&thread, artisan_api::Continuation::Background)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|cause| RequestContinueError {
+            thread: asked,
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn carried_items(
@@ -447,17 +518,36 @@ impl Store {
         account: Option<String>,
     ) -> Result<Run, BeginRunError> {
         let (id, thread) = (run.id.clone(), run.thread_id.clone());
+        self.write(move |tx| tx.begin_run(run, account))
+            .await
+            .map_err(|cause| BeginRunError {
+                run: id,
+                thread,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn claim_run(
+        &self,
+        run: Run,
+        account: Option<String>,
+    ) -> Result<Option<Run>, BeginRunError> {
+        let (id, thread) = (run.id.clone(), run.thread_id.clone());
         self.write(move |tx| {
-            tx.take_continue(&run.thread_id)?;
-            let saved = tx.upsert_run(run)?;
-            if let Some(account) = account {
-                tx.execute(
-                    include_str!("sql/runs/account.sql"),
-                    params![saved.id.as_str(), account],
-                )
-                .at("runs/account.sql")?;
+            let pending = match run.continuation {
+                Some(reason) => read::continue_request(tx, &run.thread_id)? == Some(reason),
+                None => tx
+                    .prepare_cached(include_str!("sql/pending/observed_input.sql"))
+                    .at("pending/observed_input.sql")?
+                    .query_row(params![run.thread_id.as_str(), run.input_cutoff], |row| {
+                        row.get(0)
+                    })
+                    .at("pending/observed_input.sql")?,
+            };
+            if !pending {
+                return Ok(None);
             }
-            Ok(saved)
+            tx.begin_run(run, account).map(Some)
         })
         .await
         .map_err(|cause| BeginRunError {
@@ -478,6 +568,28 @@ impl Store {
                 thread: taken,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn cancel_restart(
+        &self,
+        thread: ThreadId,
+        run: RunId,
+        due_at: artisan_api::Timestamp,
+    ) -> Result<bool, UnparkError> {
+        let unparked = thread.clone();
+        self.write(move |tx| {
+            if read::thread(tx, &thread)?.and_then(|saved| saved.parked_until) != Some(due_at)
+                || read::latest_run(tx, &thread)?.is_none_or(|latest| latest.id != run)
+            {
+                return Ok(false);
+            }
+            tx.unpark(&thread)
+        })
+        .await
+        .map_err(|cause| UnparkError {
+            thread: unparked,
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn unpark(&self, thread: ThreadId) -> Result<bool, UnparkError> {
@@ -507,10 +619,10 @@ impl Store {
 
     pub async fn next_parked(&self) -> Result<Option<artisan_api::Timestamp>, NextParkedError> {
         self.read(|conn| {
-            conn.query_row(include_str!("sql/continues/next_due.sql"), [], |row| {
-                row.get(0)
-            })
-            .at("continues/next_due.sql")
+            conn.prepare_cached(include_str!("sql/continues/next_due.sql"))
+                .at("continues/next_due.sql")?
+                .query_row([], |row| row.get(0))
+                .at("continues/next_due.sql")
         })
         .await
         .map_err(|cause| NextParkedError {
@@ -522,12 +634,10 @@ impl Store {
         let asked = thread.clone();
         let thread = thread.clone();
         self.read(move |conn| {
-            conn.query_row(
-                include_str!("sql/continues/pending.sql"),
-                [thread.as_str()],
-                |row| row.get(0),
-            )
-            .at("continues/pending.sql")
+            conn.prepare_cached(include_str!("sql/continues/pending.sql"))
+                .at("continues/pending.sql")?
+                .query_row([thread.as_str()], |row| row.get(0))
+                .at("continues/pending.sql")
         })
         .await
         .map_err(|cause| ContinuePendingError {
@@ -560,6 +670,9 @@ impl Store {
     ) -> Result<usize, RestoreInputsError> {
         let restored = thread.clone();
         self.write(move |tx| {
+            if read::continue_request(tx, &thread)? != Some(artisan_api::Continuation::Requested) {
+                return Ok(0);
+            }
             let inputs: Vec<Item> = read::items(
                 tx,
                 "pending/undelivered_inputs.sql",
@@ -594,21 +707,7 @@ impl Store {
         let cancelled = thread.clone();
         self.write(move |tx| {
             tx.take_continue(&thread)?;
-            let inputs: Vec<Item> = read::items(
-                tx,
-                "items/pending_inputs_through.sql",
-                include_str!("sql/items/pending_inputs_through.sql"),
-                params![thread.as_str(), through],
-            )?;
-            let mut activity = None;
-            for old in inputs {
-                let input = Item {
-                    status: Status::Cancelled,
-                    ..old.clone()
-                };
-                activity = Some(tx.save_item(input, Some(old))?.seq);
-            }
-            if let Some(seq) = activity {
+            if let Some(seq) = tx.cancel_inputs(&thread, through)? {
                 tx.mark_activity(&thread, seq)?;
             }
             Ok(())
@@ -679,7 +778,7 @@ impl Store {
             }
             tx.set_background_work(&run.thread_id, background_work)?;
             let parked = match park.filter(|_| run.status() == RunStatus::Failed) {
-                Some(park) => tx.park(&run, park)?,
+                Some(park) => tx.park(&run, park, &attempted)?,
                 None => false,
             };
             if !parked && !run.status().is_stopped() {
@@ -861,13 +960,32 @@ impl Store {
         query: ItemsQuery,
     ) -> Result<ItemsPage, TranscriptPageError> {
         let thread = thread_id.clone();
-        let tail = crate::hot::Tail::items(parent, &query);
         let parent = parent.cloned();
-        self.tail_page(thread_id, tail, move |conn| {
-            read::scoped_items_page(conn, &thread, &query, Some(parent.as_ref()))
+        self.read(move |conn| read::scoped_items_page(conn, &thread, &query, parent.as_ref()))
+            .await
+            .map_err(|cause| TranscriptPageError {
+                thread: thread_id.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn transcript_unchanged(
+        &self,
+        thread_id: &ThreadId,
+        since: Seq,
+    ) -> Result<bool, TranscriptRowsError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| {
+            if since > read::max_seq(conn)? || crate::rollbacks::current(conn)?.is_some() {
+                return Ok(false);
+            }
+            conn.prepare_cached(include_str!("sql/state/transcript_unchanged.sql"))
+                .at("state/transcript_unchanged.sql")?
+                .query_row(params![thread.0, since], |row| row.get(0))
+                .at("state/transcript_unchanged.sql")
         })
         .await
-        .map_err(|cause| TranscriptPageError {
+        .map_err(|cause| TranscriptRowsError {
             thread: thread_id.clone(),
             cause: Box::new(cause),
         })
@@ -879,12 +997,59 @@ impl Store {
         query: ItemsQuery,
     ) -> Result<ItemsPage, TranscriptRowsError> {
         let thread = thread_id.clone();
-        let tail = crate::hot::Tail::rows(&query);
-        self.tail_page(thread_id, tail, move |conn| {
-            read::transcript_page(conn, &thread, &query)
+        self.read(move |conn| read::transcript_page(conn, &thread, &query))
+            .await
+            .map_err(|cause| TranscriptRowsError {
+                thread: thread_id.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn transcript_row_page(
+        &self,
+        thread_id: &ThreadId,
+        query: ItemsQuery,
+        view: RowsView,
+    ) -> Result<RowsPage, TranscriptRowsError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| {
+            read::rows_page(conn, &thread, read::RowsOf::Transcript, &query, view)
         })
         .await
         .map_err(|cause| TranscriptRowsError {
+            thread: thread_id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn work_row_page(
+        &self,
+        thread_id: &ThreadId,
+        query: ItemsQuery,
+        view: RowsView,
+    ) -> Result<RowsPage, WorkPageError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| read::rows_page(conn, &thread, read::RowsOf::Work, &query, view))
+            .await
+            .map_err(|cause| WorkPageError {
+                thread: thread_id.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn agent_row_page(
+        &self,
+        thread_id: &ThreadId,
+        agent: &ItemId,
+        query: ItemsQuery,
+        view: RowsView,
+    ) -> Result<RowsPage, TranscriptPageError> {
+        let (thread, agent) = (thread_id.clone(), agent.clone());
+        self.read(move |conn| {
+            read::rows_page(conn, &thread, read::RowsOf::Agent(&agent), &query, view)
+        })
+        .await
+        .map_err(|cause| TranscriptPageError {
             thread: thread_id.clone(),
             cause: Box::new(cause),
         })
@@ -1042,9 +1207,24 @@ fn answer(
 }
 
 impl Tx<'_> {
-    fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
+    fn begin_run(&mut self, run: Run, account: Option<String>) -> Result<Run, WriteFailure> {
+        self.take_continue(&run.thread_id)?;
+        let saved = self.upsert_run(run)?;
+        if let Some(account) = account {
+            self.prepare_cached(include_str!("sql/runs/account.sql"))
+                .at("runs/account.sql")?
+                .execute(params![saved.id.as_str(), account])
+                .at("runs/account.sql")?;
+        }
+        Ok(saved)
+    }
+
+    pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
         let native_id = new.native_id.clone();
         let old = read::item(self, &new.id)?;
+        if new.thread_id.is_daemon() {
+            self.normalize_acknowledgement(&mut new, old.is_none())?;
+        }
         if let ItemKind::Agent { label, .. } = &mut new.kind {
             let kept = label
                 .take()
@@ -1086,41 +1266,7 @@ impl Tx<'_> {
                 });
             }
             let mut kind = new.kind;
-            if let (
-                ItemKind::Agent {
-                    label,
-                    prompt,
-                    agent_id,
-                    context_used,
-                    model,
-                    ..
-                },
-                ItemKind::Agent {
-                    label: old_label,
-                    prompt: old_prompt,
-                    agent_id: old_agent_id,
-                    context_used: old_context,
-                    model: old_model,
-                    ..
-                },
-            ) = (&mut kind, &old.kind)
-            {
-                for (slot, old) in [
-                    (label, old_label),
-                    (agent_id, old_agent_id),
-                    (model, old_model),
-                ] {
-                    if slot.is_none() {
-                        slot.clone_from(old);
-                    }
-                }
-                if prompt.is_none() {
-                    prompt.clone_from(old_prompt);
-                }
-                if context_used.is_none() {
-                    *context_used = *old_context;
-                }
-            }
+            keep_agent_details(&mut kind, &old.kind);
             let item = Item {
                 id: old.id.clone(),
                 thread_id: old.thread_id.clone(),
@@ -1133,12 +1279,13 @@ impl Tx<'_> {
                 updated_at: old.updated_at,
                 kind,
             };
-            self.save_item(item, Some(old))?
+            let item = self.save_item(item, Some(old))?;
+            self.set_native_id(&item.id, native_id.as_deref())?;
+            item
         } else {
             let created_at = self.created_at();
-            self.save_item(fresh_item(new, created_at), None)?
+            self.save_native_item(fresh_item(new, created_at), None, native_id.as_deref())?
         };
-        self.set_native_id(&item.id, native_id.as_deref())?;
         Ok(item)
     }
 
@@ -1189,5 +1336,43 @@ impl Tx<'_> {
             self.accept_command(thread, item.seq, acceptance.remember_config, message.draft)?;
         }
         Ok((item, created, engine))
+    }
+}
+
+fn keep_agent_details(kind: &mut ItemKind, old: &ItemKind) {
+    if let (
+        ItemKind::Agent {
+            label,
+            prompt,
+            agent_id,
+            context_used,
+            model,
+            ..
+        },
+        ItemKind::Agent {
+            label: old_label,
+            prompt: old_prompt,
+            agent_id: old_agent_id,
+            context_used: old_context,
+            model: old_model,
+            ..
+        },
+    ) = (kind, old)
+    {
+        for (slot, old) in [
+            (label, old_label),
+            (agent_id, old_agent_id),
+            (model, old_model),
+        ] {
+            if slot.is_none() {
+                slot.clone_from(old);
+            }
+        }
+        if prompt.is_none() {
+            prompt.clone_from(old_prompt);
+        }
+        if context_used.is_none() {
+            *context_used = *old_context;
+        }
     }
 }

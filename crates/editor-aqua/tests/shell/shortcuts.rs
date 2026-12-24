@@ -8,6 +8,7 @@ use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::{
     application::{BuildError, SectionViews, ShellApplication},
     host::{Shell, ShellResources},
+    refresh::Invalidation,
 };
 
 #[derive(Default)]
@@ -33,9 +34,15 @@ impl SectionViews for Draft {
             .build())
     }
 
-    fn wake(&mut self, _: &mut Shell, ui: &mut UiApp, _: &mut AppCtx<'_>, _: AquaWindowId) -> bool {
+    fn wake(
+        &mut self,
+        _: &mut Shell,
+        ui: &mut UiApp,
+        _: &mut AppCtx<'_>,
+        _: AquaWindowId,
+    ) -> Invalidation {
         ui.focus_key("draft");
-        false
+        Invalidation::default()
     }
 
     fn input(
@@ -46,9 +53,9 @@ impl SectionViews for Draft {
         _: AquaWindowId,
         _: &InputEvent,
         _: bool,
-    ) -> bool {
+    ) -> Invalidation {
         self.selected = ui.selected_text();
-        false
+        Invalidation::default()
     }
 }
 

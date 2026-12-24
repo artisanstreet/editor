@@ -1,11 +1,9 @@
 use crate::frame::sidebar::{Command, Event};
-use crate::sidebar::list::RowState;
 use crate::ui::form::Form;
 use crate::ui::kit::{
     HitArea, IconSize, Link, LinkTone, Radius, Row, RowItem, Space, Spaced, Surface, TextRole,
 };
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::scene::QuadPulse;
 use aqua_core::{Role, Transform2D};
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::element::{Container, Element, Text};
@@ -26,7 +24,7 @@ pub(crate) fn bar_height(theme: &ArtisanTheme) -> f32 {
 pub const RADIUS: Radius = Radius::Panel;
 const MIN_WIDTH: f32 = 96.0;
 const MAX_WIDTH: f32 = 720.0;
-const PULSE_MS: u32 = 1_600;
+pub(crate) const TITLE: &str = "artisan-thread-title";
 pub(crate) const OUTLINE_HEADER: &str = "artisan-thread-outline-header";
 pub const OUTLINE_CHEVRON: &str = "artisan-thread-outline-chevron";
 const OUTLINE_EDGE: IconSize = IconSize::Md;
@@ -41,7 +39,6 @@ pub struct Tab {
     pub location: Option<String>,
     pub url: Option<String>,
     pub mark: Mark,
-    pub state: RowState,
     pub active: bool,
     pub outline: Option<f32>,
 }
@@ -53,16 +50,29 @@ impl std::fmt::Debug for Tab {
 }
 
 #[must_use]
-pub fn strip(
-    theme: &ArtisanTheme,
-    tabs: &[Tab],
-    reduced: bool,
-    emit: &Rc<dyn Fn(Event)>,
-) -> Vec<Element> {
+pub fn strip(theme: &ArtisanTheme, tabs: &[Tab], emit: &Rc<dyn Fn(Event)>) -> Vec<Element> {
     tabs.iter()
         .filter(|tab| tab.active)
-        .map(|tab| tab_view(theme, tab, reduced, Rc::clone(emit)))
+        .map(|tab| tab_view(theme, tab, Rc::clone(emit)))
         .collect()
+}
+
+fn tab_color(theme: &ArtisanTheme, tab: &Tab) -> Oklch {
+    if tab.active {
+        theme.colors.text
+    } else {
+        theme.colors.text_muted
+    }
+}
+
+fn tab_label(tab: &Tab) -> String {
+    tab.location
+        .iter()
+        .map(String::as_str)
+        .chain([tab.title.as_str()])
+        .chain(tab.trail.iter().map(|(_, name)| name.as_str()))
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 #[expect(
@@ -70,65 +80,57 @@ pub fn strip(
     clippy::disallowed_types,
     reason = "the tab label is inset sideways only, and the kit spacing pads all four sides"
 )]
-fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)>) -> Element {
-    let color = if tab.active {
-        theme.colors.text
-    } else {
-        theme.colors.text_muted
-    };
+fn tab_view(theme: &ArtisanTheme, tab: &Tab, emit: Rc<dyn Fn(Event)>) -> Element {
+    let color = tab_color(theme, tab);
     let id = tab.id.clone();
-    let label = tab
-        .location
-        .iter()
-        .map(String::as_str)
-        .chain([tab.title.as_str()])
-        .chain(tab.trail.iter().map(|(_, name)| name.as_str()))
-        .collect::<Vec<_>>()
-        .join(" / ");
-    let content = Container::row()
-        .spaced(Space::S6)
-        .style(
-            TextRole::Label
-                .inherit(theme)
-                .hsl_text_color(color.to_reference_text_color())
-                .flex_grow(1.0)
-                .min_width(Length::Pct(0.0))
-                .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
-                .align(AlignItems::CENTER),
+    let label = tab_label(tab);
+    let content = {
+        let content = Container::row()
+            .spaced(Space::S6)
+            .style(
+                TextRole::Label
+                    .inherit(theme)
+                    .hsl_text_color(color.to_reference_text_color())
+                    .flex_grow(1.0)
+                    .min_width(Length::Pct(0.0))
+                    .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
+                    .align(AlignItems::CENTER)
+                    .justify(JustifyContent::START),
+            )
+            .children(
+                tab.location
+                    .as_ref()
+                    .map(|location_label| location(theme, tab, location_label, Rc::clone(&emit))),
+            )
+            .children(
+                tab.location
+                    .as_ref()
+                    .filter(|_| theme.form != Form::Narrow)
+                    .map(|_| separator(theme)),
+            )
+            .child(thread(theme, tab, Rc::clone(&emit)))
+            .children(agents(theme, tab, &emit))
+            .children(
+                tab.outline
+                    .map(|flip| outline(theme, flip, Rc::clone(&emit))),
+            )
+            .build();
+        let content = match tab.outline {
+            Some(progress) => content
+                .style(Style::new().transform(header_shift(progress)))
+                .with_key(OUTLINE_HEADER),
+            None => content,
+        };
+        RowItem::new(
+            format!("artisan-tab-row-{}", tab.id),
+            *theme,
+            ROW,
+            Surface::Card,
+            label.clone(),
         )
-        .children(
-            tab.location
-                .as_ref()
-                .map(|location_label| location(theme, tab, location_label, Rc::clone(&emit))),
-        )
-        .children(
-            tab.location
-                .as_ref()
-                .filter(|_| theme.form != Form::Narrow)
-                .map(|_| separator(theme)),
-        )
-        .child(thread(theme, tab, reduced, Rc::clone(&emit)))
-        .children(agents(theme, tab, &emit))
-        .children(
-            tab.outline
-                .map(|flip| outline(theme, flip, Rc::clone(&emit))),
-        )
-        .build();
-    let content = match tab.outline {
-        Some(progress) => content
-            .style(Style::new().transform(header_shift(progress)))
-            .with_key(OUTLINE_HEADER),
-        None => content,
+        .body(content)
+        .build()
     };
-    let row = RowItem::new(
-        format!("artisan-tab-row-{}", tab.id),
-        *theme,
-        ROW,
-        Surface::Card,
-        label.clone(),
-    )
-    .body(content)
-    .build();
     let area = HitArea::new(format!("artisan-tab-{}", tab.id), theme, Role::Group, label)
         .child(
             Container::column()
@@ -139,7 +141,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                         .min_width(Length::Px(0.0))
                         .justify(JustifyContent::CENTER),
                 )
-                .child(row)
+                .child(content)
                 .build(),
         )
         .on_activate(move || emit(Event::Navigate(Command::Open(id.clone()))))
@@ -208,10 +210,21 @@ fn location(
 }
 
 fn words(text: Text, color: Oklch, fill: bool) -> Element {
-    frame(text.hsl_color(color.to_reference_text_color()), fill)
+    frame(line(text.hsl_color(color.to_reference_text_color())), fill)
 }
 
-fn frame(text: Text, fill: bool) -> Element {
+pub(crate) fn title_text(title: String) -> Element {
+    line(Text::new(title)).with_key(TITLE)
+}
+
+fn line(text: Text) -> Element {
+    text.wrap(false)
+        .overflow(OverflowMode::EndEllipsis)
+        .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
+        .build()
+}
+
+fn frame(label: Element, fill: bool) -> Element {
     Container::row()
         .style(
             Style::new()
@@ -220,12 +233,7 @@ fn frame(text: Text, fill: bool) -> Element {
                 .min_width(Length::Pct(0.0))
                 .clip(true),
         )
-        .child(
-            text.wrap(false)
-                .overflow(OverflowMode::EndEllipsis)
-                .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
-                .build(),
-        )
+        .child(label)
         .build()
 }
 
@@ -237,26 +245,19 @@ fn separator(theme: &ArtisanTheme) -> Element {
     )
 }
 
-fn thread(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)>) -> Element {
-    let pulsing = tab.state == RowState::Working && !reduced;
+fn thread(theme: &ArtisanTheme, tab: &Tab, emit: Rc<dyn Fn(Event)>) -> Element {
     if tab.trail.is_empty() {
-        title(
-            frame(Text::new(tab.title.clone()), tab.outline.is_none()),
-            pulsing,
-        )
+        frame(title_text(tab.title.clone()), tab.outline.is_none())
     } else {
-        title(
-            Link::new(
-                "artisan-thread-crumb",
-                *theme,
-                LinkTone::Crumb,
-                tab.title.clone(),
-            )
-            .on_activate(move || emit(Event::Navigate(Command::Agent(None))))
-            .build()
-            .aria_label(format!("Open {}", tab.title)),
-            pulsing,
+        Link::new(
+            "artisan-thread-crumb",
+            *theme,
+            LinkTone::Crumb,
+            tab.title.clone(),
         )
+        .on_activate(move || emit(Event::Navigate(Command::Agent(None))))
+        .build()
+        .aria_label(format!("Open {}", tab.title))
     }
 }
 
@@ -281,27 +282,6 @@ fn agents(theme: &ArtisanTheme, tab: &Tab, emit: &Rc<dyn Fn(Event)>) -> Vec<Elem
             [separator(theme), crumb]
         })
         .collect()
-}
-
-fn title(label: Element, pulsing: bool) -> Element {
-    if pulsing {
-        Container::row()
-            .style(
-                Style::new()
-                    .flex_grow(1.0)
-                    .flex_shrink(1.0)
-                    .min_width(Length::Pct(0.0))
-                    .quad_pulse(QuadPulse {
-                        start_ms: 0,
-                        period_ms: PULSE_MS,
-                        min_opacity: 0.4,
-                    }),
-            )
-            .child(label)
-            .build()
-    } else {
-        label
-    }
 }
 
 #[must_use]

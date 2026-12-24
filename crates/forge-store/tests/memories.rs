@@ -145,3 +145,58 @@ fn new_memories_are_normalized_or_refused_at_the_boundary() {
         InvalidMemory::Description { chars: 201 }
     ));
 }
+
+#[tokio::test]
+async fn the_daemon_upgrade_preserves_scope_and_starts_correction_history_with_existing_memories() {
+    use forge_store::memories::MemoryOrigin;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = MemoryScope::Project(ProjectId::new());
+    let global = MemoryScope::Global;
+    for (scope, body) in [(&project, "Use spaces"), (&global, "Use tabs")] {
+        store.remember(memory(scope, "style", body)).await.unwrap();
+    }
+    drop(store);
+    let database = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    database
+        .execute_batch(include_str!("memories/downgrade_to_v43.sql"))
+        .unwrap();
+    drop(database);
+    let store = Store::open(dir.path()).unwrap();
+    let name = MemoryName::parse("style").unwrap();
+    let origin = MemoryOrigin::Stated {
+        thread: artisan_api::ThreadId::new(),
+    };
+    store
+        .remember_from(memory(&project, "style", "Use four spaces"), origin.clone())
+        .await
+        .unwrap();
+    let versions = store.memory_history(&project, &name).await.unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0].origin, origin);
+    assert_eq!(versions[0].memory.body, "Use four spaces");
+    assert_eq!(versions[1].origin, MemoryOrigin::Existing);
+    assert_eq!(versions[1].memory.body, "Use spaces");
+    let edit = forge_store::memories::MemoryRevision::new("Formatting", "Use two spaces").unwrap();
+    let saved = store
+        .revise_memory(&project, &name, edit)
+        .await
+        .unwrap()
+        .unwrap();
+    let corrected = store.memory_history(&project, &name).await.unwrap();
+    assert_eq!(corrected[0].memory, saved);
+    assert_eq!(corrected[1..], versions);
+
+    assert!(store.forget(&project, &name).await.unwrap());
+    assert!(
+        store
+            .memory_history(&project, &name)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let remaining = store.memory_history(&global, &name).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].memory.body, "Use tabs");
+    assert_eq!(remaining[0].origin, MemoryOrigin::Existing);
+}

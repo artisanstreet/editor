@@ -101,12 +101,18 @@ fn an_unreachable_host_is_told_apart_from_a_missing_file() {
 }
 
 #[test]
-fn a_remote_track_is_refused_without_fetching() {
+fn a_remote_track_starts_loading_without_asking_forge() {
     let fixture = Fixture::new();
-    assert_eq!(
-        fixture.request("https://example.com/intro.ogg"),
-        Some(Err(AudioLoadError::Remote))
-    );
+    let url = "https://127.0.0.1/intro.ogg";
+    assert!(fixture.request(url).is_none());
+    fixture.wake.recv_timeout(LIMIT).unwrap();
+    assert!(fixture.assets.drain());
+    assert!(matches!(
+        fixture.request(url),
+        Some(Err(AudioLoadError::Load(MediaLoadError::Fetch(
+            MediaFailure::ServerUnreachable(_)
+        ))))
+    ));
     fixture.calls.try_recv().unwrap_err();
 }
 

@@ -2,7 +2,7 @@ use crate::{Preview, header_value, no_store};
 use axum::{
     extract::{
         Path, State,
-        ws::{Message as BrowserFrame, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message as BrowserFrame, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
@@ -15,7 +15,7 @@ use tokio_tungstenite::{
     tungstenite::{self, Message as RelayFrame, protocol::WebSocketConfig},
 };
 
-const FRAME_LIMIT: usize = 128 * 1024;
+const FRAME_LIMIT: usize = 256 * 1024 + 4;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCAL_OPEN_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -60,13 +60,40 @@ fn valid_route(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte))
 }
 
+enum Target {
+    Fleet,
+    Machine(String),
+}
+
+pub(crate) async fn fleet(
+    State(preview): State<Preview>,
+    Path(account): Path<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, BridgeError> {
+    bridge(preview, account, Target::Fleet, headers, upgrade).await
+}
+
+pub(crate) async fn route(
+    State(preview): State<Preview>,
+    Path((account, machine)): Path<(String, String)>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, BridgeError> {
+    if !valid_route(&machine) {
+        return Err(BridgeError::Route);
+    }
+    bridge(preview, account, Target::Machine(machine), headers, upgrade).await
+}
+
 #[expect(
     clippy::print_stderr,
     reason = "the standalone preview writes background socket errors to its service journal"
 )]
-pub(crate) async fn route(
-    State(preview): State<Preview>,
-    Path((account, machine)): Path<(String, String)>,
+async fn bridge(
+    preview: Preview,
+    account: String,
+    target: Target,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, BridgeError> {
@@ -79,18 +106,25 @@ pub(crate) async fn route(
         .session(&headers)
         .map_err(BridgeError::Session)?
         .ok_or(BridgeError::SignedOut)?;
-    if account != session.account || !valid_route(&account) || !valid_route(&machine) {
+    if account != session.account || !valid_route(&account) {
         return Err(BridgeError::Route);
     }
     let permit = Arc::clone(&preview.0.sockets)
         .try_acquire_owned()
         .map_err(|_no_permit| BridgeError::Capacity)?;
-    let relay = match open_local(&preview, &account, &machine).await {
-        LocalRoute::Open(forge) => *forge,
-        LocalRoute::OtherMachine => open_hosted(&preview, &account, &machine).await?,
-        LocalRoute::Unavailable(error) => {
-            eprintln!("{}", diagnostics::chain(&error));
-            open_hosted(&preview, &account, &machine).await?
+    let relay = match target {
+        Target::Fleet => open_hosted(format!("{}/v1/fleet/{account}", preview.0.relay)).await?,
+        Target::Machine(machine) => {
+            let hosted =
+                || open_hosted(format!("{}/v1/route/{account}/{machine}", preview.0.relay));
+            match open_local(&preview, &account, &machine).await {
+                LocalRoute::Open(forge) => *forge,
+                LocalRoute::OtherMachine => hosted().await?,
+                LocalRoute::Unavailable(error) => {
+                    eprintln!("{}", diagnostics::chain(&error));
+                    hosted().await?
+                }
+            }
         }
     };
     Ok(upgrade
@@ -110,12 +144,7 @@ fn socket_config() -> WebSocketConfig {
         .max_frame_size(Some(FRAME_LIMIT))
 }
 
-async fn open_hosted(
-    preview: &Preview,
-    account: &str,
-    machine: &str,
-) -> Result<RelaySocket, BridgeError> {
-    let url = format!("{}/v1/route/{account}/{machine}", preview.0.relay);
+async fn open_hosted(url: String) -> Result<RelaySocket, BridgeError> {
     let (relay, _) = tokio::time::timeout(
         OPEN_TIMEOUT,
         connect_async_with_config(url, Some(socket_config()), false),
@@ -150,7 +179,7 @@ enum LocalRoute {
 }
 
 async fn open_local(preview: &Preview, account: &str, machine: &str) -> LocalRoute {
-    let forge = preview.0.forge;
+    let forge = preview.0.forge.address;
     let url = format!("wss://{forge}/v1/route/{account}/{machine}");
     let opened = tokio::time::timeout(
         LOCAL_OPEN_TIMEOUT,
@@ -190,6 +219,12 @@ enum ForwardError {
     WriteRelay(#[source] Box<tungstenite::Error>),
 }
 
+enum End {
+    Disconnected,
+    Browser(Option<CloseFrame>),
+    Relay(Option<tungstenite::protocol::CloseFrame>),
+}
+
 async fn forward(browser: WebSocket, relay: RelaySocket) -> Result<(), ForwardError> {
     let (mut to_browser, mut from_browser) = browser.split();
     let (mut to_relay, mut from_relay) = relay.split();
@@ -199,14 +234,14 @@ async fn forward(browser: WebSocket, relay: RelaySocket) -> Result<(), ForwardEr
                 BrowserFrame::Text(text) => RelayFrame::Text(text.as_str().into()),
                 BrowserFrame::Binary(bytes) => RelayFrame::Binary(bytes),
                 BrowserFrame::Ping(_) | BrowserFrame::Pong(_) => continue,
-                BrowserFrame::Close(_) => break,
+                BrowserFrame::Close(close) => return Ok(End::Browser(close)),
             };
             to_relay
                 .send(frame)
                 .await
                 .map_err(|source| ForwardError::WriteRelay(Box::new(source)))?;
         }
-        Ok(())
+        Ok(End::Disconnected)
     };
     let downlink = async {
         while let Some(frame) = from_relay.next().await {
@@ -214,17 +249,48 @@ async fn forward(browser: WebSocket, relay: RelaySocket) -> Result<(), ForwardEr
                 RelayFrame::Text(text) => BrowserFrame::Text(text.as_str().into()),
                 RelayFrame::Binary(bytes) => BrowserFrame::Binary(bytes),
                 RelayFrame::Ping(_) | RelayFrame::Pong(_) | RelayFrame::Frame(_) => continue,
-                RelayFrame::Close(_) => break,
+                RelayFrame::Close(close) => return Ok(End::Relay(close)),
             };
             to_browser
                 .send(frame)
                 .await
                 .map_err(ForwardError::WriteBrowser)?;
         }
-        Ok(())
+        Ok(End::Disconnected)
     };
-    tokio::select! {
+    let end: Result<End, ForwardError> = tokio::select! {
         outcome = uplink => outcome,
         outcome = downlink => outcome,
+    };
+    match end? {
+        End::Disconnected => Ok(()),
+        End::Browser(close) => {
+            let frame = close.map(|close| tungstenite::protocol::CloseFrame {
+                code: close.code.into(),
+                reason: close.reason.as_str().into(),
+            });
+            to_browser
+                .flush()
+                .await
+                .map_err(ForwardError::WriteBrowser)?;
+            to_relay
+                .send(RelayFrame::Close(frame))
+                .await
+                .map_err(|source| ForwardError::WriteRelay(Box::new(source)))
+        }
+        End::Relay(close) => {
+            let frame = close.map(|close| CloseFrame {
+                code: close.code.into(),
+                reason: close.reason.as_str().into(),
+            });
+            to_browser
+                .send(BrowserFrame::Close(frame))
+                .await
+                .map_err(ForwardError::WriteBrowser)?;
+            to_relay
+                .flush()
+                .await
+                .map_err(|source| ForwardError::WriteRelay(Box::new(source)))
+        }
     }
 }

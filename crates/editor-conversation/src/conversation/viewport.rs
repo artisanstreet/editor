@@ -76,6 +76,10 @@ impl Viewport {
         !self.in_flight && (self.oldest.is_some() || self.exhausted)
     }
 
+    pub(crate) const fn can_present(&self) -> bool {
+        self.loaded() || (self.oldest.is_some() && matches!(self.requested, Some(Fetch::Refresh)))
+    }
+
     fn note_loaded(&mut self, fetch: Fetch, first: Option<Seq>, last: Option<Seq>, more: bool) {
         self.in_flight = false;
         self.requested = None;

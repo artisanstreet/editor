@@ -34,13 +34,14 @@ sysinfo = { version = "=0.31.4", default-features = false, features = ["system"]
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 http = "=1.5.0"
 tokio = { workspace = true, features = ["rt", "macros"] }
 
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+editor-audio.workspace = true
 futures.workspace = true
 pulseaudio.workspace = true
 

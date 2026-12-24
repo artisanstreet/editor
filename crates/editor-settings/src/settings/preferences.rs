@@ -51,7 +51,23 @@ impl PartialEq for SettingFailure {
 #[derive(Debug)]
 struct KeyWrite {
     staging: Staging,
-    next: Option<Value>,
+    delivery: Delivery,
+}
+
+#[derive(Debug)]
+enum Delivery {
+    Waiting(Value),
+    Sending { next: Option<Value> },
+}
+
+impl SettingKey {
+    fn waiting_for(&self, host: &HostData) -> bool {
+        !host.is_live()
+            && matches!(
+                self.key,
+                artisan_api::daemon::ENABLED | artisan_api::daemon::PROFILE
+            )
+    }
 }
 
 #[derive(Debug, Default)]
@@ -75,18 +91,51 @@ impl SettingWrites {
                     write.staging = host.stage_setting(target.key, value.clone());
                 }
             }
-            write.next = Some(value);
+            match &mut write.delivery {
+                Delivery::Waiting(pending) => *pending = value,
+                Delivery::Sending { next } => *next = Some(value),
+            }
             return None;
         }
         let staging = host.stage_setting(target.key, value.clone());
-        self.keys.insert(
-            target.clone(),
-            KeyWrite {
-                staging,
-                next: None,
-            },
-        );
-        Some(SettingRequest { target, value })
+        if target.waiting_for(host) {
+            self.keys.insert(
+                target,
+                KeyWrite {
+                    staging,
+                    delivery: Delivery::Waiting(value),
+                },
+            );
+            return None;
+        }
+        Some(self.dispatch(target, staging, value))
+    }
+
+    pub(crate) fn ready(
+        &mut self,
+        core: &mut editor_core::Core,
+    ) -> Vec<(editor_core::ForgeClient, SettingRequest)> {
+        self.keys
+            .iter_mut()
+            .filter_map(|(target, write)| {
+                let Delivery::Waiting(value) = &write.delivery else {
+                    return None;
+                };
+                let host = core
+                    .host_mut_if_instance(&target.host, target.instance)
+                    .filter(|host| host.is_live())?;
+                let value = value.clone();
+                write.staging.dispatched(host, value.clone());
+                write.delivery = Delivery::Sending { next: None };
+                Some((
+                    host.client.clone(),
+                    SettingRequest {
+                        target: target.clone(),
+                        value,
+                    },
+                ))
+            })
+            .collect()
     }
 
     pub fn complete(
@@ -95,15 +144,38 @@ impl SettingWrites {
         request: &SettingRequest,
         result: Result<SettingAck, SaveSettingError>,
     ) -> Option<SettingRequest> {
-        let KeyWrite { staging, next } = self.keys.remove(&request.target)?;
+        let KeyWrite { staging, delivery } = self.keys.remove(&request.target)?;
+        let Delivery::Sending { next } = delivery else {
+            unreachable!(
+                "invariant: no response before sending {} to {}",
+                request.target.key, request.target.host
+            );
+        };
         if let (Ok(ack), Some(host)) = (&result, host.as_deref_mut()) {
             staging.accepted(host, request.value.clone(), *ack);
+        }
+        if let Some(host) = host.as_deref_mut()
+            && request.target.waiting_for(host)
+            && (next.is_some() || result.is_err())
+        {
+            if let Err(error) = result {
+                tracing::debug!(host=%request.target.host,key=request.target.key,error=%diagnostics::chain(&error),"resume the setting write when Forge reconnects");
+            }
+            let value = next.unwrap_or_else(|| request.value.clone());
+            self.keys.insert(
+                request.target.clone(),
+                KeyWrite {
+                    staging,
+                    delivery: Delivery::Waiting(value),
+                },
+            );
+            return None;
         }
         if let (Some(next), Some(host)) = (&next, host.as_deref_mut()) {
             staging.dispatched(host, next.clone());
         }
         match (result, next) {
-            (Ok(_), Some(next)) => Some(self.send_next(request, staging, next)),
+            (Ok(_), Some(next)) => Some(self.dispatch(request.target.clone(), staging, next)),
             (Err(superseded), Some(next)) => {
                 tracing::debug!(
                     host = %request.target.host,
@@ -111,7 +183,7 @@ impl SettingWrites {
                     error = %::diagnostics::chain(&superseded),
                     "a newer choice replaces a setting write Forge refused"
                 );
-                Some(self.send_next(request, staging, next))
+                Some(self.dispatch(request.target.clone(), staging, next))
             }
             (Ok(_), None) => {
                 self.failures.remove(&request.target);
@@ -145,23 +217,15 @@ impl SettingWrites {
         }
     }
 
-    fn send_next(
-        &mut self,
-        request: &SettingRequest,
-        staging: Staging,
-        next: Value,
-    ) -> SettingRequest {
+    fn dispatch(&mut self, target: SettingKey, staging: Staging, value: Value) -> SettingRequest {
         self.keys.insert(
-            request.target.clone(),
+            target.clone(),
             KeyWrite {
                 staging,
-                next: None,
+                delivery: Delivery::Sending { next: None },
             },
         );
-        SettingRequest {
-            target: request.target.clone(),
-            value: next,
-        }
+        SettingRequest { target, value }
     }
 
     pub(crate) fn retain_instances(&mut self, live: impl Fn(&HostId, HostInstance) -> bool) {

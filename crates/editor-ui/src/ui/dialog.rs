@@ -240,8 +240,6 @@ pub fn popup_options() -> aqua_ui::popup::PopupOptions {
 
 pub struct DialogHost {
     overlay: aqua_ui::overlay::OverlayId,
-    pending: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
-    closing: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
     theme: Rc<std::cell::Cell<ArtisanTheme>>,
     rebuild: DialogRebuild,
 }
@@ -320,51 +318,46 @@ impl DialogHost {
         let frame = dialog.frame;
         let dismissible = dialog.dismissible;
         let callback = dialog.dismiss.take();
-        let pending = Rc::new(std::cell::Cell::new(None));
-        let closing = Rc::new(std::cell::Cell::new(None));
         let id = dialog.id.clone();
         let title = dialog.title.clone();
         let description = dialog.description.clone();
         let max_width = dialog.max_width;
         let viewport_width = dialog.viewport_width;
-        let render_pending = Rc::clone(&pending);
+        let dismiss = callback.clone();
         let render_theme = Rc::clone(&theme);
         let rebuild: DialogRebuild = Rc::new(move |content, companion, space| {
-            let queue = Rc::clone(&render_pending);
             let dialog = Dialog {
                 id: id.clone(),
                 theme: render_theme.get(),
                 title: title.clone(),
                 description: description.clone(),
                 content,
-                dismiss: Some(Rc::new(move |reason| queue.set(Some(reason)))),
+                dismiss: dismiss.clone(),
                 max_width,
                 viewport_width,
                 dismissible,
                 frame,
                 companion,
             };
-            dialog_root(dialog, space, Rc::clone(&render_pending))
+            dialog_root(dialog, space)
         });
         let root = rebuild(dialog.content, dialog.companion, space);
-        let reason = Rc::clone(&closing);
         let mut options = popup_options();
         options.dismiss = if dismissible {
             DismissPolicy::ESCAPE_ONLY
         } else {
             DismissPolicy::MANUAL
         };
-        options.on_close = Some(Rc::new(move |closed| {
-            let resolved = match closed {
-                CloseReason::Escape => Some(DialogDismissReason::Escape),
-                CloseReason::Requested => reason.take(),
-                CloseReason::OutsidePress
-                | CloseReason::AncestorClosed
-                | CloseReason::OwnerRemoved => None,
-            };
-            if let (Some(reason), Some(callback)) = (resolved, &callback) {
-                callback(reason);
+        options.on_close = Some(Rc::new(move |closed| match closed {
+            CloseReason::Escape => {
+                if let Some(callback) = &callback {
+                    callback(DialogDismissReason::Escape);
+                }
             }
+            CloseReason::Requested
+            | CloseReason::OutsidePress
+            | CloseReason::AncestorClosed
+            | CloseReason::OwnerRemoved => {}
         }));
         let overlay = app
             .open_popup(owner, root, options)
@@ -373,8 +366,6 @@ impl DialogHost {
             .expect("invariant: a dialog that just opened is mounted");
         Ok(Self {
             overlay,
-            pending,
-            closing,
             theme,
             rebuild,
         })
@@ -411,18 +402,7 @@ impl DialogHost {
     }
 
     pub fn dispose(self, app: &mut aqua::UiApp) {
-        self.pending.set(None);
-        self.closing.set(None);
         app.close_popup(self.overlay);
-    }
-
-    pub fn sync(&self, app: &mut aqua::UiApp) {
-        if let Some(reason) = self.pending.take() {
-            self.closing.set(Some(reason));
-            if !app.close_popup(self.overlay) {
-                self.closing.set(None);
-            }
-        }
     }
 
     pub fn is_open(&self, app: &aqua::UiApp) -> bool {
@@ -430,12 +410,8 @@ impl DialogHost {
     }
 }
 
-fn dialog_root(
-    mut dialog: Dialog,
-    space: DialogSpace,
-    pending: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
-) -> Element {
-    let dismissible = dialog.dismissible;
+fn dialog_root(mut dialog: Dialog, space: DialogSpace) -> Element {
+    let dismiss = dialog.dismiss.clone().filter(|_| dialog.dismissible);
     let companion = dialog.companion.take();
     let strip = companion
         .as_ref()
@@ -448,17 +424,13 @@ fn dialog_root(
         .children(companion.map(|companion| companion.element))
         .child(dialog.build_panel(space.area.size()))
         .build();
-    if dismissible {
-        backdrop_events(root, pending)
-    } else {
-        root
+    match dismiss {
+        Some(dismiss) => backdrop_events(root, dismiss),
+        None => root,
     }
 }
 
-fn backdrop_events(
-    element: Element,
-    pending: Rc<std::cell::Cell<Option<DialogDismissReason>>>,
-) -> Element {
+fn backdrop_events(element: Element, dismiss: Rc<dyn Fn(DialogDismissReason)>) -> Element {
     use aqua_core::{InputEvent, PointerButton};
     use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
     let pressed = Rc::new(std::cell::Cell::new(false));
@@ -483,7 +455,7 @@ fn backdrop_events(
                     RoutedInput::Native(InputEvent::PointerUp(_, PointerButton::Primary))
                 )
             {
-                pending.set(Some(DialogDismissReason::Backdrop));
+                dismiss(DialogDismissReason::Backdrop);
             }
             InputResponse::default()
         })

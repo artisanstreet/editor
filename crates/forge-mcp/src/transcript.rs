@@ -1,6 +1,6 @@
 use artisan_api::{
     Collection, CollectionQuery, ContentId, ContentQuery, ContentRef, Item, ItemId, ItemKind,
-    Phase, TextContent, ToolKind,
+    Phase, TextContent, ToolBody, ToolKind,
 };
 use forge_store::Store;
 
@@ -18,6 +18,8 @@ pub enum ResolveError {
     Gone { id: ContentId },
     #[error("stored collection {id} stopped at entry {offset}")]
     Stalled { id: ContentId, offset: u64 },
+    #[error(transparent)]
+    Elided(#[from] artisan_api::ElidedItem),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -405,7 +407,15 @@ async fn block(doc: &mut Doc<'_>, item: &Item) -> Result<()> {
             ..
         } => {
             doc.push_str(&head(item, "Tool"));
-            tool_block(doc, tool, title.as_deref(), output.as_ref(), *exit_code).await?;
+            tool_block(
+                doc,
+                &item.id,
+                tool,
+                title.as_deref(),
+                output.as_ref(),
+                *exit_code,
+            )
+            .await?;
         }
         ItemKind::Agent {
             label,
@@ -473,6 +483,7 @@ async fn optional_line(doc: &mut Doc<'_>, text: Option<&TextContent>) -> Result<
 
 async fn tool_block(
     doc: &mut Doc<'_>,
+    item: &ItemId,
     tool: &ToolKind,
     title: Option<&str>,
     output: Option<&artisan_api::Output>,
@@ -482,7 +493,7 @@ async fn tool_block(
         doc.push_str(title);
         doc.push_str("\n");
     }
-    tool_summary(doc, tool).await?;
+    tool_summary(doc, item, tool).await?;
     if let Some(code) = exit_code {
         doc.push_str(&format!("exit code {code}\n"));
     }
@@ -490,7 +501,8 @@ async fn tool_block(
     if let Some(output) = output
         && (doc.output || failed)
     {
-        doc.line("output:\n", &output.text).await?;
+        doc.line("output:\n", output.text.require_full(item)?)
+            .await?;
     } else if output.is_some() {
         doc.push_str("_Output left out; include_output=true shows it._\n");
     }
@@ -608,9 +620,9 @@ async fn plan_block(
     Ok(())
 }
 
-async fn tool_summary(doc: &mut Doc<'_>, tool: &ToolKind) -> Result<()> {
+async fn tool_summary(doc: &mut Doc<'_>, item: &ItemId, tool: &ToolKind) -> Result<()> {
     match tool {
-        ToolKind::Shell { command, .. } => doc.line("$ ", command).await?,
+        ToolKind::Shell { command, .. } => doc.line("$ ", command.require_full(item)?).await?,
         ToolKind::Read { path, .. } => doc.push_str(&format!("read {path}\n")),
         ToolKind::ViewImage { path } => doc.push_str(&format!("viewed {path}\n")),
         ToolKind::Edit { changes } => {
@@ -634,14 +646,14 @@ async fn tool_summary(doc: &mut Doc<'_>, tool: &ToolKind) -> Result<()> {
             server,
             tool,
             input,
-        } => named_input(doc, &format!("{server}.{tool}"), input.as_ref()).await?,
-        ToolKind::Workflow { name, input } => {
+        } => named_input(doc, item, &format!("{server}.{tool}"), input.as_ref()).await?,
+        ToolKind::Workflow { name, input, .. } => {
             let name = name
                 .as_ref()
                 .map_or_else(|| "Workflow".to_owned(), |name| format!("Workflow {name}"));
-            named_input(doc, &name, input.as_ref()).await?;
+            named_input(doc, item, &name, input.as_ref()).await?;
         }
-        ToolKind::Other { name, input } => named_input(doc, name, input.as_ref()).await?,
+        ToolKind::Other { name, input } => named_input(doc, item, name, input.as_ref()).await?,
         ToolKind::AgentMessage {
             recipient,
             text: body,
@@ -654,9 +666,15 @@ async fn tool_summary(doc: &mut Doc<'_>, tool: &ToolKind) -> Result<()> {
     Ok(())
 }
 
-async fn named_input(doc: &mut Doc<'_>, name: &str, input: Option<&TextContent>) -> Result<()> {
+async fn named_input(
+    doc: &mut Doc<'_>,
+    item: &ItemId,
+    name: &str,
+    input: Option<&ToolBody>,
+) -> Result<()> {
     if let Some(input) = input {
-        doc.line(&format!("{name} "), input).await
+        doc.line(&format!("{name} "), input.require_full(item)?)
+            .await
     } else {
         doc.push_str(&format!("{name}\n"));
         Ok(())

@@ -32,14 +32,34 @@ reqwest = { workspace = true, features = ["json", "stream", "zstd"] }
 diagnostics.workspace = true
 thiserror.workspace = true
 getrandom.workspace = true
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+hkdf = "=0.13.0"
+sha2.workspace = true
+zeroize.workspace = true
+zstd.workspace = true
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))'.dependencies]
+axum.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
 keyring = { version = "=3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net", "fs"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Location", "MediaQueryList", "Screen", "Storage", "Window", "console"] }
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController", "AbortSignal", "AuthenticatorAssertionResponse", "AuthenticatorAttestationResponse",
+    "AuthenticatorResponse", "AuthenticatorSelectionCriteria", "Blob", "BlobPropertyBag", "BroadcastChannel",
+    "MessageEvent", "Credential", "CredentialCreationOptions",
+    "CredentialRequestOptions", "CredentialsContainer", "Document", "DomException", "Element",
+    "HtmlAnchorElement", "HtmlElement", "Location", "MediaQueryList", "Navigator",
+    "PublicKeyCredential", "PublicKeyCredentialCreationOptions", "PublicKeyCredentialDescriptor",
+    "PublicKeyCredentialParameters", "PublicKeyCredentialRequestOptions", "PublicKeyCredentialRpEntity",
+    "PublicKeyCredentialType", "PublicKeyCredentialUserEntity", "Screen", "Storage", "UserVerificationRequirement",
+    "Url", "Window", "console",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"

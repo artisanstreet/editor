@@ -12,10 +12,21 @@ pub fn time(at: Timestamp) -> Option<String> {
 
 #[must_use]
 pub fn date_and_time(at: Timestamp) -> Option<String> {
+    let (date, time) = date_and_clock(at)?;
+    Some(format!("{date} at {time}"))
+}
+
+#[must_use]
+pub fn time_and_date(at: Timestamp) -> Option<String> {
+    let (date, time) = date_and_clock(at)?;
+    Some(format!("{time} on {date}"))
+}
+
+fn date_and_clock(at: Timestamp) -> Option<(String, String)> {
     let local = DateTime::from_timestamp_millis(at)?
         .with_timezone(&Local)
         .naive_local();
     Some(locale::with_system(|formats| {
-        format!("{} at {}", formats.date(local.date()), formats.clock(local))
+        (formats.date(local.date()), formats.clock(local))
     }))
 }

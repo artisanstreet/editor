@@ -1,0 +1,45 @@
+use crate::error::{AtStep as _, StorageError};
+use artisan_api::{BlobHash, Item, ItemKind};
+use rusqlite::{Connection, params};
+
+type Result<T, E = StorageError> = std::result::Result<T, E>;
+
+const fn images(kind: &ItemKind) -> &[BlobHash] {
+    match kind {
+        ItemKind::UserMessage { images, .. } => images.as_slice(),
+        ItemKind::Image { blob, .. } => std::slice::from_ref(blob),
+        ItemKind::AssistantMessage { .. }
+        | ItemKind::Tool { .. }
+        | ItemKind::Agent { .. }
+        | ItemKind::Question { .. }
+        | ItemKind::Plan { .. }
+        | ItemKind::Compaction { .. }
+        | ItemKind::Notice { .. }
+        | ItemKind::Error { .. } => &[],
+    }
+}
+
+pub(crate) fn own(conn: &Connection, item: &Item, previous: Option<&Item>) -> Result<()> {
+    let owned = images(&item.kind);
+    let before = previous.map_or(&[][..], |previous| images(&previous.kind));
+    if owned == before {
+        return Ok(());
+    }
+    if !before.is_empty() {
+        conn.prepare_cached(include_str!("sql/blobs/disown_item.sql"))
+            .at("blobs/disown_item.sql")?
+            .execute([item.id.as_str()])
+            .at("blobs/disown_item.sql")?;
+    }
+    own_images(conn, item)
+}
+
+pub(crate) fn own_images(conn: &Connection, item: &Item) -> Result<()> {
+    for hash in images(&item.kind) {
+        conn.prepare_cached(include_str!("sql/blobs/own_by_item.sql"))
+            .at("blobs/own_by_item.sql")?
+            .execute(params![item.id.as_str(), hash.as_str()])
+            .at("blobs/own_by_item.sql")?;
+    }
+    Ok(())
+}

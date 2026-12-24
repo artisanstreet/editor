@@ -11,9 +11,11 @@ use std::ops::ControlFlow;
 use std::ops::Range;
 
 pub(crate) mod build;
+mod rank;
 
 pub(crate) use build::{Builder, INDEX_VERSION, IndexState, index_state, prepare_index};
 pub use build::{Pacing, PrepareIndexError, RecallIndex, RetryPace};
+use rank::{Position, Statistics};
 
 type Result<T, E = ContentError> = std::result::Result<T, E>;
 
@@ -25,7 +27,21 @@ pub enum GrepFailure {
     Content(#[from] ContentError),
 }
 
-crate::error::operation_error!(RecallSearchError(ContentError), "search recall for a {query_chars}-character query", query_chars: usize);
+#[derive(Debug, thiserror::Error)]
+pub enum SearchFailure {
+    #[error("The cursor {cursor} belongs to another query; search again without a cursor")]
+    CursorOfAnotherQuery { cursor: SearchCursor },
+    #[error(transparent)]
+    Content(#[from] ContentError),
+}
+
+impl From<crate::StorageError> for SearchFailure {
+    fn from(error: crate::StorageError) -> Self {
+        Self::Content(error.into())
+    }
+}
+
+crate::error::operation_error!(RecallSearchError(SearchFailure), "search recall for a {query_chars}-character query", query_chars: usize);
 crate::error::operation_error!(RecallGrepError(GrepFailure), "grep recall for a {pattern_chars}-character pattern", pattern_chars: usize);
 crate::error::operation_error!(RecallTouchingError(ContentError), "find the items touching {path:?}", path: String);
 
@@ -108,9 +124,9 @@ fn searchable(conn: &Connection, item: &Item) -> Result<Searchable> {
             ..
         } => {
             push(text, title.as_deref().unwrap_or_default());
-            push_tool(conn, tool, text, &mut found.paths)?;
+            push_tool(conn, item, tool, text, &mut found.paths)?;
             if let Some(output) = output.as_ref().filter(|_| item.status.is_terminal()) {
-                let output = text_of(conn, &output.text)?;
+                let output = text_of(conn, output.text.require_full(&item.id)?)?;
                 if exit_code.is_some_and(|code| code != 0) || item.status == Status::Failed {
                     push(text, &output);
                 }
@@ -175,6 +191,7 @@ fn searchable(conn: &Connection, item: &Item) -> Result<Searchable> {
 
 fn push_tool(
     conn: &Connection,
+    item: &Item,
     tool: &ToolKind,
     text: &mut String,
     paths: &mut String,
@@ -182,7 +199,9 @@ fn push_tool(
     match tool {
         ToolKind::AgentMessage { text: body, .. } => push(text, &text_of(conn, body)?),
         ToolKind::Agents { .. } => {}
-        ToolKind::Shell { command, .. } => push(text, &text_of(conn, command)?),
+        ToolKind::Shell { command, .. } => {
+            push(text, &text_of(conn, command.require_full(&item.id)?)?);
+        }
         ToolKind::Read { path, .. } | ToolKind::ViewImage { path } => {
             push(paths, &format!("read\t{path}"));
         }
@@ -212,19 +231,19 @@ fn push_tool(
         } => {
             push(text, &format!("{server} {tool}"));
             if let Some(input) = input {
-                push(text, &text_of(conn, input)?);
+                push(text, &text_of(conn, input.require_full(&item.id)?)?);
             }
         }
-        ToolKind::Workflow { name, input } => {
+        ToolKind::Workflow { name, input, .. } => {
             push(text, name.as_deref().unwrap_or("Workflow"));
             if let Some(input) = input {
-                push(text, &text_of(conn, input)?);
+                push(text, &text_of(conn, input.require_full(&item.id)?)?);
             }
         }
         ToolKind::Other { name, input } => {
             push(text, name);
             if let Some(input) = input {
-                push(text, &text_of(conn, input)?);
+                push(text, &text_of(conn, input.require_full(&item.id)?)?);
             }
         }
     }
@@ -235,76 +254,151 @@ fn artisan_call(item: &Item) -> bool {
     matches!(&item.kind, ItemKind::Tool { tool: ToolKind::Mcp { server, .. }, .. } if server == "artisan")
 }
 
+struct Row {
+    kind: RecallKind,
+    searchable: Searchable,
+    folded: String,
+}
+
+impl Row {
+    fn new(kind: RecallKind, searchable: Searchable) -> Self {
+        let folded = if kind.is_message() {
+            crate::text_search::folded::text(&searchable.text)
+        } else {
+            String::new()
+        };
+        Self {
+            kind,
+            searchable,
+            folded,
+        }
+    }
+
+    fn terms(&self) -> (&str, &str) {
+        (&self.searchable.text, &self.searchable.paths)
+    }
+}
+
+fn saved(conn: &Connection, rowid: i64) -> Result<Option<Row>> {
+    Ok(conn
+        .prepare_cached(include_str!("sql/recall/indexed.sql"))
+        .at("recall/indexed.sql")?
+        .query_row([rowid], |row| {
+            Ok(Row {
+                kind: row.get(0)?,
+                searchable: Searchable {
+                    text: row.get(1)?,
+                    output: row.get(2)?,
+                    paths: row.get(3)?,
+                },
+                folded: row.get(4)?,
+            })
+        })
+        .optional()
+        .at("recall/indexed.sql")?)
+}
+
 pub(crate) fn index(conn: &Connection, item: &Item) -> Result<()> {
     let rowid: i64 = conn
         .prepare_cached(include_str!("sql/recall/rowid.sql"))
         .at("recall/rowid.sql")?
         .query_row([item.id.as_str()], |row| row.get(0))
         .at("recall/rowid.sql")?;
-    let next = searchable(conn, item)?;
-    let previous = conn
-        .prepare_cached(include_str!("sql/recall/indexed.sql"))
-        .at("recall/indexed.sql")?
-        .query_row([rowid], |row| {
-            Ok((
-                Searchable {
-                    text: row.get(0)?,
-                    output: row.get(1)?,
-                    paths: row.get(2)?,
-                },
-                row.get::<_, String>(3)?,
-            ))
-        })
-        .optional()
-        .at("recall/indexed.sql")?;
-    if previous.as_ref().map(|(searchable, _)| searchable) == Some(&next) {
-        return Ok(());
-    }
-    if let Some((previous, folded)) = &previous {
-        conn.prepare_cached(include_str!("sql/recall/unindex.sql"))
-            .at("recall/unindex.sql")?
-            .execute(params![rowid, previous.text, previous.paths])
-            .at("recall/unindex.sql")?;
-        conn.prepare_cached(include_str!("sql/search/unindex.sql"))
-            .at("search/unindex.sql")?
-            .execute(params![rowid, folded])
-            .at("search/unindex.sql")?;
-    }
-    if next.is_empty() {
-        conn.prepare_cached(include_str!("sql/recall/delete_text.sql"))
-            .at("recall/delete_text.sql")?
-            .execute([rowid])
-            .at("recall/delete_text.sql")?;
-        return Ok(());
-    }
     let kind = RecallKind::of(&item.kind);
-    let folded = if kind.is_message() {
-        crate::text_search::folded::text(&next.text)
-    } else {
-        String::new()
-    };
-    conn.prepare_cached(include_str!("sql/recall/save_text.sql"))
-        .at("recall/save_text.sql")?
-        .execute(params![
-            rowid,
-            item.thread_id.as_str(),
-            item.id.as_str(),
-            kind.name(),
-            item.created_at,
-            next.text,
-            next.output,
-            next.paths,
-            folded,
-        ])
-        .at("recall/save_text.sql")?;
-    conn.prepare_cached(include_str!("sql/recall/index.sql"))
-        .at("recall/index.sql")?
-        .execute(params![rowid, next.text, next.paths])
-        .at("recall/index.sql")?;
-    conn.prepare_cached(include_str!("sql/search/index.sql"))
-        .at("search/index.sql")?
-        .execute(params![rowid, folded])
-        .at("search/index.sql")?;
+    let searchable = searchable(conn, item)?;
+    let old = saved(conn, rowid)?;
+    if old
+        .as_ref()
+        .is_some_and(|old| old.kind == kind && old.searchable == searchable)
+    {
+        return Ok(());
+    }
+    let new = (!searchable.is_empty()).then(|| Row::new(kind, searchable));
+    let terms_changed = old.as_ref().map(Row::terms) != new.as_ref().map(Row::terms);
+    let folded_changed = old.as_ref().map(|old| &old.folded) != new.as_ref().map(|new| &new.folded);
+    if let Some(old) = &old {
+        if terms_changed {
+            conn.prepare_cached(include_str!("sql/recall/unindex.sql"))
+                .at("recall/unindex.sql")?
+                .execute(params![rowid, old.searchable.text, old.searchable.paths])
+                .at("recall/unindex.sql")?;
+        }
+        if folded_changed {
+            conn.prepare_cached(include_str!("sql/search/unindex.sql"))
+                .at("search/unindex.sql")?
+                .execute(params![rowid, old.folded])
+                .at("search/unindex.sql")?;
+        }
+    }
+    save_row(conn, rowid, item, old.as_ref(), new.as_ref())?;
+    if let Some(new) = &new {
+        if terms_changed {
+            conn.prepare_cached(include_str!("sql/recall/index.sql"))
+                .at("recall/index.sql")?
+                .execute(params![rowid, new.searchable.text, new.searchable.paths])
+                .at("recall/index.sql")?;
+        }
+        if folded_changed {
+            conn.prepare_cached(include_str!("sql/search/index.sql"))
+                .at("search/index.sql")?
+                .execute(params![rowid, new.folded])
+                .at("search/index.sql")?;
+        }
+    }
+    Ok(())
+}
+
+fn save_row(
+    conn: &Connection,
+    rowid: i64,
+    item: &Item,
+    old: Option<&Row>,
+    new: Option<&Row>,
+) -> Result<()> {
+    match (old, new) {
+        (None, None) => {}
+        (Some(_), None) => {
+            conn.prepare_cached(include_str!("sql/recall/delete_text.sql"))
+                .at("recall/delete_text.sql")?
+                .execute([rowid])
+                .at("recall/delete_text.sql")?;
+        }
+        (None, Some(new)) => {
+            conn.prepare_cached(include_str!("sql/recall/insert_text.sql"))
+                .at("recall/insert_text.sql")?
+                .execute(params![
+                    rowid,
+                    item.thread_id.as_str(),
+                    item.id.as_str(),
+                    new.kind.name(),
+                    item.created_at,
+                    new.searchable.text,
+                    new.searchable.output,
+                    new.searchable.paths,
+                    new.folded,
+                ])
+                .at("recall/insert_text.sql")?;
+        }
+        (Some(old), Some(new)) if old.kind == new.kind && old.terms() == new.terms() => {
+            conn.prepare_cached(include_str!("sql/recall/update_output.sql"))
+                .at("recall/update_output.sql")?
+                .execute(params![rowid, new.searchable.output])
+                .at("recall/update_output.sql")?;
+        }
+        (Some(_), Some(new)) => {
+            conn.prepare_cached(include_str!("sql/recall/update_text.sql"))
+                .at("recall/update_text.sql")?
+                .execute(params![
+                    rowid,
+                    new.kind.name(),
+                    new.searchable.text,
+                    new.searchable.output,
+                    new.searchable.paths,
+                    new.folded,
+                ])
+                .at("recall/update_text.sql")?;
+        }
+    }
     Ok(())
 }
 
@@ -484,30 +578,59 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum SearchCursor {
-    Text { offset: u32 },
-    Output { offset: u32 },
+    Text(TextCursor),
+    OutputBefore { row: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextCursor {
+    Ranked {
+        after: Position,
+        statistics: Statistics,
+    },
+    Before {
+        row: i64,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchCursorError {
     #[error("{cursor:?} is not a search cursor from a previous page")]
     Shape { cursor: String },
-    #[error("search cursor {cursor:?} has no offset")]
-    Offset {
+    #[error("search cursor {cursor:?} has a row or count that is not a number")]
+    Number {
         cursor: String,
         #[source]
         cause: std::num::ParseIntError,
+    },
+    #[error("search cursor {cursor:?} has a score that is not a number")]
+    Score {
+        cursor: String,
+        #[source]
+        cause: std::num::ParseFloatError,
     },
 }
 
 impl std::fmt::Display for SearchCursor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Text { offset } => write!(f, "text:{offset}"),
-            Self::Output { offset } => write!(f, "output:{offset}"),
+            Self::Text(TextCursor::Ranked {
+                after:
+                    Position {
+                        whole_query,
+                        score,
+                        row,
+                    },
+                statistics,
+            }) => {
+                let matched = if *whole_query { "query" } else { "words" };
+                write!(f, "ranked:{matched}:{score:e}:{row}:{statistics}")
+            }
+            Self::Text(TextCursor::Before { row }) => write!(f, "text-before:{row}"),
+            Self::OutputBefore { row } => write!(f, "output-before:{row}"),
         }
     }
 }
@@ -519,14 +642,50 @@ impl std::str::FromStr for SearchCursor {
         let refused = || SearchCursorError::Shape {
             cursor: cursor.to_owned(),
         };
-        let (phase, offset) = cursor.split_once(':').ok_or_else(refused)?;
-        let offset = offset.parse().map_err(|cause| SearchCursorError::Offset {
+        let number = |cause| SearchCursorError::Number {
             cursor: cursor.to_owned(),
             cause,
-        })?;
-        match phase {
-            "text" => Ok(Self::Text { offset }),
-            "output" => Ok(Self::Output { offset }),
+        };
+        let parts: Vec<&str> = cursor.split(':').collect();
+        match parts.as_slice() {
+            ["ranked", matched, score, row, rows, tokens, words @ ..] if !words.is_empty() => {
+                let whole_query = match *matched {
+                    "query" => true,
+                    "words" => false,
+                    _ => return Err(refused()),
+                };
+                let score: f64 = score.parse().map_err(|cause| SearchCursorError::Score {
+                    cursor: cursor.to_owned(),
+                    cause,
+                })?;
+                if !score.is_finite() {
+                    return Err(refused());
+                }
+                let rows_with_word = words
+                    .iter()
+                    .map(|rows| rows.parse())
+                    .collect::<Result<Vec<u64>, _>>()
+                    .map_err(number)?;
+                Ok(Self::Text(TextCursor::Ranked {
+                    after: Position {
+                        whole_query,
+                        score,
+                        row: row.parse().map_err(number)?,
+                    },
+                    statistics: Statistics::new(
+                        rows.parse().map_err(number)?,
+                        tokens.parse().map_err(number)?,
+                        rows_with_word,
+                    )
+                    .ok_or_else(refused)?,
+                }))
+            }
+            ["text-before", row] => Ok(Self::Text(TextCursor::Before {
+                row: row.parse().map_err(number)?,
+            })),
+            ["output-before", row] => Ok(Self::OutputBefore {
+                row: row.parse().map_err(number)?,
+            }),
             _ => Err(refused()),
         }
     }
@@ -552,12 +711,19 @@ pub struct SearchPage {
     pub next: Option<SearchCursor>,
 }
 
-fn fts_query(query: &str) -> Option<String> {
-    let words: Vec<String> = query
+fn indexed_words(query: &str) -> Vec<&str> {
+    query
         .split_whitespace()
         .filter(|word| word.chars().count() >= 3)
-        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-        .collect();
+        .collect()
+}
+
+fn phrase(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\"\""))
+}
+
+fn fts_query(query: &str) -> Option<String> {
+    let words: Vec<String> = indexed_words(query).into_iter().map(phrase).collect();
     (!words.is_empty()).then(|| words.join(" AND "))
 }
 
@@ -778,21 +944,21 @@ fn grep_rows(
         }
         let rowid: i64 = row.get(0).at("recall/grep.sql")?;
         last = Some(rowid);
-        let thread_id = ThreadId::from(row.get::<_, String>(1).at("recall/grep.sql")?);
-        let thread_title: Option<String> = row.get(2).at("recall/grep.sql")?;
-        let item_id = ItemId::from(row.get::<_, String>(3).at("recall/grep.sql")?);
-        let kind: RecallKind = row.get(4).at("recall/grep.sql")?;
-        let created_at: Timestamp = row.get(7).at("recall/grep.sql")?;
-        for (field, body) in [
-            (
-                GrepField::Text,
-                row.get::<_, String>(5).at("recall/grep.sql")?,
-            ),
-            (GrepField::Output, row.get(6).at("recall/grep.sql")?),
-        ] {
-            if !regex.is_match(&body) {
+        for (field, column) in [(GrepField::Text, 5), (GrepField::Output, 6)] {
+            let body = row
+                .get_ref(column)
+                .at("recall/grep.sql")?
+                .as_str()
+                .map_err(rusqlite::Error::from)
+                .at("recall/grep.sql")?;
+            if !regex.is_match(body) {
                 continue;
             }
+            let thread_id = ThreadId::from(row.get::<_, String>(1).at("recall/grep.sql")?);
+            let thread_title: Option<String> = row.get(2).at("recall/grep.sql")?;
+            let item_id = ItemId::from(row.get::<_, String>(3).at("recall/grep.sql")?);
+            let kind: RecallKind = row.get(4).at("recall/grep.sql")?;
+            let created_at: Timestamp = row.get(7).at("recall/grep.sql")?;
             let lines: Vec<&str> = body.lines().collect();
             for (index, line) in lines.iter().enumerate() {
                 let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
@@ -860,57 +1026,116 @@ impl TextMatch {
     }
 }
 
+type Found = (SearchHit, SearchCursor);
+
+const fn rows_before(row: Option<i64>) -> i64 {
+    match row {
+        Some(row) => row.saturating_sub(1),
+        None => i64::MAX,
+    }
+}
+
 fn text_hits(
     conn: &Connection,
     scope: &RecallScope,
     query: &str,
-    limit: u32,
-    offset: u32,
-) -> Result<Vec<SearchHit>> {
-    let (filter, scope_values) = scope.sql(5);
-    let mut values = vec![
-        rusqlite::types::Value::Null,
-        rusqlite::types::Value::Integer(i64::from(limit)),
-        rusqlite::types::Value::Integer(i64::from(offset)),
-        rusqlite::types::Value::Text(query.trim().to_owned()),
-    ];
-    let (step, sql) = if let Some(fts) = fts_query(query) {
-        values[0] = rusqlite::types::Value::Text(fts);
-        (
-            "recall/text_indexed.sql",
-            include_str!("sql/recall/text_indexed.sql").replace("__SCOPE__", &filter),
-        )
-    } else {
-        values[0] = rusqlite::types::Value::Text(query.trim().to_owned());
-        (
-            "recall/text_scan.sql",
-            include_str!("sql/recall/text_scan.sql").replace("__SCOPE__", &filter),
-        )
+    limit: usize,
+    cursor: Option<TextCursor>,
+) -> Result<Vec<Found>, SearchFailure> {
+    let words = indexed_words(query);
+    let (after, statistics) = match (cursor, words.is_empty()) {
+        (None, true) => return Ok(newest_text_hits(conn, scope, query, limit, None)?),
+        (Some(TextCursor::Before { row }), true) => {
+            return Ok(newest_text_hits(conn, scope, query, limit, Some(row))?);
+        }
+        (None, false) => match Statistics::measure(conn, &words)? {
+            Some(statistics) => (None, statistics),
+            None => return Ok(Vec::new()),
+        },
+        (Some(TextCursor::Ranked { after, statistics }), false) if statistics.describes(&words) => {
+            (Some(after), statistics)
+        }
+        (Some(cursor @ TextCursor::Ranked { .. }), _)
+        | (Some(cursor @ TextCursor::Before { .. }), false) => {
+            return Err(SearchFailure::CursorOfAnotherQuery {
+                cursor: SearchCursor::Text(cursor),
+            });
+        }
     };
+    let best = rank::best(conn, scope, query, &words, &statistics, after, limit)?;
+    Ok(ranked_hits(conn, &words, &statistics, best)?)
+}
+
+fn ranked_hits(
+    conn: &Connection,
+    words: &[&str],
+    statistics: &Statistics,
+    best: Vec<Position>,
+) -> Result<Vec<Found>> {
+    let step = "recall/ranked_hit.sql";
+    let phrases: Vec<String> = words.iter().map(|word| phrase(word)).collect();
+    let phrases = phrases.join(" AND ");
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/recall/ranked_hit.sql"))
+        .at(step)?;
+    best.into_iter()
+        .map(|after| {
+            let hit = statement
+                .query_row(params![phrases, after.row], search_hit)
+                .at(step)?;
+            let cursor = SearchCursor::Text(TextCursor::Ranked {
+                after,
+                statistics: statistics.clone(),
+            });
+            Ok((hit, cursor))
+        })
+        .collect()
+}
+
+fn newest_text_hits(
+    conn: &Connection,
+    scope: &RecallScope,
+    query: &str,
+    limit: usize,
+    before: Option<i64>,
+) -> Result<Vec<Found>> {
+    use rusqlite::types::Value;
+    let (filter, scope_values) = scope.sql(4);
+    let mut values = vec![
+        Value::Text(query.to_owned()),
+        Value::Integer(sql_limit(limit)),
+        Value::Integer(rows_before(before)),
+    ];
     values.extend(scope_values);
-    read_hits(conn, step, &sql, &values)
+    let sql = include_str!("sql/recall/text_scan.sql").replace("__SCOPE__", &filter);
+    read_hits(conn, "recall/text_scan.sql", &sql, &values, |row| {
+        SearchCursor::Text(TextCursor::Before { row })
+    })
 }
 
 fn output_hits(
     conn: &Connection,
     scope: &RecallScope,
     query: &str,
-    limit: u32,
-    offset: u32,
-) -> Result<Vec<SearchHit>> {
+    limit: usize,
+    before: Option<i64>,
+) -> Result<Vec<Found>> {
+    use rusqlite::types::Value;
     let text = TextMatch::of(query);
     let (filter, scope_values) = scope.sql(5);
     let mut values = vec![
-        rusqlite::types::Value::Text(text.needle),
-        rusqlite::types::Value::Integer(i64::from(limit)),
-        rusqlite::types::Value::Integer(i64::from(offset)),
-        rusqlite::types::Value::Text(query.trim().to_owned()),
+        Value::Text(text.needle),
+        Value::Integer(sql_limit(limit)),
+        Value::Integer(rows_before(before)),
+        Value::Text(query.to_owned()),
     ];
     values.extend(scope_values);
     let sql = include_str!("sql/recall/output.sql")
         .replace("__TEXT__", text.condition)
         .replace("__SCOPE__", &filter);
-    read_hits(conn, "recall/output.sql", &sql, &values)
+    read_hits(conn, "recall/output.sql", &sql, &values, |row| {
+        SearchCursor::OutputBefore { row }
+    })
 }
 
 fn search_rows(
@@ -920,38 +1145,49 @@ fn search_rows(
     output: bool,
     limit: u32,
     cursor: Option<SearchCursor>,
-) -> Result<SearchPage> {
-    let limit = limit.clamp(1, 100);
-    let page = |mut hits: Vec<SearchHit>, next: SearchCursor| {
-        let more = hits.len() > limit as usize;
-        hits.truncate(limit as usize);
-        SearchPage {
-            hits,
-            next: more.then_some(next),
+) -> Result<SearchPage, SearchFailure> {
+    let snapshot = conn.unchecked_transaction().at("begin a read snapshot")?;
+    let query = query.trim();
+    let limit = limit.clamp(1, 100) as usize;
+    let wanted = limit + 1;
+    let output_from = |before, room| output_hits(&snapshot, scope, query, room, before);
+    let text_from = |cursor| -> Result<Vec<Found>, SearchFailure> {
+        let mut found = text_hits(&snapshot, scope, query, wanted, cursor)?;
+        if output && found.len() < wanted {
+            found.extend(output_from(None, wanted - found.len())?);
         }
+        Ok(found)
     };
-    match cursor.unwrap_or(SearchCursor::Text { offset: 0 }) {
-        SearchCursor::Text { offset } => {
-            let mut hits = text_hits(conn, scope, query, limit + 1, offset)?;
-            if hits.len() > limit as usize || !output {
-                return Ok(page(
-                    hits,
-                    SearchCursor::Text {
-                        offset: offset + limit,
-                    },
-                ));
-            }
-            let room = limit - u32::try_from(hits.len()).expect("invariant: at most `limit` hits");
-            hits.extend(output_hits(conn, scope, query, room + 1, 0)?);
-            Ok(page(hits, SearchCursor::Output { offset: room }))
-        }
-        SearchCursor::Output { offset } => Ok(page(
-            output_hits(conn, scope, query, limit + 1, offset)?,
-            SearchCursor::Output {
-                offset: offset + limit,
-            },
-        )),
-    }
+    let mut found = match cursor {
+        None => text_from(None)?,
+        Some(SearchCursor::Text(cursor)) => text_from(Some(cursor))?,
+        Some(SearchCursor::OutputBefore { row }) => output_from(Some(row), wanted)?,
+    };
+    let more = found.len() > limit;
+    found.truncate(limit);
+    let next = found
+        .last()
+        .filter(|_| more)
+        .map(|(_, cursor)| cursor.clone());
+    Ok(SearchPage {
+        hits: found.into_iter().map(|(hit, _)| hit).collect(),
+        next,
+    })
+}
+
+fn search_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchHit> {
+    Ok(SearchHit {
+        thread_id: ThreadId::from(row.get::<_, String>(0)?),
+        thread_title: row.get(1)?,
+        item_id: ItemId::from(row.get::<_, String>(2)?),
+        kind: row.get(3)?,
+        created_at: row.get(4)?,
+        snippet: row.get(5)?,
+    })
+}
+
+fn sql_limit(limit: usize) -> i64 {
+    i64::try_from(limit).expect("invariant: a page limit fits in i64")
 }
 
 fn read_hits(
@@ -959,18 +1195,12 @@ fn read_hits(
     step: &'static str,
     sql: &str,
     values: &[rusqlite::types::Value],
-) -> Result<Vec<SearchHit>> {
+    cursor: impl Fn(i64) -> SearchCursor,
+) -> Result<Vec<Found>> {
     let mut statement = conn.prepare(sql).at(step)?;
     let hits = statement
         .query_map(rusqlite::params_from_iter(values), |row| {
-            Ok(SearchHit {
-                thread_id: ThreadId::from(row.get::<_, String>(0)?),
-                thread_title: row.get(1)?,
-                item_id: ItemId::from(row.get::<_, String>(2)?),
-                kind: row.get(3)?,
-                created_at: row.get(4)?,
-                snippet: row.get(5)?,
-            })
+            Ok((search_hit(row)?, cursor(row.get(6)?)))
         })
         .at(step)?
         .collect::<rusqlite::Result<Vec<_>>>()
@@ -984,8 +1214,8 @@ fn touching_rows(
     path: &str,
     limit: u32,
 ) -> Result<Vec<Touch>> {
-    let limit = limit.clamp(1, 200);
-    let (filter, scope_values) = scope.sql(3);
+    let limit = limit.clamp(1, 200) as usize;
+    let (filter, scope_values) = scope.sql(2);
     let path = path.trim();
     let (condition, needle) = match fts_query(path) {
         Some(_) => (
@@ -997,50 +1227,41 @@ fn touching_rows(
             path.to_owned(),
         ),
     };
-    let mut values = vec![
-        rusqlite::types::Value::Text(needle),
-        rusqlite::types::Value::Integer(i64::from(limit) * 4),
-    ];
+    let mut values = vec![rusqlite::types::Value::Text(needle)];
     values.extend(scope_values);
     let sql = include_str!("sql/recall/touching.sql")
         .replace("__PATHS__", condition)
         .replace("__SCOPE__", &filter);
-    let mut statement = conn.prepare(&sql).at("recall/touching.sql")?;
-    let rows = statement
-        .query_map(rusqlite::params_from_iter(values), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Timestamp>(4)?,
-            ))
-        })
-        .at("recall/touching.sql")?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .at("recall/touching.sql")?;
+    let step = "recall/touching.sql";
+    let mut statement = conn.prepare(&sql).at(step)?;
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values))
+        .at(step)?;
     let mut touches = Vec::new();
-    for (thread, title, item, paths, created_at) in rows {
-        for line in paths.lines() {
-            let Some((op, file)) = line.split_once('\t') else {
+    while let Some(row) = rows.next().at(step)? {
+        let paths = row
+            .get_ref(3)
+            .at(step)?
+            .as_str()
+            .map_err(rusqlite::Error::from)
+            .at(step)?;
+        for (op, file) in paths.lines().filter_map(|line| line.split_once('\t')) {
+            if !file.contains(path) {
                 continue;
-            };
-            if file.contains(path) {
-                touches.push(Touch {
-                    thread_id: ThreadId::from(thread.clone()),
-                    thread_title: title.clone(),
-                    item_id: ItemId::from(item.clone()),
-                    op: op.to_owned(),
-                    path: file.to_owned(),
-                    created_at,
-                });
+            }
+            touches.push(Touch {
+                thread_id: ThreadId::from(row.get::<_, String>(0).at(step)?),
+                thread_title: row.get(1).at(step)?,
+                item_id: ItemId::from(row.get::<_, String>(2).at(step)?),
+                op: op.to_owned(),
+                path: file.to_owned(),
+                created_at: row.get(4).at(step)?,
+            });
+            if touches.len() >= limit {
+                return Ok(touches);
             }
         }
-        if touches.len() >= limit as usize {
-            break;
-        }
     }
-    touches.truncate(limit as usize);
     Ok(touches)
 }
 

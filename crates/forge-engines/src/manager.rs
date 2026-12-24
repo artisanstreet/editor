@@ -1,4 +1,4 @@
-use crate::catalog::{self, Listing, Program};
+use crate::catalog::{self, CommandProbe, Listing, Program};
 use crate::engines::{Artifact, Feed, host_spec, meets_minimum};
 use crate::install::{self, Event, Layout, Machine, Resolved};
 use artisan_api::{
@@ -55,6 +55,7 @@ pub enum EngineChange {
 struct Inner {
     layout: Layout,
     http: reqwest::Client,
+    marketplace: crate::Marketplace,
     statuses: broadcast::Sender<EngineChange>,
     revision: AtomicU64,
     slots: [Slot; EngineId::ALL.len()],
@@ -300,7 +301,17 @@ impl Engines {
     }
 
     #[must_use]
+    pub fn marketplace(&self) -> &crate::Marketplace {
+        &self.inner.marketplace
+    }
+
+    #[must_use]
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self::with_marketplace(data_dir, crate::Marketplace::default())
+    }
+
+    #[must_use]
+    pub fn with_marketplace(data_dir: impl AsRef<Path>, marketplace: crate::Marketplace) -> Self {
         let layout = Layout::new(data_dir.as_ref());
         let slots = EngineId::ALL.map(|engine| {
             let mut machine = install::machine();
@@ -329,6 +340,7 @@ impl Engines {
             inner: Arc::new(Inner {
                 layout,
                 http,
+                marketplace,
                 statuses: broadcast::channel(64).0,
                 revision: AtomicU64::new(1),
                 slots,
@@ -764,7 +776,28 @@ impl Engines {
         result
     }
 
+    async fn retry_models(
+        &self,
+        engine: EngineId,
+        host: crate::wsl::Host,
+    ) -> Result<Arc<[Model]>, RefreshModelsError> {
+        let probe = if self.slot(engine).sign_in.signed_out_claude_on_wsl(host) {
+            CommandProbe::AfterModels
+        } else {
+            CommandProbe::Concurrent
+        };
+        self.read_models(engine, probe).await
+    }
+
     async fn refresh_models(&self, engine: EngineId) -> Result<Arc<[Model]>, RefreshModelsError> {
+        self.read_models(engine, CommandProbe::Concurrent).await
+    }
+
+    async fn read_models(
+        &self,
+        engine: EngineId,
+        probe: CommandProbe,
+    ) -> Result<Arc<[Model]>, RefreshModelsError> {
         let slot = self.slot(engine);
         let observed = {
             let cache = lock(&slot.models);
@@ -812,7 +845,7 @@ impl Engines {
             env: &env,
             home: &home,
         };
-        let result = catalog::list(engine, program, &self.inner.http).await;
+        let result = catalog::list(engine, program, &self.inner.http, probe).await;
         let same_binary = self.binary(engine) == binary;
         let committed = slot.sign_in.with_context(account, || {
             commit_model_refresh(slot, engine, same_binary, generation, result)

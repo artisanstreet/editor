@@ -188,7 +188,24 @@ fn tool(tool: &mut ToolKind) {
             shorten(server, MAX_FIELD_BYTES);
             shorten(tool, MAX_FIELD_BYTES);
         }
-        ToolKind::Workflow { name, input: _ } => optional(name),
+        ToolKind::Workflow {
+            name,
+            input: _,
+            progress,
+        } => {
+            optional(name);
+            if let Some(progress) = progress {
+                for phase in &mut progress.phases {
+                    shorten(&mut phase.title, MAX_FIELD_BYTES);
+                    for agent in &mut phase.agents {
+                        shorten(&mut agent.label, MAX_FIELD_BYTES);
+                    }
+                }
+                for agent in &mut progress.unphased {
+                    shorten(&mut agent.label, MAX_FIELD_BYTES);
+                }
+            }
+        }
         ToolKind::Other { name, input: _ } => shorten(name, MAX_FIELD_BYTES),
     }
 }

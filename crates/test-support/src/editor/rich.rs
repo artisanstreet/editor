@@ -106,12 +106,13 @@ impl MountedBody {
                         on_link: None,
                         on_color: None,
                         scope: None,
+                        images: &[],
                     },
                     SelectionPlace {
                         document: SelectionDocumentId(1),
                         order: &[0],
                     },
-                    |index| SelectionSourceId(index as u64 + 1),
+                    |row, index| SelectionSourceId((row * 1024 + index) as u64 + 1),
                     BodyServices {
                         glyph: &glyph,
                         invalidate: &invalidate,
@@ -275,6 +276,7 @@ impl MountedBody {
 
 fn pointer(x: f32, y: f32, buttons: u8) -> PointerEvent {
     PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(x, y),

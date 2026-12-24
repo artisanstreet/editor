@@ -1,5 +1,7 @@
 use crate::core::Core;
-use crate::inspector::{AgentCard, Inspector, InspectorAction, agent_card, render_agent_card};
+use crate::inspector::{
+    AgentCard, AgentTarget, Inspector, InspectorAction, agent_card, render_agent_card,
+};
 use crate::shell::context_meter::ContextReading;
 use crate::ui::hint_card::{Phrase, hint_card};
 use crate::ui::kit::surface::band::Band;
@@ -13,10 +15,17 @@ use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use artisan_api::{
-    EngineId, InspectorTerminal, ItemId, Status, TextContent, ThreadGoal, ThreadGoalState, ThreadId,
+    Collection, EngineId, InspectorTerminal, InspectorWorkflow, ItemId, PlanStep, Status,
+    TextContent, ThreadGoal,
 };
 use editor_assets::AssetId;
+use progress::{Depth, Mark, Section, Step};
 use std::rc::Rc;
+
+mod assistant;
+pub mod links;
+pub mod progress;
+pub(crate) use assistant::{ASSISTANT, assistant, compact_activity};
 
 const SURFACE: Surface = Surface::Inset;
 const WIDTH: f32 = 320.0;
@@ -26,7 +35,8 @@ const BACKGROUND_HEADING: &str = "In the background";
 pub const AGENTS_KEY: &str = "artisan-overview-agents";
 pub const AGENTS_EDGE_TOP: &str = "artisan-overview-agents-edge-top";
 pub const AGENTS_EDGE_BOTTOM: &str = "artisan-overview-agents-edge-bottom";
-pub const GOAL_KEY: &str = "artisan-overview-goal";
+pub(crate) const OVERVIEW: &str = "artisan-thread-overview";
+pub(crate) const INSPECTOR: &str = "artisan-thread-inspector";
 const OUTER_WIDTH: f32 = 2.0f32.mul_add(Inset::Frame.px(), WIDTH);
 
 #[must_use]
@@ -37,7 +47,7 @@ pub(crate) fn fits(content_width: f32) -> bool {
 #[derive(Clone)]
 pub struct Subagent {
     pub id: ItemId,
-    pub thread: Option<ThreadId>,
+    pub target: AgentTarget,
     pub label: String,
     pub task: String,
     pub status: Status,
@@ -101,6 +111,8 @@ pub struct Overview {
     pub branch: Option<String>,
     pub context: Option<ContextReading>,
     pub goal: Option<ThreadGoal>,
+    pub plan: Collection<PlanStep>,
+    pub workflows: Vec<InspectorWorkflow>,
     pub agents: Vec<Subagent>,
     pub shells: Vec<BackgroundShell>,
 }
@@ -123,13 +135,15 @@ impl Overview {
             branch: project.and_then(|project| host?.repository(project)?.branch.clone()),
             context,
             goal: inspector.summary().goal.clone(),
+            plan: inspector.summary().plan.clone(),
+            workflows: inspector.summary().workflows.clone(),
             agents: inspector
                 .summary()
                 .agents
                 .iter()
                 .map(|agent| Subagent {
                     id: agent.id.clone(),
-                    thread: agent.thread.clone(),
+                    target: AgentTarget::of(agent),
                     label: agent.label.clone(),
                     task: match &agent.description {
                         TextContent::Inline(text) => {
@@ -167,8 +181,9 @@ pub fn card(
     emit: &Rc<dyn Fn(InspectorAction)>,
     panel: &OverviewPanel<'_>,
 ) -> Option<Element> {
+    let sections = progress::sections(overview.goal.as_ref(), &overview.plan, &overview.workflows);
     let listed = !overview.agents.is_empty() || !overview.shells.is_empty();
-    if !overview.has_facts() && overview.goal.is_none() && !listed {
+    if !overview.has_facts() && sections.is_empty() && !listed {
         return None;
     }
     let facts = [
@@ -187,13 +202,8 @@ pub fn card(
     ]
     .into_iter()
     .flatten();
-    let goal_rule = overview
-        .goal
-        .is_some()
-        .then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
-    let goal = overview.goal.as_ref().map(|goal| goal_row(theme, goal));
-    let rule = listed.then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
-    let agents = listed.then(|| {
+    let scrolled = listed || !sections.is_empty();
+    let agents = scrolled.then(|| {
         let heading = (!overview.shells.is_empty()).then(|| {
             RowItem::new(
                 "artisan-overview-background",
@@ -204,7 +214,16 @@ pub fn card(
             )
             .build()
         });
+        let progress = sections.iter().flat_map(|section| {
+            [
+                Divider::Rule.build(theme, SURFACE.padding_px()),
+                progress_section(theme, section, emit),
+            ]
+        });
+        let rule = listed.then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
         let rows = Container::column()
+            .children(progress)
+            .children(rule)
             .children(
                 overview
                     .agents
@@ -239,9 +258,6 @@ pub fn card(
         .style(Style::new().flex_shrink(0.0))
         .children(facts)
         .child(context(theme, overview.context.as_ref()))
-        .children(goal_rule)
-        .children(goal)
-        .children(rule)
         .build();
     let content = Container::column()
         .style(shrinking())
@@ -253,7 +269,7 @@ pub fn card(
             .build(theme, vec![content])
             .style(Style::new().max_height(Length::Px(panel.height))),
         AlignItems::START,
-        "artisan-thread-overview",
+        OVERVIEW,
     ))
 }
 
@@ -298,7 +314,7 @@ pub(crate) fn panel(theme: &ArtisanTheme, inspector: Element) -> Element {
             .build(theme, vec![inspector])
             .style(Style::new().min_height(Length::Pct(0.0))),
         AlignItems::STRETCH,
-        "artisan-thread-inspector",
+        INSPECTOR,
     )
 }
 
@@ -402,56 +418,124 @@ fn context(theme: &ArtisanTheme, reading: Option<&ContextReading>) -> Element {
     .build()
 }
 
-fn goal_title(state: ThreadGoalState) -> &'static str {
-    match state {
-        ThreadGoalState::Active => "Goal",
-        ThreadGoalState::Paused => "Goal · Paused",
-        ThreadGoalState::Blocked => "Goal · Blocked",
-        ThreadGoalState::UsageLimited => "Goal · Usage limited",
-        ThreadGoalState::BudgetLimited => "Goal · Budget limited",
-    }
+fn progress_section(
+    theme: &ArtisanTheme,
+    section: &Section,
+    emit: &Rc<dyn Fn(InspectorAction)>,
+) -> Element {
+    let pad = Row::Key.pad();
+    let heading = Container::row()
+        .height(pad.y.px().mul_add(3.0, TextRole::Heading.line_px(theme)))
+        .style(
+            Style::new()
+                .align(AlignItems::END)
+                .min_width(Length::Pct(0.0)),
+        )
+        .child(spacer(pad.x.px()))
+        .child(
+            TextRole::Heading
+                .text(theme, section.title.clone())
+                .hsl_color(theme.colors.text.to_reference_text_color())
+                .wrap(false)
+                .overflow(OverflowMode::EndEllipsis)
+                .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
+                .build(),
+        )
+        .build();
+    Container::column()
+        .child(heading)
+        .children(section.steps.iter().enumerate().map(|(index, step)| {
+            progress_step(
+                theme,
+                format!("artisan-overview-{}-{index}", section.key),
+                step,
+                Rc::clone(emit),
+            )
+        }))
+        .build()
+        .role(Role::List)
+        .aria_label(section.title.clone())
 }
 
-fn goal_row(theme: &ArtisanTheme, goal: &ThreadGoal) -> Element {
-    let title = goal_title(goal.state);
-    let summary = goal
-        .summary
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    let full = match &goal.objective {
-        TextContent::Inline(text) if !text.trim().is_empty() => text.trim().to_owned(),
-        TextContent::Inline(_) | TextContent::Stored(_) => summary.clone(),
+fn spacer(width: f32) -> Element {
+    Container::new()
+        .width(width)
+        .style(Style::new().flex_shrink(0.0))
+        .build()
+}
+
+fn mark_glyph(theme: &ArtisanTheme, mark: Mark) -> Option<Element> {
+    let (icon, ink) = match mark {
+        Mark::Plain => return None,
+        Mark::Pending => (AssetId::TABLER_CIRCLE_DASHED, theme.colors.text_muted),
+        Mark::Active => (AssetId::TABLER_CIRCLE_DOT, theme.colors.text),
+        Mark::Done => (AssetId::TABLER_CIRCLE_CHECK, theme.colors.text_muted),
+        Mark::Failed => (AssetId::TABLER_CIRCLE_X, theme.colors.red.solid),
+        Mark::Cancelled => (AssetId::TABLER_CIRCLE_MINUS, theme.colors.text_muted),
     };
-    let icon_color = match goal.state {
-        ThreadGoalState::Paused => theme.colors.text_muted,
-        ThreadGoalState::Active
-        | ThreadGoalState::Blocked
-        | ThreadGoalState::UsageLimited
-        | ThreadGoalState::BudgetLimited => theme.colors.banner_warning.text,
+    Some(IconSize::Md.glyph(icon, ink.to_reference_paint()))
+}
+
+fn progress_step(
+    theme: &ArtisanTheme,
+    key: String,
+    step: &Step,
+    emit: Rc<dyn Fn(InspectorAction)>,
+) -> Element {
+    let resolved = matches!(step.mark, Mark::Done | Mark::Cancelled);
+    let ink = if matches!(step.mark, Mark::Plain | Mark::Pending) || resolved {
+        theme.colors.text_muted
+    } else {
+        theme.colors.text
     };
-    let theme = *theme;
-    RowItem::new(
-        GOAL_KEY,
-        theme,
-        Row::Key,
-        SURFACE,
-        format!("{title}: {summary}"),
-    )
-    .leading(IconSize::Md.glyph(
-        AssetId::TABLER_TARGET_ARROW,
-        icon_color.to_reference_paint(),
-    ))
-    .body(
+    let role = if matches!(step.mark, Mark::Active) {
+        TextRole::LabelStrong
+    } else {
+        TextRole::Label
+    };
+    let mut struck = role.style(theme);
+    struck.strikethrough = resolved;
+    let text = role
+        .text(theme, step.text.clone())
+        .hsl_color(ink.to_reference_text_color())
+        .spans(vec![aqua_text::StyledSpan::new(step.text.clone(), struck)])
+        .wrap(false)
+        .overflow(OverflowMode::EndEllipsis)
+        .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
+        .build();
+    let kind = if step.opens.is_some() {
+        Row::MenuItem
+    } else {
+        Row::Key
+    };
+    let mut row = RowItem::new(key, *theme, kind, SURFACE, step.text.clone()).body(
         Container::row()
-            .style(body())
-            .child(label(&theme, &summary, theme.colors.text, Span::Fill))
+            .style(body().clip(true))
+            .child(text)
             .build(),
-    )
-    .hint(move || hint_card(&theme, title, &[Phrase::Muted(full.clone())]))
-    .build()
+    );
+    if let Some(glyph) = mark_glyph(theme, step.mark) {
+        row = row.leading(glyph);
+    }
+    if let Some(hint) = step.hint.clone() {
+        let theme = *theme;
+        row = row.hint(move || hint_card(&theme, &hint.title, &[Phrase::Muted(hint.text.clone())]));
+    }
+    if let Some(action) = step.opens.clone() {
+        row = row
+            .role(Role::Button)
+            .on_activate(move || emit(action.clone()));
+    }
+    match step.depth {
+        Depth::Step => row.build(),
+        Depth::Nested => Container::row()
+            .child(spacer(IconSize::Md.px() + Row::Key.gap().px()))
+            .child(
+                row.build()
+                    .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0))),
+            )
+            .build(),
+    }
 }
 
 fn subagent(
@@ -469,10 +553,7 @@ fn subagent(
         Status::Failed => theme.colors.red.solid,
         Status::Declined | Status::Cancelled => theme.colors.text_muted,
     };
-    let open = InspectorAction::OpenAgent {
-        id: agent.id.clone(),
-        thread: agent.thread.clone(),
-    };
+    let open = InspectorAction::OpenAgent(agent.target.clone());
     let tooltip = agent.card.clone();
     let theme = *theme;
     RowItem::new(

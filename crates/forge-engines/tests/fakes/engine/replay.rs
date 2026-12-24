@@ -170,6 +170,16 @@ fn transcript() -> Result<(PathBuf, Transcript), ReplayError> {
 fn replay() -> Result<Ending, ReplayError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     log(&format!("started with {args:?}"));
+    if args == ["auth", "status"]
+        && std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|path| {
+            PathBuf::from(path)
+                .join("cache/model-catalog/replay-cc.json")
+                .is_file()
+        })
+    {
+        emit(r#"{"loggedIn":true,"subscriptionType":"max","email":"test@example.test"}"#);
+        return Ok(Ending::Finished);
+    }
     let protocol = Protocol::of(&args).ok_or(ReplayError::NotATurn { args })?;
     let (dir, transcript) = transcript()?;
     let launch = next_launch(&dir)?;

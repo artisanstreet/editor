@@ -1,11 +1,28 @@
-use super::{AbortOnDropHandle, Account, AccountPhase, Message, plain_failure, runtime};
+use super::{
+    AbortOnDropHandle, Account, AccountPhase, Message,
+    failure::{Attempt, sign_in_failure as request_failure},
+    runtime,
+};
 use crate::core::runtime::BoxFuture;
 use artisan_account::network::{
-    CoreSessionClient, NetworkError, SessionToken,
+    CoreSessionClient, NetworkError, Refusal, SessionToken,
     passkeys::{Assertion, CreationChallenge, Registration, SignInChallenge},
 };
 use std::{error::Error, sync::Arc};
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    windows,
+    target_arch = "wasm32"
+))]
+mod bridge;
+#[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod desktop;
+#[cfg(target_arch = "wasm32")]
+mod preview;
 #[cfg(target_os = "ios")]
 mod system;
 
@@ -49,7 +66,23 @@ impl PasskeyPrompt {
         Self::available(system::SystemPrompt)
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn installed() -> Self {
+        browser::installed()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn installed() -> Self {
+        Self::available(desktop::Desktop::system())
+    }
+
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        windows,
+        target_arch = "wasm32"
+    )))]
     pub(crate) const fn installed() -> Self {
         Self::Unsupported
     }
@@ -151,7 +184,7 @@ impl Account {
     pub(super) fn passkey_failed(&mut self, error: &PasskeySignInError) {
         self.sign_in = None;
         self.phase = match sign_in_failure(error) {
-            None => AccountPhase::SignedOut,
+            None => AccountPhase::SignedOut { ended: None },
             Some(message) => {
                 tracing::warn!(error = %::diagnostics::chain(error), "passkey sign-in failed");
                 AccountPhase::Error { message }
@@ -167,12 +200,13 @@ impl Account {
         let Some((session, generation)) = self.begin_management() else {
             return;
         };
+        let attempt = Attempt::add_passkey(totp_code.as_ref());
         let http = self.http.clone();
         let sender = self.delivery.sender();
         self.management.run(async move {
             let result = add(&http, &session, &*prompt, &name, totp_code.as_deref()).await;
             sender
-                .offer(Message::PasskeyAdded(generation, result))
+                .offer(Message::PasskeyAdded(generation, attempt, result))
                 .await;
         });
         self.changed();
@@ -185,18 +219,19 @@ fn sign_in_failure(error: &PasskeySignInError) -> Option<String> {
         PasskeySignInError::Prompt(
             PromptError::AlreadyRegistered | PromptError::Interrupted(_) | PromptError::System(_),
         ) => "Couldn’t use a passkey. Try again, or sign in another way.".to_owned(),
-        PasskeySignInError::Challenge(source) => plain_failure(source),
-        PasskeySignInError::Finish(source) => match source.core_code() {
-            Some("unauthorized" | "not_found") => {
-                "That passkey isn’t linked to an account. Sign in another way, then add a passkey in Settings.".to_owned()
+        PasskeySignInError::Challenge(source) => request_failure(source).to_owned(),
+        PasskeySignInError::Finish(source) => match source.refusal() {
+            Some(Refusal::Unauthorized | Refusal::NotFound) => {
+                "That passkey isn’t linked to an account. Sign in another way, then add a passkey in Settings."
             }
-            Some("gone") => "That took too long. Try your passkey again.".to_owned(),
-            Some(_) | None => plain_failure(source),
-        },
+            Some(Refusal::Gone) => "That took too long. Try your passkey again.",
+            Some(_) | None => request_failure(source),
+        }
+        .to_owned(),
     })
 }
 
-pub(super) fn add_failure(error: &AddPasskeyError) -> Option<&'static str> {
+pub(super) fn add_failure(attempt: Attempt, error: &AddPasskeyError) -> Option<&'static str> {
     Some(match error {
         AddPasskeyError::Prompt(PromptError::Dismissed) => return None,
         AddPasskeyError::Prompt(PromptError::AlreadyRegistered) => {
@@ -206,14 +241,7 @@ pub(super) fn add_failure(error: &AddPasskeyError) -> Option<&'static str> {
             "Couldn’t create the passkey. Try again."
         }
         AddPasskeyError::Challenge(source) | AddPasskeyError::Save(source) => {
-            match source.core_code() {
-                Some("forbidden") => "Check your authenticator code and try again.",
-                Some("conflict") => "That passkey is already on your account.",
-                Some("gone") => "That took too long. Add the passkey again.",
-                Some("rate_limited") => "Too many requests. Wait a moment and try again.",
-                Some(_) => "Couldn’t add the passkey. Try again.",
-                None => "Couldn’t reach your account. Check your connection and try again.",
-            }
+            attempt.failure(source)
         }
     })
 }

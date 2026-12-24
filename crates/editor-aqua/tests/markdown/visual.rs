@@ -196,3 +196,44 @@ fn windows_drive_links_open_the_file_without_its_line() {
     };
     assert_eq!(lib.path, "d:/src/lib.rs");
 }
+
+#[test]
+fn wrapping_unbroken_link_labels_preserves_the_target_and_copied_graphemes() {
+    let label = "test👩‍💻e\u{301}".repeat(22);
+    let url = "https://example.org/preview";
+    let prepared = prepare_inline(
+        &[Span::Link {
+            label: vec![Span::Text(label.clone())],
+            destination: url.to_owned(),
+        }],
+        ArtisanTheme::for_mode(ThemeMode::Dark),
+        SelectionSourceId(8),
+        vec![0],
+        "",
+    );
+    assert_eq!(
+        prepared.link_action(0, None),
+        Some(LinkAction::OpenUrl(url.into()))
+    );
+    let source = prepared.source;
+    assert!(
+        source
+            .text
+            .split('\u{200b}')
+            .all(|piece| piece == "test👩‍💻e\u{301}")
+    );
+    let end = source.text.len();
+    let mut doc = SelectionDocument::new();
+    doc.register(source).unwrap();
+    assert!(doc.set_selection(
+        SourcePosition {
+            source: SelectionSourceId(8),
+            offset: 0
+        },
+        SourcePosition {
+            source: SelectionSourceId(8),
+            offset: end
+        }
+    ));
+    assert_eq!(doc.selected_text().as_deref(), Some(label.as_str()));
+}

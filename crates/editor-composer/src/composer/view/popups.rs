@@ -78,7 +78,7 @@ pub(super) struct ChoicesPopup {
     pub(super) popup: editor_ui::popover::AnimatedPickerHost,
 }
 
-fn under_selector() -> aqua_ui::popup::PopupOptions {
+pub(super) fn under_selector() -> aqua_ui::popup::PopupOptions {
     let mut options = aqua_ui::popup::PopupOptions::menu();
     options.focus = aqua_ui::popup::PopupFocus::Preserve;
     options.placement.align = aqua_ui::overlay::Align::End;
@@ -102,7 +102,7 @@ fn chosen_choice(app: &aqua::UiApp, root: aqua_core::NodeId) -> Option<aqua_core
         .or_else(|| choices.first().copied())
 }
 
-fn beside_row() -> aqua_ui::popup::PopupOptions {
+pub(super) fn beside_row() -> aqua_ui::popup::PopupOptions {
     use aqua_ui::overlay::{Align, Side};
     let mut options = aqua_ui::popup::PopupOptions::menu();
     options.focus = aqua_ui::popup::PopupFocus::Preserve;
@@ -237,14 +237,15 @@ impl ComposerOwner {
         {
             return options.popup.refresh_content(app, content);
         }
-        let replacing = self
+        let previous = self
             .options_popup
             .as_ref()
-            .is_some_and(|options| !options.popup.is_closing());
+            .filter(|options| !options.popup.is_closing())
+            .map(|options| options.popup.hand_off(app));
         self.dispose_model_options(app);
         let mut popup = AnimatedPickerHost::open_options(app, row, content, beside_row(), at)?;
-        if replacing {
-            popup.settle(app, at)?;
+        if let Some(previous) = previous {
+            popup.travel_from(app, previous, at)?;
         }
         self.options_popup = Some(OptionsPopup { target, popup });
         Ok(())
@@ -383,6 +384,8 @@ impl ComposerOwner {
                 | InputEvent::PointerDown(..)
                 | InputEvent::PointerUp(..)
                 | InputEvent::PointerCancel { .. }
+                | InputEvent::PointerLeft
+                | InputEvent::Gesture { .. }
                 | InputEvent::Scroll { .. }
                 | InputEvent::KeyUp(_)
                 | InputEvent::ModifiersChanged(_)
@@ -415,6 +418,8 @@ impl ComposerOwner {
             | InputEvent::PointerDown(..)
             | InputEvent::PointerUp(..)
             | InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft
+            | InputEvent::Gesture { .. }
             | InputEvent::Scroll { .. }
             | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)

@@ -4,7 +4,7 @@ use crate::conversation::content::SourceField;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{
-    Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, TextContent, ToolKind,
+    Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, ToolBody, ToolKind,
 };
 use editor_ui::kit::{Button, ButtonTone, Space, Spaced, TextRole};
 use editor_ui::theme::ArtisanTheme;
@@ -35,7 +35,7 @@ fn prompt_words(text: &str) -> &str {
 }
 
 fn distinct_reason(
-    reason: &TextContent,
+    reason: &ToolBody,
     title: &str,
     request: &ApprovalRequest,
     files: &[String],
@@ -43,7 +43,7 @@ fn distinct_reason(
     if matches!(request, ApprovalRequest::Action { description } if description == reason) {
         return false;
     }
-    let Some(text) = reason.inline() else {
+    let Some(text) = reason.shown() else {
         return true;
     };
     let words = prompt_words(text);
@@ -52,10 +52,10 @@ fn distinct_reason(
     }
     match request {
         ApprovalRequest::Action { description } => description
-            .inline()
+            .shown()
             .is_none_or(|value| !prompt_words(value).eq_ignore_ascii_case(words)),
         ApprovalRequest::Command { command, .. } => command
-            .inline()
+            .shown()
             .is_none_or(|value| value.trim() != text.trim()),
         ApprovalRequest::FileChange => !files.iter().any(|file| file == text.trim()),
     }
@@ -119,7 +119,7 @@ pub(crate) fn approval<E>(
     let plan = matches!(item.kind, ItemKind::Plan { .. });
     let action = match &approval.request {
         ApprovalRequest::Action { description } if !plan => {
-            description.inline().map(prompt_words).filter(|words| {
+            description.shown().map(prompt_words).filter(|words| {
                 !words.is_empty() && !words.contains(['\n', '\r']) && words.chars().count() <= 80
             })
         }

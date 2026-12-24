@@ -19,8 +19,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "cd /tmp/claude-rec/projects/shooter-wave4 && python3 - <<'EOF'\np='.tests/client/lightning.rs'; s=open(p).read()\nold=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n\"\"\"\nnew=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n    // The renderer gets the strike's seed and position, so every client's strokes and cloud\n    // glow match each other and the thunder.\n    let flash = session\n        .feedback\n        .fx\n        .iter()\n        .find_map(|fx| match fx.event {\n            FxEvent::Lightning { seed, position, .. } => Some((seed, position)),\n            _ => None,\n        })\n        .unwrap();\n    assert_eq!(flash, (strike.seed as u32, strike.position()));\n\"\"\"\nassert s.count(old)==1; open(p,'w').write(s.replace(old,new))\nEOF\nCARGO_BUILD_JOBS=6 cargo build --workspace --all-targets 2>&1 | grep -E \"^(warning|error)\" -A8 | grep -v audionimbus | head -30; echo BUILD=${PIPESTATUS[0]}",
+                    command: Full(
+                        Inline(
+                            "cd /tmp/claude-rec/projects/shooter-wave4 && python3 - <<'EOF'\np='.tests/client/lightning.rs'; s=open(p).read()\nold=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n\"\"\"\nnew=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n    // The renderer gets the strike's seed and position, so every client's strokes and cloud\n    // glow match each other and the thunder.\n    let flash = session\n        .feedback\n        .fx\n        .iter()\n        .find_map(|fx| match fx.event {\n            FxEvent::Lightning { seed, position, .. } => Some((seed, position)),\n            _ => None,\n        })\n        .unwrap();\n    assert_eq!(flash, (strike.seed as u32, strike.position()));\n\"\"\"\nassert s.count(old)==1; open(p,'w').write(s.replace(old,new))\nEOF\nCARGO_BUILD_JOBS=6 cargo build --workspace --all-targets 2>&1 | grep -E \"^(warning|error)\" -A8 | grep -v audionimbus | head -30; echo BUILD=${PIPESTATUS[0]}",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -40,8 +42,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "cd /tmp/claude-rec/projects/shooter-wave4 && python3 - <<'EOF'\np='.tests/client/lightning.rs'; s=open(p).read()\nold=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n\"\"\"\nnew=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n    // The renderer gets the strike's seed and position, so every client's strokes and cloud\n    // glow match each other and the thunder.\n    let flash = session\n        .feedback\n        .fx\n        .iter()\n        .find_map(|fx| match fx.event {\n            FxEvent::Lightning { seed, position, .. } => Some((seed, position)),\n            _ => None,\n        })\n        .unwrap();\n    assert_eq!(flash, (strike.seed as u32, strike.position()));\n\"\"\"\nassert s.count(old)==1; open(p,'w').write(s.replace(old,new))\nEOF\nCARGO_BUILD_JOBS=6 cargo build --workspace --all-targets 2>&1 | grep -E \"^(warning|error)\" -A8 | grep -v audionimbus | head -30; echo BUILD=${PIPESTATUS[0]}",
+                    command: Full(
+                        Inline(
+                            "cd /tmp/claude-rec/projects/shooter-wave4 && python3 - <<'EOF'\np='.tests/client/lightning.rs'; s=open(p).read()\nold=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n\"\"\"\nnew=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n    // The renderer gets the strike's seed and position, so every client's strokes and cloud\n    // glow match each other and the thunder.\n    let flash = session\n        .feedback\n        .fx\n        .iter()\n        .find_map(|fx| match fx.event {\n            FxEvent::Lightning { seed, position, .. } => Some((seed, position)),\n            _ => None,\n        })\n        .unwrap();\n    assert_eq!(flash, (strike.seed as u32, strike.position()));\n\"\"\"\nassert s.count(old)==1; open(p,'w').write(s.replace(old,new))\nEOF\nCARGO_BUILD_JOBS=6 cargo build --workspace --all-targets 2>&1 | grep -E \"^(warning|error)\" -A8 | grep -v audionimbus | head -30; echo BUILD=${PIPESTATUS[0]}",
+                        ),
                     ),
                     cwd: None,
                     background: true,
@@ -61,8 +65,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "cd /tmp/claude-rec/projects/shooter-wave4 && python3 - <<'EOF'\np='.tests/client/lightning.rs'; s=open(p).read()\nold=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n\"\"\"\nnew=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n    // The renderer gets the strike's seed and position, so every client's strokes and cloud\n    // glow match each other and the thunder.\n    let flash = session\n        .feedback\n        .fx\n        .iter()\n        .find_map(|fx| match fx.event {\n            FxEvent::Lightning { seed, position, .. } => Some((seed, position)),\n            _ => None,\n        })\n        .unwrap();\n    assert_eq!(flash, (strike.seed as u32, strike.position()));\n\"\"\"\nassert s.count(old)==1; open(p,'w').write(s.replace(old,new))\nEOF\nCARGO_BUILD_JOBS=6 cargo build --workspace --all-targets 2>&1 | grep -E \"^(warning|error)\" -A8 | grep -v audionimbus | head -30; echo BUILD=${PIPESTATUS[0]}",
+                    command: Full(
+                        Inline(
+                            "cd /tmp/claude-rec/projects/shooter-wave4 && python3 - <<'EOF'\np='.tests/client/lightning.rs'; s=open(p).read()\nold=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n\"\"\"\nnew=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n    // The renderer gets the strike's seed and position, so every client's strokes and cloud\n    // glow match each other and the thunder.\n    let flash = session\n        .feedback\n        .fx\n        .iter()\n        .find_map(|fx| match fx.event {\n            FxEvent::Lightning { seed, position, .. } => Some((seed, position)),\n            _ => None,\n        })\n        .unwrap();\n    assert_eq!(flash, (strike.seed as u32, strike.position()));\n\"\"\"\nassert s.count(old)==1; open(p,'w').write(s.replace(old,new))\nEOF\nCARGO_BUILD_JOBS=6 cargo build --workspace --all-targets 2>&1 | grep -E \"^(warning|error)\" -A8 | grep -v audionimbus | head -30; echo BUILD=${PIPESTATUS[0]}",
+                        ),
                     ),
                     cwd: None,
                     background: true,
@@ -73,8 +79,10 @@ expression: "(events, outcome)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Command did not complete within its 600s timeout and was moved to the background (ID: b0i6noui1). Output is being written to: /tmp/claude-rec/-tmp-claude-rec-work/fd25b7e5-0b25-49a5-8d34-73442bd1fff7/tasks/b0i6noui1.output. You will be notified when it completes. If it is still running after 30m in the background, it will be stopped and you will be notified. To check interim output, use Read on that file path.\nSession cwd remains /tmp/claude-rec/projects/shooter; directory changes made by the backgrounded command do not apply to subsequent commands.",
+                        text: Full(
+                            Inline(
+                                "Command did not complete within its 600s timeout and was moved to the background (ID: b0i6noui1). Output is being written to: /tmp/claude-rec/-tmp-claude-rec-work/fd25b7e5-0b25-49a5-8d34-73442bd1fff7/tasks/b0i6noui1.output. You will be notified when it completes. If it is still running after 30m in the background, it will be stopped and you will be notified. To check interim output, use Read on that file path.\nSession cwd remains /tmp/claude-rec/projects/shooter; directory changes made by the backgrounded command do not apply to subsequent commands.",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -89,8 +97,10 @@ expression: "(events, outcome)"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "cd /tmp/claude-rec/projects/shooter-wave4 && python3 - <<'EOF'\np='.tests/client/lightning.rs'; s=open(p).read()\nold=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n\"\"\"\nnew=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n    // The renderer gets the strike's seed and position, so every client's strokes and cloud\n    // glow match each other and the thunder.\n    let flash = session\n        .feedback\n        .fx\n        .iter()\n        .find_map(|fx| match fx.event {\n            FxEvent::Lightning { seed, position, .. } => Some((seed, position)),\n            _ => None,\n        })\n        .unwrap();\n    assert_eq!(flash, (strike.seed as u32, strike.position()));\n\"\"\"\nassert s.count(old)==1; open(p,'w').write(s.replace(old,new))\nEOF\nCARGO_BUILD_JOBS=6 cargo build --workspace --all-targets 2>&1 | grep -E \"^(warning|error)\" -A8 | grep -v audionimbus | head -30; echo BUILD=${PIPESTATUS[0]}",
+                    command: Full(
+                        Inline(
+                            "cd /tmp/claude-rec/projects/shooter-wave4 && python3 - <<'EOF'\np='.tests/client/lightning.rs'; s=open(p).read()\nold=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n\"\"\"\nnew=\"\"\"    assert_eq!(flashes(&session), vec![strike.strength()], \"once, at its strength\");\n    // The renderer gets the strike's seed and position, so every client's strokes and cloud\n    // glow match each other and the thunder.\n    let flash = session\n        .feedback\n        .fx\n        .iter()\n        .find_map(|fx| match fx.event {\n            FxEvent::Lightning { seed, position, .. } => Some((seed, position)),\n            _ => None,\n        })\n        .unwrap();\n    assert_eq!(flash, (strike.seed as u32, strike.position()));\n\"\"\"\nassert s.count(old)==1; open(p,'w').write(s.replace(old,new))\nEOF\nCARGO_BUILD_JOBS=6 cargo build --workspace --all-targets 2>&1 | grep -E \"^(warning|error)\" -A8 | grep -v audionimbus | head -30; echo BUILD=${PIPESTATUS[0]}",
+                        ),
                     ),
                     cwd: None,
                     background: true,
@@ -101,8 +111,10 @@ expression: "(events, outcome)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Command did not complete within its 600s timeout and was moved to the background (ID: b0i6noui1). Output is being written to: /tmp/claude-rec/-tmp-claude-rec-work/fd25b7e5-0b25-49a5-8d34-73442bd1fff7/tasks/b0i6noui1.output. You will be notified when it completes. If it is still running after 30m in the background, it will be stopped and you will be notified. To check interim output, use Read on that file path.\nSession cwd remains /tmp/claude-rec/projects/shooter; directory changes made by the backgrounded command do not apply to subsequent commands.",
+                        text: Full(
+                            Inline(
+                                "Command did not complete within its 600s timeout and was moved to the background (ID: b0i6noui1). Output is being written to: /tmp/claude-rec/-tmp-claude-rec-work/fd25b7e5-0b25-49a5-8d34-73442bd1fff7/tasks/b0i6noui1.output. You will be notified when it completes. If it is still running after 30m in the background, it will be stopped and you will be notified. To check interim output, use Read on that file path.\nSession cwd remains /tmp/claude-rec/projects/shooter; directory changes made by the backgrounded command do not apply to subsequent commands.",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

@@ -7,15 +7,15 @@ use aqua::{AppCtx, UiApp};
 use std::rc::Rc;
 
 impl RootViews {
-    fn follow_departures(&mut self, shell: &mut Shell) -> bool {
+    fn follow_departures(&mut self, shell: &mut Shell) {
         let Some(workspace) = shell.entry.workspace_mut() else {
-            return false;
+            return;
         };
         let moved = self
             .departures
             .dispatch(&mut shell.core, workspace.drafting_new_thread());
         workspace.sidebar.leave_out(self.departures.gone());
-        moved
+        self.noted.note(Cause::Hosts, moved);
     }
 
     #[expect(
@@ -28,16 +28,19 @@ impl RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
+    ) {
         use crate::ui::color_copy_menu::ColorCopyEffect;
         use crate::ui::markdown::visual::LinkAction;
         let _tm = crate::shell::application::Tm::new("v.dispatch_conv");
-        self.lost.dispatch(&mut shell.core);
-        let moved = self.follow_departures(shell);
+        let mending = self.lost.dispatch(&mut shell.core);
+        self.noted.note(Cause::ConnectionAnimation, mending);
+        self.follow_departures(shell);
         let invalidated = self.transcript.conversation_invalidated.replace(false);
-        let mut changed = moved | self.noted.note(Cause::ConversationInvalidated, invalidated);
+        self.noted.note(Cause::ConversationInvalidated, invalidated);
+        let restarted = self.restart.dispatch(shell, Self::reduced(ui));
+        self.noted.note(Cause::CacheExpiry, restarted);
         let dismissed = std::mem::take(&mut *self.cache_dismiss_requests.borrow_mut());
-        changed |= self.noted.note(Cause::CacheExpiry, !dismissed.is_empty());
+        self.noted.note(Cause::CacheExpiry, !dismissed.is_empty());
         for warned in dismissed {
             self.cache_dismissals.insert(warned);
         }
@@ -45,7 +48,7 @@ impl RootViews {
         self.noted.note(Cause::RowsInvalidated, rows_invalidated);
         if self.navigation_views.navigation_invalidated.replace(false) {
             let navigated = self.refresh_navigation(shell, ui, ctx, window);
-            changed |= self.noted.note(Cause::Navigation, navigated);
+            self.noted.note(Cause::Navigation, navigated);
         }
         self.bind_row_sources(ui, ctx, window);
         if let Some(workspace) = shell.entry.workspace_mut() {
@@ -63,7 +66,8 @@ impl RootViews {
             .source_dialogs
             .retain(|export| Self::source_export_is_current(shell, export));
         for (export, result) in self.dialogs.source_dialogs.drain() {
-            changed |= Self::finish_source_dialog(shell, export, result);
+            let finished = Self::finish_source_dialog(shell, export, result);
+            self.noted.note(Cause::RowSources, finished);
         }
         let row_actions = std::mem::take(&mut *self.transcript.row_actions.borrow_mut());
         if let Some(screen) = row_actions
@@ -71,20 +75,30 @@ impl RootViews {
             .find_map(crate::conversation::adapter::ScopedAction::screen_to_open)
         {
             shell.core.navigate(screen);
-            changed = true;
         }
         if let Some(workspace) = shell.entry.workspace_mut() {
+            let agent = workspace.conversation.agent.clone();
             let reduced =
                 ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+            let acted = !row_actions.is_empty();
             for action in row_actions {
-                changed |= action.dispatch(
+                let acted = action.dispatch(
                     &mut workspace.conversation,
                     &mut self.transcript.stored.borrow_mut(),
                     &shell.core,
                     reduced,
                     shell.core.clock().now(),
                 );
+                self.noted.note(Cause::RowActions, acted);
             }
+            if acted {
+                let now = self.scroll.frame_time;
+                self.follow_tail_early(&mut workspace.conversation, ui, now);
+            }
+            self.noted.note(
+                Cause::ConversationInvalidated,
+                agent != workspace.conversation.agent,
+            );
         }
         let actions = std::mem::take(&mut *self.transcript.conversation_actions.borrow_mut());
         for action in actions {
@@ -118,9 +132,10 @@ impl RootViews {
                     };
                     let scope = action.scope.clone();
                     let (source_changed, effect) = action.dispatch(&shell.core, &scope, item);
-                    changed |= source_changed;
+                    self.noted.note(Cause::RowSources, source_changed);
                     if let Some(effect) = effect {
-                        changed |= self.source_effect(shell, ctx, window, effect);
+                        let failed = self.source_effect(shell, ctx, window, effect);
+                        self.noted.note(Cause::RowSources, failed);
                     }
                     continue;
                 }
@@ -159,7 +174,7 @@ impl RootViews {
                                     sampled_at: now,
                                     focus_pending: true,
                                 });
-                                changed = true;
+                                self.noted.note(Cause::ImagePreview, true);
                             }
                             continue;
                         }
@@ -169,7 +184,7 @@ impl RootViews {
                         crate::ui::media::preview::Effect::Clipboard(text) => {
                             if let Err(error) = ctx.clipboard().set_text(text) {
                                 shell.failures.copy(CopySubject::MediaPath, &error);
-                                changed = true;
+                                self.noted.note(Cause::ActionFailures, true);
                             }
                             continue;
                         }
@@ -186,42 +201,54 @@ impl RootViews {
             match action {
                 ConversationAction::Media(_, _, _, _) | ConversationAction::Source(_) => {}
                 ConversationAction::Blob(scope, item, revision, action) => {
-                    changed |= self.dispatch_blob(shell, ui, scope, &item, revision, action);
+                    let opens = matches!(
+                        action,
+                        crate::conversation::view::factory::BlobAction::Open { .. }
+                    );
+                    let acted = self.dispatch_blob(shell, ui, scope, &item, revision, action);
+                    self.noted.note(
+                        if opens {
+                            Cause::ImagePreview
+                        } else {
+                            Cause::RowActions
+                        },
+                        acted,
+                    );
                 }
                 ConversationAction::RetryControls(scope) => {
                     if let Some(host) = shell.core.host_mut_if_instance(&scope.host, scope.instance)
                     {
                         host.load_thread_summary(&scope.thread, true);
-                        changed = true;
+                        self.noted.note(Cause::ConversationInvalidated, true);
                     }
                 }
                 ConversationAction::RetryLoad(_) => {
                     if let Some(workspace) = shell.entry.workspace_mut() {
                         workspace.conversation.retry_load(&shell.core);
-                        changed = true;
+                        self.noted.note(Cause::ConversationInvalidated, true);
                     }
                 }
                 ConversationAction::RetryThread(scope) => {
                     if let Some(host) = shell.core.host_mut_if_instance(&scope.host, scope.instance)
                     {
                         host.ensure_thread(&scope.thread);
-                        changed = true;
+                        self.noted.note(Cause::ConversationInvalidated, true);
                     }
                 }
                 ConversationAction::Copy(_, source) => {
                     if let Err(error) = ctx.clipboard().set_text(source.into_text()) {
                         shell.failures.copy(CopySubject::Content, &error);
-                        changed = true;
+                        self.noted.note(Cause::ActionFailures, true);
                     }
                 }
                 ConversationAction::Link(_, LinkAction::OpenReference(reference)) => {
                     shell.open_reference(&reference);
-                    changed = true;
+                    self.noted.note(Cause::ActionFailures, true);
                 }
                 ConversationAction::Link(_, LinkAction::OpenUrl(url)) => {
                     if let Err(error) = crate::shell::open_url(&url) {
                         shell.failures.link(url, &error);
-                        changed = true;
+                        self.noted.note(Cause::ActionFailures, true);
                     }
                 }
                 ConversationAction::Color(scope, request) => {
@@ -253,9 +280,11 @@ impl RootViews {
             }
         }
         let previewed = self.sync_image_preview(shell, ui, ctx, window);
-        changed |= self.noted.note(Cause::ImagePreview, previewed);
+        self.noted.note(Cause::ImagePreview, previewed);
         self.warm_browser(shell);
-        changed |= self.open_selection_menu(shell, ui, ctx);
+        if self.open_selection_menu(shell, ui, ctx) {
+            ctx.request_frame(window, aqua::prelude::FrameReason::INPUT);
+        }
         let effects = std::mem::take(&mut *self.menus.color_effects.borrow_mut());
         let mut chosen = false;
         for effect in effects {
@@ -264,7 +293,7 @@ impl RootViews {
                     chosen = true;
                     if let Err(error) = ctx.clipboard().set_text(text) {
                         shell.failures.copy(CopySubject::Color, &error);
-                        changed = true;
+                        self.noted.note(Cause::ActionFailures, true);
                     }
                 }
                 ColorCopyEffect::Quote(text) => {
@@ -272,7 +301,7 @@ impl RootViews {
                     if let Some(workspace) = shell.entry.workspace_mut() {
                         workspace.quote_in_composer(&text);
                     }
-                    changed = true;
+                    self.noted.note(Cause::ComposerState, true);
                 }
                 ColorCopyEffect::Search(text) => {
                     chosen = true;
@@ -289,7 +318,7 @@ impl RootViews {
                             "the browser search did not start"
                         );
                         shell.failures.search(&error);
-                        changed = true;
+                        self.noted.note(Cause::ActionFailures, true);
                     }
                 }
                 ColorCopyEffect::RequestFrame => {
@@ -304,8 +333,6 @@ impl RootViews {
         if chosen {
             self.menus.dispose(ui);
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-            changed = true;
         }
-        changed
     }
 }

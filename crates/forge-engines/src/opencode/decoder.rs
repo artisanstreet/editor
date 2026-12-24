@@ -82,24 +82,50 @@ pub(super) enum Method {
 
 pub(super) enum TurnFailure {
     ContextLimit(String),
-    Failed(String),
+    Failed(crate::Failure),
 }
 
 impl TurnFailure {
+    fn failed(message: &str) -> Self {
+        Self::Failed(crate::Failure {
+            message: message.to_owned(),
+            retry: None,
+        })
+    }
+
     fn of(error: &Value) -> Self {
         let message = error_message(error);
         if exceeds_context(error) {
             Self::ContextLimit(message)
         } else {
-            Self::Failed(message)
+            Self::Failed(crate::Failure {
+                message,
+                retry: retry(error),
+            })
         }
     }
 
     #[must_use]
-    pub(super) fn into_message(self) -> String {
+    pub(super) fn into_failure(self) -> crate::Failure {
         match self {
-            Self::ContextLimit(message) | Self::Failed(message) => message,
+            Self::ContextLimit(message) => crate::Failure {
+                message,
+                retry: None,
+            },
+            Self::Failed(failure) => failure,
         }
+    }
+}
+
+pub(super) fn retry(error: &Value) -> Option<crate::Retry> {
+    let kind = error["type"].as_str()?;
+    if !kind.starts_with("provider.") {
+        return None;
+    }
+    match error["status"].as_u64() {
+        Some(429 | 500..=599) => Some(crate::Retry::Overloaded),
+        None if kind == "provider.rate-limit" => Some(crate::Retry::Overloaded),
+        None | Some(_) => None,
     }
 }
 
@@ -626,7 +652,7 @@ impl Decoder {
                     let message = "OpenCode completed a text without its required final body";
                     out.push(error_item(event, parent, ErrorKind::Api, message, false));
                     if root {
-                        self.error = Some(TurnFailure::Failed(message.to_owned()));
+                        self.error = Some(TurnFailure::failed(message));
                     }
                     return out;
                 };
@@ -1403,7 +1429,7 @@ impl Decoder {
                 false,
             ));
             if self.root.as_deref() == Some(session) {
-                self.error = Some(TurnFailure::Failed(message.to_owned()));
+                self.error = Some(TurnFailure::failed(message));
                 self.turn_open = false;
             }
             return;

@@ -1,12 +1,14 @@
+mod cache;
 use crate::core::account::watch::WatchPace;
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{
     ForgeClient,
     access::{self, EntryGate},
     account::{Account, AccountEvent, LocalForge},
+    client::{ForgeFault, ForgeName},
     config_file::{ReadConfigError, UpdateConfigError},
     delivery::{AdmissionOrder, Delivery},
-    host::{HostData, HostEvent, HostInstance},
+    host::{HostData, HostEvent, HostInstance, ThreadChange},
     hosts::{EditorFiles, HostConfig, HostId, HostKind, HostsFile},
     mcp_sign_in::{McpEvent, McpSignIn, McpSignIns},
     runtime::runtime,
@@ -23,10 +25,11 @@ use crate::core::{
 };
 use aqua::mailbox::SendError;
 use artisan_account::network::telemetry::TelemetryEvent;
+use artisan_account::relay_client::{Redial, RelayClose};
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     num::NonZeroUsize,
     time::Duration,
 };
@@ -48,11 +51,14 @@ enum Dial {
         failures: u32,
         _task: AbortOnDropHandle<()>,
     },
-    Waiting {
-        failures: u32,
-        _timer: AbortOnDropHandle<()>,
-    },
+    Waiting(RedialTimer),
+    Held(RedialTimer),
+    Removed,
     Refused,
+}
+struct RedialTimer {
+    failures: u32,
+    _timer: AbortOnDropHandle<()>,
 }
 struct Opened {
     id: HostId,
@@ -114,15 +120,32 @@ pub enum DialError {
 }
 
 impl DialError {
-    const fn retryable(&self) -> bool {
+    fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Relay { source, .. } => source.relay_close(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::NoIdentity { .. }
+            | Self::Client { .. }
+            | Self::CheckLocal { .. }
+            | Self::Pair(_) => None,
+            Self::SignedOut { .. } | Self::Schedule { .. } | Self::Save { .. } => None,
+        }
+    }
+
+    fn redial(&self) -> Redial {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Self::NoIdentity { .. } | Self::Client { .. } | Self::CheckLocal { .. } => false,
+            Self::NoIdentity { .. } | Self::Client { .. } | Self::CheckLocal { .. } => Redial::Stop,
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Pair(_) => true,
-            Self::SignedOut { .. } | Self::Schedule { .. } => false,
-            Self::Relay { source, .. } => !matches!(**source, services::OpenRelayError::Off { .. }),
-            Self::Save { .. } => true,
+            Self::Pair(_) => Redial::Backoff,
+            Self::SignedOut { .. } | Self::Schedule { .. } => Redial::Stop,
+            Self::Relay { source, .. } => match **source {
+                services::OpenRelayError::Off { .. } => Redial::Stop,
+                services::OpenRelayError::Key { .. }
+                | services::OpenRelayError::Ticket { .. }
+                | services::OpenRelayError::Dial { .. } => Redial::after(source.relay_close()),
+            },
+            Self::Save { .. } => Redial::Backoff,
         }
     }
 }
@@ -156,6 +179,15 @@ pub(crate) enum Effect {
     Host(HostId, HostInstance, HostEvent),
 }
 
+impl Effect {
+    const fn moves_lists(&self) -> bool {
+        match self {
+            Self::Host(_, _, event) => event.moves_lists(),
+            Self::Core(_) | Self::Account(_) | Self::Mcp(_) => true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Effects {
     queue: std::rc::Rc<std::cell::RefCell<VecDeque<Effect>>>,
@@ -173,7 +205,7 @@ impl Effects {
         }
     }
     fn enqueue(&self, effect: Effect) {
-        if !matches!(&effect, Effect::Host(_, _, HostEvent::Live { .. })) {
+        if effect.moves_lists() {
             self.state_revision
                 .set(self.state_revision.get().wrapping_add(1));
         }
@@ -201,6 +233,19 @@ impl Effects {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    Background,
+    Offline,
+    Online(u64),
+}
+
+impl Network {
+    pub(crate) const fn online(self) -> bool {
+        matches!(self, Self::Online(_))
+    }
+}
+
 pub struct Core {
     files: EditorFiles,
     #[cfg(not(target_arch = "wasm32"))]
@@ -211,9 +256,12 @@ pub struct Core {
     hosts_file: HostsFile,
     relay_configs: HashMap<HostId, HostConfig>,
     screen: Screen,
+    sidebar_visible: bool,
     workspace_host: Option<HostId>,
     back: Vec<Screen>,
+    before_daemon: Option<Vec<Screen>>,
     pending_screen: Option<Screen>,
+    visited: Vec<super::host::ThreadHold>,
     gate: EntryGate,
     account: Account,
     image_assets: Option<aqua::images::ImageAssets>,
@@ -227,7 +275,7 @@ pub struct Core {
     dial_generations: HashMap<HostId, u64>,
     events: Effects,
     draining: std::rc::Rc<std::cell::Cell<bool>>,
-    snapshots: tokio::sync::mpsc::UnboundedSender<SnapshotWrite>,
+    cache: cache::Cache,
     prefetched: StartupPrefetch,
     telemetry: Telemetry,
 }
@@ -332,42 +380,6 @@ impl StartupPrefetch {
             .then(|| guard.remove(id).map(|entry| entry.client))
             .flatten()
     }
-}
-
-struct SnapshotWrite {
-    path: std::path::PathBuf,
-    host: HostId,
-    snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
-}
-
-fn snapshot_writer() -> tokio::sync::mpsc::UnboundedSender<SnapshotWrite> {
-    let (sender, mut writes) = tokio::sync::mpsc::unbounded_channel::<SnapshotWrite>();
-    drop(runtime().spawn(async move {
-        while let Some(SnapshotWrite {
-            path,
-            host,
-            snapshot,
-        }) = writes.recv().await
-        {
-            let written = runtime()
-                .spawn_blocking(move || crate::core::config_file::write(&path, &*snapshot))
-                .await;
-            match written {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::warn!(
-                    host = %host,
-                    error = %::diagnostics::chain(&error),
-                    "couldn't save the host's thread list"
-                ),
-                Err(error) => tracing::warn!(
-                    host = %host,
-                    error = %error,
-                    "the host's thread list writer stopped before saving"
-                ),
-            }
-        }
-    }));
-    sender
 }
 
 struct DrainGuard(std::rc::Rc<std::cell::Cell<bool>>);
@@ -505,9 +517,12 @@ impl Core {
             hosts_file,
             relay_configs: HashMap::new(),
             screen: Screen::Home,
+            sidebar_visible: false,
             workspace_host: None,
             back: Vec::new(),
+            before_daemon: None,
             pending_screen: None,
+            visited: Vec::new(),
             gate,
             account,
             image_assets: None,
@@ -521,7 +536,7 @@ impl Core {
             dial_generations: HashMap::new(),
             events,
             draining,
-            snapshots: snapshot_writer(),
+            cache: cache::Cache::new(),
             prefetched,
             telemetry,
         };
@@ -661,13 +676,195 @@ impl Core {
         self.relay_configs.contains_key(id)
             || self.hosts_file.hosts.iter().any(|host| &host.id == id)
     }
+    pub fn conversation_priority<'h>(
+        &self,
+        host: &'h HostData,
+        project: &artisan_api::ProjectId,
+    ) -> impl Ord + use<'h> {
+        let id = &project.conversation();
+        let selected = matches!(
+            self.workspace_screen(),
+            Screen::Thread {host: current, thread} if current == &host.id && thread == id
+        );
+        let history = host
+            .settings
+            .daemon_board()
+            .last_message
+            .get(project)
+            .copied();
+        (
+            selected,
+            history.is_some(),
+            host.is_live(),
+            host.is_waiting(id) || host.pending_worker(id).is_some(),
+            host.is_working(id),
+            history,
+            host.can_open_conversation(id),
+            std::cmp::Reverse(&host.id),
+        )
+    }
+
+    pub fn daemon_host(&self) -> Option<&HostData> {
+        let personal = artisan_api::ProjectId::scratch();
+        self.hosts()
+            .map(|(_, host)| host)
+            .filter(|host| host.switch(super::HostSwitch::Daemon))
+            .max_by_key(|host| self.conversation_priority(host, &personal))
+    }
+
+    pub fn daemon_enabled(&self) -> bool {
+        self.hosts()
+            .any(|(_, host)| host.switch(super::HostSwitch::Daemon))
+    }
+
+    pub fn reconcile_daemon(&mut self) -> bool {
+        let enabled = self.daemon_enabled();
+        if !self.gate.open() || enabled == self.before_daemon.is_some() {
+            return false;
+        }
+        let target = if enabled {
+            let shown = self.workspace_screen().clone();
+            let mut history = std::mem::take(&mut self.back);
+            while matches!(history.last(), Some(Screen::Settings(_))) {
+                history.pop();
+            }
+            if history.last() != Some(&shown) && !matches!(shown, Screen::Settings(_)) {
+                history.push(shown.clone());
+            }
+            self.before_daemon = Some(history);
+            if matches!(shown,Screen::Thread{ref thread,..} if thread.is_daemon()) {
+                shown
+            } else {
+                Screen::Home
+            }
+        } else {
+            let mut history = self
+                .before_daemon
+                .take()
+                .expect("invariant: leaving Daemon restores the saved navigation stack");
+            history.retain(|entry| {
+                entry.host().is_none_or(|host| self.host(host).is_some())
+                    && !entry.thread().is_some_and(artisan_api::ThreadId::is_daemon)
+            });
+            let restore = history.pop().unwrap_or(Screen::Home);
+            self.back = history;
+            self.landing(restore)
+        };
+        if let Screen::Thread { host, thread } = &target
+            && let Some(data) = self.host_mut(host)
+        {
+            data.ensure_thread(thread);
+        }
+        self.show(target);
+        self.screen_changed();
+        true
+    }
+
+    pub fn load_daemon_projects(&mut self) {
+        let now = self.clock().now();
+        for host in self
+            .hosts
+            .values_mut()
+            .filter(|host| host.switch(super::HostSwitch::Daemon) && host.is_live())
+        {
+            let projects = host
+                .projects
+                .values()
+                .filter(|project| !project.removed && !project.id.is_scratch())
+                .map(|project| project.id.clone())
+                .collect::<Vec<_>>();
+            for id in projects {
+                if host.repository_standing(&id).wants_read(now) {
+                    host.load_repository(&id, false);
+                }
+                host.load_project_icon(&id);
+            }
+        }
+    }
+
     pub fn active_host(&self) -> Option<&HostData> {
-        self.workspace_host
+        let active = self
+            .workspace_host
             .as_ref()
             .and_then(|id| self.host(id))
             .or_else(|| self.hosts_file.last.as_ref().and_then(|id| self.host(id)))
-            .or_else(|| self.hosts().next().map(|(_, host)| host))
+            .or_else(|| self.hosts().next().map(|(_, host)| host));
+        if self.daemon_enabled()
+            && (matches!(self.workspace_screen(), Screen::Home)
+                || active.is_none_or(|host| !host.switch(super::HostSwitch::Daemon)))
+        {
+            self.daemon_host()
+        } else {
+            active
+        }
     }
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        if self.sidebar_visible != visible {
+            self.sidebar_visible = visible;
+            self.refresh_subscriptions();
+            self.events.push(CoreEvent::HostsChanged);
+            self.opened.wake();
+        }
+    }
+
+    #[must_use]
+    pub const fn sidebar_visible(&self) -> bool {
+        self.sidebar_visible || matches!(self.screen, Screen::Settings(_))
+    }
+
+    fn refresh_subscriptions(&self) {
+        use super::connection::Demand;
+        let selected = self
+            .screen
+            .host()
+            .or_else(|| self.active_host().map(|host| &host.id));
+        let daemon = self.daemon_enabled();
+        self.hosts.values().for_each(|host| {
+            let demand = if self.account.network == Network::Offline {
+                Demand::Offline
+            } else if !self.gate.open() || !self.account.network.online() {
+                Demand::Paused
+            } else if selected == Some(&host.id) {
+                match self.screen {
+                    Screen::Thread { .. } => Demand::Conversation,
+                    Screen::RemoteDesktop { .. } => Demand::Desktop,
+                    Screen::Home
+                    | Screen::NewThread { .. }
+                    | Screen::Settings(_)
+                    | Screen::Marketplace
+                    | Screen::Usage
+                    | Screen::Computers => Demand::Workspace,
+                }
+            } else if daemon {
+                Demand::Workspace
+            } else if self.sidebar_visible() {
+                Demand::Sidebar
+            } else {
+                Demand::Activity
+            };
+            host.set_demand(demand);
+        });
+    }
+
+    fn screen_changed(&mut self) {
+        self.hold_visited_threads();
+        self.events.push(CoreEvent::ScreenChanged);
+    }
+
+    fn hold_visited_threads(&mut self) {
+        let visited: BTreeSet<_> = self
+            .back
+            .iter()
+            .chain(self.before_daemon.iter().flatten())
+            .chain([&self.screen])
+            .filter_map(|screen| screen.host().zip(screen.thread()))
+            .collect();
+        self.visited = visited
+            .into_iter()
+            .filter_map(|(host, thread)| Some(self.hosts.get_mut(host)?.hold_thread(thread)))
+            .collect();
+    }
+
     fn show(&mut self, screen: Screen) -> Screen {
         if matches!(self.screen, Screen::Settings(_)) && self.screen != screen {
             self.hosts
@@ -689,7 +886,9 @@ impl Core {
             }
         }
         self.account.pace_machine_watch(WatchPace::on(&screen));
-        std::mem::replace(&mut self.screen, screen)
+        let previous = std::mem::replace(&mut self.screen, screen);
+        self.refresh_subscriptions();
+        previous
     }
     fn landing(&self, screen: Screen) -> Screen {
         if self.gate == EntryGate::Local
@@ -712,6 +911,40 @@ impl Core {
                 | Screen::Computers
                 | Screen::RemoteDesktop { .. }
                 | Screen::Usage => Screen::Home,
+            };
+        }
+        if let Screen::Settings(page) = &screen
+            && !page.available(self.daemon_enabled())
+        {
+            return Screen::Settings(SettingsPage::Experiments);
+        }
+        if self.daemon_enabled() {
+            return match screen {
+                Screen::NewThread {
+                    host,
+                    project: Some(project),
+                } if self.host(&host).is_some_and(|data| {
+                    data.switch(super::HostSwitch::Daemon)
+                        && data
+                            .projects
+                            .get(&project)
+                            .is_some_and(|item| !item.removed)
+                        && data.can_open_conversation(&project.conversation())
+                }) =>
+                {
+                    Screen::Thread {
+                        host,
+                        thread: project.conversation(),
+                    }
+                }
+                Screen::NewThread { .. } => Screen::Home,
+                other @ (Screen::Home
+                | Screen::Thread { .. }
+                | Screen::Settings(_)
+                | Screen::Marketplace
+                | Screen::Computers
+                | Screen::RemoteDesktop { .. }
+                | Screen::Usage) => other,
             };
         }
         match (screen, self.active_host()) {
@@ -750,10 +983,7 @@ impl Core {
         }
         let previous = self.show(screen);
         self.back.push(previous);
-        if self.back.len() > 50 {
-            self.back.remove(0);
-        }
-        self.events.push(CoreEvent::ScreenChanged);
+        self.screen_changed();
     }
     pub fn show_behind_settings(&mut self, screen: Screen) {
         if !matches!(self.screen, Screen::Settings(_)) {
@@ -773,7 +1003,7 @@ impl Core {
             Some(index) => self.back[index] = screen,
             None => self.back.insert(0, screen),
         }
-        self.events.push(CoreEvent::ScreenChanged);
+        self.screen_changed();
     }
     fn screen_behind_settings(&self) -> Option<&Screen> {
         self.back
@@ -804,7 +1034,7 @@ impl Core {
         self.back.clear();
         let landing = self.landing(Screen::Home);
         self.show(landing);
-        self.events.push(CoreEvent::ScreenChanged);
+        self.screen_changed();
     }
     pub fn go_back(&mut self) {
         if let Some(screen) = self.back.pop() {
@@ -815,7 +1045,7 @@ impl Core {
             {
                 host.ensure_thread(thread);
             }
-            self.events.push(CoreEvent::ScreenChanged);
+            self.screen_changed();
         }
     }
     pub fn set_setting(
@@ -900,6 +1130,7 @@ impl Core {
                 source,
             })?;
         self.hosts_file = file;
+        self.forget_cached_host(id);
         self.relay_configs.remove(id);
         self.mcp_sign_ins.end_host(id);
         if let Some(host) = self.hosts.remove(id) {
@@ -981,7 +1212,36 @@ impl Core {
     pub fn update_editor(&self) -> Result<(), crate::core::AeError> {
         self.account.services().ae.detach(&["update", "--yes"])
     }
+    #[must_use]
+    pub const fn network_available(&self) -> bool {
+        self.account.network.online()
+    }
+
+    pub fn set_network(&mut self, network: Network) -> bool {
+        if self.account.network == network {
+            return false;
+        }
+        if self.account.network.online() {
+            self.dials.retain(|_, dial| matches!(dial, Dial::Refused));
+            self.hosts
+                .values()
+                .for_each(|host| host.set_demand(super::connection::Demand::Paused));
+            self.account.suspend_network();
+        }
+        self.account.network = network;
+        if network.online() {
+            self.account.resume_network();
+            self.reconcile();
+        }
+        self.refresh_subscriptions();
+        self.opened.wake();
+        true
+    }
+
     pub fn reconnect_now(&mut self) {
+        if !self.account.network.online() {
+            return;
+        }
         self.account.check_machines();
         self.hosts
             .values()
@@ -991,8 +1251,8 @@ impl Core {
             .dials
             .iter()
             .filter_map(|(id, dial)| match dial {
-                Dial::Waiting { failures, .. } => Some((id.clone(), *failures)),
-                Dial::Opening { .. } | Dial::Refused => None,
+                Dial::Waiting(timer) => Some((id.clone(), timer.failures)),
+                Dial::Opening { .. } | Dial::Held(_) | Dial::Removed | Dial::Refused => None,
             })
             .collect();
         for (id, failures) in waiting {
@@ -1003,7 +1263,7 @@ impl Core {
     pub fn connect_machine(&mut self, machine_id: &str) {
         let id = HostId(machine_id.to_owned());
         if let Some(host) = self.hosts.get(&id) {
-            host.retry_now();
+            host.retry_manually();
             return;
         }
         self.dials.remove(&id);
@@ -1013,7 +1273,10 @@ impl Core {
         self.dial_after(id, 0);
     }
     fn dial_after(&mut self, id: &HostId, failures: u32) {
-        if self.hosts.contains_key(id) || self.dials.contains_key(id) {
+        if !self.account.network.online()
+            || self.hosts.contains_key(id)
+            || self.dials.contains_key(id)
+        {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1144,12 +1407,16 @@ impl Core {
             return;
         }
         let failures = match self.dials.get(&opened.id) {
-            Some(Dial::Opening { failures, .. } | Dial::Waiting { failures, .. }) => *failures,
-            Some(Dial::Refused) | None => 0,
+            Some(Dial::Opening { failures, .. }) => *failures,
+            Some(Dial::Waiting(timer) | Dial::Held(timer)) => timer.failures,
+            Some(Dial::Refused | Dial::Removed) | None => 0,
         };
         let result = match opened.outcome {
             DialOutcome::Due => {
-                if matches!(self.dials.get(&opened.id), Some(Dial::Waiting { .. })) {
+                if matches!(
+                    self.dials.get(&opened.id),
+                    Some(Dial::Waiting(_) | Dial::Held(_))
+                ) {
                     self.dials.remove(&opened.id);
                     self.dial_after(&opened.id, failures);
                 }
@@ -1160,9 +1427,20 @@ impl Core {
         let (config, client) = match result {
             Ok(opened) => opened,
             Err(error) => {
-                if failures == 0 {
-                    self.account
-                        .report("Couldn't connect to this Forge.", &error);
+                let fault = error.relay_close().and_then(ForgeFault::of_close);
+                if failures == 0 || fault.is_some() {
+                    let forge = self
+                        .account
+                        .profile()
+                        .and_then(|profile| access::live_machine(profile, &opened.id.0))
+                        .map_or(ForgeName::Unnamed, |machine| ForgeName::on(&machine.label));
+                    self.account.report(
+                        &fault.map_or_else(
+                            || format!("Couldn't connect to {forge}."),
+                            |fault| fault.sentence(&forge),
+                        ),
+                        &error,
+                    );
                 }
                 tracing::warn!(
                     host = %opened.id,
@@ -1170,12 +1448,22 @@ impl Core {
                     error = %::diagnostics::chain(&error),
                     "couldn't open the connection to Forge"
                 );
-                let dial = if error.retryable() {
-                    self.wait_to_redial(opened.id.clone(), opened.generation, failures)
-                } else {
-                    Dial::Refused
+                let schedule = |delay| {
+                    self.wait_to_redial(opened.id.clone(), opened.generation, failures, delay)
+                };
+                let backoff = redial_delay(failures);
+                let dial = match error.redial() {
+                    Redial::Backoff => Dial::Waiting(schedule(backoff)),
+                    Redial::Hold => Dial::Held(schedule(
+                        backoff.max(artisan_account::relay_client::HELD_REDIAL),
+                    )),
+                    Redial::Stop if fault == Some(ForgeFault::Removed) => Dial::Removed,
+                    Redial::Stop => Dial::Refused,
                 };
                 self.dials.insert(opened.id, dial);
+                if fault == Some(ForgeFault::Removed) {
+                    self.account.check_machines();
+                }
                 return;
             }
         };
@@ -1242,8 +1530,8 @@ impl Core {
     fn attach_host(&mut self, config: &HostConfig, client: ForgeClient) {
         let id = config.id.clone();
         let mut host = HostData::new(
-            config.id.clone(),
-            config.name.clone(),
+            config,
+            self.load_snapshot(&id),
             client,
             self.wake.sender(),
             self.admission.clone(),
@@ -1251,47 +1539,29 @@ impl Core {
             self.account.services(),
         );
         host.set_pairing(&config.kind, &config.address);
-        match self.files.thread_snapshot(&config.id) {
-            Ok(snapshot) => host.restore_snapshot(snapshot),
-            Err(error) => tracing::warn!(
-                host = %config.id,
-                error = %::diagnostics::chain(&error),
-                "couldn't read the host's saved thread list"
-            ),
-        }
         if let Some(assets) = &self.image_assets {
             host.set_image_assets(assets.clone());
         }
         if self.hosts.insert(id.clone(), host).is_some() {
             self.mcp_sign_ins.end_host(&id);
         }
+        self.hold_visited_threads();
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
-    }
-    fn save_snapshot(
-        &self,
-        host: &HostId,
-        snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
-    ) {
-        let write = SnapshotWrite {
-            path: self.files.snapshot_path(host),
-            host: host.clone(),
-            snapshot,
-        };
-        if let Err(refused) = self.snapshots.send(write) {
-            tracing::warn!(
-                host = %refused.0.host,
-                "couldn't save the host's thread list: the snapshot writer has stopped"
-            );
-        }
     }
     fn next_dial_generation(&mut self, id: &HostId) -> u64 {
         let generation = self.dial_generations.entry(id.clone()).or_default();
         *generation += 1;
         *generation
     }
-    fn wait_to_redial(&self, id: HostId, generation: u64, failures: u32) -> Dial {
+    fn wait_to_redial(
+        &self,
+        id: HostId,
+        generation: u64,
+        failures: u32,
+        delay: Duration,
+    ) -> RedialTimer {
         let sender = self.opened.sender();
-        let delay = redial_delay(failures);
         let timer = runtime().spawn(async move {
             let outcome = match artisan_runtime::sleep(delay).await {
                 Ok(()) => DialOutcome::Due,
@@ -1308,7 +1578,7 @@ impl Core {
                 })
                 .await;
         });
-        Dial::Waiting {
+        RedialTimer {
             failures: failures.saturating_add(1),
             _timer: AbortOnDropHandle::new(timer),
         }
@@ -1333,6 +1603,7 @@ impl Core {
             return;
         }
         for id in ids {
+            self.forget_cached_host(id);
             self.mcp_sign_ins.end_host(id);
             if let Some(host) = self.hosts.remove(id) {
                 host.close();
@@ -1341,6 +1612,7 @@ impl Core {
             self.dials.remove(id);
         }
         self.forget_navigation_to(ids);
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
     }
     fn forget_navigation_to(&mut self, ids: &[HostId]) {
@@ -1357,7 +1629,7 @@ impl Core {
         if !elsewhere(&self.screen) {
             let landing = self.landing(Screen::Home);
             self.show(landing);
-            self.events.push(CoreEvent::ScreenChanged);
+            self.screen_changed();
         }
     }
     fn reconcile(&mut self) {
@@ -1369,6 +1641,7 @@ impl Core {
             self.mcp_sign_ins.end_all();
         }
         self.gate = gate.clone();
+        self.reconcile_cache();
         if gate == EntryGate::Local {
             let local = HostId::local();
             let stale: Vec<_> = self
@@ -1411,7 +1684,12 @@ impl Core {
                         .iter()
                         .any(|machine| machine.id == id.0 && machine.revoked_at.is_some())
                     || (self.relay_configs.contains_key(*id)
-                        && (!relay_enabled || access::live_machine(&profile, &id.0).is_none()))
+                        && (!relay_enabled
+                            || access::live_machine(&profile, &id.0).is_none_or(|machine| {
+                                !self
+                                    .account
+                                    .trusts_machine_key(&machine.id, &machine.public_key.x)
+                            })))
             })
             .cloned()
             .collect();
@@ -1441,6 +1719,7 @@ impl Core {
         {
             self.navigate(screen);
         }
+        self.refresh_subscriptions();
         self.events.push(CoreEvent::AccessChanged);
     }
     pub fn drain_with(&mut self, receive: impl FnMut(&mut Self, CoreEvent)) {
@@ -1549,6 +1828,7 @@ impl Core {
             for event in host.take_telemetry() {
                 self.telemetry.record(event);
             }
+            let snapshot = host.take_unsaved_snapshot();
             let choices = host.take_choices();
             if !choices.is_empty()
                 && self
@@ -1571,6 +1851,9 @@ impl Core {
                 preferences.acknowledge(&previous);
                 self.account.publish_fleet(preferences, false);
             }
+            if let Some(snapshot) = snapshot {
+                self.save_snapshot(id, std::sync::Arc::new(snapshot));
+            }
         }
         self.dispatch_events(receive);
     }
@@ -1585,8 +1868,9 @@ impl Core {
                 }
                 Effect::Account(event) => {
                     if event == AccountEvent::Synced {
-                        self.dials
-                            .retain(|_, dial| matches!(dial, Dial::Opening { .. }));
+                        self.dials.retain(|_, dial| {
+                            matches!(dial, Dial::Opening { .. } | Dial::Held(_) | Dial::Removed)
+                        });
                     }
                     self.reconcile();
                     receive(self, CoreEvent::Account(event));
@@ -1626,19 +1910,27 @@ impl Core {
                             ),
                         }
                     }
-                    if let HostEvent::Snapshot(snapshot) = &event {
-                        self.save_snapshot(&id, std::sync::Arc::clone(snapshot));
+                    if let HostEvent::ThreadChanged {
+                        thread_id,
+                        change: ThreadChange::Presence | ThreadChange::Archived,
+                    } = &event
+                    {
+                        self.check_cached_thread(&id, thread_id);
                     }
                     if let HostEvent::EditorCall { id: call_id, call } = &event {
                         self.editor_call(&id, call_id.clone(), call.clone());
                     }
-                    if matches!(event, HostEvent::Changed)
+                    if matches!(event, HostEvent::Changed(_))
                         && let Some(host) = self.hosts.get_mut(&id)
                     {
                         let live = host.is_live();
+                        let removed = host.removed_from_account();
                         if live != host.reported_live {
                             host.reported_live = live;
                             self.events.push(CoreEvent::HostsChanged);
+                        }
+                        if removed {
+                            self.account.check_machines();
                         }
                     }
                     receive(self, CoreEvent::Host { host: id, event });

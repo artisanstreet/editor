@@ -78,7 +78,7 @@ impl HostData {
     pub fn retry_preferences(&mut self) {
         if matches!(self.preferences.writer, Writer::Failed(_)) {
             self.preferences.writer = Writer::Idle;
-            self.pending_events.push(super::HostEvent::Changed);
+            self.pending_events.changed(super::HostChange::Preferences);
         }
         self.pump_preferences();
     }

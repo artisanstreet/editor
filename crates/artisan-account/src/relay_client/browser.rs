@@ -1,11 +1,11 @@
 use artisan_runtime::sleep;
+use std::{cell::Cell, rc::Rc};
 use tokio::sync::mpsc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{BinaryType, Event, MessageEvent, WebSocket};
+use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 
 use super::{
-    Frame, Inbound, OpenFailure, Outbound, PING_INTERVAL, RELAY_PING, RELAY_PONG, ServerFrame,
-    Socket, SocketError,
+    OpenFailure, Outbound, PING_INTERVAL, RELAY_PING, RELAY_PONG, RelayClose, SocketError,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -27,65 +27,93 @@ fn dom(error: JsValue) -> SocketCause {
     SocketCause::Dom(reason)
 }
 
-enum Incoming {
+enum Signal {
     Open,
-    Text(String),
-    Binary(Vec<u8>),
-    Closed,
-    Error,
+    End(SocketError),
+}
+
+const NO_STATUS: u16 = 1005;
+const ABNORMAL: u16 = 1006;
+
+const fn closed(code: u16) -> SocketError {
+    match code {
+        NO_STATUS | ABNORMAL => SocketError::PeerClosed,
+        code => SocketError::Closed(RelayClose::from_code(code)),
+    }
 }
 
 struct BrowserSocket {
     socket: WebSocket,
-    incoming: mpsc::UnboundedReceiver<Incoming>,
+    signals: mpsc::Receiver<Signal>,
+    awaiting_pong: Rc<Cell<bool>>,
     _open: Closure<dyn FnMut(Event)>,
     _message: Closure<dyn FnMut(MessageEvent)>,
-    _close: Closure<dyn FnMut(Event)>,
+    _close: Closure<dyn FnMut(CloseEvent)>,
     _error: Closure<dyn FnMut(Event)>,
 }
 
-fn publish<T>(sender: &mpsc::UnboundedSender<T>, event: T) {
-    if sender.send(event).is_err() {
-        tracing::debug!("the browser Relay socket event arrived after its reader closed");
+fn publish(sender: &mpsc::Sender<Signal>, event: Signal) {
+    if let Err(error) = sender.try_send(event) {
+        tracing::debug!(%error, "the browser Relay socket already ended");
+    }
+}
+
+fn receive(
+    frames: &super::Incoming,
+    awaiting_pong: &Cell<bool>,
+    data: JsValue,
+) -> Result<(), SocketError> {
+    if let Some(text) = data.as_string() {
+        if text == RELAY_PONG {
+            awaiting_pong.set(false);
+            Ok(())
+        } else {
+            frames.text(&text)
+        }
+    } else if let Ok(bytes) = data.dyn_into::<js_sys::ArrayBuffer>() {
+        frames.binary(&js_sys::Uint8Array::new(&bytes).to_vec())
+    } else {
+        Err(SocketError::Read(SocketCause::Browser))
     }
 }
 
 impl BrowserSocket {
-    fn new(url: &str) -> Result<Self, SocketCause> {
+    fn new(url: &str, frames: super::Incoming) -> Result<Self, SocketCause> {
         let socket = WebSocket::new(url).map_err(dom)?;
         socket.set_binary_type(BinaryType::Arraybuffer);
-        let (sender, incoming) = mpsc::unbounded_channel();
+        let (sender, signals) = mpsc::channel(2);
+        let awaiting_pong = Rc::new(Cell::new(false));
         let open: Closure<dyn FnMut(Event)> = Closure::new({
             let sender = sender.clone();
-            move |_| publish(&sender, Incoming::Open)
+            move |_| publish(&sender, Signal::Open)
         });
         let message: Closure<dyn FnMut(MessageEvent)> = Closure::new({
             let sender = sender.clone();
+            let awaiting_pong = Rc::clone(&awaiting_pong);
             move |event: MessageEvent| {
-                let data = event.data();
-                let incoming = if let Some(text) = data.as_string() {
-                    Incoming::Text(text)
-                } else if let Ok(bytes) = data.dyn_into::<js_sys::ArrayBuffer>() {
-                    Incoming::Binary(js_sys::Uint8Array::new(&bytes).to_vec())
-                } else {
-                    Incoming::Error
-                };
-                publish(&sender, incoming);
+                if let Err(error) = receive(&frames, &awaiting_pong, event.data()) {
+                    publish(&sender, Signal::End(error));
+                }
             }
         });
-        let close: Closure<dyn FnMut(Event)> = Closure::new({
+        let close: Closure<dyn FnMut(CloseEvent)> = Closure::new({
             let sender = sender.clone();
-            move |_| publish(&sender, Incoming::Closed)
+            move |event: CloseEvent| publish(&sender, Signal::End(closed(event.code())))
         });
-        let error: Closure<dyn FnMut(Event)> =
-            Closure::new(move |_| publish(&sender, Incoming::Error));
+        let error: Closure<dyn FnMut(Event)> = Closure::new(move |_| {
+            publish(
+                &sender,
+                Signal::End(SocketError::Read(SocketCause::Browser)),
+            );
+        });
         socket.set_onopen(Some(open.as_ref().unchecked_ref()));
         socket.set_onmessage(Some(message.as_ref().unchecked_ref()));
         socket.set_onclose(Some(close.as_ref().unchecked_ref()));
         socket.set_onerror(Some(error.as_ref().unchecked_ref()));
         Ok(Self {
             socket,
-            incoming,
+            signals,
+            awaiting_pong,
             _open: open,
             _message: message,
             _close: close,
@@ -94,10 +122,13 @@ impl BrowserSocket {
     }
 
     async fn open(&mut self) -> Result<(), SocketCause> {
-        match self.incoming.recv().await {
-            Some(Incoming::Open) => Ok(()),
-            Some(Incoming::Text(_) | Incoming::Binary(_) | Incoming::Closed | Incoming::Error)
-            | None => Err(SocketCause::Browser),
+        match self.signals.recv().await {
+            Some(Signal::Open) => Ok(()),
+            Some(Signal::End(error)) => {
+                tracing::debug!(%error, "the browser Relay ended before opening");
+                Err(SocketCause::Browser)
+            }
+            None => Err(SocketCause::Browser),
         }
     }
 
@@ -111,8 +142,8 @@ impl BrowserSocket {
 
     async fn pump(
         mut self,
-        mut outgoing: mpsc::UnboundedReceiver<Outbound>,
-        frames: &mpsc::UnboundedSender<Result<Inbound, SocketError>>,
+        mut outgoing: mpsc::Receiver<Outbound>,
+        frames: &super::Incoming,
     ) -> Result<(), SocketError> {
         loop {
             let heartbeat = sleep(PING_INTERVAL);
@@ -121,6 +152,10 @@ impl BrowserSocket {
                 tokio::select! {
                     tick = &mut heartbeat => {
                         tick.map_err(SocketCause::Heartbeat).map_err(SocketError::Send)?;
+                        if self.awaiting_pong.get() {
+                            return Err(SocketError::NoPong { within: PING_INTERVAL });
+                        }
+                        self.awaiting_pong.set(matches!(frames, super::Incoming::Fleet(_)));
                         self.socket.send_with_str(RELAY_PING).map_err(dom).map_err(SocketError::Send)?;
                         break;
                     }
@@ -128,23 +163,12 @@ impl BrowserSocket {
                         let Some(item) = item else { return Ok(()) };
                         self.send(item)?;
                     }
-                    event = self.incoming.recv() => {
-                        let frame = match event {
-                            Some(Incoming::Text(text)) if text == RELAY_PONG => continue,
-                            Some(Incoming::Text(text)) => match ServerFrame::read(&text).map_err(SocketError::Control)? {
-                                ServerFrame::Presence { .. } => continue,
-                                ServerFrame::Error { code, message } => return Err(SocketError::Refused { code, message }),
-                                ServerFrame::Challenge { nonce } => Inbound::Challenge { nonce },
-                                ServerFrame::Ready { hop, .. } => Inbound::Ready { hop },
-                            },
-                            Some(Incoming::Binary(bytes)) => Inbound::Frame(Frame::decode(&bytes).map_err(SocketError::Frame)?),
-                            Some(Incoming::Open) => continue,
-                            Some(Incoming::Error) => return Err(SocketError::Read(SocketCause::Browser)),
-                            Some(Incoming::Closed) | None => return Err(SocketError::PeerClosed),
-                        };
-                        if frames.send(Ok(frame)).is_err() {
-                            return Ok(());
-                        }
+                    signal = self.signals.recv() => {
+                        return Err(match signal {
+                            Some(Signal::End(error)) => error,
+                            Some(Signal::Open) => unreachable!("invariant: a browser WebSocket opens once"),
+                            None => SocketError::PeerClosed,
+                        });
                     }
                 }
             }
@@ -164,27 +188,26 @@ impl Drop for BrowserSocket {
     }
 }
 
-pub(super) async fn connect_socket(
+pub(super) async fn begin_socket(
     url: &str,
     token: CancellationToken,
-) -> Result<Socket, OpenFailure> {
+    incoming: super::Incoming,
+) -> Result<mpsc::Sender<Outbound>, OpenFailure> {
     let connect = |source| OpenFailure::Connect {
         url: url.to_owned(),
         source,
     };
-    let mut socket = BrowserSocket::new(url).map_err(connect)?;
+    let mut socket = BrowserSocket::new(url, incoming.clone()).map_err(connect)?;
     socket.open().await.map_err(connect)?;
-    let (out, outgoing) = mpsc::unbounded_channel();
-    let (incoming, frames) = mpsc::unbounded_channel();
-    let pump_token = token.clone();
+    let (out, outgoing) = mpsc::channel(super::OUTBOX);
     drop(artisan_runtime::spawn(async move {
-        let result = pump_token
+        let result = token
             .run_until_cancelled(socket.pump(outgoing, &incoming))
             .await;
         if let Some(Err(error)) = result {
-            publish(&incoming, Err(error));
+            incoming.end(error);
         }
-        pump_token.cancel();
+        token.cancel();
     }));
-    Ok(Socket { out, frames, token })
+    Ok(out)
 }

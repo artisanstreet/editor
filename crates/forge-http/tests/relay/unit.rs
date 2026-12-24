@@ -60,6 +60,7 @@ async fn a_tunneled_stream_nobody_reads_holds_at_most_the_connection_budget() {
         budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
     };
     let sink = TunnelSink {
+        generation: 1,
         channel: channel_one(),
         outbound: outbound.clone(),
     };
@@ -69,12 +70,13 @@ async fn a_tunneled_stream_nobody_reads_holds_at_most_the_connection_budget() {
             let envelope = artisan_api::Envelope {
                 seq: None,
                 live_revision: 0,
+                edits: None,
                 event: artisan_api::Event::Suggestion {
                     thread_id: artisan_api::ThreadId("thread".into()),
                     text: Some(item.clone()),
                 },
             };
-            if crate::events::EnvelopeSink::send(&sink, envelope)
+            if crate::events::EnvelopeSink::send(&sink, envelope.into())
                 .await
                 .is_err()
             {
@@ -100,18 +102,26 @@ async fn a_tunneled_stream_nobody_reads_holds_at_most_the_connection_budget() {
 async fn a_quiet_tunneled_stream_still_sends_a_heartbeat_the_editor_can_time() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let sink = TunnelSink {
+        generation: 1,
         channel: channel_one(),
         outbound: Outbound {
             tx,
             budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
         },
     };
-    let beating = tokio::spawn(async move { sink.beat().await });
+    let interval = crate::events::Since::from_events_path("/events?view=activity")
+        .unwrap()
+        .heartbeat();
+    let beating = tokio::spawn(async move { sink.beat(interval).await });
     let started = tokio::time::Instant::now();
     for beat in 0..3_u32 {
         let (channel, frame) = rx.recv().await.expect("the stream keeps beating");
         assert_eq!(channel, channel_one());
-        let StreamMsg::Event(Charged { bytes, .. }) = frame else {
+        let StreamMsg::Event {
+            frame: Charged { bytes, .. },
+            ..
+        } = frame
+        else {
             panic!("a heartbeat is an ordinary frame on the stream");
         };
         assert_eq!(
@@ -120,7 +130,7 @@ async fn a_quiet_tunneled_stream_still_sends_a_heartbeat_the_editor_can_time() {
         );
         assert_eq!(
             tokio::time::Instant::now() - started,
-            STREAM_HEARTBEAT * beat,
+            interval * beat,
             "heartbeat {beat} arrives on schedule"
         );
     }

@@ -185,6 +185,11 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
     let content = aqua::ui::Container::column()
         .child(header(theme, &palette, sheet))
         .child(crate::ui::chrome::card::double_rule(theme, MENU_PADDING))
+        .child(entry(
+            Spot::Commands,
+            "Command palette",
+            AssetId::TABLER_SEARCH,
+        ))
         .child(entry(Spot::Theme, "Theme", theme_icon))
         .child(entry(Spot::Settings, "Settings", AssetId::TABLER_SETTINGS))
         .child(crate::ui::chrome::card::double_rule(theme, MENU_PADDING))

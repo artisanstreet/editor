@@ -15,8 +15,10 @@ expression: "replay(\"steer\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 6 && echo a",
+                    command: Full(
+                        Inline(
+                            "sleep 6 && echo a",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -36,8 +38,10 @@ expression: "replay(\"steer\")"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 6 && echo a",
+                    command: Full(
+                        Inline(
+                            "sleep 6 && echo a",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -46,8 +50,10 @@ expression: "replay(\"steer\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "a\n",
+                        text: Full(
+                            Inline(
+                                "a\n",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

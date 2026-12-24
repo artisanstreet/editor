@@ -203,8 +203,9 @@ async fn version_twelve_migration_preserves_revisions_native_identity_and_comple
         panic!("migration lost tool output")
     };
     assert_eq!(output.omitted_bytes, 0);
-    assert!(matches!(output.text, TextContent::Stored(_)));
-    assert_eq!(migrated.resolve_text(&output.text).await.unwrap(), expected);
+    let text = output.text.require_full(&actual.id).unwrap();
+    assert!(matches!(text, TextContent::Stored(_)));
+    assert_eq!(migrated.resolve_text(text).await.unwrap(), expected);
     let events = migrated.subscribe();
     let reloaded = migrated
         .upsert_item(NewItem {

@@ -1,5 +1,6 @@
 mod auth;
 mod gateway;
+mod passkeys;
 mod relay;
 mod sessions;
 
@@ -7,9 +8,9 @@ pub use sessions::LoadSessionsError;
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, HttpBody as _},
     extract::{DefaultBodyLimit, OriginalUri, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode, Version, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -19,6 +20,12 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone)]
 struct Preview(Arc<Configuration>);
 
+#[derive(Debug)]
+pub struct LocalForge {
+    pub address: SocketAddr,
+    pub enrollment: PathBuf,
+}
+
 struct Configuration {
     authority: String,
     origin: String,
@@ -26,7 +33,7 @@ struct Configuration {
     core: String,
     auth: String,
     relay: String,
-    forge: SocketAddr,
+    forge: LocalForge,
     forge_tls: tokio_tungstenite::Connector,
     sockets: Arc<tokio::sync::Semaphore>,
     assets: PathBuf,
@@ -54,7 +61,7 @@ pub fn router(
     core: String,
     auth: String,
     relay: String,
-    forge: SocketAddr,
+    forge: LocalForge,
     sessions: PathBuf,
 ) -> Result<Router, ConfigError> {
     if port < 1024 {
@@ -87,7 +94,15 @@ pub fn router(
     Ok(Router::new()
         .route("/oauth/start/{provider}", get(auth::start))
         .route("/callback", get(auth::complete))
+        .route("/passkey/return", get(passkeys::receive))
+        .route("/passkey/return.ts", get(passkeys::relay))
         .route("/v1/route/{account}/{machine}", get(relay::route))
+        .route("/v1/fleet/{account}", get(relay::fleet))
+        .route("/v1/config/fleet", get(gateway::send).post(gateway::send))
+        .route(
+            "/v1/account/profile/avatar",
+            axum::routing::post(gateway::send),
+        )
         .route("/v1/{*path}", axum::routing::any(gateway::send))
         .route("/", get(asset))
         .route("/editor_aqua.js", get(asset))
@@ -100,10 +115,23 @@ pub fn router(
 }
 
 async fn local_host(State(preview): State<Preview>, request: Request, next: Next) -> Response {
-    if header_value(request.headers(), header::HOST) != Some(&preview.0.authority) {
-        return StatusCode::MISDIRECTED_REQUEST.into_response();
+    let version = request.version();
+    let uploading = !request.body().is_end_stream();
+    let mut response =
+        if header_value(request.headers(), header::HOST) == Some(&preview.0.authority) {
+            next.run(request).await
+        } else {
+            StatusCode::MISDIRECTED_REQUEST.into_response()
+        };
+    let status = response.status();
+    if matches!(version, Version::HTTP_10 | Version::HTTP_11)
+        && (status == StatusCode::PAYLOAD_TOO_LARGE || (uploading && status.is_client_error()))
+    {
+        response.headers_mut().insert(
+            header::CONNECTION,
+            header::HeaderValue::from_static("close"),
+        );
     }
-    let mut response = next.run(request).await;
     response.headers_mut().insert(
         header::REFERRER_POLICY,
         header::HeaderValue::from_static("no-referrer"),

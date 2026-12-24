@@ -13,7 +13,8 @@ use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 
 use super::inline::SWATCH_SLOT;
-use super::{CodeFence, CodeTokenKind};
+use super::worker::{Late, Services};
+use super::{CodeFence, CodeToken, CodeTokenKind, highlight};
 use crate::ui::media::color;
 use crate::ui::rich::actions::ShowCopyMenu;
 use crate::ui::rich::code::card::{self, CopyPlacement};
@@ -26,52 +27,59 @@ struct Swatch {
     value: String,
 }
 
-#[derive(Clone)]
+type Token = (Range<usize>, CodeTokenKind);
+
+const WRAP: &str = "\u{200b}";
+
 struct Line {
+    shown: Range<usize>,
     text: Arc<str>,
-    tokens: Vec<(Range<usize>, CodeTokenKind)>,
     colors: Vec<Swatch>,
+    wraps: Vec<usize>,
 }
 
-pub(super) struct Fence {
-    source: String,
+impl Line {
+    fn breaks(&self) -> impl Iterator<Item = Range<usize>> {
+        self.wraps.iter().enumerate().map(|(passed, at)| {
+            let start = at + passed * WRAP.len();
+            start..start + WRAP.len()
+        })
+    }
+}
+
+fn wrapped(wraps: &[usize], range: Range<usize>) -> Range<usize> {
+    range.start + wraps.partition_point(|at| *at <= range.start) * WRAP.len()
+        ..range.end + wraps.partition_point(|at| *at < range.end) * WRAP.len()
+}
+
+struct FenceText {
+    source: Arc<str>,
+    visible: usize,
+    swatches: Vec<Range<usize>>,
     lines: Vec<Line>,
+}
+
+#[derive(Clone)]
+struct Highlight {
+    language: String,
+    tokens: Late<Vec<Vec<Token>>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Fence {
+    text: Arc<FenceText>,
+    highlight: Option<Highlight>,
 }
 
 pub(super) type CopyFactory = Rc<dyn Fn(&str, &str) -> Element>;
 
-impl Fence {
-    pub(super) fn resident_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.source.capacity()
-            + self.lines.len() * size_of::<Line>()
-            + self
-                .lines
-                .iter()
-                .map(|line| {
-                    line.text.len()
-                        + line.tokens.capacity() * size_of::<(Range<usize>, CodeTokenKind)>()
-                        + line.colors.capacity() * size_of::<Swatch>()
-                        + line
-                            .colors
-                            .iter()
-                            .map(|color| color.value.capacity())
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
-    }
-    pub(super) fn has_colors(&self) -> bool {
-        self.lines.iter().any(|line| !line.colors.is_empty())
-    }
-    pub(super) fn new(fence: &CodeFence) -> Self {
-        let source = fence.source.strip_suffix('\n').unwrap_or(&fence.source);
+impl FenceText {
+    fn new(raw: &Arc<str>) -> Self {
+        let source = raw.strip_suffix('\n').unwrap_or(raw);
         let source = source.strip_suffix('\r').unwrap_or(source);
         let whole = 0..source.len();
         let colors = color::color_ranges(source, std::slice::from_ref(&whole));
-        let shift = |offset: usize| {
-            offset + SWATCH_SLOT.len() * colors.partition_point(|range| range.start < offset)
-        };
-        let mut shown = String::new();
+        let mut shown = String::with_capacity(source.len());
         let mut swatches = Vec::new();
         let mut cursor = 0;
         for range in &colors {
@@ -88,19 +96,6 @@ impl Fence {
             cursor = range.end;
         }
         shown.push_str(slice(source, cursor..));
-        let tokens: Vec<_> = fence
-            .tokens
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .filter(|token| {
-                token.range.start <= token.range.end
-                    && token.range.end <= source.len()
-                    && source.is_char_boundary(token.range.start)
-                    && source.is_char_boundary(token.range.end)
-            })
-            .map(|token| (shift(token.range.start)..shift(token.range.end), token.kind))
-            .collect();
         let mut ranges = Vec::new();
         let mut start = 0;
         for part in shown.split_inclusive('\n') {
@@ -111,48 +106,163 @@ impl Fence {
         if ranges.is_empty() || shown.ends_with('\n') {
             ranges.push(start..start);
         }
-        let mut line_tokens: Vec<Vec<(Range<usize>, CodeTokenKind)>> =
-            vec![Vec::new(); ranges.len()];
-        for (token, kind) in &tokens {
-            let first = ranges.partition_point(|range| range.end <= token.start);
-            for (line, range) in ranges.iter().enumerate().skip(first) {
-                if range.start >= token.end {
-                    break;
-                }
-                let start = token.start.max(range.start);
-                let end = token.end.min(range.end);
-                if start < end {
-                    line_tokens[line].push((start - range.start..end - range.start, *kind));
-                }
-            }
-        }
-        let mut line_colors: Vec<Vec<Swatch>> = vec![Vec::new(); ranges.len()];
-        for color in &swatches {
-            let line = ranges.partition_point(|range| range.end < color.range.start);
-            if let Some(range) = ranges
-                .get(line)
-                .filter(|range| color.range.start >= range.start && color.range.end <= range.end)
-            {
-                line_colors[line].push(Swatch {
-                    range: color.range.start - range.start..color.range.end - range.start,
-                    slot: color.slot.start - range.start..color.slot.end - range.start,
-                    value: color.value.clone(),
-                });
-            }
-        }
-        let lines: Vec<Line> = ranges
+        let mut swatches = swatches.into_iter().peekable();
+        let lines = ranges
             .into_iter()
-            .zip(line_tokens.into_iter().zip(line_colors))
-            .map(|(range, (tokens, colors))| Line {
-                text: Arc::from(slice(&shown, range)),
-                tokens,
-                colors,
+            .map(|range| {
+                let mut text = String::new();
+                let mut breaks = Vec::new();
+                super::inline::wrap_tokens(slice(&shown, range.clone()), &mut text, &mut breaks);
+                let wraps: Vec<usize> = breaks
+                    .iter()
+                    .enumerate()
+                    .map(|(passed, at)| at.start - passed * WRAP.len())
+                    .collect();
+                let mut colors = Vec::new();
+                while let Some(color) = swatches.next_if(|color| color.range.end <= range.end) {
+                    if color.range.start >= range.start {
+                        let local =
+                            |part: Range<usize>| part.start - range.start..part.end - range.start;
+                        colors.push(Swatch {
+                            range: wrapped(&wraps, local(color.range)),
+                            slot: wrapped(&wraps, local(color.slot)),
+                            value: color.value,
+                        });
+                    }
+                }
+                Line {
+                    shown: range,
+                    text: text.into(),
+                    colors,
+                    wraps,
+                }
             })
             .collect();
         Self {
-            source: source.to_owned(),
+            source: Arc::clone(raw),
+            visible: source.len(),
+            swatches: colors,
             lines,
         }
+    }
+
+    fn visible(&self) -> &str {
+        slice(&self.source, ..self.visible)
+    }
+
+    fn line_tokens(&self, tokens: &[CodeToken]) -> Vec<Vec<Token>> {
+        let shift = |offset: usize| {
+            offset + SWATCH_SLOT.len() * self.swatches.partition_point(|range| range.start < offset)
+        };
+        let mut lines: Vec<Vec<Token>> = self.lines.iter().map(|_| Vec::new()).collect();
+        for token in tokens.iter().filter(|token| {
+            token.range.start <= token.range.end
+                && token.range.end <= self.visible
+                && self.source.is_char_boundary(token.range.start)
+                && self.source.is_char_boundary(token.range.end)
+        }) {
+            let shown = shift(token.range.start)..shift(token.range.end);
+            let first = self
+                .lines
+                .partition_point(|line| line.shown.end <= shown.start);
+            for (line, tokens) in self.lines.iter().zip(&mut lines).skip(first) {
+                if line.shown.start >= shown.end {
+                    break;
+                }
+                let start = shown.start.max(line.shown.start);
+                let end = shown.end.min(line.shown.end);
+                if start < end {
+                    let local = start - line.shown.start..end - line.shown.start;
+                    tokens.push((wrapped(&line.wraps, local), token.kind));
+                }
+            }
+        }
+        lines
+    }
+}
+
+impl Highlight {
+    fn start(
+        text: &Arc<FenceText>,
+        language: &str,
+        grammar: highlight::Grammar,
+        services: Services<'_>,
+    ) -> Self {
+        let tokens = Late::default();
+        let promise = tokens.promise(services.wake);
+        let source = Arc::clone(text);
+        let started = services.engine.run(move || async move {
+            if promise.wanted() {
+                let found = highlight::tokens(grammar, &source.source).await;
+                promise.keep(source.line_tokens(&found));
+            }
+        });
+        if let Err(error) = started {
+            tracing::error!(
+                language,
+                error = %diagnostics::chain(&error),
+                "highlight a code block; it stays plain"
+            );
+        }
+        Self {
+            language: language.to_owned(),
+            tokens,
+        }
+    }
+}
+
+impl Fence {
+    pub(super) fn has_colors(&self) -> bool {
+        self.text.lines.iter().any(|line| !line.colors.is_empty())
+    }
+
+    pub(super) fn new(code: &CodeFence, services: Services<'_>, previous: Option<&Self>) -> Self {
+        let grammar = code
+            .language
+            .as_deref()
+            .filter(|_| code.closed)
+            .and_then(|language| Some((language, highlight::Grammar::from_tag(language)?)));
+        if let Some(previous) = previous.filter(|previous| previous.text.source == code.source) {
+            let highlight = grammar.map(|(language, grammar)| {
+                previous
+                    .highlight
+                    .as_ref()
+                    .filter(|known| known.language == language)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        Highlight::start(&previous.text, language, grammar, services)
+                    })
+            });
+            return Self {
+                text: Arc::clone(&previous.text),
+                highlight,
+            };
+        }
+        let text = Arc::new(FenceText::new(&code.source));
+        let highlight =
+            grammar.map(|(language, grammar)| Highlight::start(&text, language, grammar, services));
+        Self { text, highlight }
+    }
+
+    pub(super) fn plain(source: &Arc<str>) -> Self {
+        Self {
+            text: Arc::new(FenceText::new(source)),
+            highlight: None,
+        }
+    }
+
+    pub(super) fn colored(&self) -> bool {
+        self.highlight
+            .as_ref()
+            .is_some_and(|highlight| highlight.tokens.get().is_some())
+    }
+
+    fn tokens(&self, line: usize) -> &[Token] {
+        self.highlight
+            .as_ref()
+            .and_then(|highlight| highlight.tokens.get())
+            .and_then(|lines| lines.get(line))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn sources(
@@ -161,7 +271,8 @@ impl Fence {
         source_id: &mut dyn FnMut(usize) -> SelectionSourceId,
         offset: usize,
     ) -> Vec<SelectionSource> {
-        self.lines
+        self.text
+            .lines
             .iter()
             .enumerate()
             .map(|(line, entry)| {
@@ -172,14 +283,20 @@ impl Fence {
                     order,
                     text: Arc::clone(&entry.text),
                     separator: Arc::from("\n"),
-                    copies: entry
-                        .colors
-                        .iter()
-                        .map(|color| CopySubstitution {
-                            range: color.slot.clone(),
-                            replacement: Arc::from(""),
-                        })
-                        .collect(),
+                    copies: {
+                        let mut copies: Vec<_> = entry
+                            .colors
+                            .iter()
+                            .map(|color| color.slot.clone())
+                            .chain(entry.breaks())
+                            .map(|range| CopySubstitution {
+                                range,
+                                replacement: Arc::from(""),
+                            })
+                            .collect();
+                        copies.sort_by_key(|copy| copy.range.start);
+                        copies
+                    },
                 }
             })
             .collect()
@@ -196,11 +313,15 @@ impl Fence {
     ) -> Element {
         let content = ui::Container::column()
             .width(Length::Pct(100.0))
-            .children(self.lines.iter().zip(sources).map(|(line, source)| {
-                line_view(line, theme, document, source.id, on_color.cloned())
-            }))
+            .children(self.text.lines.iter().zip(sources).enumerate().map(
+                |(at, (line, source))| {
+                    let tokens = self.tokens(at);
+                    line_view(line, tokens, theme, document, source.id, on_color.cloned())
+                },
+            ))
             .build();
-        let placement = if self.source.contains('\n') {
+        let source = self.text.visible();
+        let placement = if source.contains('\n') {
             CopyPlacement::TopRight
         } else {
             CopyPlacement::CenterRight
@@ -208,7 +329,7 @@ impl Fence {
         card::render(
             theme,
             content,
-            copy.map(|copy| (copy(id, &self.source), placement)),
+            copy.map(|copy| (copy(id, source), placement)),
         )
     }
 }
@@ -227,6 +348,7 @@ fn token_color(theme: &ArtisanTheme, kind: CodeTokenKind) -> Oklch {
 
 fn line_view(
     line: &Line,
+    tokens: &[Token],
     theme: &ArtisanTheme,
     document: SelectionDocumentId,
     id: SelectionSourceId,
@@ -238,7 +360,7 @@ fn line_view(
     };
     let mut spans = Vec::new();
     let mut cursor = 0;
-    for (range, kind) in &line.tokens {
+    for (range, kind) in tokens {
         if cursor < range.start {
             spans.push(span(
                 slice(&line.text, cursor..range.start),

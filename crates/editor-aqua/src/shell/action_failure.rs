@@ -146,13 +146,24 @@ impl ActionFailureDialog {
         self.failure = Some(ActionFailure::Search { problem });
     }
 
-    pub fn offer_drafts(&mut self, held: Option<crate::composer::persistence::UnkeptDrafts>) {
+    pub fn offer_drafts(
+        &mut self,
+        held: Option<crate::composer::persistence::UnkeptDrafts>,
+    ) -> bool {
         match (held, &mut self.failure) {
-            (None, Some(ActionFailure::Drafts { .. })) => self.failure = None,
+            (None, Some(ActionFailure::Drafts { .. })) => {
+                self.failure = None;
+                true
+            }
             (Some(unkept), _) if Some(unkept.generation) != self.drafts_seen => {
                 self.show_drafts(unkept);
+                true
             }
-            (Some(unkept), Some(ActionFailure::Drafts { problem })) => *problem = unkept.problem,
+            (Some(unkept), Some(ActionFailure::Drafts { problem })) => {
+                let changed = *problem != unkept.problem;
+                *problem = unkept.problem;
+                changed
+            }
             (
                 _,
                 None
@@ -162,7 +173,7 @@ impl ActionFailureDialog {
                     | ActionFailure::Copy { .. }
                     | ActionFailure::Search { .. },
                 ),
-            ) => {}
+            ) => false,
         }
     }
 

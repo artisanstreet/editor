@@ -4,7 +4,7 @@ use aqua_core::{
     ScrollDelta,
 };
 use artisan_api::desktop::{
-    Failure, Frame, Input, Keyboard, Quality, Reply, Request, Support, Tile,
+    ClipboardError, Failure, Frame, Input, Keyboard, Quality, Reply, Request, Support, Tile,
 };
 use editor_aqua::core::{EditorFiles, HostData, Screen, SettingsPage, runtime::runtime};
 use editor_aqua::shell::{
@@ -46,6 +46,7 @@ fn click(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, key: &str
     app.ui.ui_mut().layout().unwrap();
     let bounds = keyed(app.ui.ui(), key).unwrap_or_else(|| panic!("cannot reach {key}"));
     let pointer = PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
@@ -61,6 +62,7 @@ fn click(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, key: &str
         window_id(),
         &InputEvent::PointerUp(
             PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
                 buttons: 0,
                 ..pointer
             },
@@ -214,7 +216,7 @@ fn a_forge_without_setup_information_can_recover_from_missing_screen_and_permiss
 }
 
 #[test]
-fn scrolling_the_rail_grid_opens_a_computer_below_the_fold_and_reaches_its_keyboard() {
+fn scrolling_the_rail_grid_opens_a_computer_below_the_fold() {
     let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
     let mut opened = ThreadShell::open_stubbed(&forge, "first", "thread", Motion::Reduced);
     let mini = stub_host("second", "Mac mini", &forge);
@@ -235,8 +237,10 @@ fn scrolling_the_rail_grid_opens_a_computer_below_the_fold_and_reaches_its_keybo
         let before = keyed(ui, key).unwrap();
         assert!(before.y > 480.0, "the target must start below the fold");
         ui.handle_input(&InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: Point::new(320.0, 320.0),
-            delta: ScrollDelta { x: 0.0, y: 600.0 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: 600.0 },
         });
         ui.build_frame().unwrap();
         let after = keyed(ui, key).unwrap();
@@ -251,7 +255,6 @@ fn scrolling_the_rail_grid_opens_a_computer_below_the_fold_and_reaches_its_keybo
         app.shell.core.screen(),
         &Screen::RemoteDesktop { host: mini.id }
     );
-    scroll(&mut app, "desktop-Keyboard");
     assert!(!forge.asked("POST", "/desktop"));
 }
 
@@ -336,51 +339,128 @@ fn leaving_setup_via_the_sidebar_returns_to_the_thread_in_one_step() {
     assert!(!forge.asked("POST", "/desktop"));
 }
 
-#[test]
-fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts() {
-    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
-    let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
-    let (mut aqua, mut app, _directory) = start(opened, 1200.0, 800.0);
-    let chord = |key, modifiers| KeyEvent {
-        key: Key::Char(key),
-        modifiers,
-        repeat: false,
-    };
-    let choose = chord('d', Modifiers::CONTROL.union(Modifiers::SHIFT));
-    aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(choose));
-    aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(choose));
-    click(&mut aqua, &mut app, "computer-desktop-studio");
-    for label in ["Balanced", "50 Mbps", "Custom"] {
-        app.ui.ui_mut().layout().unwrap();
-        test_support::editor::ui::click_text(app.ui.ui_mut(), label);
-        aqua.dispatch_wake(&mut app, window_id());
+fn choose_desktop_preferences(
+    aqua: &mut aqua::Aqua,
+    app: &mut ShellApplication<RootViews>,
+    choose: KeyEvent,
+    source: KeyEvent,
+    target: KeyEvent,
+) {
+    use aqua_core::NamedKey;
+    aqua.dispatch_input(app, window_id(), &InputEvent::KeyDown(choose));
+    aqua.dispatch_input(app, window_id(), &InputEvent::KeyUp(choose));
+    click(aqua, app, "computers-manage");
+    click(aqua, app, "sidebar-settings-remote-desktops");
+
+    for (field, selection) in [
+        ("settings-desktop-quality", NamedKey::Down),
+        ("settings-desktop-limit", NamedKey::Down),
+        ("settings-desktop-size", NamedKey::End),
+        ("settings-desktop-keyboard", NamedKey::End),
+    ] {
+        let ui = app.ui.ui_mut();
+        ui.layout().unwrap();
+        let trigger = ui
+            .tree()
+            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(field)))
+            .unwrap();
+        ui.tree_mut().set_focused(Some(trigger));
+        for key in [NamedKey::Home, selection, NamedKey::Enter] {
+            let event = KeyEvent {
+                key: Key::Named(key),
+                modifiers: Modifiers::NONE,
+                repeat: false,
+            };
+            ui.handle_input(&InputEvent::KeyDown(event));
+            ui.handle_input(&InputEvent::KeyUp(event));
+        }
+        aqua.dispatch_wake(app, window_id());
     }
-    click(&mut aqua, &mut app, "desktop-record");
-    let source = chord('j', Modifiers::CONTROL);
-    let target = chord('k', Modifiers::LOGO);
+    assert!(
+        app.shell
+            .core
+            .settings()
+            .preferences()
+            .remote_desktops
+            .actual
+    );
+    click(aqua, app, "desktop-record");
     for key in [source, target] {
-        aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(key));
-        aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(key));
+        aqua.dispatch_input(app, window_id(), &InputEvent::KeyDown(key));
+        aqua.dispatch_input(app, window_id(), &InputEvent::KeyUp(key));
     }
-    click(&mut aqua, &mut app, "desktop-back");
-    click(&mut aqua, &mut app, "computer-desktop-studio");
+    aqua.dispatch_input(
+        app,
+        window_id(),
+        &InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(NamedKey::Escape),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        }),
+    );
+}
+
+fn connect_with_preferences(
+    aqua: &mut aqua::Aqua,
+    app: &mut ShellApplication<RootViews>,
+    forge: &StubForge,
+    computer: &str,
+) {
+    click(aqua, app, computer);
     assert!(!forge.asked("POST", "/desktop"));
-    click(&mut aqua, &mut app, "desktop-connect");
+    click(aqua, app, "desktop-connect");
     assert!(matches!(
-        next(&forge, Reply::Opened("session".into())),
+        next(forge, Reply::Opened("session".into())),
         Request::Open
     ));
-    let Request::Update { poll, .. } = next(&forge, frame()) else {
+    let Request::Update { poll, .. } = next(forge, frame()) else {
         panic!("a session must request its first frame")
     };
     assert_eq!(poll.quality, Quality::Balanced);
     assert_eq!(poll.mbps, Some(50));
     assert_eq!(poll.keyboard, Keyboard::Native);
     wait_until("the first image", LIVENESS, || {
-        aqua.pump_inbox(&mut app);
+        aqua.pump_inbox(app);
         app.ui.ui_mut().layout().unwrap();
         keyed(app.ui.ui(), "desktop-disconnect").is_some()
     });
+}
+
+#[test]
+fn all_computers_use_the_same_display_and_keyboard_preferences() {
+    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let mut opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
+    let other = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let mini = stub_host("mini", "Mac mini", &other);
+    connect(&mut opened.shell.core, &mini);
+    wait_until("second desktop to connect", LIVENESS, || {
+        opened.shell.core.drain_with(|_, _| {});
+        opened
+            .shell
+            .core
+            .host(&mini.id)
+            .is_some_and(HostData::is_live)
+    });
+    let (mut aqua, mut app, _directory) = start(opened, 1200.0, 800.0);
+    let chord = |key, modifiers| KeyEvent {
+        key: Key::Char(key),
+        modifiers,
+        repeat: false,
+    };
+    let source = chord('j', Modifiers::CONTROL);
+    choose_desktop_preferences(
+        &mut aqua,
+        &mut app,
+        chord('d', Modifiers::CONTROL.union(Modifiers::SHIFT)),
+        source,
+        chord('k', Modifiers::LOGO),
+    );
+    connect_with_preferences(&mut aqua, &mut app, &other, "computer-desktop-mini");
+    let pending = other.take("POST", "/desktop");
+    click(&mut aqua, &mut app, "desktop-disconnect");
+    pending.respond(frame());
+    assert!(matches!(next(&other, Reply::Closed), Request::Close { .. }));
+    connect_with_preferences(&mut aqua, &mut app, &forge, "computer-desktop-studio");
     let pending = forge.take("POST", "/desktop");
     let fetch = chord('c', Modifiers::CONTROL.union(Modifiers::SHIFT));
     aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(fetch));
@@ -410,4 +490,128 @@ fn returning_to_a_computer_restores_its_choices_and_translates_custom_shortcuts(
     click(&mut aqua, &mut app, "desktop-disconnect");
     update.respond(frame());
     assert!(matches!(next(&forge, Reply::Closed), Request::Close { .. }));
+}
+
+#[test]
+fn approval_precedes_input_and_the_first_frame_keeps_the_remote_keyboard_layout() {
+    for support in [Support::Windows, Support::Wayland] {
+        let mut state = empty_state();
+        state.desktop = support;
+        let forge = runtime().block_on(StubForge::serve(state, axum::Router::new()));
+        let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
+        let id = opened.host.id.clone();
+        let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
+        click(&mut aqua, &mut app, "artisan-sidebar-computers");
+        click(&mut aqua, &mut app, "computer-desktop-studio");
+        click(&mut aqua, &mut app, "desktop-connect");
+        assert!(matches!(
+            next(&forge, Reply::Opened("pending".into())),
+            Request::Open
+        ));
+        assert!(matches!(
+            next(&forge, Reply::AwaitingApproval),
+            Request::Update { sequence: 0, .. }
+        ));
+        let awaiting = forge.take("POST", "/desktop");
+        aqua.pump_inbox(&mut app);
+        let home = KeyEvent {
+            key: Key::Named(aqua_core::NamedKey::Home),
+            modifiers: Modifiers::SHIFT,
+            repeat: false,
+        };
+        aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(home));
+        assert!(
+            matches!(awaiting.json::<Request>(), Request::Update { sequence: 1, poll, .. } if poll.events.is_empty())
+        );
+        awaiting.respond(frame());
+        wait_until("the approved display", LIVENESS, || {
+            aqua.pump_inbox(&mut app);
+            app.ui.ui_mut().layout().unwrap();
+            keyed(app.ui.ui(), "desktop-disconnect").is_some()
+        });
+        assert_eq!(app.shell.core.host(&id).unwrap().desktop, support);
+        let fresh = forge.take("POST", "/desktop");
+        assert!(
+            matches!(fresh.json::<Request>(), Request::Update { sequence: 2, poll, .. } if poll.events.is_empty())
+        );
+        aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(home));
+        aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(home));
+        fresh.respond(frame());
+        let keys = forge.take("POST", "/desktop");
+        assert!(matches!(
+            keys.json::<Request>(),
+            Request::Update { poll, .. } if matches!(
+                poll.events.as_slice(), [
+                    Input::Key { code: 115, flags: 1, down: true },
+                    Input::Key { code: 115, flags: 1, down: false },
+                ]
+            )
+        ));
+        click(&mut aqua, &mut app, "desktop-disconnect");
+        keys.respond(frame());
+        assert!(matches!(next(&forge, Reply::Closed), Request::Close { .. }));
+    }
+}
+
+#[test]
+fn a_clipboard_failure_can_be_dismissed_and_resumed_without_another_share_request() {
+    for reason in [ClipboardError::Denied, ClipboardError::Unsupported] {
+        let mut state = empty_state();
+        state.desktop = Support::Wayland;
+        let forge = runtime().block_on(StubForge::serve(state, axum::Router::new()));
+        let clock = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
+        let opened = ThreadShell::open_stubbed_at(
+            &forge,
+            "studio",
+            "thread",
+            Motion::Reduced,
+            clock.clock(),
+        );
+        let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
+        click(&mut aqua, &mut app, "artisan-sidebar-computers");
+        click(&mut aqua, &mut app, "computer-desktop-studio");
+        click(&mut aqua, &mut app, "desktop-connect");
+        assert!(matches!(
+            next(&forge, Reply::Opened("approved".into())),
+            Request::Open
+        ));
+        assert!(matches!(
+            next(&forge, frame()),
+            Request::Update { sequence: 0, .. }
+        ));
+        wait_until("the approved display", LIVENESS, || {
+            aqua.pump_inbox(&mut app);
+            app.ui.ui_mut().layout().unwrap();
+            keyed(app.ui.ui(), "desktop-fetch").is_some()
+        });
+        click(&mut aqua, &mut app, "desktop-fetch");
+        assert!(matches!(
+            next(&forge, Reply::ClipboardFailed(reason)),
+            Request::Update { poll, .. } if matches!(poll.events.as_slice(), [Input::ReadClipboard])
+        ));
+        wait_until("the viewer to offer to resume sharing", LIVENESS, || {
+            aqua.pump_inbox(&mut app);
+            app.ui.ui_mut().layout().unwrap();
+            keyed(app.ui.ui(), "desktop-connect").is_some()
+        });
+        let paused = forge.take("POST", "/desktop");
+        assert!(matches!(
+            paused.json::<Request>(),
+            Request::Update { session, poll, .. }
+                if session == "approved" && !poll.capture && matches!(poll.events.as_slice(), [Input::Reset])
+        ));
+        click(&mut aqua, &mut app, "desktop-connect");
+        paused.respond(frame());
+        let resumed = forge.take("POST", "/desktop");
+        assert!(matches!(
+            resumed.json::<Request>(),
+            Request::Update { session, poll, .. }
+                if session == "approved" && poll.capture && matches!(poll.events.as_slice(), [Input::Reset])
+        ));
+        click(&mut aqua, &mut app, "desktop-disconnect");
+        resumed.respond(frame());
+        assert!(
+            matches!(next(&forge, Reply::Closed), Request::Close { session } if session == "approved")
+        );
+    }
 }

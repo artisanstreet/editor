@@ -2,9 +2,9 @@ use crate::error::{self, ErrorClass, Refused};
 use crate::{CancelError, Hub, InputError, SendError};
 pub use artisan_api::AgentState;
 use artisan_api::{
-    CreateThread, EngineConfig, EngineId, InstallState, Item, ItemId, ItemKind, PeerAgent,
-    PeerWatch, Permissions, RunStatus, SendMessage, SenderMachine, SignInState, Status, Thread,
-    ThreadId,
+    BlobHash, CreateThread, EngineConfig, EngineId, InstallState, Item, ItemId, ItemKind,
+    PeerAgent, PeerWatch, Permissions, RunStatus, SendMessage, SenderMachine, SignInState, Status,
+    Thread, ThreadId,
 };
 use forge_store::NewItem;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,90 @@ pub struct SpawnAgent {
     pub permissions: Option<Permissions>,
     #[serde(default)]
     pub background: bool,
+    #[serde(default)]
+    pub images: Vec<BlobHash>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadMessage {
+    pub text: String,
+    pub images: Vec<BlobHash>,
+    pub steer: artisan_api::Steer,
+}
+
+impl ThreadMessage {
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.images.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigChange {
+    pub harness: Option<EngineId>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub speed: Option<String>,
+    pub variant: Option<String>,
+    pub context_window: Option<u64>,
+    pub options: Option<serde_json::Map<String, serde_json::Value>>,
+    pub permissions: Option<Permissions>,
+}
+
+impl ConfigChange {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.harness.is_none()
+            && self.model.is_none()
+            && self.effort.is_none()
+            && self.speed.is_none()
+            && self.variant.is_none()
+            && self.context_window.is_none()
+            && self.options.is_none()
+            && self.permissions.is_none()
+    }
+}
+
+fn reconfigure(
+    current: &EngineConfig,
+    acting: Permissions,
+    change: ConfigChange,
+    status: &artisan_api::EngineStatus,
+) -> Result<(EngineConfig, Vec<String>), Refused> {
+    let asked = change.permissions;
+    let (mut config, mut warnings) = resolve(
+        current,
+        &SpawnAgent {
+            harness: change.harness,
+            model: change.model,
+            effort: change.effort,
+            speed: change.speed,
+            variant: change.variant,
+            context_window: change.context_window,
+            options: change.options,
+            ..SpawnAgent::default()
+        },
+        status,
+    )?;
+    config.permissions = match (asked, acting) {
+        (None, _) => current.permissions,
+        (Some(Permissions::Auto), _) => Permissions::Auto,
+        (Some(Permissions::Full), Permissions::Full) => Permissions::Full,
+        (Some(Permissions::Full), Permissions::Auto) => {
+            if current.permissions == Permissions::Auto {
+                warnings.push("Permissions stay auto: this thread runs with auto.".to_owned());
+            }
+            current.permissions
+        }
+    };
+    Ok((config, warnings))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +323,8 @@ fn sender(thread: &Thread) -> artisan_api::Sender {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnAgentError {
+    #[error(transparent)]
+    Route(#[from] crate::daemon::RouteError),
     #[error("start an agent for thread {parent}")]
     Refused {
         parent: ThreadId,
@@ -265,7 +351,7 @@ impl SpawnAgentError {
     #[must_use]
     pub const fn class(&self) -> ErrorClass {
         match self {
-            Self::Refused { .. } => ErrorClass::Conflict,
+            Self::Refused { .. } | Self::Route(_) => ErrorClass::Conflict,
             Self::ParentNotFound { .. } => ErrorClass::NotFound,
             Self::Store(store) => error::spawn(&store.cause),
             Self::Capacity { source, .. } => error::spawn(source),
@@ -380,6 +466,13 @@ pub enum AgentLookupError {
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
     Lookup(#[from] forge_store::LookupAgentItemsError),
+    #[error("check whether task {task} is still active for {caller}")]
+    State {
+        caller: ThreadId,
+        task: ItemId,
+        #[source]
+        source: Box<AgentViewError>,
+    },
 }
 
 impl AgentLookupError {
@@ -387,7 +480,9 @@ impl AgentLookupError {
     const fn class(&self) -> ErrorClass {
         match self {
             Self::Refused { .. } | Self::OnAnotherMachine { .. } => ErrorClass::Conflict,
-            Self::ReadItem(_) | Self::ReadThread(_) | Self::Lookup(_) => ErrorClass::Internal,
+            Self::ReadItem(_) | Self::ReadThread(_) | Self::Lookup(_) | Self::State { .. } => {
+                ErrorClass::Internal
+            }
         }
     }
 }
@@ -478,6 +573,78 @@ impl MessageAgentError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum MessageThreadError {
+    #[error("the message from thread {caller} to thread {thread} is empty")]
+    Empty { caller: ThreadId, thread: ThreadId },
+    #[error("thread {caller} cannot message thread {thread}")]
+    Refused {
+        caller: ThreadId,
+        thread: ThreadId,
+        #[source]
+        refused: Refused,
+    },
+    #[error("ask the user whether thread {caller} may message thread {thread}")]
+    Approval {
+        caller: ThreadId,
+        thread: ThreadId,
+        #[source]
+        source: Box<crate::ApprovalError>,
+    },
+    #[error(transparent)]
+    ReadThread(#[from] forge_store::ReadThreadError),
+    #[error(transparent)]
+    Send(Box<SendAsAgentError>),
+}
+
+impl MessageThreadError {
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Empty { .. } => ErrorClass::BadRequest,
+            Self::Refused { .. } => ErrorClass::Conflict,
+            Self::Approval { source, .. } => source.class(),
+            Self::Send(send) => send.class(),
+            Self::ReadThread(_) => ErrorClass::Internal,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReconfigureThreadError {
+    #[error("thread {caller} cannot change the settings of thread {thread}")]
+    Refused {
+        caller: ThreadId,
+        thread: ThreadId,
+        #[source]
+        refused: Refused,
+    },
+    #[error("thread {caller} does not exist")]
+    CallerNotFound { caller: ThreadId },
+    #[error("thread {thread} disappeared while its settings changed")]
+    Vanished { thread: ThreadId },
+    #[error(transparent)]
+    ReadThread(#[from] forge_store::ReadThreadError),
+    #[error("save the settings of thread {thread}")]
+    Update {
+        thread: ThreadId,
+        #[source]
+        source: Box<crate::UpdateError>,
+    },
+}
+
+impl ReconfigureThreadError {
+    #[must_use]
+    pub const fn class(&self) -> ErrorClass {
+        match self {
+            Self::Refused { .. } => ErrorClass::Conflict,
+            Self::CallerNotFound { .. } | Self::Vanished { .. } => ErrorClass::NotFound,
+            Self::Update { source, .. } => source.class(),
+            Self::ReadThread(_) => ErrorClass::Internal,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum CancelAgentError {
     #[error(transparent)]
     Lookup(#[from] AgentLookupError),
@@ -546,6 +713,10 @@ pub enum SettleAgentError {
     Save(#[from] forge_store::UpsertItemError),
     #[error(transparent)]
     Report(#[from] forge_store::SettleAgentError),
+    #[error(transparent)]
+    Repair(#[from] forge_store::daemon::RepairReportError),
+    #[error(transparent)]
+    Evidence(#[from] crate::daemon::RepairEvidenceError),
     #[error("hand agent {agent}'s report to the live run of thread {parent}")]
     Deliver {
         agent: ItemId,
@@ -553,6 +724,21 @@ pub enum SettleAgentError {
         #[source]
         source: Box<InputError>,
     },
+}
+
+struct Assignment {
+    project_id: artisan_api::ProjectId,
+    agent: ItemId,
+    run_id: Option<artisan_api::RunId>,
+    config: EngineConfig,
+    warnings: Vec<String>,
+}
+
+enum Destination {
+    Local,
+    Peer,
+    Project(artisan_api::ProjectId),
+    Incident(ItemId),
 }
 
 impl Hub {
@@ -586,6 +772,117 @@ impl Hub {
         parent: &ThreadId,
         request: SpawnAgent,
     ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Local).await
+    }
+
+    pub async fn daemon_task(
+        &self,
+        parent: &ThreadId,
+        project: artisan_api::ProjectId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Project(project))
+            .await
+    }
+
+    pub(crate) async fn start_for_peer(
+        &self,
+        parent: &ThreadId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Peer).await
+    }
+
+    pub(crate) async fn repair(
+        &self,
+        parent: &ThreadId,
+        incident: ItemId,
+        request: SpawnAgent,
+    ) -> Result<AgentInfo, SpawnAgentError> {
+        self.spawn_at(parent, request, Destination::Incident(incident))
+            .await
+    }
+
+    async fn assign(
+        &self,
+        thread: &Thread,
+        request: &SpawnAgent,
+        destination: Destination,
+    ) -> Result<Assignment, SpawnAgentError> {
+        let parent = &thread.id;
+        let refused = |refused| SpawnAgentError::Refused {
+            parent: parent.clone(),
+            refused,
+        };
+        let depth = self.agent_depth(thread).await?;
+        if depth >= MAX_AGENT_DEPTH {
+            return Err(refused(Refused(format!(
+                "Agents can start agents only {MAX_AGENT_DEPTH} deep; do this work here instead."
+            ))));
+        }
+        if thread
+            .parent_thread_id
+            .as_ref()
+            .is_some_and(ThreadId::is_daemon)
+        {
+            return Err(refused(Refused(
+                "Report the work to the assistant before delegating further.".into(),
+            )));
+        }
+        let automatic = matches!(destination, Destination::Incident(_));
+        let peer = matches!(destination, Destination::Peer);
+        let (project_id, agent) = match destination {
+            Destination::Local => (thread.project_id.clone(), ItemId::new()),
+            Destination::Peer if thread.is_daemon() && !thread.project_id.is_scratch() => {
+                (thread.project_id.clone(), ItemId::new())
+            }
+            Destination::Project(project)
+                if thread.is_daemon()
+                    && (thread.project_id.is_scratch() || project == thread.project_id) =>
+            {
+                (project, ItemId::new())
+            }
+            Destination::Incident(id) if thread.is_daemon() => (thread.project_id.clone(), id),
+            Destination::Peer | Destination::Project(_) | Destination::Incident(_) => {
+                return Err(refused(Refused(
+                    "That project is outside this conversation.".into(),
+                )));
+            }
+        };
+        let (config, warnings) = if thread.is_daemon() {
+            let route = self
+                .preview_route(&project_id, artisan_api::daemon::Role::Drone, automatic)
+                .await?;
+            (route.config, Vec::new())
+        } else {
+            let engine = request.harness.unwrap_or(thread.config.engine);
+            resolve(
+                &self.acting_config(thread),
+                request,
+                &self.engines().status(engine),
+            )
+            .map_err(refused)?
+        };
+        let run_id = if automatic || peer {
+            None
+        } else {
+            self.running_run(parent).await?
+        };
+        Ok(Assignment {
+            project_id,
+            agent,
+            run_id,
+            config,
+            warnings,
+        })
+    }
+
+    async fn spawn_at(
+        &self,
+        parent: &ThreadId,
+        request: SpawnAgent,
+        destination: Destination,
+    ) -> Result<AgentInfo, SpawnAgentError> {
         let refused = |refused| SpawnAgentError::Refused {
             parent: parent.clone(),
             refused,
@@ -604,19 +901,16 @@ impl Hub {
                 .ok_or_else(|| SpawnAgentError::ParentNotFound {
                     parent: parent.clone(),
                 })?;
-        let depth = self.agent_depth(&thread).await?;
-        if depth >= MAX_AGENT_DEPTH {
-            return Err(refused(Refused(format!(
-                "Agents can start agents only {MAX_AGENT_DEPTH} deep; do this work here instead."
-            ))));
-        }
-        let engine = request.harness.unwrap_or(thread.config.engine);
-        let acting = self.acting_config(&thread);
-        let (config, warnings) =
-            resolve(&acting, &request, &self.engines().status(engine)).map_err(refused)?;
+        let peer = matches!(destination, Destination::Peer);
+        let Assignment {
+            project_id,
+            agent,
+            run_id,
+            config,
+            warnings,
+        } = self.assign(&thread, &request, destination).await?;
+        let engine = config.engine;
         let child = ThreadId::new();
-        let agent = ItemId::new();
-        let run_id = self.running_run(parent).await?;
         let _local = self.inner.agents.spawns(parent).read_owned().await;
         store
             .spawn_agent(
@@ -634,7 +928,7 @@ impl Hub {
                         agent_id: None,
                         context_used: None,
                         model: config.model.clone(),
-                        background: request.background,
+                        background: !peer && (thread.is_daemon() || request.background),
                         result: None,
                         label: None,
                         engine: Some(engine),
@@ -644,7 +938,7 @@ impl Hub {
                 },
                 CreateThread {
                     id: child.clone(),
-                    project_id: thread.project_id.clone(),
+                    project_id,
                     config: config.clone(),
                     title: Some(task.clone()),
                     parent_thread_id: Some(parent.clone()),
@@ -653,7 +947,7 @@ impl Hub {
                 SendMessage {
                     id: ItemId::new(),
                     text: request.prompt,
-                    images: Vec::new(),
+                    images: request.images,
                     config: None,
                     draft: None,
                     steer: artisan_api::Steer::Queue,
@@ -721,14 +1015,14 @@ impl Hub {
                 spawned_by: None,
             })
             .await?;
-        if !request.prompt.trim().is_empty() {
+        if !request.prompt.trim().is_empty() || !request.images.is_empty() {
             let first_line = request.prompt.lines().next().unwrap_or_default().trim();
             self.accept_message(
                 &thread.id,
                 SendMessage {
                     id: ItemId::new(),
                     text: request.prompt.clone(),
-                    images: Vec::new(),
+                    images: request.images.clone(),
                     config: None,
                     draft: None,
                     steer: artisan_api::Steer::Queue,
@@ -755,7 +1049,7 @@ impl Hub {
         &self,
         caller: &ThreadId,
         thread: &ThreadId,
-        text: String,
+        message: ThreadMessage,
     ) -> Result<Item, SendAsAgentError> {
         let store = self.store();
         let from = store
@@ -776,11 +1070,11 @@ impl Hub {
             thread,
             SendMessage {
                 id: ItemId::new(),
-                text,
-                images: Vec::new(),
+                text: message.text,
+                images: message.images,
                 config: None,
                 draft: None,
-                steer: artisan_api::Steer::Queue,
+                steer: message.steer,
             },
             forge_store::Acceptance {
                 title: None,
@@ -875,6 +1169,37 @@ impl Hub {
                 None => None,
             },
         };
+        self.authorized_agent(caller, id, item).await
+    }
+
+    async fn authorized_agent(
+        &self,
+        caller: &ThreadId,
+        id: &str,
+        item: Option<Item>,
+    ) -> Result<(Item, AgentChild), AgentLookupError> {
+        if caller.is_daemon()
+            && let Some(task) = &item
+            && &task.thread_id != caller
+            && task.thread_id == artisan_api::ProjectId::scratch().conversation()
+            && !task.status.is_terminal()
+            && let Some(child) = local_child_thread(&task.kind)
+            && let Some(worker) = self.store().thread(child).await?
+            && worker.delegated_to(caller)
+            && worker.spawned_by.as_ref() == Some(&task.id)
+            && !self
+                .child_state(child)
+                .await
+                .map_err(|source| AgentLookupError::State {
+                    caller: caller.clone(),
+                    task: task.id.clone(),
+                    source: Box::new(source),
+                })?
+                .0
+                .is_settled()
+        {
+            return validate_agent_item(&task.thread_id.clone(), id, item);
+        }
         validate_agent_item(caller, id, item)
     }
 
@@ -928,7 +1253,9 @@ impl Hub {
                 (self.remote_view(&item, machine, thread).await?, None)
             }
         };
-        if let Some(update) = update {
+        if let Some(update) = update
+            && !item.thread_id.is_daemon()
+        {
             self.save_agent(&item, update).await?;
         }
         Ok(info)
@@ -1266,10 +1593,14 @@ impl Hub {
                     entry.task,
                 )
                 .await?;
-            if let Some(update) = update {
+            if let Some(update) = update
+                && !entry.item.thread_id.is_daemon()
+            {
                 self.save_agent(&entry.item, update).await?;
             }
-            agents.push(info);
+            if &entry.item.thread_id == caller || !info.state.is_settled() {
+                agents.push(info);
+            }
         }
         for entry in snapshot.remote {
             let id = entry.item.id.clone();
@@ -1305,7 +1636,7 @@ impl Hub {
             .map_err(AgentLookupError::from)?;
         let mut found = Vec::with_capacity(ids.len());
         for (id, item) in ids.iter().zip(looked_up) {
-            found.push(validate_agent_item(caller, id, item)?);
+            found.push(self.authorized_agent(caller, id, item).await?);
         }
         let _waiting = Waiting::new(self, found.iter().map(|(item, _)| item.id.clone()));
         let mut watch_keys = Vec::with_capacity(found.len() * 2);
@@ -1389,20 +1720,130 @@ impl Hub {
         &self,
         caller: &ThreadId,
         id: &str,
-        text: String,
+        message: ThreadMessage,
     ) -> Result<AgentInfo, MessageAgentError> {
         let (item, child) = self.agent_item(caller, id).await?;
         let child = here(caller, &item, child)?;
-        if text.trim().is_empty() {
+        if message.is_empty() {
             return Err(MessageAgentError::Empty {
                 caller: caller.clone(),
                 agent: id.to_owned(),
             });
         }
-        self.send_as_agent(caller, &child, text)
+        self.send_as_agent(caller, &child, message)
             .await
             .map_err(|error| MessageAgentError::Send(Box::new(error)))?;
         Ok(self.refresh_agent(item, &AgentChild::Here(child)).await?)
+    }
+
+    pub async fn message_thread(
+        &self,
+        caller: &ThreadId,
+        thread: &ThreadId,
+        message: ThreadMessage,
+    ) -> Result<Thread, MessageThreadError> {
+        let refused = |text: String| MessageThreadError::Refused {
+            caller: caller.clone(),
+            thread: thread.clone(),
+            refused: Refused(text),
+        };
+        if message.is_empty() {
+            return Err(MessageThreadError::Empty {
+                caller: caller.clone(),
+                thread: thread.clone(),
+            });
+        }
+        if caller == thread {
+            return Err(refused(
+                "That's this thread; a thread cannot message itself.".to_owned(),
+            ));
+        }
+        let target = self
+            .store()
+            .thread(thread)
+            .await?
+            .ok_or_else(|| refused(format!("There is no thread {thread}.")))?;
+        if message.steer == artisan_api::Steer::Interrupt {
+            let engine = self
+                .lock()
+                .get(thread)
+                .and_then(|run| run.engine)
+                .unwrap_or(target.config.engine);
+            if engine != EngineId::Claude {
+                return Err(refused(format!(
+                    "{} takes a message while it works, so it needs no interrupt; send it without interrupt.",
+                    engine.display_name()
+                )));
+            }
+        }
+        self.ask_user(
+            caller,
+            "message_thread",
+            format!(
+                "Send a message to the thread {}",
+                target.title.as_deref().unwrap_or("without a title")
+            ),
+        )
+        .await
+        .map_err(|source| MessageThreadError::Approval {
+            caller: caller.clone(),
+            thread: thread.clone(),
+            source: Box::new(source),
+        })?;
+        self.send_as_agent(caller, thread, message)
+            .await
+            .map_err(|error| MessageThreadError::Send(Box::new(error)))?;
+        Ok(self.store().thread(thread).await?.unwrap_or(target))
+    }
+
+    pub async fn reconfigure_thread(
+        &self,
+        caller: &ThreadId,
+        thread: &ThreadId,
+        change: ConfigChange,
+    ) -> Result<(Thread, Vec<String>), ReconfigureThreadError> {
+        let refused = |refused| ReconfigureThreadError::Refused {
+            caller: caller.clone(),
+            thread: thread.clone(),
+            refused,
+        };
+        let store = self.store();
+        let from =
+            store
+                .thread(caller)
+                .await?
+                .ok_or_else(|| ReconfigureThreadError::CallerNotFound {
+                    caller: caller.clone(),
+                })?;
+        let target = store
+            .thread(thread)
+            .await?
+            .ok_or_else(|| refused(Refused(format!("There is no thread {thread}."))))?;
+        let engine = change.harness.unwrap_or(target.config.engine);
+        let (config, warnings) = reconfigure(
+            &target.config,
+            self.acting_config(&from).permissions,
+            change,
+            &self.engines().status(engine),
+        )
+        .map_err(refused)?;
+        let updated = self
+            .update_thread(
+                thread,
+                artisan_api::UpdateThread {
+                    config: Some(config),
+                    ..artisan_api::UpdateThread::default()
+                },
+            )
+            .await
+            .map_err(|source| ReconfigureThreadError::Update {
+                thread: thread.clone(),
+                source: Box::new(source),
+            })?
+            .ok_or_else(|| ReconfigureThreadError::Vanished {
+                thread: thread.clone(),
+            })?;
+        Ok((updated, warnings))
     }
 
     pub async fn cancel_agent(
@@ -1480,10 +1921,27 @@ impl Hub {
         if !reports {
             if let Some(update) = update {
                 self.save_agent(item, update).await?;
+                if parent.is_daemon() && info.state.is_settled() {
+                    self.resume_pending();
+                }
             }
             return Ok(());
         }
-        let (report, engine) = store
+        if parent.is_daemon()
+            && item.id.announcement() == Some(artisan_api::daemon::board::Announcement::Incident)
+        {
+            let update = update.unwrap_or_else(|| {
+                unreachable!(
+                    "invariant: settled repair {} changes the pending status in {parent}",
+                    item.id
+                )
+            });
+            let report = crate::daemon::repair_report(store, info).await?;
+            store.settle_repair(update, report).await?;
+            self.agent_moved(&item.id, local_child_thread(&item.kind));
+            return Ok(());
+        }
+        let queued = store
             .settle_agent(
                 update,
                 forge_store::AgentReport {
@@ -1506,6 +1964,9 @@ impl Hub {
             )
             .await?;
         self.agent_moved(&item.id, local_child_thread(&item.kind));
+        let Some((report, engine)) = queued else {
+            return Ok(());
+        };
         self.dispatch_accepted(&parent, &report, engine, artisan_api::Steer::Queue)
             .await
             .map_err(|source| SettleAgentError::Deliver {

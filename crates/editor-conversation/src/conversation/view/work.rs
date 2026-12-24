@@ -7,10 +7,9 @@ use aqua_core::Role;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{Item, ItemId, ItemKind, RunId, Status, TextContent, Timestamp};
+use artisan_api::{Item, ItemKind, RunId, Status, TextContent, Timestamp};
 use editor_ui::kit::{HitArea, IconSize, Space, Spaced, TextRole};
 use editor_ui::theme::ArtisanTheme;
-use std::collections::HashMap;
 
 const HEADER_TAIL: Space = Space::S8;
 
@@ -128,21 +127,13 @@ pub(crate) fn header(
 
 pub(crate) fn chain(
     ids: &ActivityChain,
-    open: bool,
     theme: &ArtisanTheme,
     phrase: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
-    chevron: impl FnOnce(bool, aqua::style::Hsla) -> Element,
-    dispatch: Dispatch,
 ) -> Element {
-    let key = ids.key().clone();
     let text = activity::chain_clause(ids.categories.iter().copied());
     let icon = activity::chain_icon(ids.categories.iter().copied());
-    let color = if open {
-        theme.colors.text
-    } else {
-        theme.colors.text_muted
-    };
-    let child = Container::row()
+    let color = theme.colors.text_muted;
+    Container::row()
         .width(Length::Pct(100.0))
         .spaced(Space::S4)
         .style(
@@ -151,17 +142,45 @@ pub(crate) fn chain(
                 .min_width(Length::Pct(0.0)),
         )
         .child(IconSize::Md.glyph(icon, color.to_reference_paint()))
-        .child(phrase(text.clone(), color.to_reference_text_color()))
-        .child(chevron(open, color.to_reference_paint()))
-        .build();
-    activator(theme, format!("work-chain-{key}"), text, child, move || {
-        dispatch(Action::ToggleChain {
-            id: key.clone(),
-            open: !open,
-        });
-    })
+        .child(phrase(text, color.to_reference_text_color()))
+        .build()
 }
 
+pub(crate) fn activity_row(
+    words: activity::Line,
+    theme: &ArtisanTheme,
+    truncate: impl FnOnce(String, aqua::style::HslTextColor, bool) -> Element,
+) -> Element {
+    let line = Container::row()
+        .spaced(Space::S8)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .min_width(Length::Pct(0.0)),
+        )
+        .child(
+            Container::row()
+                .style(Style::new().min_width(Length::Px(72.0)).flex_shrink(0.0))
+                .child(label(
+                    words.verb,
+                    theme,
+                    theme.colors.text.to_reference_text_color(),
+                    false,
+                ))
+                .build(),
+        )
+        .child(truncate(
+            words.object,
+            theme.colors.text_muted.to_reference_text_color(),
+            words.code,
+        ))
+        .build();
+    Container::new()
+        .width(Length::Pct(100.0))
+        .style(Style::new().min_width(Length::Pct(0.0)))
+        .child(line)
+        .build()
+}
 pub(crate) fn agent(
     item: &Item,
     theme: &ArtisanTheme,
@@ -204,8 +223,8 @@ pub(crate) fn agent(
             task,
             theme.colors.text_muted.to_reference_text_color(),
         ));
-    let open = match machine.as_ref().zip(thread.as_ref()) {
-        Some((machine, thread)) => {
+    let open = match (thread, machine) {
+        (Some(thread), Some(machine)) => {
             content = content.child(label(
                 format!("on {}", machine.label),
                 theme,
@@ -217,7 +236,8 @@ pub(crate) fn agent(
                 thread: thread.clone(),
             }
         }
-        None => Action::OpenAgent(id.clone()),
+        (Some(thread), None) => Action::OpenAgentThread(thread.clone()),
+        (None, _) => Action::OpenAgent(id.clone()),
     };
     Some(activator(
         theme,
@@ -226,78 +246,4 @@ pub(crate) fn agent(
         content.build(),
         move || dispatch(open.clone()),
     ))
-}
-
-pub(crate) fn activity_row(
-    item: &Item,
-    expanded: bool,
-    agents: &HashMap<ItemId, String>,
-    theme: &ArtisanTheme,
-    truncate: impl FnOnce(String, aqua::style::HslTextColor, bool) -> Element,
-    dispatch: Dispatch,
-) -> Option<Element> {
-    activity::category(item)?;
-    let words = activity::line(item, agents);
-    let image = activity::image_path(item);
-    let target = match image {
-        Some(_) => TextRole::Prose
-            .inheriting_color(theme, words.object)
-            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-            .style(
-                Style::new()
-                    .min_width(Length::Px(0.0))
-                    .flex_grow(1.0)
-                    .text_wrap(false),
-            )
-            .build(),
-        None => truncate(
-            words.object,
-            theme.colors.text_muted.to_reference_text_color(),
-            words.code,
-        ),
-    };
-    let line = Container::row()
-        .spaced(Space::S8)
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .min_width(Length::Pct(0.0)),
-        )
-        .child(
-            Container::row()
-                .style(Style::new().min_width(Length::Px(72.0)).flex_shrink(0.0))
-                .child(label(
-                    words.verb,
-                    theme,
-                    theme.colors.text.to_reference_text_color(),
-                    false,
-                ))
-                .build(),
-        )
-        .child(target)
-        .build();
-    let sentence = if let Some(path) = image {
-        let id = item.id.clone();
-        HitArea::new(
-            format!("work-item-{id}"),
-            theme,
-            Role::Button,
-            format!("{} image {path}", if expanded { "Hide" } else { "Show" }),
-        )
-        .child(line)
-        .on_activate(move || {
-            dispatch(Action::ToggleItem {
-                id: id.clone(),
-                expanded: !expanded,
-            });
-        })
-        .build_text_row(theme)
-    } else {
-        Container::new()
-            .width(Length::Pct(100.0))
-            .style(Style::new().min_width(Length::Pct(0.0)))
-            .child(line)
-            .build()
-    };
-    Some(sentence)
 }

@@ -5,6 +5,7 @@ use aqua_ui::{
     element::{Container, Element, Scroll},
     style::{Length, Style},
 };
+use artisan_api::{ConfigBinding, ModelSpecification, OptionOrigin};
 use editor_assets::AssetId;
 use editor_ui::{
     kit::{
@@ -20,6 +21,7 @@ mod mentions;
 mod model_menu;
 mod model_options;
 mod motion;
+pub mod selection;
 pub use motion::ModelUpdate;
 mod popups;
 mod project;
@@ -55,6 +57,20 @@ pub enum ComposerAction {
     Editor(editor_ui::text::mount::EditorEvent),
     DroppedPaths {
         paths: Vec<std::path::PathBuf>,
+        instance: editor_core::HostInstance,
+        generation: u64,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    ChooseFiles,
+    #[cfg(not(target_arch = "wasm32"))]
+    PickedPaths {
+        paths: Vec<std::path::PathBuf>,
+        instance: editor_core::HostInstance,
+        generation: u64,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    FilePickerFailed {
+        reason: String,
         instance: editor_core::HostInstance,
         generation: u64,
     },
@@ -243,6 +259,33 @@ pub(crate) fn model_trigger(
     theme: &ArtisanTheme,
     config: Option<&artisan_api::EngineConfig>,
     model: Option<&artisan_api::Model>,
+    customizations: &[artisan_api::ModelCustomization],
+    fallback: &str,
+    dispatch: Option<Dispatch>,
+    detailed: bool,
+) -> Element {
+    selection_trigger(
+        None,
+        theme,
+        config,
+        model,
+        customizations,
+        fallback,
+        dispatch,
+        detailed,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the one builder behind the composer trigger and the settings trigger"
+)]
+fn selection_trigger(
+    settings_key: Option<&'static str>,
+    theme: &ArtisanTheme,
+    config: Option<&artisan_api::EngineConfig>,
+    model: Option<&artisan_api::Model>,
+    customizations: &[artisan_api::ModelCustomization],
     fallback: &str,
     dispatch: Option<Dispatch>,
     detailed: bool,
@@ -260,8 +303,13 @@ pub(crate) fn model_trigger(
     );
     let details = config
         .filter(|_| detailed)
-        .map_or_default(|config| model_details(config, model));
-    let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name);
+        .map_or_default(|config| model_details(config, model, customizations));
+    let mut trigger = Trigger::new(
+        settings_key.unwrap_or("composer-model"),
+        *theme,
+        TriggerSize::Sm,
+        name,
+    );
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
     }
@@ -269,9 +317,14 @@ pub(crate) fn model_trigger(
         trigger = trigger.lead(Lead::Glyph(engine_icon(theme, config.engine)));
     }
     let trigger = match dispatch {
-        Some(dispatch) => trigger
-            .on_activate(move || dispatch(ComposerAction::ToggleModel))
-            .build(),
+        Some(dispatch) => {
+            let trigger = trigger.on_activate(move || dispatch(ComposerAction::ToggleModel));
+            if settings_key.is_some() {
+                trigger.build_select()
+            } else {
+                trigger.build()
+            }
+        }
         None => trigger.build().disabled(true).focusable(false),
     };
     Container::new()
@@ -284,16 +337,43 @@ pub(crate) fn model_trigger(
         .build()
 }
 
+fn customized_label(
+    spec: Option<&ModelSpecification>,
+    binding: impl FnOnce() -> ConfigBinding,
+) -> Option<String> {
+    let spec = spec?;
+    let binding = binding();
+    spec.controls
+        .iter()
+        .flat_map(|control| &control.choices)
+        .find(|choice| {
+            matches!(choice.origin, OptionOrigin::Customization(_)) && choice.binding == binding
+        })
+        .map(|choice| choice.label.clone())
+}
+
 fn model_details(
     config: &artisan_api::EngineConfig,
     model: Option<&artisan_api::Model>,
+    customizations: &[artisan_api::ModelCustomization],
 ) -> Vec<String> {
+    let spec = model
+        .filter(|_| !customizations.is_empty())
+        .map(|model| model.specification(config.engine, customizations));
+    let spec = spec.as_ref();
     let context = model
         .and_then(|model| config.context_window_override().or(model.context_window))
-        .map(artisan_api::token_label);
-    let compaction = config
-        .compaction_window_override()
-        .map(|compaction| format!("{} compact", artisan_api::token_label(compaction)));
+        .map(|tokens| {
+            customized_label(spec, || {
+                ConfigBinding::Context(config.context_window_override())
+            })
+            .unwrap_or_else(|| artisan_api::token_label(tokens))
+        });
+    let compaction = config.compaction_window_override().map(|tokens| {
+        let label = customized_label(spec, || ConfigBinding::Compaction(Some(tokens)))
+            .unwrap_or_else(|| artisan_api::token_label(tokens));
+        format!("{label} compact")
+    });
     let effort = config
         .effort
         .as_ref()
@@ -306,7 +386,10 @@ fn model_details(
             })
         })
         .filter(|_| config.engine != artisan_api::EngineId::OpenCode)
-        .map(|effort| config.engine.effort_label(effort));
+        .map(|effort| {
+            customized_label(spec, || ConfigBinding::Effort(Some(effort.clone())))
+                .unwrap_or_else(|| config.engine.effort_label(effort))
+        });
     let variant = model
         .and_then(|model| {
             model
@@ -314,8 +397,11 @@ fn model_details(
                 .and_then(|id| model.variants.iter().find(|variant| variant.id == id))
         })
         .map(|variant| {
-            artisan_api::ThinkingLevel::from_native(&variant.id)
-                .map_or_else(|| variant.label.clone(), |level| level.label().into())
+            customized_label(spec, || ConfigBinding::Variant(Some(variant.id.clone())))
+                .unwrap_or_else(|| {
+                    artisan_api::ThinkingLevel::from_native(&variant.id)
+                        .map_or_else(|| variant.label.clone(), |level| level.label().into())
+                })
         });
     let speed = model
         .and_then(|model| {
@@ -327,8 +413,12 @@ fn model_details(
             })
         })
         .map(|speed| {
-            artisan_api::SpeedLevel::from_native(&speed.id)
-                .map_or_else(|| speed.label.clone(), |level| level.label().into())
+            customized_label(spec, || ConfigBinding::Speed(Some(speed.id.clone()))).unwrap_or_else(
+                || {
+                    artisan_api::SpeedLevel::from_native(&speed.id)
+                        .map_or_else(|| speed.label.clone(), |level| level.label().into())
+                },
+            )
         });
     [context, compaction, effort, variant, speed]
         .into_iter()
@@ -336,7 +426,6 @@ fn model_details(
         .collect()
 }
 
-#[cfg(target_arch = "wasm32")]
 fn attach_button(theme: &ArtisanTheme, disabled: bool, open: impl Fn() + 'static) -> Element {
     IconButton::new(
         "composer-attach",
@@ -785,6 +874,11 @@ pub enum ComposerEffect {
     RetryQuestionPage,
     CloseNote,
     RetryThreadSettings,
+    #[cfg(not(target_arch = "wasm32"))]
+    ChooseFiles {
+        instance: editor_core::HostInstance,
+        generation: u64,
+    },
 }
 
 #[derive(Debug)]
@@ -1101,7 +1195,9 @@ impl ComposerOwner {
         let tokenizer = {
             let mut controller = self.controller.borrow_mut();
             controller.refresh_mentions(host);
-            controller.mentions.tokenizer(theme)
+            controller
+                .mentions
+                .tokenizer(theme, controller.live_thumbnails())
         };
         self.editor.set_tokenizer(Some(tokenizer));
     }
@@ -1319,6 +1415,7 @@ impl PopupKind {
 }
 
 pub(crate) struct ModelMenuFrame {
+    alternate: Vec<super::model_hover::ModelTarget>,
     scroll: f32,
     shortfall: f32,
     spied: Option<artisan_api::EngineId>,

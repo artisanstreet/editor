@@ -1,0 +1,19 @@
+[
+  {"type":"question","blocking":true,"questions":[{"id":"scope","text":"Which part first?","multi_select":false,"options":[]}]},
+  {"type":"compaction","summary":"So far","tokens_before":9,"tokens_after":1},
+  {"type":"error","kind":"execution","message":"The engine stopped","retryable":true},
+  {"type":"image","blob":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","caption":"The result"},
+  {"type":"plan","steps":[{"text":"Read the code","status":"done"}],"proposal":null},
+  {"type":"notice","kind":{"type":"goal","state":"complete"},"text":"Fix every cut corner"},
+  {"type":"tool","tool":{"kind":"agents","action":"wait","addresses":["a","b"],"targets":["agent"]}},
+  {"type":"tool","tool":{"kind":"search","pattern":"fn main","path":"src","mode":"grep"},"output":{"text":"src/main.rs:1"}},
+  {"type":"tool","tool":{"kind":"web_fetch","url":"https://example.com/page"}},
+  {"type":"tool","tool":{"kind":"web_search","query":"sqlite pages"}},
+  {"type":"tool","tool":{"kind":"view_image","path":"shot.png"}},
+  {"type":"tool","tool":{"kind":"workflow","name":"review\nand fix","input":"{\"script\":\"export default 1\"}"}},
+  {"type":"tool","tool":{"kind":"mcp","server":"artisan_browser","tool":"snapshot","input":"{\"tab\":\"t1\"}"}},
+  {"type":"tool","tool":{"kind":"other","name":"ToolSearch","input":"{\"query\":\"select:Read,Edit\"}"}},
+  {"type":"tool","tool":{"kind":"other","name":"call_mcp_tool","input":"{\"ServerName\":\"artisan\",\"ToolName\":\"recall\",\"Arguments\":{\"names\":[\"one\"]}}"},"title":"MCP Tool recall"},
+  {"type":"tool","tool":{"kind":"shell","command":"rm -r build\nmake"},"output":{"text":"waiting\n"},"approval":{"request":{"type":"command","command":"rm -r build\nmake","cwd":"/project"},"reason":"It writes outside the project","options":["allow_once","deny_once"]}},
+  {"type":"tool","tool":{"kind":"shell","command":"rm -r build\nmake"},"approval":{"request":{"type":"action","description":"Delete the build folder"},"options":["allow_once"],"decision":"allow_once"}}
+]

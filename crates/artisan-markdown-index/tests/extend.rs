@@ -8,6 +8,11 @@ const REPLIES: &[&str] = &[
     "Before.\n\n```rust\nfn main() {\n\n    println!(\"hi\");\n}\n```\n\nBetween.\n\n```\nunclosed fence\n\nstill code\n",
     "Text.\n\n> quoted\n>\n> more quote\n\nplain\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nafter table\n\n    indented code\n\n    more code\n\nend\n",
     "Para.\n\n<div>\nhtml block\n\nstill html?\n</div>\n\nNext para with <b>inline</b> html.\n\n---\n\n* [ ] task\n* [x] done\n\nfin\n",
+    "See [Docs] first.\n\n- point at [the ÄRGER][ärger]\n- and ![pic][docs]\n\nMiddle.\n\n[docs]: https://example.com \"The title\"\n\nLater [docs][] text.\n\n[ärger]: a.png\n[docs]: https://other.example\n\nLast [docs].\n",
+    "> quoted [two\n> words] here\n\nplain\n\n[two words]: https://example.com\n\nend [Two  Words]\n",
+    "| a | b |\n| --- | :-: |\n| 1 | [x] |\n| 2 | `|` |\n| 3 |\nlazy row\n\nafter\n\n| c |\n|---|\n| ![i](a.png) |\n\n[x]: https://example.com\n",
+    "Text\n| a | b |\n|---|---|\n| 1 | 2 |\n> quote\n\n  | c |\n  |---|\n  | 1 |\n| 2 |   \n# Heading\n| 3 |\n",
+    "````md\n```\ninner\n```\n````\nright after\n\n~~~\na\n~~~   \n~~~\nb\n",
     "See [the docs][docs] and [more].\n\nAnother paragraph.\n\n[docs]: https://example.com\n[more]: https://example.com/more\n\nTail.\n",
     "Line one\nline two\n\n\n\nAfter many blank lines.\n\nSetext attempt\n\n===\n\nTrailing   \n\n\tTabbed\n",
     "- one\n- two\n- three\n- four\n\n- loose now\n- six\n  continued\n\n  second paragraph\n- seven\n",
@@ -18,8 +23,15 @@ const REPLIES: &[&str] = &[
     "```ts\ntype Map = { [key: string]: number };\n```\n\nUse [it] later.\n\n- [x]: not a definition\n- done\n\n[it]: https://example.com\n\nend\n",
 ];
 
+fn extend(index: &MarkdownIndex, source: &str) -> (MarkdownIndex, usize) {
+    let appended = source
+        .get(index.source_bytes()..)
+        .expect("the source extends the indexed one");
+    index.append(appended).expect("index")
+}
+
 fn records(index: &MarkdownIndex) -> Vec<serde_json::Value> {
-    (0..index.leaves().len())
+    (0..index.len())
         .map(|ordinal| {
             let mut record =
                 serde_json::to_value(index.record(ordinal).expect("a leaf has a record"))
@@ -41,7 +53,7 @@ fn extending_a_streamed_reply_indexes_it_exactly_as_a_full_build() {
         let mut index = MarkdownIndex::build("").expect("index");
         for end in (1..=reply.len()).filter(|end| reply.is_char_boundary(*end)) {
             let source = reply.get(..end).expect("a char boundary");
-            let (extended, kept) = index.append(source).expect("index");
+            let (extended, kept) = extend(&index, source);
             let full = MarkdownIndex::build(source).expect("index");
             let (extended_records, full_records) = (records(&extended), records(&full));
             assert_eq!(extended_records.len(), full_records.len(), "{source:?}");
@@ -63,9 +75,9 @@ fn reparsed_share(reply: &str) -> (usize, usize) {
     let (mut reparsed, mut total) = (0, 0);
     for end in (1..=reply.len()).filter(|end| reply.is_char_boundary(*end)) {
         let source = reply.get(..end).expect("a char boundary");
-        let (extended, kept) = index.append(source).expect("index");
-        reparsed += extended.leaves().len() - kept;
-        total += extended.leaves().len();
+        let (extended, kept) = extend(&index, source);
+        reparsed += extended.len() - kept;
+        total += extended.len();
         index = extended;
     }
     (reparsed, total)
@@ -90,7 +102,16 @@ fn long_lists_quotes_and_fenced_brackets_stream_without_reparsing_from_the_start
         "```ts\ntype Map = {{ [key: string]: number }};\n```\n\n{}",
         repeated(80, |line| format!("Paragraph {line} after the fence.\n\n"))
     );
-    for reply in [tight, loose, quote, fenced] {
+    let table = format!(
+        "| step | result |\n| --- | ---: |\n{}",
+        repeated(80, |row| format!("| step {row} | done |\n"))
+    );
+    let scripts = repeated(80, |block| format!("```sh\necho {block}\n```\n"));
+    let referenced = format!(
+        "[docs]: https://example.com\n\n{}",
+        repeated(80, |line| format!("Paragraph {line} cites [docs].\n\n"))
+    );
+    for reply in [tight, loose, quote, fenced, table, scripts, referenced] {
         let (reparsed, total) = reparsed_share(&reply);
         assert!(
             reparsed * 10 < total,
@@ -121,6 +142,10 @@ const TRICKY: &[&str] = &[
     "> - a\n> - b\n- c\n- d\n",
     "- a\n- b\n- | x | y |\n  | - | - |\n  | 1 | 2 |\n- c\n",
     "- [ ] a\n- [x] b\n- [ ]c\n- [ ] d\n",
+    "```rust\nlet a = 1;\n```\t\nlet b = 2;\n\nstill code\n```\nafter\n",
+    "```\na\n```\u{a0}\nb\n\nc\n",
+    "a | b\r| - | - |\n| 1 | 2 |\n| 3 | 4 |\nafter\n",
+    "| a | b |\n| - | - |\n| 1 | 2 |\r  \nafter\n\nend\n",
 ];
 
 fn assert_matches_full(index: &MarkdownIndex, source: &str) {
@@ -145,16 +170,44 @@ fn appending_tricky_lists_fences_and_rules_in_any_chunks_indexes_them_as_a_full_
         for split in (0..=text.len()).filter(|split| text.is_char_boundary(*split)) {
             let prefix = text.get(..split).expect("a char boundary");
             let index = MarkdownIndex::build(prefix).expect("index");
-            let (index, _) = index.append(text).expect("index");
+            let (index, _) = extend(&index, text);
             assert_matches_full(&index, text);
         }
         for chunk in [1, 2, 3, 5, 8, 13] {
             let mut index = MarkdownIndex::build("").expect("index");
             for end in char_ends(text, chunk) {
                 let source = text.get(..end).expect("a char boundary");
-                index = index.append(source).expect("index").0;
+                index = extend(&index, source).0;
                 assert_matches_full(&index, source);
             }
         }
     }
+}
+
+#[test]
+fn a_late_definition_reindexes_from_the_first_leaf_that_cites_it() {
+    let opening = repeated(40, |line| format!("Paragraph {line}.\n\n"));
+    let cited = repeated(4, |line| format!("Point {line} cites [guide].\n\n"));
+    let source = format!("{opening}{cited}");
+    let index = MarkdownIndex::build(&source).expect("index");
+    let (extended, kept) = index
+        .append("[guide]: https://example.com\n\n")
+        .expect("index");
+    assert_eq!(kept, 40);
+    assert_matches_full(
+        &extended,
+        &format!("{source}[guide]: https://example.com\n\n"),
+    );
+}
+
+#[test]
+fn extending_an_index_leaves_the_shared_one_unchanged() {
+    let text = "One.\n\nTwo.\n\nThree";
+    let index = MarkdownIndex::build(text).expect("index");
+    let (extended, _) = index.append(" is longer.\n\nFour.\n").expect("index");
+    assert_matches_full(&index, text);
+    assert_eq!(
+        extended.source(0..extended.source_bytes()).as_deref(),
+        Some("One.\n\nTwo.\n\nThree is longer.\n\nFour.\n")
+    );
 }

@@ -247,6 +247,8 @@ pub enum ResourceFailure {
     InvalidContent { content: ContentId },
     #[error("A range of {limit} is outside {min}..{max}.")]
     RangeLimit { limit: u64, min: u64, max: u64 },
+    #[error("The parameters of this address don't read: {detail}.")]
+    InvalidQuery { detail: String },
     #[error("Offset {offset} is past the end of {content}, which has {total}.")]
     OffsetPastEnd {
         content: ContentId,
@@ -347,6 +349,10 @@ pub enum ExtensionFailure {
     PromptCandidateMissing { candidate: String },
     #[error("No browser {browser} is paired with this Forge.")]
     UnknownBrowser { browser: crate::BrowserId },
+    #[error("There is no memory {name}.")]
+    UnknownMemory { name: String },
+    #[error("Couldn't save memory {name}: {detail}")]
+    InvalidMemory { name: String, detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -525,6 +531,7 @@ impl ResourceFailure {
             | Self::FileNotFound { .. } => ErrorCode::NotFound,
             Self::InvalidContent { .. }
             | Self::RangeLimit { .. }
+            | Self::InvalidQuery { .. }
             | Self::OffsetPastEnd { .. }
             | Self::TooLarge { .. }
             | Self::RecordIdentity
@@ -557,7 +564,8 @@ impl ExtensionFailure {
             | Self::PromptChanged { .. }
             | Self::PromptNotDrifted { .. }
             | Self::PromptCandidateMissing { .. } => ErrorCode::Conflict,
-            Self::UnknownBrowser { .. } => ErrorCode::NotFound,
+            Self::InvalidMemory { .. } => ErrorCode::BadRequest,
+            Self::UnknownBrowser { .. } | Self::UnknownMemory { .. } => ErrorCode::NotFound,
         }
     }
 }

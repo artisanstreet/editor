@@ -1,8 +1,8 @@
 use artisan_api::{Item, ItemId, ItemKind, LiveTarget, Phase, Status, ThreadId};
-use editor_aqua::core::{CoreEvent, HostEvent, HostId};
+use editor_aqua::core::{CoreEvent, HostChange, HostEvent, HostId, SummaryChange, ThreadChange};
 use editor_aqua::core::{Screen, SettingsPage, SettingsSection};
-use editor_aqua::shell::host::{ThreadsShown, event_cause};
-use editor_aqua::shell::refresh::Refresh;
+use editor_aqua::shell::host::{Shown, ThreadsShown, event_cause};
+use editor_aqua::shell::refresh::{Refresh, Section};
 use std::sync::Arc;
 
 fn host(name: &str) -> HostId {
@@ -32,6 +32,26 @@ fn host_event(host_name: &str, event: HostEvent) -> CoreEvent {
     }
 }
 
+fn changed(thread_name: &str, change: ThreadChange) -> CoreEvent {
+    host_event(
+        "a",
+        HostEvent::ThreadChanged {
+            thread_id: thread(thread_name),
+            change,
+        },
+    )
+}
+
+fn summary(thread_name: &str) -> CoreEvent {
+    host_event(
+        "a",
+        HostEvent::ThreadSummaryChanged {
+            thread_id: thread(thread_name),
+            change: SummaryChange::Work,
+        },
+    )
+}
+
 fn stored(host_name: &str, thread_name: &str, status: Status) -> CoreEvent {
     host_event(
         host_name,
@@ -53,147 +73,184 @@ fn stored(host_name: &str, thread_name: &str, status: Status) -> CoreEvent {
     )
 }
 
-fn refresh(
+fn refresh_with(
     event: &CoreEvent,
-    watched: Option<&(HostId, ThreadId)>,
-    shown: ThreadsShown,
-) -> Option<Refresh> {
-    event_cause(event, watched, shown).map(editor_aqua::shell::refresh::Cause::refresh)
+    threads: ThreadsShown,
+    scene: impl FnOnce(&mut Shown<'_>),
+) -> Refresh {
+    let open = (host("a"), thread("open"));
+    let mut shown = Shown {
+        open: Some(&open),
+        threads,
+        assistant: false,
+        mentions: false,
+    };
+    scene(&mut shown);
+    event_cause(event, &shown).map_or(Refresh::NOTHING, |cause| Refresh::of(cause.sections()))
+}
+
+fn refresh(event: &CoreEvent, threads: ThreadsShown) -> Refresh {
+    refresh_with(event, threads, |_| {})
 }
 
 #[test]
-fn live_deltas_of_the_open_thread_refresh_only_the_transcript() {
-    let watched = (host("a"), thread("open"));
-    assert_eq!(
-        refresh(&live("a", "open"), Some(&watched), ThreadsShown::Transcript),
-        Some(Refresh::Transcript)
-    );
-}
-
-#[test]
-fn stored_updates_to_the_open_thread_refresh_only_the_transcript() {
-    let watched = (host("a"), thread("open"));
-    for status in [Status::Running, Status::Done] {
+fn items_and_live_text_of_the_open_thread_refresh_only_the_transcript() {
+    for event in [
+        live("a", "open"),
+        stored("a", "open", Status::Running),
+        stored("a", "open", Status::Done),
+    ] {
         assert_eq!(
-            refresh(
-                &stored("a", "open", status),
-                Some(&watched),
-                ThreadsShown::Transcript
-            ),
-            Some(Refresh::Transcript)
+            refresh(&event, ThreadsShown::Transcript),
+            Refresh::of(&[Section::Transcript]),
+            "{event:?}"
         );
     }
 }
 
 #[test]
-fn updates_to_threads_not_shown_change_nothing() {
-    let watched = (host("a"), thread("open"));
+fn items_and_live_text_of_threads_not_shown_change_nothing() {
     for event in [
         live("a", "other"),
         live("b", "open"),
         stored("a", "other", Status::Done),
         stored("b", "open", Status::Running),
+        summary("other"),
+        changed("other", ThreadChange::Usage),
+        changed("other", ThreadChange::Tools),
     ] {
         assert_eq!(
-            refresh(&event, Some(&watched), ThreadsShown::Transcript),
-            None
+            refresh(&event, ThreadsShown::Transcript),
+            Refresh::NOTHING,
+            "{event:?}"
         );
     }
     assert_eq!(
-        refresh(&live("a", "open"), None, ThreadsShown::Transcript),
-        None
+        refresh_with(&live("a", "open"), ThreadsShown::Transcript, |shown| {
+            shown.open = None;
+        }),
+        Refresh::NOTHING
     );
 }
 
 #[test]
-fn other_threads_changing_refresh_the_sidebar_and_transcript_beside_an_open_thread() {
-    let watched = (host("a"), thread("open"));
-    for event in [
-        HostEvent::ThreadChanged {
-            thread_id: thread("other"),
-        },
-        HostEvent::ThreadSummaryChanged {
-            thread_id: thread("other"),
-        },
-    ] {
-        assert_eq!(
-            refresh(
-                &host_event("a", event),
-                Some(&watched),
-                ThreadsShown::Transcript
-            ),
-            Some(Refresh::Sections)
-        );
+fn another_thread_changing_refreshes_its_row_and_only_named_threads_reach_the_transcript() {
+    let renamed = changed("other", ThreadChange::Title);
+    let sidebar = Refresh::of(&[Section::Sidebar]);
+    for shown in [ThreadsShown::Transcript, ThreadsShown::Listed] {
+        assert_eq!(refresh(&renamed, shown), sidebar);
     }
-}
-
-#[test]
-fn thread_changes_off_the_thread_screen_or_to_the_open_thread_rebuild_the_window() {
-    let watched = (host("a"), thread("open"));
-    let other = || HostEvent::ThreadChanged {
-        thread_id: thread("other"),
-    };
-    let open = || HostEvent::ThreadChanged {
-        thread_id: thread("open"),
-    };
     assert_eq!(
-        refresh(
-            &host_event("a", other()),
-            Some(&watched),
-            ThreadsShown::Listed
-        ),
-        Some(Refresh::Workspace)
+        refresh_with(&renamed, ThreadsShown::Transcript, |shown| shown.mentions =
+            true),
+        Refresh::of(&[Section::Sidebar, Section::Transcript]),
+        "a transcript that names other threads shows their new title"
     );
     assert_eq!(
-        refresh(
-            &host_event("a", open()),
-            Some(&watched),
-            ThreadsShown::Transcript
+        refresh_with(
+            &changed("other", ThreadChange::Run),
+            ThreadsShown::Transcript,
+            |shown| shown.mentions = true
         ),
-        Some(Refresh::Workspace)
+        sidebar,
+        "a title is all the transcript shows of another thread"
     );
 }
 
 #[test]
-fn host_wide_and_core_events_rebuild_the_window() {
-    let watched = (host("a"), thread("open"));
+fn only_screen_settings_and_connection_changes_rebuild_the_window() {
     for event in [
-        host_event("a", HostEvent::Changed),
+        host_event("a", HostEvent::Reset),
+        host_event("a", HostEvent::Changed(HostChange::Connection)),
+        CoreEvent::HostsChanged,
         CoreEvent::SettingsChanged,
         CoreEvent::ScreenChanged,
     ] {
+        assert!(
+            refresh(&event, ThreadsShown::Transcript).covers(Section::Workspace),
+            "{event:?}"
+        );
+    }
+    let thread: &[Section] = &[Section::Page, Section::Header, Section::Sidebar];
+    for (event, sections) in [
+        (
+            host_event("a", HostEvent::ImagesChanged),
+            &[Section::Transcript, Section::Composer, Section::Preview][..],
+        ),
+        (changed("open", ThreadChange::Run), thread),
+        (changed("open", ThreadChange::Archived), thread),
+    ] {
         assert_eq!(
-            refresh(&event, Some(&watched), ThreadsShown::Transcript),
-            Some(Refresh::Workspace)
+            refresh(&event, ThreadsShown::Transcript),
+            Refresh::of(sections),
+            "{event:?}"
+        );
+    }
+}
+
+#[test]
+fn a_computer_change_refreshes_every_place_that_draws_it() {
+    use Section::{
+        Composer, Cover, Dialogs, Header, Page, Settings, Sidebar, SidebarFrame, Workspace,
+    };
+    let table: [(HostChange, &[Section]); 17] = [
+        (HostChange::Connection, &[Workspace]),
+        (HostChange::Metadata, &[Workspace]),
+        (HostChange::Wsl, &[Workspace]),
+        (
+            HostChange::Settings,
+            &[SidebarFrame, Page, Header, Settings, Dialogs],
+        ),
+        (
+            HostChange::Projects,
+            &[SidebarFrame, Page, Header, Settings, Dialogs],
+        ),
+        (
+            HostChange::ForgeUpdate,
+            &[SidebarFrame, Page, Header, Settings, Cover],
+        ),
+        (HostChange::Activity, &[SidebarFrame, Page, Dialogs]),
+        (HostChange::Repository, &[Sidebar, Page, Header, Settings]),
+        (HostChange::Icons, &[Sidebar, Page, Header, Settings]),
+        (HostChange::Threads, &[Sidebar, Settings]),
+        (HostChange::Engines, &[SidebarFrame, Page, Settings]),
+        (HostChange::EngineUsage, &[SidebarFrame, Page, Settings]),
+        (HostChange::Skills, &[Page, Settings]),
+        (HostChange::Prompt, &[Page, Settings]),
+        (HostChange::Browsers, &[Page, Settings]),
+        (HostChange::Preferences, &[Composer, Settings]),
+        (HostChange::Rollback, &[SidebarFrame, Settings]),
+    ];
+    for (change, sections) in table {
+        assert_eq!(
+            refresh(
+                &host_event("a", HostEvent::Changed(change)),
+                ThreadsShown::Transcript
+            ),
+            Refresh::of(sections),
+            "{change:?}"
         );
     }
 }
 
 #[test]
 fn thread_activity_under_the_settings_sheet_leaves_settings_alone() {
-    let watched = (host("a"), thread("open"));
     let shown = ThreadsShown::on(&Screen::Settings(SettingsPage::GlobalPrompt));
     for event in [
         live("a", "open"),
         stored("a", "open", Status::Running),
-        host_event(
-            "a",
-            HostEvent::ThreadChanged {
-                thread_id: thread("other"),
-            },
-        ),
-        host_event(
-            "a",
-            HostEvent::ThreadSummaryChanged {
-                thread_id: thread("open"),
-            },
-        ),
+        changed("other", ThreadChange::Title),
+        changed("open", ThreadChange::Run),
+        summary("open"),
     ] {
-        assert_eq!(refresh(&event, Some(&watched), shown), None);
+        assert_eq!(refresh(&event, shown), Refresh::NOTHING, "{event:?}");
     }
-    assert_eq!(
-        refresh(&host_event("a", HostEvent::Changed), Some(&watched), shown),
-        Some(Refresh::Workspace)
+    assert!(
+        refresh(
+            &host_event("a", HostEvent::Changed(HostChange::Engines)),
+            shown
+        )
+        .covers(Section::Settings)
     );
 }
 
@@ -205,16 +262,10 @@ fn thread_changes_refresh_the_settings_pages_that_list_threads() {
     ] {
         assert_eq!(
             refresh(
-                &host_event(
-                    "a",
-                    HostEvent::ThreadChanged {
-                        thread_id: thread("archived"),
-                    },
-                ),
-                None,
-                ThreadsShown::on(&Screen::Settings(page)),
+                &changed("archived", ThreadChange::Archived),
+                ThreadsShown::on(&Screen::Settings(page))
             ),
-            Some(Refresh::Workspace)
+            Refresh::of(&[Section::Settings])
         );
     }
 }

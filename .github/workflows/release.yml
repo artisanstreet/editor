@@ -120,6 +120,11 @@ jobs:
           secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
       - &prepare
         uses: ./.github/actions/release-prepare
+      - name: Install the Linux screen capture headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev
       - name: Build Forge and the ae that carries it
         run: |
           root="$PWD"
@@ -144,8 +149,56 @@ jobs:
             target/${{ matrix.target }}/release/*.pdb
           if-no-files-found: error
           retention-days: 90
-  editor:
+  decoder:
     needs: select
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: blacksmith-8vcpu-ubuntu-2404
+          - os: windows
+            runner: blacksmith-8vcpu-ubuntu-2404
+          - os: macos
+            runner: blacksmith-6vcpu-macos-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - name: Install decoder build dependencies
+        if: matrix.os != 'macos'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config nasm
+      - name: Install the Windows cross compiler
+        if: matrix.os == 'windows'
+        run: sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+      - name: Set up the macOS decoder build
+        if: matrix.os == 'macos'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/decoder"
+          "$RUNNER_TEMP/decoder/bin/python" -m pip install meson==1.7.2 ninja==1.11.1.4
+          echo "$RUNNER_TEMP/decoder/bin" >> "$GITHUB_PATH"
+          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+          command -v pkg-config || brew install pkgconf
+      - name: Build FFmpeg and FFprobe from the pinned sources
+        run: python3 src/release.py decoder --os ${{ matrix.os }} --sources video-source --output video
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: video-${{ matrix.os }}
+          path: video/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'linux'
+        with:
+          name: release-video-source
+          path: video-source/
+          if-no-files-found: error
+          retention-days: 7
+  editor:
+    needs: [select, decoder]
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
@@ -173,7 +226,14 @@ jobs:
           if (-not $sdk) { throw 'Windows SDK shader compilers are unavailable' }
           "AQUA_DXC=$(Join-Path $sdk.FullName 'x64\dxc.exe')" >> $env:GITHUB_ENV
           "AQUA_FXC=$(Join-Path $sdk.FullName 'x64\fxc.exe')" >> $env:GITHUB_ENV
-      - name: Build the Editor
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: video-${{ matrix.os }}
+          path: video
+      - name: Build the Editor with video decoding
+        env:
+          ARTISAN_FFMPEG_PAYLOAD: ${{ github.workspace }}/video/ffmpeg${{ matrix.suffix }}
+          ARTISAN_FFPROBE_PAYLOAD: ${{ github.workspace }}/video/ffprobe${{ matrix.suffix }}
         run: cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -198,6 +258,7 @@ jobs:
           python3 src/release.py attach --editor built/built-editor-linux/editor-aqua --ae built/built-ae-linux/ae
           python3 src/release.py attach --editor built/built-editor-windows/editor-aqua.exe --ae built/built-ae-windows/ae.exe --linux-ae built/built-ae-linux/ae
           python3 src/release.py package --binaries built/built-ae-linux --output dist --app ae --os linux --arch x86_64
+          python3 src/release.py package --binaries built/built-ae-windows --output dist --app ae --os windows --arch x86_64
           python3 src/release.py package --binaries built/built-ae-macos --output dist --app ae --os macos --arch aarch64
           python3 src/release.py package --binaries built/built-editor-linux --output dist --app editor --os linux --arch x86_64
           python3 src/release.py package --binaries built/built-editor-windows --output dist --app editor --os windows --arch x86_64
@@ -291,6 +352,21 @@ jobs:
           ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
       - *release-cache
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          package_json_file: crates/editor-aqua/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.18
+          cache: pnpm
+          cache-dependency-path: crates/editor-aqua/pnpm-lock.yaml
+      - name: Build the service worker
+        working-directory: crates/editor-aqua
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
       - name: Prepare the browser build
         run: |
           python3 src/release.py stamp --version "$RELEASE_VERSION"
@@ -306,6 +382,7 @@ jobs:
         run: |
           cargo rustc --locked -p editor-aqua --lib --target wasm32-unknown-unknown --crate-type cdylib --profile web
           wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir web-bundle target/wasm32-unknown-unknown/web/editor_aqua.wasm
+          cp target/integration/editor-worker/sw.js web-bundle/
           python3 src/release.py web --bundle web-bundle --output web-release --version "$RELEASE_VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

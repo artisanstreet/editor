@@ -234,7 +234,7 @@ async fn decline_next_approval(hub: &Hub, store: &Store) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn installing_a_new_skill_or_adding_a_project_or_host_requires_user_approval_in_auto_mode() {
+async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_auto_mode() {
     let directory = tempfile::tempdir().unwrap();
     let skill_dir = directory.path().join("my-skill");
     std::fs::create_dir_all(&skill_dir).unwrap();
@@ -284,7 +284,6 @@ async fn installing_a_new_skill_or_adding_a_project_or_host_requires_user_approv
             "add_project",
             json!({"path": project_dir.to_string_lossy()}),
         ),
-        ("add_host", json!({"kind": "this_computer"})),
     ] {
         let mcp = mcp.clone();
         let thread = thread.clone();
@@ -305,6 +304,109 @@ async fn installing_a_new_skill_or_adding_a_project_or_host_requires_user_approv
         decline_next_approval(&hub, &store).await;
         let reply = calling.await.unwrap().unwrap();
         assert_eq!(reply["result"]["isError"], json!(true), "{name}: {reply}");
+    }
+    hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("store")).unwrap();
+    let project = ProjectId::new();
+    store
+        .create_project(CreateProject {
+            id: project.clone(),
+            path: "/repo".into(),
+            name: Some("editor".into()),
+        })
+        .await
+        .unwrap();
+    let thread = ThreadId::new();
+    store
+        .create_thread(CreateThread {
+            id: thread.clone(),
+            project_id: project,
+            config: EngineConfig::new(EngineId::Codex),
+            title: Some("Settings".into()),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let hub = Hub::new(
+        store,
+        Engines::new(directory.path()),
+        directory.path().to_path_buf(),
+    );
+    let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
+    let call = |name: &'static str, arguments: serde_json::Value| {
+        let mcp = mcp.clone();
+        let thread = thread.clone();
+        tokio::spawn(async move {
+            server::handle(
+                &mcp,
+                &forge_runs::GatewayCaller {
+                    thread,
+                    ended: tokio_util::sync::CancellationToken::new(),
+                    acting: forge_runs::Acting::Run {
+                        stopped: tokio_util::sync::CancellationToken::new(),
+                    },
+                },
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+            )
+            .await
+            .unwrap()["result"]
+                .take()
+        })
+    };
+
+    let listing = call("list_settings", json!({}));
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
+    test_support::wait::eventually(
+        "the listing to ask the Editor for a setting",
+        Duration::from_secs(10),
+        || {
+            let hub = hub.clone();
+            let asked = std::sync::Arc::clone(&asked);
+            async move {
+                let found = hub
+                    .distributed_live_snapshot()
+                    .await
+                    .unwrap()
+                    .1
+                    .into_iter()
+                    .find_map(|event| {
+                        if let Event::EditorCall { id, .. } = event {
+                            Some(id)
+                        } else {
+                            None
+                        }
+                    });
+                let reached = found.is_some();
+                *asked.lock().unwrap() = found;
+                reached
+            }
+        },
+    )
+    .await;
+    let asked = asked.lock().unwrap().take().unwrap();
+    hub.answer_distributed_editor_call(&asked, EditorReply::Error("closed".into()))
+        .await
+        .unwrap();
+    let listed = listing.await.unwrap().to_string();
+    assert!(listed.contains("`theme`"), "{listed}");
+    assert!(!listed.contains("`dark_mode`"), "{listed}");
+
+    for refused in [
+        call("set_setting", json!({"key": "dark_mode", "value": false})),
+        call("get_setting", json!({"key": "dark_mode"})),
+    ] {
+        let refused = refused.await.unwrap();
+        assert_eq!(refused["isError"], json!(true), "{refused}");
+        assert!(
+            refused.to_string().contains("replaced by theme"),
+            "{refused}"
+        );
     }
     hub.shutdown();
 }

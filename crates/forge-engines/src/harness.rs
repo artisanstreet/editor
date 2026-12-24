@@ -31,6 +31,7 @@ pub struct UserInput {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
+    pub session_title: Option<String>,
     pub subagent_limit: artisan_api::SubagentLimit,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -225,6 +226,12 @@ pub enum SideQueryError {
     Unsupported { engine: EngineId },
     #[error("the side query on {engine} thread {thread} was cancelled")]
     Cancelled { engine: EngineId, thread: ThreadId },
+    #[error("Antigravity background request for thread {thread}")]
+    Antigravity {
+        thread: ThreadId,
+        #[source]
+        source: Box<crate::antigravity::SummaryError>,
+    },
     #[error("Claude side query for thread {thread}")]
     Claude {
         thread: ThreadId,
@@ -247,9 +254,38 @@ pub enum SideQueryError {
 
 impl SideQueryError {
     #[must_use]
+    pub fn retry(&self) -> Option<Retry> {
+        match self {
+            Self::Unsupported { .. } | Self::Cancelled { .. } => None,
+            Self::Antigravity { source, .. } => source.retry(),
+            Self::Claude { source, .. } => {
+                if let crate::claude::SideQueryError::Failed { retry, .. } = source.as_ref() {
+                    *retry
+                } else {
+                    None
+                }
+            }
+            Self::Codex { source, .. } => {
+                if let crate::codex::SideQueryError::Failed { retry, .. } = source.as_ref() {
+                    *retry
+                } else {
+                    None
+                }
+            }
+            Self::OpenCode { source, .. } => {
+                if let crate::opencode::SideQueryError::Failed { retry, .. } = source.as_ref() {
+                    *retry
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    #[must_use]
     pub fn exceeds_context(&self) -> bool {
         match self {
-            Self::Unsupported { .. } | Self::Cancelled { .. } => false,
+            Self::Unsupported { .. } | Self::Cancelled { .. } | Self::Antigravity { .. } => false,
             Self::Claude { source, .. } => source.exceeds_context(),
             Self::Codex { source, .. } => source.exceeds_context(),
             Self::OpenCode { source, .. } => source.exceeds_context(),
@@ -381,6 +417,7 @@ pub struct SideReply {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SideUsage {
+    pub cost: Option<artisan_api::daemon::board::Usd>,
     pub input: u64,
     pub cached_input: u64,
     pub output: u64,
@@ -434,6 +471,14 @@ pub trait Harness: Send + Sync {
     ) -> BoxFuture<'static, Result<(), SetTitleError>> {
         drop((turn, title));
         Box::pin(async { Ok(()) })
+    }
+
+    fn maintenance(
+        &self,
+        turn: Turn,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<SideReply, SideQueryError>> {
+        self.side_query(turn, cancel)
     }
 
     fn side_query(

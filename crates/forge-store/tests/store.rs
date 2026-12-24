@@ -1332,12 +1332,23 @@ async fn inspector_controls_survive_history_paging_and_root_plan_owns_checklist(
         approval: None,
     };
     store.upsert_item(foreground).await.unwrap();
+    let progress = artisan_api::WorkflowProgress {
+        phases: vec![artisan_api::WorkflowPhase {
+            title: "Review".into(),
+            agents: vec![artisan_api::WorkflowAgent {
+                label: "review:bugs".into(),
+                state: artisan_api::WorkflowAgentState::Running,
+            }],
+        }],
+        unphased: Vec::new(),
+    };
     let mut workflow = message(&thread, "workflow", "");
     workflow.status = Status::Running;
     workflow.kind = ItemKind::Tool {
         tool: ToolKind::Workflow {
             name: Some("review-changes".into()),
             input: None,
+            progress: Some(progress.clone()),
         },
         title: None,
         output: None,
@@ -1421,6 +1432,11 @@ async fn inspector_controls_survive_history_paging_and_root_plan_owns_checklist(
         [("cargo test".into(), false), ("long job".into(), true)]
     );
     assert_eq!(summary.workflows[0].name.as_deref(), Some("review-changes"));
+    assert_eq!(
+        summary.workflows[0].progress,
+        Some(progress),
+        "the inspector shows the workflow's phases and agents as Forge stored them"
+    );
     assert_eq!(summary.plan.inline().unwrap()[0].text, "root task".into());
     assert_eq!(
         summary.edits.unwrap(),
@@ -1989,6 +2005,39 @@ async fn an_engine_subagent_shows_the_threads_settings_with_its_own_model() {
 }
 
 #[tokio::test]
+async fn an_agent_on_another_machine_names_it_and_borrows_no_settings_from_this_thread() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let machine = artisan_api::SenderMachine {
+        id: "mch_studio".into(),
+        label: "Studio".into(),
+    };
+    let mut item = message(&thread, "remote", "");
+    item.status = Status::Running;
+    item.kind = ItemKind::Agent {
+        engine: Some(EngineId::Codex),
+        thread: Some(ThreadId::from("thread-on-studio")),
+        name: None,
+        description: "Port the parser".into(),
+        prompt: None,
+        agent_id: None,
+        context_used: None,
+        model: Some("remote-model".into()),
+        background: true,
+        result: None,
+        label: Some("Solveig".into()),
+        machine: Some(machine.clone()),
+    };
+    store.upsert_item(item).await.unwrap();
+    let summary = store.inspector(&thread).await.unwrap();
+    let agent = &summary.agents[0];
+    assert_eq!(agent.machine.as_ref(), Some(&machine));
+    assert_eq!(agent.thread, Some(ThreadId::from("thread-on-studio")));
+    assert_eq!(agent.engine, Some(EngineId::Codex));
+    assert_eq!(agent.config, None);
+}
+
+#[tokio::test]
 async fn a_newer_thread_page_slides_back_up_from_its_cursor() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
@@ -2106,6 +2155,190 @@ async fn turning_continue_after_restart_off_leaves_interrupted_turns_alone() {
         RunStatus::Interrupted
     );
     assert!(!store.continue_pending(&thread).await.unwrap());
+}
+
+async fn park_usage_limit(store: &Store, thread: &ThreadId) -> (RunId, artisan_api::Timestamp) {
+    let mut failed = live_run_with_session(store, thread).await;
+    failed
+        .finish(artisan_api::RunOutcome::Failed, None, now())
+        .expect("finish the limited run");
+    let run = failed.id.clone();
+    let due = now() + 60_000;
+    let (_, parked) = store
+        .settle_run(forge_store::Settlement {
+            run: failed,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: Some(forge_store::Park {
+                continuation: artisan_api::Continuation::UsageLimit,
+                due_at: due,
+            }),
+            note: None,
+            background_work: false,
+        })
+        .await
+        .expect("schedule the retry");
+    assert!(parked, "the usage limit should schedule a retry");
+    (run, due)
+}
+
+#[tokio::test]
+async fn settling_or_archiving_revokes_an_already_observed_restart_and_late_wakes() {
+    for archive in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, thread) = test_store(dir.path()).await;
+        let (_, due) = park_usage_limit(&store, &thread).await;
+        let mut retry = run(&thread, RunStatus::Running);
+        retry.continuation = store.continue_request(&thread).await.unwrap();
+        assert_eq!(
+            retry.continuation,
+            Some(artisan_api::Continuation::UsageLimit)
+        );
+        let activity = store.thread(&thread).await.unwrap().unwrap().activity_seq;
+        let stale = store
+            .settle_thread(&thread, activity - 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stale.parked_until, Some(due));
+        let saved = if archive {
+            store
+                .update_thread(
+                    &thread,
+                    artisan_api::UpdateThread {
+                        archived: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap()
+        } else {
+            store
+                .settle_thread(&thread, activity)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(saved.parked_until, None);
+        assert_eq!(store.next_parked().await.unwrap(), None);
+        store.request_wake(thread.clone()).await.unwrap();
+        let report = forge_store::AgentReport {
+            thread: thread.clone(),
+            message: artisan_api::SendMessage {
+                id: ItemId::new(),
+                text: "late background result".into(),
+                images: Vec::new(),
+                config: None,
+                draft: None,
+                steer: artisan_api::Steer::Queue,
+            },
+            acceptance: Acceptance::default(),
+        };
+        assert!(store.settle_agent(None, report).await.unwrap().is_none());
+        assert!(
+            store
+                .pending_inputs(&thread)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(!store.continue_pending(&thread).await.unwrap());
+        assert!(store.claim_run(retry, None).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn settling_cancels_queued_inputs_and_immediate_retries_but_allows_fresh_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut queued = message(&thread, "queued", "queue me");
+    queued.status = Status::Running;
+    let (item, _) = store.insert_user_message(queued).await.unwrap();
+    let mut pending = run(&thread, RunStatus::Running);
+    pending.input_cutoff = item.seq;
+    store.request_continue(thread.clone()).await.unwrap();
+    let saved = store
+        .settle_thread(&thread, item.seq)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.settled_seq, saved.activity_seq);
+    assert!(!store.continue_pending(&thread).await.unwrap());
+    assert!(
+        store
+            .pending_inputs(&thread)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .restore_undelivered_inputs(thread.clone())
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        store
+            .claim_run(pending.clone(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut fresh = message(&thread, "fresh", "start again");
+    fresh.status = Status::Running;
+    let (item, _) = store.insert_user_message(fresh).await.unwrap();
+    pending.input_cutoff = item.seq;
+    let started = store.claim_run(pending, None).await.unwrap().unwrap();
+    let live = store
+        .settle_thread(&thread, started.seq)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(live.settled_seq < live.activity_seq);
+    assert_eq!(store.pending_inputs(&thread).await.unwrap().items.len(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let (run, due) = park_usage_limit(&store, &thread).await;
+    assert!(
+        !store
+            .cancel_restart(thread.clone(), RunId::new(), due)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .cancel_restart(thread.clone(), run.clone(), due - 1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.next_parked().await.unwrap(), Some(due));
+    assert!(
+        store
+            .cancel_restart(thread.clone(), run.clone(), due)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.next_parked().await.unwrap(), None);
+    assert_eq!(
+        store.thread(&thread).await.unwrap().unwrap().parked_until,
+        None
+    );
+    store.request_continue(thread.clone()).await.unwrap();
+    assert!(
+        !store
+            .cancel_restart(thread.clone(), run, due)
+            .await
+            .unwrap()
+    );
+    assert!(store.continue_pending(&thread).await.unwrap());
 }
 
 #[tokio::test]

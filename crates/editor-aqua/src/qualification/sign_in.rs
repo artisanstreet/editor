@@ -274,6 +274,8 @@ fn save_signed_in_account(
         machines: invites
             .iter()
             .map(|invite| MachineEntry {
+                #[cfg(target_arch = "wasm32")]
+                preview: artisan_account::network::PreviewRoute::Individual,
                 id: invite.host.0.clone(),
                 label: invite.name.clone(),
                 public_key: Jwk {

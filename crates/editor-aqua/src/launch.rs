@@ -1,4 +1,8 @@
 mod folders;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) mod instance;
+
+const ID: &str = "com.artisanstreet.editor";
 
 use crate::core::{DataDirError, EditorFiles};
 use crate::shell::{application::ShellApplication, host::ShellResources, root::RootViews};
@@ -146,7 +150,7 @@ pub fn launch() -> Result<(), LaunchError> {
     }
     #[cfg(windows)]
     aqua::native::startup_mark("main_enter");
-    let qualifying = std::env::args().any(|argument| argument == "--qualify-editor");
+    let qualifying = std::env::args_os().any(|argument| argument == "--qualify-editor");
     if !qualifying {
         start_logging()?;
     }
@@ -209,6 +213,15 @@ fn start_logging() -> Result<(), LaunchError> {
     }
 }
 
+fn first_link(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Option<(std::ffi::OsString, crate::core::Screen)> {
+    arguments.into_iter().find_map(|argument| {
+        let screen = crate::shell::application::link_screen(argument.to_str()?)?;
+        Some((argument, screen))
+    })
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one launch sequence: setup, qualification, capture, links, then the window loop"
@@ -230,17 +243,17 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
     }
     #[cfg(windows)]
     aqua::native::startup_mark("launch_handled");
-    #[cfg(windows)]
-    aqua::native::prewarm_gpu();
-    let source_encoded = std::env::args()
+    let source_encoded = std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--source-encoded");
     if qualifying
-        && (std::env::args().skip(1).any(|argument| {
-            !matches!(
-                crate::core::Screen::from_link(&argument),
-                Err(crate::core::DeepLinkError::NotALink)
-            )
+        && (std::env::args_os().skip(1).any(|arg| {
+            arg.to_str().is_some_and(|argument| {
+                !matches!(
+                    crate::core::Screen::from_link(argument),
+                    Err(crate::core::DeepLinkError::NotALink)
+                )
+            })
         }) || std::env::var_os("ARTISAN_EDITOR_SCRIPT").is_some()
             || std::env::var_os("ARTISAN_EDITOR_CAPTURE").is_some())
     {
@@ -296,6 +309,22 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         return Err(LaunchError::WindowSize { width, height });
     }
     let fit_launch = !qualifying && !source_encoded;
+    let target = first_link(std::env::args_os().skip(1));
+    #[cfg(any(windows, target_os = "linux"))]
+    let receiver = if fit_launch && (target.is_some() || std::env::args_os().nth(1).is_none()) {
+        match instance::claim(
+            target.as_ref().map(|(url, _)| url.clone()),
+            aqua::platform::instance::claim,
+        ) {
+            instance::Launch::Forwarded => return Ok(()),
+            instance::Launch::Open(receiver) => receiver,
+        }
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    aqua::native::prewarm_gpu();
+    let link = target.map(|(_, screen)| screen);
     let prefetch = if fit_launch {
         crate::core::StartupPrefetch::start(EditorFiles {
             dir: directory.clone(),
@@ -321,7 +350,7 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
                 crate::shell::layout::TITLEBAR_HEIGHT
             }),
         });
-    let config = aqua::Config::new("com.artisanstreet.editor").window(window);
+    let config = aqua::Config::new(ID).window(window);
     #[cfg(windows)]
     aqua::native::startup_mark("config_ready");
     let runtime = aqua::App::new()
@@ -330,16 +359,6 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         .map_err(LaunchError::Start)?;
     #[cfg(windows)]
     aqua::native::startup_mark("runtime_ready");
-    let link = std::env::args()
-        .skip(1)
-        .find_map(|argument| match crate::core::Screen::from_link(&argument) {
-            Ok(screen) => Some(screen),
-            Err(crate::core::DeepLinkError::NotALink) => None,
-            Err(error) => {
-                tracing::warn!(error = %::diagnostics::chain(&error), "ignored a link the Editor was opened with");
-                None
-            }
-        });
     let resources = ShellResources::for_runtime(&runtime, 1.0).ok_or(LaunchError::Layout)?;
     let resources = resources.with_color_profile(aqua_core::ColorProfile::EncodedSrgb);
     #[cfg(windows)]
@@ -368,6 +387,10 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         link,
     );
     app.fit_launch = fit_launch;
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        app.links = receiver;
+    }
     #[cfg(windows)]
     aqua::native::startup_mark("app_ready");
     let result = runtime

@@ -100,18 +100,6 @@ pub(crate) fn with_unit(value: &str, unit: Option<&str>) -> String {
     }
 }
 
-pub(crate) fn retained_vec<T>(values: &Vec<T>) -> usize {
-    values.capacity() * size_of::<T>()
-}
-
-pub(crate) fn retained_strings(values: &Vec<String>) -> usize {
-    retained_vec(values) + values.iter().map(String::capacity).sum::<usize>()
-}
-
-pub(crate) fn retained_optional(value: Option<&String>) -> usize {
-    value.map_or(0, String::capacity)
-}
-
 #[cfg(test)]
 #[path = "../../../tests/ui/rich/kit.rs"]
 mod tests;

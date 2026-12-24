@@ -4,8 +4,6 @@ use artisan_api::{
 };
 use forge_store::{NewItem, Store};
 
-const SENT_PROMPTS: usize = 1024;
-
 #[expect(
     clippy::unwrap_used,
     reason = "test helper; a failure fails the calling test"
@@ -122,28 +120,20 @@ async fn an_inspector_refresh_resends_the_outline_only_after_a_prompt_changes() 
 }
 
 #[tokio::test]
-async fn the_outline_sends_the_newest_prompts_of_a_thread_with_more_than_it_carries() {
+async fn the_outline_sends_every_prompt_of_a_long_thread() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let thread = thread(&store).await;
-    let prompts = SENT_PROMPTS + 6;
-    for index in 0..prompts {
+    let labels: Vec<String> = (0..1030)
+        .map(|index| format!("Prompt {index:05}"))
+        .collect();
+    for index in 0..labels.len() {
         store
             .upsert_item(prompt(&thread, &format!("{index:05}"), None, false))
             .await
             .unwrap();
     }
-    let summary = store.inspector(&thread).await.unwrap();
-    assert_eq!(summary.outline.len(), prompts - 6);
-    assert_eq!(summary.outline[0].label, "Prompt 00006");
-    assert_eq!(
-        summary.outline.last().map(|entry| entry.label.as_str()),
-        Some(format!("Prompt {:05}", prompts - 1).as_str())
-    );
-    assert!(
-        summary
-            .outline
-            .windows(2)
-            .all(|pair| pair[0].position < pair[1].position)
-    );
+    let outline = store.inspector(&thread).await.unwrap().outline;
+    assert!(outline.iter().map(|entry| &entry.label).eq(labels.iter()));
+    assert!(outline.is_sorted_by(|left, right| left.position < right.position));
 }

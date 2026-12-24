@@ -229,8 +229,10 @@ fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
         let viewport = keyed_node(app, "settings-main-scroll").unwrap();
         assert_eq!(app.tree().scroll_offset(viewport).unwrap(), Point::ZERO);
         app.handle_input(&InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: Point::new(240.0, 252.0),
-            delta: ScrollDelta { x: 0.0, y: 1700.0 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: 1700.0 },
         });
         app.build_frame().unwrap();
         app.refresh_subtree("wizard", screen(&entry)).unwrap();

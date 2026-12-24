@@ -1,5 +1,7 @@
 #![cfg(feature = "qualification")]
 
+#[path = "scenario/daemon.rs"]
+mod daemon;
 #[path = "scenario/forges.rs"]
 mod forges;
 #[path = "scenario/model_picker.rs"]

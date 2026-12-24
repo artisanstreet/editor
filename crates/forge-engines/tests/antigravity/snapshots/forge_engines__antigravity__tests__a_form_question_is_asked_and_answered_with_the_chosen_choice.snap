@@ -137,8 +137,10 @@ expression: "replay(\"question\", Permissions::Full)"
                 tool: Other {
                     name: "ask_question",
                     input: Some(
-                        Inline(
-                            "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"(Recommended) Red\",\"Blue\"],\"question\":\"Do you prefer red or blue?\"}]}",
+                        Full(
+                            Inline(
+                                "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"(Recommended) Red\",\"Blue\"],\"question\":\"Do you prefer red or blue?\"}]}",
+                            ),
                         ),
                     ),
                 },
@@ -160,8 +162,10 @@ expression: "replay(\"question\", Permissions::Full)"
                 tool: Other {
                     name: "ask_question",
                     input: Some(
-                        Inline(
-                            "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"(Recommended) Red\",\"Blue\"],\"question\":\"Do you prefer red or blue?\"}]}",
+                        Full(
+                            Inline(
+                                "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"(Recommended) Red\",\"Blue\"],\"question\":\"Do you prefer red or blue?\"}]}",
+                            ),
                         ),
                     ),
                 },

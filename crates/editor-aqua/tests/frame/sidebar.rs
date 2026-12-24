@@ -100,6 +100,25 @@ fn a_phone_sheet_fills_the_window_and_the_sidebar_slides_over_it() {
 }
 
 #[test]
+fn opening_commands_from_the_account_menu_retracts_the_drawer_after_a_theme_change() {
+    use editor_aqua::frame::menu::{Event as MenuEvent, Spot};
+    for size in [PORTRAIT, LANDSCAPE] {
+        let mut sidebar = Sidebar::default();
+        let now = Instant::now();
+        sidebar.fit(size, None, now, true);
+        let emit = sidebar.emit();
+        emit(Event::Toggle);
+        emit(Event::Account(MenuEvent::Pick(Spot::Trigger)));
+        emit(Event::Account(MenuEvent::Pick(Spot::Theme)));
+        sidebar.take_events(now, true);
+        assert_eq!(sidebar.drawer(now), Some(1.0));
+        emit(Event::Account(MenuEvent::Pick(Spot::Commands)));
+        sidebar.take_events(now, true);
+        assert_eq!(sidebar.drawer(now), Some(0.0));
+    }
+}
+
+#[test]
 fn tilting_the_phone_keeps_an_open_drawer_and_a_desktop_window_drops_it() {
     let mut sidebar = Sidebar::default();
     let now = Instant::now();

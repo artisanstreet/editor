@@ -6,12 +6,12 @@ mod blobs;
 mod budgets;
 #[path = "content.rs"]
 mod content;
+#[path = "daemon.rs"]
+mod daemon;
 #[path = "feed.rs"]
 mod feed;
 #[path = "handoff.rs"]
 mod handoff;
-#[path = "hot.rs"]
-mod hot;
 #[path = "items.rs"]
 mod items;
 #[path = "memories.rs"]

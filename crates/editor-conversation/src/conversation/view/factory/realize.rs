@@ -1,8 +1,10 @@
 use super::stored_rows::StoredBlock;
 use super::{
     HeldByRow, Part, RealizeRowError, RealizedRow, RowFactory, RowSource, Staleness, authored,
-    message_author, plain_block, row_settles_statically, truncate, user_bubble,
+    message_author, plain_block, row_settles_statically, truncate,
 };
+use crate::conversation::activity;
+use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::{self, ActivityChain, PlainSection, Row, RowKey, Slot};
 use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::StoredProof;
@@ -29,6 +31,12 @@ pub(super) struct RowContext<'a> {
 pub(super) struct RowOutput {
     pub(super) batches: Vec<Arc<SelectionSourceBatch>>,
     pub(super) stored_proof: Option<StoredProof>,
+}
+
+struct Entered {
+    content: Option<Element>,
+    settling: bool,
+    gap: Option<f32>,
 }
 
 impl RowFactory {
@@ -81,6 +89,7 @@ impl RowFactory {
         self.content_keyed.set(false);
         self.settled.borrow_mut().remove(key);
         let row_owner = self.row_cache.borrow().candidate(key);
+        row_owner.track_settled(&self.settled);
         *row_owner.stored_leaf.borrow_mut() = None;
         row_owner.motion.borrow_mut().begin_frame();
         row_owner
@@ -122,10 +131,18 @@ impl RowFactory {
         };
         let mut out = RowOutput::default();
         let content = self.row_content(&cx, &mut out)?;
-        let (content, work_settling) = self.entered(&cx, content);
+        let Entered {
+            content,
+            settling,
+            gap,
+        } = self.entered(&cx, content);
         row_owner.admitted.set(content.is_some());
-        self.settle(&cx, index, work_settling);
-        let element = self.observed_frame(&cx, content, out.stored_proof);
+        self.settle(&cx, index, settling);
+        let disclosure = RowDisclosure {
+            gap: gap.or(row.disclosure.gap),
+            ..row.disclosure
+        };
+        let element = self.observed_frame(&cx, disclosure, content, out.stored_proof);
         Ok(self.commit_row(key, row_owner, element, out.batches))
     }
 
@@ -359,45 +376,16 @@ impl RowFactory {
     }
 
     fn chain_row(&self, cx: &RowContext<'_>, ids: &ActivityChain) -> Element {
-        let RowContext {
-            row,
-            owner: row_owner,
-            ..
-        } = *cx;
-        let dispatch = &self.dispatch;
-        let open = row
-            .model
-            .ui
-            .get(ids.key())
-            .and_then(|ui| ui.chain_open)
-            .unwrap_or(false);
-        let key = format!("chain-{}", ids.key());
-        work::chain(
-            ids,
-            open,
-            &self.theme,
-            |text, color| {
-                row_owner.motion.borrow_mut().phrase(
-                    &format!("{key}-clause"),
-                    text,
-                    color,
-                    &self.theme,
-                    self.phrase_frame(),
-                )
-            },
-            |open, color| {
-                row_owner.motion.borrow_mut().chevron(
-                    &key,
-                    open,
-                    row.disclosure.fraction,
-                    editor_ui::kit::IconSize::Md.px(),
-                    color,
-                    self.now,
-                    self.reduced_motion,
-                )
-            },
-            Rc::clone(dispatch),
-        )
+        let row_owner = cx.owner;
+        work::chain(ids, &self.theme, |text, color| {
+            row_owner.motion.borrow_mut().phrase(
+                &format!("chain-{}-clause", ids.key()),
+                text,
+                color,
+                &self.theme,
+                self.phrase_frame(),
+            )
+        })
     }
 
     fn work_entry_row(
@@ -413,45 +401,26 @@ impl RowFactory {
             ..
         } = *cx;
         Ok({
-            let work = &self.work;
-            let dispatch = &self.dispatch;
             let item = row
                 .model
                 .items
                 .get(id)
                 .ok_or(RealizeRowError::Unavailable(Part::Item))?;
-            let expanded = row
-                .model
-                .ui
-                .get(id)
-                .and_then(|ui| ui.expanded)
-                .unwrap_or(false);
             match &item.kind {
+                ItemKind::Plan { .. } => None,
+                ItemKind::Notice { .. } => self.notice_row(row_owner, item, &mut out.batches)?,
                 ItemKind::Agent { .. } => work::agent(
                     item,
                     &self.theme,
                     |text, color| truncate(text, color, false, &self.theme),
-                    Rc::clone(dispatch),
+                    Rc::clone(&self.dispatch),
                 ),
-                ItemKind::Tool { .. }
-                | ItemKind::UserMessage {
-                    from_agent: Some(_),
-                    ..
-                } => work::activity_row(
-                    item,
-                    expanded,
-                    &work.names,
-                    &self.theme,
-                    |text, color, mono| truncate(text, color, mono, &self.theme),
-                    Rc::clone(dispatch),
-                ),
-                ItemKind::Plan { .. } => None,
-                ItemKind::Notice { .. } => self.notice_row(row_owner, item, &mut out.batches)?,
                 ItemKind::Question { .. } => {
                     self.question_card(row_owner, item, &mut out.batches)?
                 }
                 ItemKind::UserMessage { .. }
                 | ItemKind::AssistantMessage { .. }
+                | ItemKind::Tool { .. }
                 | ItemKind::Image { .. }
                 | ItemKind::Compaction { .. }
                 | ItemKind::Error { .. } => {
@@ -502,11 +471,7 @@ impl RowFactory {
         slot: Slot,
         block: usize,
     ) -> Result<Option<Element>, RealizeRowError> {
-        let RowContext {
-            row,
-            owner: row_owner,
-            ..
-        } = *cx;
+        let RowContext { row, .. } = *cx;
         Ok({
             let item = row
                 .model
@@ -527,7 +492,7 @@ impl RowFactory {
                 &mut out.batches,
             )?;
             out.stored_proof = proof;
-            Some(if slot.is_bubble() {
+            Some(if slot.is_bubble() || self.assistant_bubble(slot) {
                 let count = self
                     .stored
                     .owner
@@ -537,21 +502,13 @@ impl RowFactory {
                         slot,
                     })
                     .unwrap_or(1);
-                let arrival =
-                    self.bubble_arrival(row_owner, row.model.ui.get(id).and_then(|ui| ui.arrived));
-                user_bubble(
-                    element,
-                    block,
-                    count,
-                    false,
-                    if block == 0 {
-                        self.user_attachments(row_owner, item)
-                    } else {
-                        None
-                    },
+                self.message_frame(
+                    cx,
                     item,
-                    arrival,
-                    &self.theme,
+                    slot,
+                    element,
+                    editor_ui::chat_bubble::SegmentPosition::for_index(block, count),
+                    false,
                 )
             } else {
                 element
@@ -564,11 +521,7 @@ impl RowFactory {
         cx: &RowContext<'_>,
         id: &ItemId,
     ) -> Result<Option<Element>, RealizeRowError> {
-        let RowContext {
-            row,
-            owner: row_owner,
-            ..
-        } = *cx;
+        let RowContext { row, .. } = *cx;
         Ok({
             use aqua_ui::element::Container;
             use aqua_ui::style::{Length, Style};
@@ -581,7 +534,7 @@ impl RowFactory {
                 Container::column()
                     .width(Length::Pct(100.0))
                     .style(Style::new().align(aqua_ui::AlignItems::END))
-                    .children(self.user_attachments(row_owner, item))
+                    .children(self.user_attachments(cx, item))
                     .build(),
             )
         })
@@ -618,35 +571,18 @@ impl RowFactory {
                 if approval.is_some() {
                     approval
                 } else {
-                    let work = &self.work;
                     match &item.kind {
-                        ItemKind::Tool { .. }
-                        | ItemKind::UserMessage {
-                            from_agent: Some(_),
-                            ..
-                        } => work::activity_row(
-                            item,
-                            row.model
-                                .ui
-                                .get(id)
-                                .and_then(|ui| ui.expanded)
-                                .unwrap_or(false),
-                            &work.names,
+                        ItemKind::Tool { tool, title, .. } => Some(work::activity_row(
+                            activity::line(tool, title.as_deref(), &self.work.names),
                             &self.theme,
                             |text, color, mono| truncate(text, color, mono, &self.theme),
-                            Rc::clone(dispatch),
-                        ),
-                        ItemKind::Agent { .. } => work::agent(
-                            item,
-                            &self.theme,
-                            |text, color| truncate(text, color, false, &self.theme),
-                            Rc::clone(dispatch),
-                        ),
+                        )),
                         ItemKind::Notice { .. } => {
                             self.notice_row(row_owner, item, &mut out.batches)?
                         }
                         ItemKind::UserMessage { .. }
                         | ItemKind::AssistantMessage { .. }
+                        | ItemKind::Agent { .. }
                         | ItemKind::Question { .. }
                         | ItemKind::Plan { .. }
                         | ItemKind::Image { .. }
@@ -788,6 +724,40 @@ impl RowFactory {
             owner: row_owner,
             ..
         } = *cx;
+        if self.scope.thread.is_daemon() && self.scope.agent.is_none() {
+            use aqua_ui::{element::Container, style::Style};
+            use editor_ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
+            let pulses = row_owner
+                .motion
+                .borrow_mut()
+                .typing(self.now, self.reduced_motion);
+            let dots = Container::row()
+                .spaced(Space::S4)
+                .children(pulses.map(|pulse| {
+                    editor_ui::kit::TextRole::Prose
+                        .text(&self.theme, "●")
+                        .hsl_color(self.theme.colors.text_muted.to_reference_text_color())
+                        .build()
+                        .style(
+                            Style::new()
+                                .opacity(0.55f32.mul_add(pulse, 0.45))
+                                .transform(aqua_core::Transform2D::translate(0.0, -3.0 * pulse)),
+                        )
+                }))
+                .build()
+                .aria_hidden();
+            let bubble = ChatBubbleSegment::new(self.theme, SegmentPosition::Single, dots)
+                .assistant()
+                .build();
+            return Some(
+                Container::column()
+                    .style(Style::new().align(aqua_ui::AlignItems::START))
+                    .child(bubble)
+                    .build()
+                    .role(aqua_core::Role::Group)
+                    .aria_label("Typing"),
+            );
+        }
         status::run(&row.model, run, &self.theme, |mut text, live, theme| {
             let label = match &mut text {
                 status::StatusText::Status(label) => Some(label),
@@ -803,7 +773,7 @@ impl RowFactory {
         })
     }
 
-    fn entered(&self, cx: &RowContext<'_>, content: Option<Element>) -> (Option<Element>, bool) {
+    fn entered(&self, cx: &RowContext<'_>, content: Option<Element>) -> Entered {
         let RowContext {
             row,
             key,
@@ -824,6 +794,7 @@ impl RowFactory {
             (content, _) => content,
         };
         let mut work_settling = false;
+        let mut gap = None;
         let content = match content {
             Some(element) => {
                 let (id, standalone) = match row.model.row.semantic() {
@@ -833,7 +804,13 @@ impl RowFactory {
                     | Row::Failure(id, _)
                     | Row::Notice(id, _)
                     | Row::Image(id)
-                    | Row::AgentResult(id) => (Some(id), true),
+                    | Row::AgentResult(id)
+                    | Row::Text {
+                        id,
+                        slot: Slot::Prose,
+                        block: 0,
+                        ..
+                    } => (Some(id), true),
                     Row::Text {
                         id, slot, block: 0, ..
                     } if slot.is_card() => (Some(id), true),
@@ -861,12 +838,10 @@ impl RowFactory {
                     if row.disclosure.clip.is_some() {
                         Some(element)
                     } else if let Some(entrance) = entrance {
-                        work_settling = entrance.settling();
-                        Some(entrance.wrap(
-                            element,
-                            row.disclosure.gap.unwrap_or(row.model.gap),
-                            Rc::clone(&self.invalidate),
-                        ))
+                        work_settling = entrance.settling()
+                            && !matches!(row.model.row.semantic(), Row::Text { .. });
+                        gap = Some(entrance.gap(row.disclosure.gap.unwrap_or(row.model.gap)));
+                        Some(entrance.wrap(element, Rc::clone(&self.invalidate)))
                     } else {
                         Some(element)
                     }
@@ -876,7 +851,11 @@ impl RowFactory {
             }
             None => None,
         };
-        (content, work_settling)
+        Entered {
+            content,
+            settling: work_settling,
+            gap,
+        }
     }
 
     fn settle(&self, cx: &RowContext<'_>, index: usize, work_settling: bool) {
@@ -950,6 +929,7 @@ impl RowFactory {
     fn observed_frame(
         &self,
         cx: &RowContext<'_>,
+        disclosure: RowDisclosure,
         content: Option<Element>,
         stored_proof: Option<StoredProof>,
     ) -> Element {
@@ -1013,7 +993,7 @@ impl RowFactory {
             });
             super::super::measured_row_frame(
                 &row.model,
-                row.disclosure,
+                disclosure,
                 row.held,
                 content,
                 &self.theme,
@@ -1021,7 +1001,7 @@ impl RowFactory {
                 painted,
             )
         } else {
-            row_frame(&row.model, row.disclosure, row.held, content, &self.theme)
+            row_frame(&row.model, disclosure, row.held, content, &self.theme)
         }
     }
 

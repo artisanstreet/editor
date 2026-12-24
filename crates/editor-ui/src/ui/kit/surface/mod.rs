@@ -5,10 +5,10 @@ mod depth;
 pub use depth::Depth;
 
 use crate::ui::carved::face::Outline;
-use crate::ui::chrome::card::{Surfaces, outlined};
+use crate::ui::chrome::card::{Surfaces, outlined, soft};
 use crate::ui::kit::Spaced;
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
+use crate::ui::theme::{ArtisanTheme, Cast, Oklch, Opacity};
 use aqua::style::BackgroundPaint;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
@@ -95,10 +95,11 @@ impl Surface {
             | Self::Code
             | Self::Callout(_)
             | Self::Media(Media::Frame) => Corner::Fixed(Radius::Panel),
-            Self::Picker(Picker::Group) => Corner::Fixed(Radius::Row),
             Self::Dialog | Self::Card | Self::Bubble => Corner::Fixed(Radius::Shell),
             Self::Composer => Corner::Fixed(Radius::Well),
-            Self::Field | Self::Media(Media::Thumb) => Corner::Fixed(Radius::Field),
+            Self::Picker(Picker::Group) | Self::Field | Self::Media(Media::Thumb) => {
+                Corner::Fixed(Radius::Field)
+            }
             Self::Pill(_) => Corner::Full,
         }
     }
@@ -106,10 +107,10 @@ impl Surface {
     #[must_use]
     pub const fn padding(self) -> Option<Space> {
         match self {
-            Self::Menu
-            | Self::Picker(Picker::List | Picker::Sheet)
-            | Self::Inset
-            | Self::Pill(_) => Some(Space::S6),
+            Self::Menu | Self::Picker(Picker::List) | Self::Inset | Self::Pill(_) => {
+                Some(Space::S6)
+            }
+            Self::Picker(Picker::Sheet) => Some(Space::S4),
             Self::Tooltip(Tooltip::Brief)
             | Self::Dialog
             | Self::Card
@@ -270,6 +271,11 @@ pub fn tint(theme: &ArtisanTheme, tone: Tone) -> Oklch {
 #[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
     Style::new().background_paint(Depth::Frame.paint(theme, theme.colors.frame))
+}
+
+#[must_use]
+pub fn stack_shadow(theme: &ArtisanTheme) -> Style {
+    Style::new().shadows(soft(theme, Cast::STACK))
 }
 
 #[must_use]

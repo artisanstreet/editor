@@ -378,7 +378,11 @@ impl PickerState {
             .into_iter()
             .filter(|choice| {
                 choice.semantic != artisan_api::ChoiceSemantic::Default
-                    || matches!(choice.binding, artisan_api::ConfigBinding::Context(_))
+                    || matches!(
+                        choice.binding,
+                        artisan_api::ConfigBinding::Context(_)
+                            | artisan_api::ConfigBinding::Compaction(_)
+                    )
             })
             .map(|choice| {
                 let description = if choice.hidden {

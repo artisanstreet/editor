@@ -1,8 +1,43 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 const FRAME_VERSION: u8 = 1;
 const HEADER_BYTES: usize = 4;
 const MAX_FRAME_BYTES: usize = 262_144;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DirectTicketHash([u8; 32]);
+
+impl std::fmt::Debug for DirectTicketHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DirectTicketHash(..)")
+    }
+}
+
+impl DirectTicketHash {
+    #[must_use]
+    pub fn from_ticket(ticket: &str) -> Self {
+        Self(Sha256::digest(ticket).into())
+    }
+
+    #[must_use]
+    pub fn into_payload(self) -> Vec<u8> {
+        self.0.to_vec()
+    }
+
+    #[must_use]
+    pub fn to_hex(self) -> String {
+        hex::encode(self.0)
+    }
+}
+
+impl TryFrom<&[u8]> for DirectTicketHash {
+    type Error = std::array::TryFromSliceError;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        bytes.try_into().map(Self)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameKind {

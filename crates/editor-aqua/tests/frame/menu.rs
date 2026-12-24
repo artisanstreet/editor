@@ -15,6 +15,7 @@ fn theme_flips_without_closing_the_menu() {
 #[test]
 fn leaving_actions_close_the_menu_and_report_their_effect() {
     for (spot, effect) in [
+        (Spot::Commands, Some(Effect::OpenPalette)),
         (Spot::Settings, Some(Effect::OpenSettings)),
         (Spot::SignOut, Some(Effect::SignOut)),
         (Spot::Identity, Some(Effect::OpenAccount)),

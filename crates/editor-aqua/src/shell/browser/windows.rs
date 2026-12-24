@@ -1,4 +1,4 @@
-use super::{Browser, Engine, pick, program_of};
+use super::{Browser, Engine, program_of};
 use windows_registry::{CLASSES_ROOT, CURRENT_USER, Key, LOCAL_MACHINE};
 
 const CLIENTS: &str = r"Software\Clients\StartMenuInternet";
@@ -85,7 +85,7 @@ fn handler(id: &str) -> Option<Browser> {
     })
 }
 
-pub(crate) fn resolve(preferred: Option<&str>) -> Option<Browser> {
+pub(crate) fn candidates() -> (Vec<Browser>, Option<String>) {
     let default = present(CURRENT_USER.open(CHOICE), CHOICE)
         .and_then(|choice| present(choice.get_string("ProgId"), CHOICE));
     let mut browsers = installed();
@@ -100,5 +100,5 @@ pub(crate) fn resolve(preferred: Option<&str>) -> Option<Browser> {
     if !known && let Some(browser) = default.as_deref().and_then(handler) {
         browsers.push(browser);
     }
-    pick(browsers, preferred, default.as_deref())
+    (browsers, default)
 }

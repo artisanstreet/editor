@@ -45,18 +45,6 @@ impl std::ops::Deref for Heatmap {
         &self.0
     }
 }
-impl Heatmap {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        use crate::ui::rich::kit::{retained_optional, retained_strings, retained_vec};
-        size_of::<Self>()
-            + size_of::<HeatmapData>()
-            + retained_strings(&self.x)
-            + retained_strings(&self.y)
-            + retained_vec(&self.values)
-            + self.values.iter().map(retained_vec).sum::<usize>()
-            + retained_optional(self.unit.as_ref())
-    }
-}
 impl TryFrom<HeatmapSpec> for Heatmap {
     type Error = String;
     fn try_from(spec: HeatmapSpec) -> Result<Self, String> {

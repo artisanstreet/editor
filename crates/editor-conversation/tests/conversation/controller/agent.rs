@@ -107,6 +107,7 @@ fn scrolling_up_into_a_subagent_task_stops_following_the_tail() {
         &mut conversation,
         &mut core,
         Completion::Page {
+            validated: None,
             origin: thread,
             fetch: Fetch::Tail,
             asked: Instant::now(),
@@ -131,6 +132,7 @@ fn scrolling_up_into_a_subagent_task_stops_following_the_tail() {
         &mut conversation,
         &mut core,
         Completion::Page {
+            validated: None,
             origin: scoped,
             fetch: Fetch::Tail,
             asked: Instant::now(),

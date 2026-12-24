@@ -14,7 +14,7 @@ doctest = false
 thiserror.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
 crossbeam-channel.workspace = true
 diagnostics.workspace = true
 rodio.workspace = true
@@ -39,6 +39,10 @@ test-support.workspace = true
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 futures.workspace = true
 pulseaudio.workspace = true
+rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dev-dependencies]
+tempfile.workspace = true
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(all(unix, not(target_vendor = "apple")))))'.dependencies]
 cpal.workspace = true

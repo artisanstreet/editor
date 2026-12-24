@@ -226,6 +226,33 @@ pub enum DiscardSkillError {
     },
 }
 
+impl AdoptSkillError {
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Adopt { .. } => ErrorClass::Conflict,
+            Self::Reconcile { source, .. } => source.class(),
+            Self::Bump { source, .. } => error::setting(&source.cause),
+            Self::Customisation { .. } | Self::Homes { .. } | Self::Catalog { .. } => {
+                ErrorClass::Internal
+            }
+        }
+    }
+}
+
+impl DiscardSkillError {
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Discard { .. } => ErrorClass::Conflict,
+            Self::Bump { source, .. } => error::setting(&source.cause),
+            Self::Customisation { .. } | Self::Homes { .. } | Self::Catalog { .. } => {
+                ErrorClass::Internal
+            }
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PackSkillsError {
     #[error("read the skills Artisan manages")]
@@ -402,6 +429,38 @@ pub enum MarketplaceSearchError {
         #[source]
         source: forge_engines::SearchSkillsError,
     },
+}
+
+impl MarketplaceSearchError {
+    #[must_use]
+    pub const fn class(&self) -> ErrorClass {
+        match self {
+            Self::Search { .. } => ErrorClass::Conflict,
+        }
+    }
+}
+
+impl MarketplaceInstallError {
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Fetch { source, .. } => match **source {
+                forge_engines::FetchSkillError::NotListing { .. } => ErrorClass::BadRequest,
+                forge_engines::FetchSkillError::NoRepository { .. }
+                | forge_engines::FetchSkillError::NoSkill { .. } => ErrorClass::NotFound,
+                forge_engines::FetchSkillError::Reach { .. }
+                | forge_engines::FetchSkillError::TooLarge { .. }
+                | forge_engines::FetchSkillError::Download { .. }
+                | forge_engines::FetchSkillError::Unpack { .. } => ErrorClass::Conflict,
+                forge_engines::FetchSkillError::Task { .. }
+                | forge_engines::FetchSkillError::Search { .. } => ErrorClass::Internal,
+            },
+            Self::Install { source, .. } => source.class(),
+            Self::Staging { .. } | Self::StagingTask { .. } | Self::Catalog { .. } => {
+                ErrorClass::Internal
+            }
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -769,12 +828,16 @@ impl Extensions {
         &self,
         query: &str,
     ) -> Result<Vec<artisan_api::Listing>, MarketplaceSearchError> {
-        forge_engines::search_skills(self.engines().http(), forge_engines::SKILLS_SH_URL, query)
-            .await
-            .map_err(|source| MarketplaceSearchError::Search {
-                query: query.to_owned(),
-                source,
-            })
+        forge_engines::search_skills(
+            self.engines().http(),
+            &self.engines().marketplace().search,
+            query,
+        )
+        .await
+        .map_err(|source| MarketplaceSearchError::Search {
+            query: query.to_owned(),
+            source,
+        })
     }
 
     pub async fn marketplace_install(
@@ -783,7 +846,13 @@ impl Extensions {
     ) -> Result<Vec<CatalogSkill>, MarketplaceInstallError> {
         let staging = marketplace_staging(self.data_dir().join("marketplace"), id).await?;
         let scratch = staging.path().to_path_buf();
-        let installed = match forge_engines::fetch_skill(self.engines().http(), id, &scratch).await
+        let installed = match forge_engines::fetch_skill(
+            self.engines().http(),
+            &self.engines().marketplace().archives,
+            id,
+            &scratch,
+        )
+        .await
         {
             Ok(folder) => self
                 .install_skill(folder, false)

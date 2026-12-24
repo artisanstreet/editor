@@ -1,6 +1,6 @@
 use artisan_api::{
     Approval, ApprovalRequest, BlobHash, Collection, Decision, FileOp, Item, ItemKind, NoticeKind,
-    QuestionAnswer, TextContent, ToolKind,
+    QuestionAnswer, TextContent, ToolBody, ToolKind,
 };
 
 pub trait ResidentBytes {
@@ -32,12 +32,21 @@ impl ResidentBytes for TextContent {
     }
 }
 
+impl ResidentBytes for ToolBody {
+    fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Full(text) => text.resident_bytes(),
+            Self::Elided { shown, .. } => shown.capacity(),
+        }
+    }
+}
+
 fn optional(value: Option<&String>) -> usize {
     value.map_or(0, String::capacity)
 }
 
-fn payload(value: Option<&TextContent>) -> usize {
-    value.map_or(0, TextContent::resident_bytes)
+fn payload<T: ResidentBytes>(value: Option<&T>) -> usize {
+    value.map_or(0, T::resident_bytes)
 }
 
 fn approval(value: Option<&Approval>) -> usize {
@@ -98,10 +107,35 @@ impl ResidentBytes for ToolKind {
                         .map(|target| target.0.capacity())
                         .sum::<usize>()
             }
-            Self::Workflow { name, input } => optional(name.as_ref()) + payload(input.as_ref()),
+            Self::Workflow {
+                name,
+                input,
+                progress,
+            } => {
+                optional(name.as_ref())
+                    + payload(input.as_ref())
+                    + progress.as_ref().map_or(0, workflow_bytes)
+            }
             Self::Other { name, input } => name.capacity() + payload(input.as_ref()),
         }
     }
+}
+
+fn workflow_bytes(progress: &artisan_api::WorkflowProgress) -> usize {
+    let agents = |agents: &Vec<artisan_api::WorkflowAgent>| {
+        agents.capacity() * size_of::<artisan_api::WorkflowAgent>()
+            + agents
+                .iter()
+                .map(|agent| agent.label.capacity())
+                .sum::<usize>()
+    };
+    progress.phases.capacity() * size_of::<artisan_api::WorkflowPhase>()
+        + progress
+            .phases
+            .iter()
+            .map(|phase| phase.title.capacity() + agents(&phase.agents))
+            .sum::<usize>()
+        + agents(&progress.unphased)
 }
 
 fn notice_bytes(kind: &NoticeKind) -> usize {

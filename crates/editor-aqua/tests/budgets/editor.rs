@@ -6,6 +6,7 @@ use aqua_core::{InputEvent, Point, ScrollDelta};
 use aqua_protocol::AccessTreeUpdate;
 use artisan_api::{LiveTarget, ThreadId};
 use editor_aqua::core::diagnostics::rebuild_stats::take_tally;
+use editor_aqua::core::host::ReadStanding;
 use editor_aqua::core::{EditorFiles, HostId, Screen, hosts, runtime::runtime};
 use editor_aqua::qualification::fixture::{Fixture, ForgeServer};
 use editor_aqua::qualification::observation::Observation;
@@ -39,6 +40,13 @@ impl Frame {
             && self.requested == 0
             && !self.animating
             && self.access_published == 0
+    }
+}
+
+const fn read_once(standing: ReadStanding) -> bool {
+    match standing {
+        ReadStanding::Due | ReadStanding::Reading => false,
+        ReadStanding::Fresh | ReadStanding::Stale | ReadStanding::RetryAt(_) => true,
     }
 }
 
@@ -300,9 +308,14 @@ impl Editor {
             let caught_up = self.app.shell.core.host(&self.host).is_some_and(|host| {
                 host.is_live()
                     && !host.has_requests_in_flight()
-                    && host.projects.keys().all(|project| {
-                        host.repository_checked(project) && host.project_icon_checked(project)
-                    })
+                    && host
+                        .projects
+                        .keys()
+                        .filter(|project| !project.is_scratch())
+                        .all(|project| {
+                            read_once(host.repository_standing(project))
+                                && read_once(host.project_icon_standing(project))
+                        })
             }) && self.app.shell.core.pending_work() == 0;
             let done = caught_up
                 && observed
@@ -349,8 +362,10 @@ impl Editor {
                 &mut self.app,
                 self.id,
                 &InputEvent::Scroll {
+                    source: aqua_core::ScrollSource::Wheel,
+                    phase: aqua_core::ScrollPhase::NotReported,
                     at,
-                    delta: ScrollDelta {
+                    delta: ScrollDelta::Pixels {
                         x: 0.0,
                         y: lines * 16.0,
                     },

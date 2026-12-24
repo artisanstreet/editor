@@ -62,6 +62,7 @@ fn a_parked_thread_counts_its_streaming_text() {
         view,
         projections: std::mem::take(&mut conversation.projections),
         row_heights: std::mem::take(&mut conversation.row_heights),
+        _hold: None,
     };
     assert!(parked.bytes() >= streamed.len(), "{}", parked.bytes());
 }

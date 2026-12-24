@@ -480,6 +480,121 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
     }
 }
 
+fn attach_notice(
+    owner: &mut editor_aqua::composer::view::ComposerOwner,
+    core: &mut editor_aqua::core::Core,
+    what: &str,
+) -> String {
+    let assets = aqua::images::ImageAssets::default();
+    test_support::wait::wait_for(what, test_support::wait::LIVENESS, || {
+        owner.drain_async(core, &assets);
+        owner
+            .controller
+            .borrow()
+            .notice
+            .as_ref()
+            .map(|problem| problem.headline().to_owned())
+    })
+}
+
+#[test]
+fn files_chosen_with_the_attach_button_are_checked_before_they_are_sent() {
+    use artisan_api::tls::{Identity, fingerprint};
+    use editor_aqua::composer::controller::ComposerTarget;
+    use editor_aqua::composer::view::{ComposerAction, ComposerEffect};
+    use editor_aqua::core::{ForgeClient, HostConfig, HostId, HostKind};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
+    let identity = Identity::generate("composer-test").unwrap();
+    let fingerprint = fingerprint(identity.certificate_der().unwrap().as_ref());
+    let forge = test_support::net::SilentListener::bind();
+    let address = forge.address().to_string();
+    let client = ForgeClient::new(&address, &fingerprint, &identity).unwrap();
+    let id = HostId("attach-host".into());
+    let config = HostConfig {
+        id: id.clone(),
+        name: "Forge".into(),
+        address,
+        fingerprint,
+        kind: HostKind::Remote,
+    };
+    test_support::editor::core::connect_client(&mut core, &config, client);
+    let instance = core.host(&id).unwrap().instance();
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
+    let mut owner = editor_aqua::composer::view::ComposerOwner::new(
+        &core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: id,
+            project: None,
+        },
+        std::rc::Rc::new(|_| {}),
+    );
+    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    let assets = aqua::images::ImageAssets::default();
+    owner.drain_async(&mut core, &assets);
+    let generation = owner.controller.borrow().generation();
+
+    let (effects, _) = owner.dispatch_with_change(&mut core, ComposerAction::ChooseFiles, None);
+    assert!(matches!(
+        effects.as_slice(),
+        [ComposerEffect::ChooseFiles { instance: asked, generation: draft }]
+            if *asked == instance && *draft == generation
+    ));
+
+    let oversized = directory.path().join("huge.bin");
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len(editor_aqua::composer::file_upload::MAX_FILE_BYTES as u64 + 1)
+        .unwrap();
+    assert!(
+        !owner
+            .dispatch_with_change(
+                &mut core,
+                ComposerAction::PickedPaths {
+                    paths: vec![oversized.clone()],
+                    instance,
+                    generation: generation.wrapping_add(1),
+                },
+                None,
+            )
+            .1,
+        "files chosen for an earlier draft are left alone"
+    );
+    assert!(
+        owner
+            .dispatch_with_change(
+                &mut core,
+                ComposerAction::PickedPaths {
+                    paths: vec![oversized],
+                    instance,
+                    generation,
+                },
+                None,
+            )
+            .1
+    );
+    let headline = attach_notice(&mut owner, &mut core, "the oversized file to be refused");
+    assert_eq!(
+        headline,
+        "Couldn't attach huge.bin. A file can be at most 32 MB."
+    );
+
+    owner.controller.borrow_mut().notice = None;
+    owner.dispatch_with_change(
+        &mut core,
+        ComposerAction::PickedPaths {
+            paths: vec![directory.path().join("gone.txt")],
+            instance,
+            generation,
+        },
+        None,
+    );
+    let headline = attach_notice(&mut owner, &mut core, "the missing file to be reported");
+    assert_eq!(headline, "Couldn't read gone.txt. Try again.");
+}
+
 #[test]
 fn strip_prioritizes_parked_then_unclosed_note_then_goal() {
     use editor_aqua::composer::goal_strip::{
@@ -543,23 +658,26 @@ fn special_command_token_is_atomic_and_only_recognized_at_start() {
     use editor_aqua::ui::text::editor::{Editor, Mode};
     use editor_aqua::ui::theme::ArtisanTheme;
     let mentions = Mentions::default();
-    let tokenizer = mentions.tokenizer(ArtisanTheme::for_mode(
-        editor_aqua::ui::theme::ThemeMode::Dark,
-    ));
+    let tokenizer = mentions.tokenizer(
+        ArtisanTheme::for_mode(editor_aqua::ui::theme::ThemeMode::Dark),
+        std::rc::Rc::default(),
+    );
     let mut editor = Editor::new("/goal ship", Mode::Prompt);
     editor.set_styled_tokenizer(Some(tokenizer));
     editor.set_selection(5..5, false);
     editor.delete_toward(false, false);
     assert_eq!(editor.text(), " ship");
     assert_eq!(
-        mentions.tokenizer(ArtisanTheme::for_mode(
-            editor_aqua::ui::theme::ThemeMode::Dark
-        ))("see /goal later"),
+        mentions.tokenizer(
+            ArtisanTheme::for_mode(editor_aqua::ui::theme::ThemeMode::Dark),
+            std::rc::Rc::default()
+        )("see /goal later"),
         <[editor_aqua::ui::text::StyledToken; 0]>::default()
     );
-    let compact_tokens = mentions.tokenizer(ArtisanTheme::for_mode(
-        editor_aqua::ui::theme::ThemeMode::Dark,
-    ))("/compact\n\nkeep going");
+    let compact_tokens = mentions.tokenizer(
+        ArtisanTheme::for_mode(editor_aqua::ui::theme::ThemeMode::Dark),
+        std::rc::Rc::default(),
+    )("/compact\n\nkeep going");
     assert_eq!(compact_tokens.len(), 1);
     assert_eq!(compact_tokens[0].range, 0..8);
 }

@@ -45,6 +45,8 @@ const STANDARD: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
 const GENTLE: CubicBezier = CubicBezier::new(0.45, 0.0, 0.55, 1.0);
 
 pub const SCREEN: &str = "lost-screen";
+pub(crate) const COVER: &str = "lost-cover";
+pub(crate) const BODY: &str = "workspace-body";
 pub const WORDMARK: &str = "lost-wordmark";
 pub const GEAR: &str = "lost-settings";
 pub const FIX: &str = "lost-fix";
@@ -69,6 +71,14 @@ pub enum Reach {
 pub struct Workspace {
     pub(crate) opacity: f32,
     pub(crate) scale: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Uncovered,
+    Leaving,
+    Alone,
+    Returning,
 }
 
 impl Phase {
@@ -120,8 +130,13 @@ impl Phase {
     }
 
     #[must_use]
-    pub(crate) const fn covers(self) -> bool {
-        matches!(self, Self::Away { .. } | Self::Returning { .. })
+    pub(crate) fn standing(self, now: Instant, reduced: bool) -> Standing {
+        match self {
+            Self::Connected | Self::Suspect { .. } => Standing::Uncovered,
+            Self::Away { .. } if self.workspace(now, reduced).is_some() => Standing::Leaving,
+            Self::Away { .. } => Standing::Alone,
+            Self::Returning { .. } => Standing::Returning,
+        }
     }
 
     #[must_use]
@@ -238,9 +253,16 @@ pub fn slices(origin: f32, width: f32, scale: f32, ink: impl Fn(f32) -> f32) -> 
     slices
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Presentation {
+    phase: Phase,
+    drawn_at: Instant,
+}
+
 #[derive(Debug, Default)]
 pub struct LostScreen {
-    phase: Option<Phase>,
+    presented: Option<Presentation>,
+    built: Option<Standing>,
     ever_live: bool,
     settings: Rc<Cell<bool>>,
     fix: Rc<RefCell<Option<(HostId, Fix)>>>,
@@ -324,43 +346,56 @@ impl LostScreen {
         if matches!(
             core.workspace_screen(),
             Screen::Computers | Screen::RemoteDesktop { .. }
-        ) {
-            self.phase = Some(Phase::Connected);
+        ) || (!self.ever_live && core.opening_saved_conversation())
+        {
+            self.reset();
             return Phase::Connected;
         }
         let reach = reach(core);
         self.ever_live |= reach == Reach::Live;
         let warm = self.ever_live || has_warm_connecting_host(core);
-        let phase = self
-            .phase
-            .unwrap_or(Phase::Connected)
-            .next(reach, warm, now, reduced);
-        self.phase = Some(phase);
+        let phase = self.phase().next(reach, warm, now, reduced);
+        self.presented = Some(Presentation {
+            phase,
+            drawn_at: now,
+        });
         phase
     }
 
     pub(crate) const fn reset(&mut self) {
-        self.phase = None;
+        self.presented = None;
+        self.built = None;
+    }
+
+    pub(crate) const fn build(&mut self, standing: Standing) {
+        self.built = Some(standing);
+    }
+
+    #[must_use]
+    pub(crate) const fn built(&self) -> Option<Standing> {
+        self.built
     }
 
     #[must_use]
     fn phase(&self) -> Phase {
-        self.phase.unwrap_or(Phase::Connected)
+        self.presented.map_or(Phase::Connected, |view| view.phase)
     }
 
-    pub fn dispatch(&mut self, core: &mut Core) {
+    pub fn dispatch(&mut self, core: &mut Core) -> bool {
         if self.settings.replace(false) {
             core.navigate(Screen::Settings(SettingsPage::General));
         }
-        let fix = self.fix.borrow_mut().take();
+        let Some((host, fix)) = self.fix.borrow_mut().take() else {
+            return false;
+        };
         match fix {
-            Some((host, Fix::UpdateForge)) => {
+            Fix::UpdateForge => {
                 if let Some(host) = core.host_mut(&host) {
                     host.update_forge();
                 }
             }
-            Some((_, Fix::UpdateEditor)) => self.update_editor(core),
-            Some((host, Fix::PairAgain)) => {
+            Fix::UpdateEditor => self.update_editor(core),
+            Fix::PairAgain => {
                 self.pairing = None;
                 match core.pair_again(&host) {
                     Ok(PairAgain::Pairing) => {}
@@ -377,8 +412,8 @@ impl LostScreen {
                     }
                 }
             }
-            None => {}
         }
+        true
     }
 
     #[cfg(target_os = "ios")]
@@ -417,8 +452,14 @@ impl LostScreen {
     }
 
     #[must_use]
-    pub(crate) fn deadline(&self, now: Instant, reduced: bool) -> Option<Instant> {
-        self.phase().deadline(now, reduced)
+    pub(crate) fn deadline(&self, reduced: bool) -> Option<Instant> {
+        let view = self.presented?;
+        view.phase.deadline(view.drawn_at, reduced)
+    }
+
+    #[must_use]
+    pub(crate) fn needs_redraw(&self, now: Instant, reduced: bool) -> bool {
+        self.animating(reduced) || self.deadline(reduced).is_some_and(|due| now >= due)
     }
 
     #[must_use]
@@ -477,7 +518,7 @@ impl LostScreen {
         if gear > 0.0 {
             layer = layer.child(self.gear(cover.theme, gear));
         }
-        layer.build().debug_selector(SCREEN)
+        layer.build().with_key(COVER).debug_selector(SCREEN)
     }
 
     fn gear(&self, theme: &ArtisanTheme, shown: f32) -> Element {
@@ -536,6 +577,8 @@ fn has_warm_connecting_host(core: &Core) -> bool {
 
 const BACK: &str = "We're doing everything we can to get it back online.";
 const RECONNECT: &str = "We'll reconnect as soon as it's back online.";
+const REMOVED: &str = "Sign in on that computer to add it again.";
+const OVER_QUOTA: &str = "Your account has used all of this month's remote data.";
 
 fn stuck(core: &Core) -> Option<(&HostData, Outage)> {
     fn outage(host: &HostData) -> Option<(&HostData, Outage)> {
@@ -620,6 +663,14 @@ fn advise(
         Outage::ForgeStalled => advice("Forge isn't answering.".to_owned(), BACK, None),
         Outage::MachineOffline { machine } => {
             advice(format!("{machine} is offline."), RECONNECT, None)
+        }
+        Outage::MachineRemoved { machine } => advice(
+            format!("{machine} was removed from your account."),
+            REMOVED,
+            None,
+        ),
+        Outage::OverQuota { machine } => {
+            advice(format!("{machine} can't be reached."), OVER_QUOTA, None)
         }
     }
 }

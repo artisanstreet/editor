@@ -6,6 +6,7 @@ fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
         head: 77,
         forge_version: "prefetch".into(),
         desktop: artisan_api::desktop::Support::Unreported,
+        platform: artisan_api::platform::Platform::Unreported,
         protocol: artisan_api::PROTOCOL_VERSION,
         projects: Vec::new(),
         threads: Vec::new(),
@@ -28,6 +29,7 @@ fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
         .port();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let client = ForgeClient {
+        name: ForgeName::Unnamed,
         http: reqwest::Client::new(),
         transport: Transport::Direct(format!("https://127.0.0.1:{closed_port}")),
         initial_state: Arc::new(std::sync::Mutex::new(InitialState::Pending(rx))),

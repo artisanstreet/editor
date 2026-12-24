@@ -81,8 +81,10 @@ expression: "replay(\"decline\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch b.txt",
+                    command: Full(
+                        Inline(
+                            "touch b.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -104,8 +106,10 @@ expression: "replay(\"decline\")"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch b.txt",
+                    command: Full(
+                        Inline(
+                            "touch b.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -119,16 +123,20 @@ expression: "replay(\"decline\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "touch b.txt",
+                            command: Full(
+                                Inline(
+                                    "touch b.txt",
+                                ),
                             ),
                             cwd: Some(
                                 "/work",
                             ),
                         },
                         reason: Some(
-                            Inline(
-                                "May I run the exact requested command `touch b.txt`?",
+                            Full(
+                                Inline(
+                                    "May I run the exact requested command `touch b.txt`?",
+                                ),
                             ),
                         ),
                         options: [
@@ -150,8 +158,10 @@ expression: "replay(\"decline\")"
             status: Declined,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch b.txt",
+                    command: Full(
+                        Inline(
+                            "touch b.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -165,16 +175,20 @@ expression: "replay(\"decline\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "touch b.txt",
+                            command: Full(
+                                Inline(
+                                    "touch b.txt",
+                                ),
                             ),
                             cwd: Some(
                                 "/work",
                             ),
                         },
                         reason: Some(
-                            Inline(
-                                "May I run the exact requested command `touch b.txt`?",
+                            Full(
+                                Inline(
+                                    "May I run the exact requested command `touch b.txt`?",
+                                ),
                             ),
                         ),
                         options: [
@@ -206,8 +220,10 @@ expression: "replay(\"decline\")"
             status: Declined,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "touch b.txt",
+                    command: Full(
+                        Inline(
+                            "touch b.txt",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -221,16 +237,20 @@ expression: "replay(\"decline\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "touch b.txt",
+                            command: Full(
+                                Inline(
+                                    "touch b.txt",
+                                ),
                             ),
                             cwd: Some(
                                 "/work",
                             ),
                         },
                         reason: Some(
-                            Inline(
-                                "May I run the exact requested command `touch b.txt`?",
+                            Full(
+                                Inline(
+                                    "May I run the exact requested command `touch b.txt`?",
+                                ),
                             ),
                         ),
                         options: [

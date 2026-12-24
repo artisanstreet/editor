@@ -1,7 +1,7 @@
 # Simple Icons marks — license attestation
 
 Scope: `crates/editor-assets/svg/simple-icons/*` (bitbucket, codeberg, gitea,
-sourcehut, meituan, xiaomi).
+sourcehut, meituan, xiaomi, apple, linux, windows11).
 
 Evidence for the first four: each legacy source component
 (`modules/frontend/src/lib/vcs/marks/<host>.svelte`) carries the doc comment
@@ -19,3 +19,7 @@ as in the legacy frontend.
 `meituan.svg` and `xiaomi.svg` (2026-10-20) come from the `simple-icons` npm package (CC0),
 with their `<title>` dropped and `fill="currentColor"` added; they identify the
 labs of models in the model menu.
+
+`apple.svg`, `linux.svg` and `windows11.svg` (2026-12-20) come from the `simple-icons` npm
+package 16.41.0 (CC0), prepared the same way; they mark the operating system a computer runs
+in the computer pickers.

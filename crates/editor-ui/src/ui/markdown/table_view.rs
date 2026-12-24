@@ -30,7 +30,9 @@ pub(super) fn render(
     let rows = std::iter::once(&table.header).chain(&table.rows);
     let total_rows = table.rows.len() + 1;
     for (row, cells) in rows.enumerate() {
-        let mut grid = ui::Container::row().width(Length::Pct(100.0));
+        let mut grid = ui::Container::row()
+            .width(Length::Pct(100.0))
+            .style(Style::new().wrap(true));
         for (column, alignment) in table.alignments.iter().enumerate() {
             let align = match alignment {
                 TableAlignment::Unset | TableAlignment::Left => aqua_ui::AlignItems::START,
@@ -39,7 +41,8 @@ pub(super) fn render(
             };
             let mut style = Style::new()
                 .width(Length::Pct(width))
-                .min_width(Length::Px(0.0))
+                .min_width(Length::Px(152.0))
+                .flex_grow(1.0)
                 .align(align)
                 .padding_insets(Insets {
                     left: if column > 0 {
@@ -77,17 +80,18 @@ pub(super) fn render(
                 let mut order = prefix.to_vec();
                 order.push(row as u64);
                 order.push(column as u64);
-                let source = sources.leaf(order, if column == 0 { "\n" } else { "\t" });
-                let leaf = interactive_leaf(
-                    &value.spans,
-                    body,
-                    source,
-                    LeafKind::TableCell { header: row == 0 },
-                    Vec::new(),
-                )
-                .map_err(PresenterError::Inline)?;
-                sources.collected.push(leaf.source);
-                cell = cell.child(leaf.element);
+                let separator = if column == 0 { "\n" } else { "\t" };
+                let prepared = sources.inline(&value.spans, theme, order, separator);
+                cell = cell.child(
+                    interactive_leaf(
+                        prepared,
+                        body,
+                        sources.document,
+                        LeafKind::TableCell { header: row == 0 },
+                        Vec::new(),
+                    )
+                    .map_err(PresenterError::Inline)?,
+                );
             }
             let role = match row {
                 0 => Role::ColumnHeader,

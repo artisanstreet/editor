@@ -1,5 +1,7 @@
+pub(crate) mod nested;
 mod shown;
 
+use self::nested::Nested;
 use self::shown::Shown;
 use crate::Hub;
 use crate::beneath::{self, Directory, OpenBeneathError, OpenRootError, Placed, Relative};
@@ -145,6 +147,17 @@ impl Written {
                 from_home: true,
             },
         ))
+    }
+
+    fn unescaped(&self) -> Option<Self> {
+        if has_scheme(&self.path, "file://") {
+            return None;
+        }
+        let path = percent_decoded(&self.path);
+        (path != self.path).then_some(Self {
+            path,
+            from_home: self.from_home,
+        })
     }
 }
 
@@ -511,6 +524,51 @@ impl Access {
             })
     }
 
+    fn open_written(
+        &self,
+        written: &Written,
+        folder: &Path,
+        host: &Host,
+    ) -> Result<Shown, ResourceError> {
+        let unescaped = written.unescaped();
+        let spellings = || std::iter::once(written).chain(unescaped.as_ref());
+        for spelling in spellings() {
+            match self.open_shown(&host_path(spelling, folder, host)?) {
+                Err(ResourceError::Missing) => {}
+                opened => return opened,
+            }
+        }
+        for spelling in spellings() {
+            match self.open_nested(spelling, folder, host) {
+                Err(ResourceError::Missing) => {}
+                opened => return opened,
+            }
+        }
+        Err(ResourceError::Missing)
+    }
+
+    fn open_nested(
+        &self,
+        written: &Written,
+        folder: &Path,
+        host: &Host,
+    ) -> Result<Shown, ResourceError> {
+        let path = Path::new(&written.path);
+        if written.from_home
+            || path.is_absolute()
+            || host_path(written, folder, host)? != folder.join(path)
+        {
+            return Err(ResourceError::Missing);
+        }
+        match nested::find(folder, path) {
+            Nested::Only(found) => self.open_shown(&found),
+            unsettled @ (Nested::Nowhere | Nested::Several | Nested::TooManyFolders) => {
+                tracing::debug!(path = %path.display(), ?unsettled, "no single file in the thread's folder matches the link");
+                Err(ResourceError::Missing)
+            }
+        }
+    }
+
     fn open_shown(&self, live: &Path) -> Result<Shown, ResourceError> {
         let scoped = self.locate(live).and_then(|located| {
             self.open(&located)
@@ -780,7 +838,7 @@ impl Hub {
             .thread_folder(thread)
             .await
             .map_err(ResourceError::Folder)?;
-        let live = host_path(written, &folder, &HOST);
+        let written = written.clone();
         let hub = self.clone();
         tokio::task::spawn_blocking(move || {
             if let Some(kept) = snapshot.as_deref() {
@@ -790,7 +848,9 @@ impl Hub {
                     Err(error) => return Err(error),
                 }
             }
-            let opened = hub.resource_access(&folder).open_shown(&live?)?;
+            let opened = hub
+                .resource_access(&folder)
+                .open_written(&written, &folder, &HOST)?;
             match snapshot.as_deref().filter(|_| keep_at_view) {
                 Some(target) => read(opened.keep_at_view(target)?),
                 None => read(opened),
@@ -836,13 +896,16 @@ impl Hub {
             let targets = shown.into_iter().filter_map(|written| {
                 hub.store()
                     .resource_snapshot_target(&thread, &item, &written.path, written.from_home)
-                    .map(|target| (host_path(&written, &folder, &HOST), target))
+                    .map(|target| (written, target))
             });
-            for (live, target) in targets {
+            for (written, target) in targets {
                 if target.is_file() {
                     continue;
                 }
-                if let Err(error) = live.and_then(|live| access.open_shown(&live)?.capture(&target)) {
+                if let Err(error) = access
+                    .open_written(&written, &folder, &HOST)
+                    .and_then(|mut shown| shown.capture(&target))
+                {
                     tracing::debug!(%thread, %item, "resource not kept: {}", diagnostics::chain(&error));
                 }
             }

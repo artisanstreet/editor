@@ -1,4 +1,4 @@
-use super::{Gateway, GatewayRecordError, Ready, gateway};
+use super::{GatewayRecordError, Health, gateway};
 use reqwest::StatusCode;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,7 +39,7 @@ pub enum HealthError {
     },
 }
 
-pub async fn health(data: &Path) -> Result<Gateway, HealthError> {
+pub async fn health(data: &Path) -> Result<Health, HealthError> {
     let gateway = gateway(data)
         .map_err(|source| HealthError::Record {
             data: data.to_owned(),
@@ -64,9 +64,8 @@ pub async fn health(data: &Path) -> Result<Gateway, HealthError> {
         })?;
     match response.status() {
         StatusCode::OK => response
-            .json::<Ready>()
+            .json::<Health>()
             .await
-            .map(|ready| ready.gateway)
             .map_err(|source| HealthError::Decode { control, source }),
         StatusCode::UNAUTHORIZED => Err(HealthError::Unauthorized { control }),
         StatusCode::SERVICE_UNAVAILABLE => {

@@ -63,7 +63,13 @@ pub struct StyledToken {
     pub range: Range<usize>,
     pub color: Option<crate::ui::theme::Oklch>,
     pub font_weight: Option<aqua_text::FontWeight>,
-    pub glyph: Option<editor_assets::AssetId>,
+    pub glyph: Option<TokenGlyph>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenGlyph {
+    Icon(editor_assets::AssetId),
+    Image(aqua_core::ImageRef),
 }
 
 pub type Tokenizer = Rc<dyn Fn(&str) -> Vec<TokenRange>>;
@@ -231,6 +237,10 @@ impl Editor {
     pub fn set_styled_tokenizer(&mut self, tokenizer: Option<StyledTokenizer>) {
         self.tokenizer = tokenizer;
         *self.token_cache.get_mut() = None;
+    }
+    pub fn retokenize(&mut self) {
+        *self.token_cache.get_mut() = None;
+        self.paint_revision = self.paint_revision.wrapping_add(1);
     }
     pub fn styled_tokens(&self) -> Vec<StyledToken> {
         if let Some(tokens) = self.token_cache.borrow().as_ref() {
@@ -809,11 +819,7 @@ impl Editor {
         let target = if word {
             let boundaries = aqua_text::navigation::WordBoundaries::new(&self.text);
             if forward {
-                boundaries.next(
-                    &self.text,
-                    cursor,
-                    aqua_text::navigation::WordBehavior::platform(),
-                )
+                boundaries.next(&self.text, cursor, word_behavior())
             } else {
                 boundaries.previous(&self.text, cursor)
             }
@@ -906,10 +912,15 @@ impl Editor {
             self.select_to(index);
         } else {
             self.selection = if unit == aqua_text::navigation::SelectionUnit::Word {
-                aqua_text::navigation::WordBoundaries::new(&self.text)
-                    .selection_range(unit, &self.text, index, false)
+                aqua_text::navigation::WordBoundaries::new(&self.text).selection_range(
+                    unit,
+                    &self.text,
+                    index,
+                    false,
+                    word_behavior(),
+                )
             } else {
-                unit.range_at(&self.text, index)
+                unit.range_at(&self.text, index, word_behavior())
             };
             self.reversed = false;
             self.anchor = None;
@@ -924,8 +935,13 @@ impl Editor {
         if unit == aqua_text::navigation::SelectionUnit::Character {
             self.select_to(index);
         } else {
-            let target = aqua_text::navigation::WordBoundaries::new(&self.text)
-                .selection_range(unit, &self.text, index, true);
+            let target = aqua_text::navigation::WordBoundaries::new(&self.text).selection_range(
+                unit,
+                &self.text,
+                index,
+                true,
+                word_behavior(),
+            );
             self.reversed = target.start < origin.start;
             self.selection = if self.reversed {
                 target.start..origin.end
@@ -994,11 +1010,7 @@ impl Editor {
                 let target = if word {
                     let boundaries = aqua_text::navigation::WordBoundaries::new(&self.text);
                     if forward {
-                        boundaries.next(
-                            &self.text,
-                            cursor,
-                            aqua_text::navigation::WordBehavior::platform(),
-                        )
+                        boundaries.next(&self.text, cursor, word_behavior())
                     } else {
                         boundaries.previous(&self.text, cursor)
                     }
@@ -1098,6 +1110,10 @@ pub(crate) fn grapheme_prefix(text: &str, max: usize) -> &str {
         model.prev_grapheme(max)
     };
     slice(text, ..end)
+}
+
+fn word_behavior() -> aqua_text::navigation::WordBehavior {
+    aqua_text::navigation::WordBehavior::for_conventions(aqua::keys::conventions())
 }
 
 fn utf16_offset_to_utf8(text: &str, target: usize) -> Option<usize> {

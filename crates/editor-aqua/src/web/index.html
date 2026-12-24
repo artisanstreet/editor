@@ -224,10 +224,23 @@
       computer: "Connecting to your computer",
       reconnecting: "Reconnecting to your computer",
       workspace: "Opening your workspace",
+      "sign-in-returning": "Finishing the sign-in",
+    };
+    const outcomes = {
+      "sign-in-finished": "Signed in. You can close this tab.",
+      "sign-in-failed": "Couldn't sign in. Go back to Artisan and try again.",
+      "sign-in-unclaimed": "Go back to Artisan and start the sign-in again.",
     };
     const presentation = new MutationObserver(async () => {
       const ready = canvas.dataset.startupReady;
       if (!ready) {
+        const outcome = outcomes[canvas.dataset.startupStage];
+        if (outcome) {
+          presentation.disconnect();
+          message.classList.remove("t-shimmer");
+          setStatus(outcome);
+          return;
+        }
         const headline = stages[canvas.dataset.startupStage];
         if (headline) setStatus(headline);
         return;
@@ -243,11 +256,12 @@
       attributes: true,
       attributeFilter: ["data-startup-stage", "data-startup-ready"],
     });
-    import(new URL("./editor_aqua.js", document.baseURI).href)
+    const module = new URL("./editor_aqua.js", document.baseURI);
+    import(module.href)
       .then(async ({ default: initialize, start }) => {
         await initialize();
         canvas.dataset.startupStage = "renderer";
-        await start(canvas);
+        await start(canvas, module);
       })
       .catch(error => {
         presentation.disconnect();

@@ -1,3 +1,4 @@
+mod computers;
 mod login;
 mod logout;
 mod membership;
@@ -33,6 +34,8 @@ pub(crate) enum AccountCommand {
         about = "Sign in and pair this computer, so your Editors and other computers can reach it"
     )]
     Login(LoginArgs),
+    #[command(about = "List the computers on your account", alias = "machines")]
+    Computers,
     #[command(about = "Take this computer off your account")]
     Logout {
         #[arg(long, short, help = "Don't ask to confirm")]
@@ -45,11 +48,6 @@ pub(crate) enum AccountCommand {
     Enroll {
         #[arg(long, help = "Human label for this machine (default: hostname)")]
         label: Option<String>,
-        #[arg(
-            long,
-            help = "Print machine-readable enrollment (code, ids, expiry) instead of human text, for the Editor's binding check"
-        )]
-        json: bool,
         #[arg(long, help = "Replace a removed enrollment with a fresh machine key")]
         replace: bool,
     },
@@ -57,13 +55,7 @@ pub(crate) enum AccountCommand {
         hide = true,
         about = "Poll the enrollment: shows pending/claimed + account when claimed"
     )]
-    Status {
-        #[arg(
-            long,
-            help = "Print machine-readable JSON (stable keys; never secrets) instead of human text, for the Editor's binding check"
-        )]
-        json: bool,
-    },
+    Status,
     #[command(
         hide = true,
         about = "Confirm after explicit local approval of the shown account"
@@ -120,6 +112,8 @@ pub(crate) enum AccountFileError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AccountError {
+    #[error(transparent)]
+    Computers(#[from] computers::ListError),
     #[error(transparent)]
     Show(#[from] membership::ShowError),
     #[error(transparent)]
@@ -335,25 +329,38 @@ fn client(core: Option<&str>) -> Result<forge_http::core::CoreClient, BuildCoreC
     forge_http::core::CoreClient::new(&forge_http::core::core_base_url(core))
 }
 
-pub(crate) fn run(args: &AccountArgs) -> Result<(), AccountError> {
+pub(crate) fn run(args: &AccountArgs, json: bool) -> Result<crate::report::Reply, AccountError> {
+    use crate::report::Reply;
     let core = args.core.as_deref();
     let Some(command) = &args.command else {
-        return Ok(membership::show(core)?);
+        membership::show(core, json)?;
+        return Ok(Reply::Reported);
     };
     match command {
-        AccountCommand::Login(args) => Ok(login(core, args)?),
-        AccountCommand::Logout { yes } => Ok(logout::logout(core, *yes)?),
-        AccountCommand::Enroll {
-            label,
-            json,
-            replace,
-        } => Ok(enroll(core, label.as_deref(), *json, *replace)?),
-        AccountCommand::Status { json } => Ok(status(core, *json)?),
-        AccountCommand::Confirm { yes, account_id } => {
-            Ok(confirm(core, *yes, account_id.as_deref())?)
+        AccountCommand::Computers => {
+            computers::list(core, json)?;
+            return Ok(Reply::Reported);
         }
-        AccountCommand::Sync => Ok(sync_config_now(core)?),
+        AccountCommand::Login(args) => login(core, args)?,
+        AccountCommand::Logout { yes } => logout::logout(core, *yes)?,
+        AccountCommand::Enroll { label, replace } => {
+            enroll(core, label.as_deref(), json, *replace)?;
+            return Ok(Reply::Reported);
+        }
+        AccountCommand::Status => {
+            status(core, json)?;
+            return Ok(Reply::Reported);
+        }
+        AccountCommand::Confirm { yes, account_id } => {
+            confirm(core, *yes, account_id.as_deref(), json)?;
+            return Ok(Reply::Reported);
+        }
+        AccountCommand::Sync => {
+            sync_config_now(core, json)?;
+            return Ok(Reply::Reported);
+        }
     }
+    Ok(Reply::Complete)
 }
 
 fn keyed(path: &Path, account: Account) -> Result<(Account, MachineKeypair), EnrollError> {
@@ -522,6 +529,7 @@ fn confirm(
     core: Option<&str>,
     yes: bool,
     expected_account: Option<&str>,
+    json: bool,
 ) -> Result<(), ConfirmError> {
     let path = account_path()?;
     let (key, enrollment_id) = match load_account(&path)? {
@@ -531,7 +539,11 @@ fn confirm(
             ..
         } => {
             check_expected_account(expected_account, Some(&account_id))?;
-            crate::ui::print(format_args!("Already enrolled as {machine_id}."));
+            if json {
+                crate::report::write(&enrolled_report(&machine_id, Some(&account_id)));
+            } else {
+                crate::ui::print(format_args!("Already enrolled as {machine_id}."));
+            }
             return Ok(());
         }
         Account::Unkeyed | Account::Keyed { .. } => return Err(ConfirmError::NotStarted),
@@ -547,12 +559,14 @@ fn confirm(
         })?;
     let account_id = status.account_id.clone().ok_or(ConfirmError::Unclaimed)?;
     check_expected_account(expected_account, Some(&account_id))?;
-    crate::ui::print(format_args!("Enrollment claimed by account: {account_id}"));
-    if let Some(email) = status.email.as_deref() {
-        crate::ui::print(format_args!("Verified email: {email}"));
-    }
-    if let Some(display_name) = status.display_name.as_deref() {
-        crate::ui::print(format_args!("Display name: {display_name}"));
+    if !json {
+        crate::ui::print(format_args!("Enrollment claimed by account: {account_id}"));
+        if let Some(email) = status.email.as_deref() {
+            crate::ui::print(format_args!("Verified email: {email}"));
+        }
+        if let Some(display_name) = status.display_name.as_deref() {
+            crate::ui::print(format_args!("Display name: {display_name}"));
+        }
     }
     let approved = if yes {
         true
@@ -574,7 +588,11 @@ fn confirm(
         status.email,
         core,
     )?;
-    crate::ui::success(format!("Enrolled this Forge as {machine_id}."));
+    if json {
+        crate::report::write(&enrolled_report(&machine_id, Some(&account_id)));
+    } else {
+        crate::ui::success(format!("Enrolled this Forge as {machine_id}."));
+    }
     Ok(())
 }
 
@@ -676,7 +694,7 @@ fn ask(account_id: &str) -> Result<bool, AskError> {
     .map_err(crate::ui::prompt_error)
 }
 
-fn sync_config_now(core: Option<&str>) -> Result<(), SyncError> {
+fn sync_config_now(core: Option<&str>, json: bool) -> Result<(), SyncError> {
     let data_dir = paths::data(App::Forge)?;
     let Some(identity) =
         forge_http::sync::load_machine_identity(&data_dir).map_err(SyncError::Identity)?
@@ -685,6 +703,10 @@ fn sync_config_now(core: Option<&str>) -> Result<(), SyncError> {
     };
     if crate::service::is_running().map_err(SyncError::Running)? {
         crate::service::restart().map_err(SyncError::Restart)?;
+        if json {
+            crate::report::write(&serde_json::json!({"state": "restarting"}));
+            return Ok(());
+        }
         crate::ui::success("Restarted Forge; it syncs the account config on startup.");
         return Ok(());
     }
@@ -721,6 +743,12 @@ fn sync_config_now(core: Option<&str>) -> Result<(), SyncError> {
         })?;
     match outcome {
         forge_http::sync::ConfigOutcome::Updated { state, kept_local } => {
+            if json {
+                crate::report::write(
+                    &serde_json::json!({"state": "updated", "version": state.version, "kept_local": kept_local.iter().map(|item| &item.name).collect::<Vec<_>>() }),
+                );
+                return Ok(());
+            }
             crate::ui::success(format!("Applied config bundle version {}.", state.version));
             for kept in kept_local {
                 crate::ui::warning(format!(
@@ -730,6 +758,12 @@ fn sync_config_now(core: Option<&str>) -> Result<(), SyncError> {
             }
         }
         forge_http::sync::ConfigOutcome::Current(state) => {
+            if json {
+                crate::report::write(
+                    &serde_json::json!({"state": "current", "version": state.version}),
+                );
+                return Ok(());
+            }
             crate::ui::print(format_args!(
                 "Config is current (version {}).",
                 state.version

@@ -4,8 +4,6 @@
 )]
 
 use crate::ui::text::slice::slice;
-use crate::ui::theme::{ArtisanTheme, Contrast, ThemeMode};
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -14,26 +12,28 @@ use thiserror::Error;
 
 mod diagram;
 mod fence;
-#[cfg(not(target_arch = "wasm32"))]
 mod highlight;
 mod language;
+mod leaf;
 mod list;
 pub mod literal;
 mod mentions;
 mod projected;
 pub mod reveal;
+mod shape;
 mod source_index;
 pub mod stored;
 mod table;
 mod table_view;
+mod worker;
 pub use crate::ui::rich::kit::GlyphFactory;
-pub use mentions::MessageMarks;
-pub use projected::ShapedSource;
-use source_index::normalize_record;
+pub use language::SpokenLanguages;
+pub use projected::content_width;
+pub use shape::ShapedSource;
 pub use source_index::{
-    BlockShape, IndexedLeaf, IndexedLeafContent, LeafContext, LeafSpacing, ListLevel,
-    MarkdownIndex, MarkdownIndexError,
+    BlockShape, IndexedLeafContent, LeafContext, LeafSpacing, ListLevel, MarkdownIndexError,
 };
+pub use worker::{MarkdownEngine, WorkerError};
 
 use table::TableBuilder;
 
@@ -73,57 +73,10 @@ pub struct CodeToken {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct DiagramInks {
-    dark: Arc<str>,
-    light: Arc<str>,
-    dark_high: Arc<str>,
-    light_high: Arc<str>,
-}
-
-impl DiagramInks {
-    const fn for_theme(&self, theme: &ArtisanTheme) -> &Arc<str> {
-        match (theme.colors.mode, theme.colors.contrast) {
-            (ThemeMode::Dark, Contrast::Standard) => &self.dark,
-            (ThemeMode::Light, Contrast::Standard) => &self.light,
-            (ThemeMode::Dark, Contrast::High) => &self.dark_high,
-            (ThemeMode::Light, Contrast::High) => &self.light_high,
-        }
-    }
-
-    fn all(&self) -> [&Arc<str>; 4] {
-        [&self.dark, &self.light, &self.dark_high, &self.light_high]
-    }
-
-    fn bytes(&self) -> usize {
-        self.all().iter().map(|svg| svg.len()).sum()
-    }
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct DiagramSvg {
-    inks: DiagramInks,
-    width_bits: u32,
-    height_bits: u32,
-    summary: Arc<str>,
-}
-
-impl DiagramSvg {
-    fn width(&self) -> f32 {
-        f32::from_bits(self.width_bits)
-    }
-
-    fn height(&self) -> f32 {
-        f32::from_bits(self.height_bits)
-    }
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct CodeFence {
     language: Option<String>,
     closed: bool,
-    source: String,
-    tokens: Option<Arc<[CodeToken]>>,
-    diagram: Option<Arc<DiagramSvg>>,
+    source: Arc<str>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -201,15 +154,11 @@ pub enum Block {
     Table(Table),
 }
 
-impl Block {}
-
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ListItem {
     blocks: Vec<Block>,
     task: Option<bool>,
 }
-
-impl ListItem {}
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub struct MarkdownDocument {
@@ -230,86 +179,6 @@ fn mark_command_spans(spans: &mut Vec<Span>, command: &str) {
     }
 }
 
-fn spans_bytes(spans: &Vec<Span>) -> usize {
-    spans.capacity() * size_of::<Span>()
-        + spans
-            .iter()
-            .map(|span| match span {
-                Span::Text(text)
-                | Span::Code(text)
-                | Span::Html(text)
-                | Span::Command(text)
-                | Span::MentionTail { text, .. }
-                | Span::MentionLead { name: text, .. } => text.capacity(),
-                Span::Emphasis(inner) | Span::Strong(inner) => spans_bytes(inner),
-                Span::Link { label, destination } | Span::Image { label, destination } => {
-                    spans_bytes(label) + destination.capacity()
-                }
-            })
-            .sum::<usize>()
-}
-
-fn cells_bytes<'a>(cells: impl IntoIterator<Item = &'a TableCell>) -> usize {
-    cells
-        .into_iter()
-        .map(|cell| spans_bytes(&cell.spans))
-        .sum::<usize>()
-}
-
-fn block_bytes(block: &Block) -> usize {
-    match block {
-        Block::Heading { spans, .. } | Block::Paragraph { spans, .. } => spans_bytes(spans),
-        Block::Code(fence) => {
-            fence.diagram.as_ref().map_or(0, |svg| svg.inks.bytes())
-                + fence.source.capacity()
-                + fence.language.as_ref().map_or(0, String::capacity)
-                + fence
-                    .tokens
-                    .as_ref()
-                    .map_or(0, |tokens| size_of_val(tokens.as_ref()))
-        }
-        Block::Html { source } => source.capacity(),
-        Block::List { items, .. } => {
-            items.capacity() * size_of::<ListItem>()
-                + items
-                    .iter()
-                    .map(|item| blocks_bytes(&item.blocks))
-                    .sum::<usize>()
-        }
-        Block::Table(table) => {
-            table.alignments.capacity() * size_of::<TableAlignment>()
-                + table.header.capacity() * size_of::<TableCell>()
-                + table.rows.capacity() * size_of::<Vec<TableCell>>()
-                + table
-                    .rows
-                    .iter()
-                    .map(|row| row.capacity() * size_of::<TableCell>())
-                    .sum::<usize>()
-                + cells_bytes(table.header.iter().chain(table.rows.iter().flatten()))
-        }
-    }
-}
-
-fn blocks_bytes(blocks: &Vec<Block>) -> usize {
-    blocks.capacity() * size_of::<Block>() + blocks.iter().map(block_bytes).sum::<usize>()
-}
-
-impl IndexedLeafContent {
-    fn resident_bytes(&self) -> usize {
-        size_of::<Self>()
-            + match self {
-                Self::Block(block) => block_bytes(block),
-                Self::TableRow {
-                    alignments, cells, ..
-                } => {
-                    alignments.capacity() * size_of::<TableAlignment>()
-                        + cells.capacity() * size_of::<TableCell>()
-                        + cells_bytes(cells)
-                }
-            }
-    }
-}
-
 impl MarkdownDocument {
     #[must_use]
     fn blocks(&self) -> &[Block] {
@@ -317,125 +186,6 @@ impl MarkdownDocument {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct MarkdownEngine {
-    diagrams: std::sync::Mutex<diagram::DiagramCache>,
-}
-
-impl MarkdownEngine {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn parse_document_with_fence_memo(
-        &self,
-        source: &str,
-        memo: &mut dyn FenceTokenMemo,
-    ) -> Result<MarkdownDocument, MarkdownError> {
-        let mut document = DocumentBuilder::default().build(source)?;
-        self.highlight_blocks(&mut document.blocks, memo);
-        Ok(document)
-    }
-
-    fn highlight_blocks(&self, blocks: &mut [Block], memo: &mut dyn FenceTokenMemo) {
-        for block in blocks {
-            match block {
-                Block::Code(fence) if fence.closed => {
-                    if fence.language.as_deref() == Some("mermaid") {
-                        fence.diagram = self
-                            .diagrams
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get(&fence.source);
-                    }
-                    highlight_fence(fence, memo);
-                }
-                Block::List { items, .. } => {
-                    for item in items {
-                        self.highlight_blocks(&mut item.blocks, memo);
-                    }
-                }
-                Block::Heading { .. }
-                | Block::Paragraph { .. }
-                | Block::Code(_)
-                | Block::Html { .. }
-                | Block::Table(_) => {}
-            }
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-const fn highlight_fence(_fence: &mut CodeFence, _memo: &mut dyn FenceTokenMemo) {}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn highlight_fence(fence: &mut CodeFence, memo: &mut dyn FenceTokenMemo) {
-    let Some(language) = fence.language.as_deref() else {
-        return;
-    };
-    let Some(grammar) = highlight::Grammar::from_tag(language) else {
-        return;
-    };
-    let tokens = memo.cached(language, &fence.source).unwrap_or_else(|| {
-        let tokens: Arc<[CodeToken]> = highlight::tokens(grammar, &fence.source).into();
-        memo.remember(language, &fence.source, Arc::clone(&tokens));
-        tokens
-    });
-    fence.tokens = Some(tokens);
-}
-
-pub(crate) trait FenceTokenMemo {
-    fn cached(&mut self, language: &str, source: &str) -> Option<Arc<[CodeToken]>>;
-
-    fn remember(&mut self, language: &str, source: &str, tokens: Arc<[CodeToken]>);
-}
-
-pub(crate) struct NoFenceTokenMemo;
-
-#[derive(Default)]
-pub(crate) struct FenceTokenCache {
-    kept: HashMap<String, HashMap<String, Arc<[CodeToken]>>>,
-    used: HashMap<String, HashMap<String, Arc<[CodeToken]>>>,
-}
-
-impl FenceTokenCache {
-    fn finish(&mut self) {
-        self.kept = std::mem::take(&mut self.used);
-    }
-}
-
-impl FenceTokenMemo for FenceTokenCache {
-    fn cached(&mut self, language: &str, source: &str) -> Option<Arc<[CodeToken]>> {
-        if let Some(tokens) = self
-            .used
-            .get(language)
-            .and_then(|sources| sources.get(source))
-        {
-            return Some(Arc::clone(tokens));
-        }
-        let tokens = self.kept.get_mut(language)?.remove(source)?;
-        self.remember(language, source, Arc::clone(&tokens));
-        Some(tokens)
-    }
-
-    fn remember(&mut self, language: &str, source: &str, tokens: Arc<[CodeToken]>) {
-        self.used
-            .entry(language.to_owned())
-            .or_default()
-            .insert(source.to_owned(), tokens);
-    }
-}
-
-impl FenceTokenMemo for NoFenceTokenMemo {
-    fn cached(&mut self, _language: &str, _source: &str) -> Option<Arc<[CodeToken]>> {
-        None
-    }
-
-    fn remember(&mut self, _language: &str, _source: &str, _tokens: Arc<[CodeToken]>) {}
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn merge_token(tokens: &mut Vec<CodeToken>, token: CodeToken) {
     if let Some(last) = tokens.last_mut()
         && last.kind == token.kind
@@ -798,9 +548,7 @@ impl DocumentBuilder {
                     self.push_block(Block::Code(CodeFence {
                         language: fence.language,
                         closed,
-                        source: fence.source,
-                        tokens: None,
-                        diagram: None,
+                        source: Arc::from(fence.source),
                     }));
                 }
             }

@@ -3,6 +3,16 @@ use std::path::PathBuf;
 
 struct FakeClaude {
     job_gate: PathBuf,
+    launches: std::sync::atomic::AtomicUsize,
+}
+
+impl FakeClaude {
+    fn new(job_gate: PathBuf) -> Self {
+        Self {
+            job_gate,
+            launches: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
 }
 
 impl FakeClaude {
@@ -16,6 +26,10 @@ impl FakeClaude {
             (
                 "ARTISAN_TEST_JOB_GATE".to_owned(),
                 self.job_gate.display().to_string(),
+            ),
+            (
+                "ARTISAN_TEST_LAUNCH".to_owned(),
+                self.launches.fetch_add(1, Ordering::Relaxed).to_string(),
             ),
         ]);
         turn
@@ -53,7 +67,7 @@ async fn a_background_job_ends_the_turn_and_its_report_arrives_in_a_run_of_its_o
     let job_gate = gates.path().join("job");
     let gate = std::fs::File::create(&job_gate).unwrap();
     gate.lock().unwrap();
-    let harness: Arc<dyn Harness> = Arc::new(FakeClaude { job_gate });
+    let harness: Arc<dyn Harness> = Arc::new(FakeClaude::new(job_gate));
     let fixture =
         fixture_with_engine_harness(EngineId::Claude, Arc::new(move |_| Arc::clone(&harness)))
             .await;
@@ -116,45 +130,68 @@ async fn a_background_job_ends_the_turn_and_its_report_arrives_in_a_run_of_its_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stopping_a_parked_thread_ends_its_background_jobs() {
-    let gates = tempfile::tempdir().unwrap();
-    let job_gate = gates.path().join("job");
-    let gate = std::fs::File::create(&job_gate).unwrap();
-    gate.lock().unwrap();
-    let harness: Arc<dyn Harness> = Arc::new(FakeClaude { job_gate });
-    let fixture =
-        fixture_with_engine_harness(EngineId::Claude, Arc::new(move |_| Arc::clone(&harness)))
+async fn stopping_or_archiving_a_parked_thread_ends_its_background_jobs() {
+    for archive in [false, true] {
+        let gates = tempfile::tempdir().unwrap();
+        let job_gate = gates.path().join("job");
+        let gate = std::fs::File::create(&job_gate).unwrap();
+        gate.lock().unwrap();
+        let harness: Arc<dyn Harness> = Arc::new(FakeClaude::new(job_gate));
+        let fixture =
+            fixture_with_engine_harness(EngineId::Claude, Arc::new(move |_| Arc::clone(&harness)))
+                .await;
+        fixture
+            .hub
+            .send_message(&fixture.thread_id, message("render them all"))
+            .await
+            .unwrap();
+        let original = fixture.settled().await;
+        assert!(
+            fixture.thread().await.background_work,
+            "the thread shows as working while its job runs"
+        );
+
+        if archive {
+            fixture
+                .hub
+                .update_thread(
+                    &fixture.thread_id,
+                    artisan_api::UpdateThread {
+                        archived: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        } else {
+            fixture.hub.cancel(&fixture.thread_id).await.unwrap();
+        }
+
+        fixture
+            .wait_for(|items| items.iter().all(|item| item.status != Status::Running))
             .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("render them all"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    assert!(
-        fixture.thread().await.background_work,
-        "the thread shows as working while its job runs"
-    );
-
-    fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-
-    fixture
-        .wait_for(|items| items.iter().all(|item| item.status != Status::Running))
-        .await;
-    assert_eq!(
-        fixture.by_native("bash1").await.status,
-        Status::Cancelled,
-        "stopping the thread ends the job it left running"
-    );
-    assert!(
-        !fixture.thread().await.background_work,
-        "the stopped thread no longer shows as working"
-    );
-    assert_eq!(
-        fixture.settled().await.len(),
-        1,
-        "stopping the jobs starts no run of its own"
-    );
+        assert_eq!(
+            fixture.by_native("bash1").await.status,
+            Status::Cancelled,
+            "stopping the thread ends the job it left running"
+        );
+        assert!(
+            !fixture.thread().await.background_work,
+            "the stopped thread no longer shows as working"
+        );
+        fixture.settled().await;
+        let latest = fixture
+            .hub
+            .store()
+            .latest_run(&fixture.thread_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            latest.id, original[0].id,
+            "ending the jobs starts no run of its own"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -163,7 +200,7 @@ async fn stopping_forge_settles_the_jobs_a_parked_session_carried() {
     let job_gate = gates.path().join("job");
     let gate = std::fs::File::create(&job_gate).unwrap();
     gate.lock().unwrap();
-    let harness: Arc<dyn Harness> = Arc::new(FakeClaude { job_gate });
+    let harness: Arc<dyn Harness> = Arc::new(FakeClaude::new(job_gate));
     let fixture =
         fixture_with_engine_harness(EngineId::Claude, Arc::new(move |_| Arc::clone(&harness)))
             .await;
@@ -186,4 +223,47 @@ async fn stopping_forge_settles_the_jobs_a_parked_session_carried() {
         Status::Cancelled,
         "the job ends with Forge instead of showing as running"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_request_whose_session_is_gone_starts_no_run() {
+    let gates = tempfile::tempdir().unwrap();
+    let job_gate = gates.path().join("job");
+    let gate = std::fs::File::create(&job_gate).unwrap();
+    gate.lock().unwrap();
+    let harness: Arc<dyn Harness> = Arc::new(FakeClaude::new(job_gate));
+    let fixture =
+        fixture_with_engine_harness(EngineId::Claude, Arc::new(move |_| Arc::clone(&harness)))
+            .await;
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("render them all"))
+        .await
+        .unwrap();
+    fixture.settled().await;
+    fixture.hub.cancel(&fixture.thread_id).await.unwrap();
+    fixture
+        .wait_for(|items| items.iter().all(|item| item.status != Status::Running))
+        .await;
+
+    let before = fixture.settled().await;
+
+    let store = fixture.hub.store();
+    store.request_wake(fixture.thread_id.clone()).await.unwrap();
+    fixture.hub.resume_pending();
+    test_support::wait::eventually(
+        "the stale wake request to be dropped",
+        test_support::wait::LIVENESS,
+        || async {
+            store
+                .continue_request(&fixture.thread_id)
+                .await
+                .unwrap()
+                .is_none()
+        },
+    )
+    .await;
+    let ids =
+        |runs: &[artisan_api::Run]| -> Vec<_> { runs.iter().map(|run| run.id.clone()).collect() };
+    assert_eq!(ids(&fixture.settled().await), ids(&before));
 }

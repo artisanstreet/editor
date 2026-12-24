@@ -1,3 +1,4 @@
+use super::super::worker::{MarkdownEngine, Wake};
 use super::*;
 use aqua_core::vector::{SvgSource, VectorSource};
 use aqua_media::vector::{VectorBudget, rasterize};
@@ -45,8 +46,9 @@ fn mermaid_diagrams_outline_labels_in_both_themes() {
         "sequenceDiagram\nAlice->>Bob: Hello",
         "classDiagram\nAnimal <|-- Duck",
     ] {
-        let diagram = render(source).unwrap();
-        for svg in diagram.inks.all() {
+        let drawing = lay_out(source).unwrap();
+        for palette in [Palette::Dark, Palette::Light] {
+            let svg = paint(source, &drawing, palette).unwrap();
             assert!(!svg.contains("<text"), "{source}");
             assert!(svg.contains("<path"), "{source}");
         }
@@ -132,7 +134,7 @@ fn render_and_crash(data: &std::path::Path) -> ! {
     }
     .install();
     for source in leaking_sources() {
-        assert!(render(&source).is_none(), "{source}");
+        assert!(lay_out(&source).is_none(), "{source}");
     }
     panic!("invariant: the test ends here")
 }
@@ -181,17 +183,72 @@ fn a_diagram_that_fails_logs_none_of_its_source() {
     );
 }
 
+fn services<'a>(engine: &'a MarkdownEngine, wake: &'a Wake) -> Services<'a> {
+    Services { engine, wake }
+}
+
 #[test]
-fn annotated_diagrams_stay_rendered_and_cached_while_on_screen() {
+fn a_diagram_is_drawn_off_the_ui_thread_in_the_shown_theme_only() {
     let mut source = "flowchart LR\nA[Start] --> B[Finish]\n".to_owned();
     source.push_str(&"%% Preserve this documentation in the source of the workflow.\n".repeat(700));
-    let mut cache = DiagramCache::default();
-    let diagram = cache.get(&source).expect("a commented diagram");
-    assert!(diagram.summary.contains("Start → Finish"));
-    for i in 0..14 {
-        cache.get(&format!("flowchart LR\nA --> B{i}")).unwrap();
-    }
-    assert!(Arc::ptr_eq(&diagram, &cache.get(&source).unwrap()));
+    let engine = MarkdownEngine::new();
+    let mut arrivals = aqua::mailbox::Mailbox::new(std::num::NonZeroUsize::MIN);
+    let wake = Wake::new(arrivals.sender());
+    let diagram = Diagram::new(&Arc::from(source));
+    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let shown = diagram.show(theme, services(&engine, &wake));
+    assert!(!matches!(shown, Shown::Ready { ink: Some(_), .. }));
+    engine.settle();
+    assert_eq!(arrivals.drain().len(), 1);
+    let Shown::Ready {
+        drawing,
+        ink: Some(_),
+    } = diagram.show(theme, services(&engine, &wake))
+    else {
+        panic!("the drawing arrived");
+    };
+    assert!(drawing.summary.contains("Start \u{2192} Finish"));
+    let painted = |diagram: &Diagram| {
+        diagram
+            .inks
+            .iter()
+            .filter(|ink| ink.get().is_some())
+            .count()
+    };
+    assert_eq!(painted(&diagram), 1);
+    let light = ArtisanTheme::for_mode(ThemeMode::Light);
+    assert!(matches!(
+        diagram.show(light, services(&engine, &wake)),
+        Shown::Ready { ink: None, .. }
+    ));
+    engine.settle();
+    assert!(matches!(
+        diagram.show(light, services(&engine, &wake)),
+        Shown::Ready { ink: Some(_), .. }
+    ));
+}
+
+#[test]
+fn a_diagram_nobody_shows_any_more_is_not_drawn() {
+    let engine = MarkdownEngine::new();
+    let mut arrivals = aqua::mailbox::Mailbox::new(std::num::NonZeroUsize::MIN);
+    let wake = Wake::new(arrivals.sender());
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    engine
+        .run(move || {
+            held.recv().expect("the test releases the worker");
+            std::future::ready(())
+        })
+        .unwrap();
+    let diagram = Diagram::new(&Arc::from("flowchart LR\nA --> B"));
+    diagram.show(
+        ArtisanTheme::for_mode(ThemeMode::Dark),
+        services(&engine, &wake),
+    );
+    drop(diagram);
+    release.send(()).unwrap();
+    engine.settle();
+    assert!(arrivals.drain().is_empty());
 }
 
 #[test]
@@ -199,7 +256,7 @@ fn a_tall_sequence_keeps_the_end_of_the_conversation() {
     let mut source = "sequenceDiagram\nparticipant A\nparticipant B\n".to_owned();
     source.push_str(&"A->>B: Reading\n".repeat(525));
     source.push_str("B->>A: Finished\n");
-    let diagram = render(&source).expect("tall diagram");
-    assert!(diagram.height() > 8192.0);
+    let diagram = lay_out(&source).expect("tall diagram");
+    assert!(diagram.height > 8192.0);
     assert!(diagram.summary.contains("Finished"));
 }

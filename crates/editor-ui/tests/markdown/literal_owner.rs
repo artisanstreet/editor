@@ -2,31 +2,6 @@ use super::*;
 use std::sync::Arc;
 
 #[test]
-fn weak_epochs_keep_evicted_live_leaf_until_explicit_release() {
-    let mut epochs = Epochs::default();
-    let cached = epochs.issue("a");
-    let mounted = Arc::clone(&cached);
-    drop(cached);
-    epochs.prune();
-    assert!(mounted.load(Ordering::Relaxed));
-    assert!(epochs.entries.contains_key("a"));
-    epochs.release("a");
-    assert!(!mounted.load(Ordering::Relaxed));
-    let first = epochs.issue("a");
-    let replacement = epochs.issue("a");
-    assert!(!first.load(Ordering::Relaxed));
-    assert!(replacement.load(Ordering::Relaxed));
-    let other = epochs.issue("b");
-    epochs.clear();
-    assert!(!replacement.load(Ordering::Relaxed));
-    assert!(!other.load(Ordering::Relaxed));
-    let unused = epochs.issue("unused");
-    drop(unused);
-    epochs.prune();
-    assert!(epochs.entries.is_empty());
-}
-
-#[test]
 fn selected_long_literal_keeps_its_complete_source_after_the_view_is_retired() {
     let text = format!("{}end\n", "界".repeat(750_000));
     let leaf = Arc::new(LiteralLeaf {

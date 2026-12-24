@@ -199,9 +199,14 @@ impl StoredServers {
     pub(crate) fn new(store: &forge_store::Store) -> Self {
         Self {
             store: store.clone(),
-            changes: store.subscribe(),
+            changes: store.subscribe_only(changes_servers),
         }
     }
+}
+
+fn changes_servers(event: &Event) -> bool {
+    matches!(event, Event::Reset)
+        || matches!(event, Event::Setting { key, .. } if key == "mcp_servers")
 }
 
 impl ServerList for StoredServers {
@@ -210,21 +215,11 @@ impl ServerList for StoredServers {
     }
 
     async fn changed(&mut self) -> Change {
-        loop {
-            match self.changes.recv().await {
-                Ok(envelope) => {
-                    if matches!(envelope.event, Event::Reset) {
-                        return Change::Missed;
-                    }
-                    if let Event::Setting { key, .. } = &envelope.event
-                        && key == "mcp_servers"
-                    {
-                        return Change::Edited;
-                    }
-                }
-                Err(RecvError::Lagged(_)) => return Change::Missed,
-                Err(RecvError::Closed) => return Change::Closed,
-            }
+        match self.changes.recv().await {
+            Ok(change) if matches!(change.event, Event::Reset) => Change::Missed,
+            Ok(_edited) => Change::Edited,
+            Err(RecvError::Lagged(_)) => Change::Missed,
+            Err(RecvError::Closed) => Change::Closed,
         }
     }
 }

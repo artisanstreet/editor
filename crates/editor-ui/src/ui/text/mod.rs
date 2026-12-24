@@ -12,5 +12,5 @@ pub use aqua_text::navigation::{
 };
 pub use editor::{
     CommandOutcome, EditOutcome, Editor, ListKey, Mode, PasteOutcome, StyledToken, StyledTokenizer,
-    TokenRange,
+    TokenGlyph, TokenRange,
 };

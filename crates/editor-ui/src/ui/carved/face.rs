@@ -367,6 +367,19 @@ impl Outline {
     }
 
     #[must_use]
+    pub(crate) fn rings(self) -> Arc<[aqua_ui::tree::TextInlineRing]> {
+        Self::INSETS
+            .into_iter()
+            .zip([self.rim, self.glint])
+            .map(|(inset, [top, bottom])| aqua_ui::tree::TextInlineRing {
+                inset,
+                top: top.to_reference_paint(),
+                bottom: bottom.to_reference_paint(),
+            })
+            .collect()
+    }
+
+    #[must_use]
     pub fn layer(self, radius: f32) -> Element {
         Canvas::new()
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))

@@ -34,9 +34,6 @@ Group "Artisan Editor"
         Label "Project"
       Label "/"
       Label "Port the parser"
-  Button "Minimize window"
-  Button "Maximize window"
-  Button "Close window"
   List [focused]
     ListItem
       Group "Claude Code"
@@ -45,7 +42,8 @@ Group "Artisan Editor"
         Label "Port the parser to the new grammar"
   ComboBox "No model" [collapsed]
     Label "No model"
+  Button "Attach files"
   ScrollView
-    TextInput "Message"
+    MultilineTextInput "Message"
   Group "Composer actions"
     Button "Send message" [disabled]

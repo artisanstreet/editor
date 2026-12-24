@@ -4,7 +4,7 @@ use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, Run, RunId, RunState,
     RunStatus, ThreadId, Usage, now,
 };
-use forge_store::Store;
+use forge_store::{PeerCommits, Store};
 
 async fn running(store: &Store) -> Run {
     let project = store
@@ -93,11 +93,10 @@ async fn joining_preserves_running_agents_and_serializes_independent_writers() {
 }
 
 #[tokio::test]
-async fn joined_generations_replay_external_and_local_commits_in_sequence_order() {
+async fn a_write_publishes_what_another_generation_committed_before_it() {
     let directory = tempfile::tempdir().unwrap();
     let first = Store::open(directory.path()).unwrap();
     let second = Store::join(directory.path()).unwrap();
-    let mut cursor = second.head();
     let mut changes = second.subscribe();
     let a = first
         .create_project(CreateProject {
@@ -115,14 +114,119 @@ async fn joined_generations_replay_external_and_local_commits_in_sequence_order(
         })
         .await
         .unwrap();
-    second.synchronize(&mut cursor).await.unwrap();
     assert_eq!(changes.recv().await.unwrap().seq, Some(a.seq));
     assert_eq!(changes.recv().await.unwrap().seq, Some(b.seq));
-    assert_eq!(cursor, b.seq);
-    second.synchronize(&mut cursor).await.unwrap();
+    assert_eq!(second.synchronize().await.unwrap(), b.seq);
     changes
         .try_recv()
         .expect_err("a caught-up synchronize emits nothing more");
+}
+
+fn delivered(changes: &forge_store::Subscription) -> Vec<artisan_api::Seq> {
+    std::iter::from_fn(|| changes.try_recv().ok())
+        .map(|change| {
+            change
+                .seq
+                .unwrap_or_else(|| panic!("a committed change has a seq, unlike {change:?}"))
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_generations_writing_at_once_each_see_every_change_once_and_in_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = Store::open(directory.path()).unwrap();
+    let second = Store::join(directory.path()).unwrap();
+    let (seen_by_first, seen_by_second) = (first.subscribe(), second.subscribe());
+    let start = first.head();
+    let write = |store: Store, name: &'static str| {
+        tokio::spawn(async move {
+            for index in 0..100 {
+                store
+                    .set_setting(format!("{name}-{index}"), index.into())
+                    .await
+                    .unwrap();
+                if index % 7 == 0 {
+                    store.synchronize().await.unwrap();
+                }
+            }
+        })
+    };
+    let (a, b) = tokio::join!(
+        write(first.clone(), "first"),
+        write(second.clone(), "second")
+    );
+    a.unwrap();
+    b.unwrap();
+    first.synchronize().await.unwrap();
+    second.synchronize().await.unwrap();
+
+    let every: Vec<_> = (start + 1..=start + 200).collect();
+    assert_eq!(delivered(&seen_by_first), every);
+    assert_eq!(delivered(&seen_by_second), every);
+}
+
+#[tokio::test]
+async fn a_generation_far_behind_catches_up_without_asking_clients_to_reload() {
+    const CHANGES: u64 = 25_000;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let start = store.head();
+    let changes = store.subscribe();
+    rusqlite::Connection::open(directory.path().join("forge.sqlite3"))
+        .unwrap()
+        .execute(
+            include_str!("handoff/many_settings.sql"),
+            [
+                i64::try_from(start).unwrap(),
+                i64::try_from(CHANGES).unwrap(),
+            ],
+        )
+        .unwrap();
+
+    assert_eq!(store.synchronize().await.unwrap(), start + CHANGES);
+
+    assert_eq!(
+        delivered(&changes),
+        (start + 1..=start + CHANGES).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_read_holds_later_ones_back_until_it_can() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let start = store.head();
+    let peer_commits = store.watch_peer_commits();
+    let changes = store.subscribe();
+    let other = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    other
+        .execute(include_str!("handoff/save_setting.sql"), (start + 1, "{"))
+        .unwrap();
+
+    store
+        .set_setting("mine".into(), true.into())
+        .await
+        .expect("a write does not fail because another generation's change is unreadable");
+    assert_eq!(
+        *peer_commits.borrow(),
+        PeerCommits::Unread,
+        "the write asks for a retry"
+    );
+    let failed = store.synchronize().await.unwrap_err();
+    assert_eq!(failed.cursor, start);
+    assert_eq!(delivered(&changes), Vec::<u64>::new());
+
+    other
+        .execute(include_str!("handoff/save_setting.sql"), (start + 1, "1"))
+        .unwrap();
+    assert_eq!(store.synchronize().await.unwrap(), start + 2);
+    assert_eq!(*peer_commits.borrow(), PeerCommits::Published);
+    store
+        .set_setting("later".into(), true.into())
+        .await
+        .unwrap();
+    assert_eq!(delivered(&changes), [start + 1, start + 2, start + 3]);
 }
 
 #[tokio::test]

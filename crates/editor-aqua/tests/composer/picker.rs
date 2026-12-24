@@ -213,14 +213,17 @@ fn scrolling_over_the_project_actions_moves_the_list_without_opening_a_project()
         app.tree().scroll_offset(scroll).unwrap().y
     };
     let wheel = send(InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at,
-        delta: ScrollDelta { x: 0.0, y: 16.0 },
+        delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
     });
     assert!(
         wheel > 0.0,
         "a wheel notch above the button must reach the projects"
     );
     let touch = |dy, buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 5,
         position: Point::new(at.x, at.y - dy),
         kind: PointerKind::Touch,

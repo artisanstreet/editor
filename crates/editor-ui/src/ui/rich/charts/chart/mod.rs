@@ -153,37 +153,6 @@ pub(crate) struct ChartStyle {
     annotations: Vec<Annotation>,
     params: Vec<Param>,
 }
-impl ChartStyle {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        use crate::ui::rich::kit::{retained_optional, retained_vec};
-        let axis = |axis: &Axis| {
-            retained_optional(axis.label.as_ref()) + retained_optional(axis.unit.as_ref())
-        };
-        let x = |value: &XValue| match value {
-            XValue::Text(text) => text.capacity(),
-            XValue::Number(_) => 0,
-        };
-        size_of::<Self>()
-            + axis(&self.x)
-            + axis(&self.y)
-            + retained_vec(&self.annotations)
-            + self
-                .annotations
-                .iter()
-                .map(|note| {
-                    note.label.capacity()
-                        + note.x.as_ref().map_or(0, x)
-                        + note.x_end.as_ref().map_or(0, x)
-                })
-                .sum::<usize>()
-            + retained_vec(&self.params)
-            + self
-                .params
-                .iter()
-                .map(|param| param.id.capacity() + param.label.capacity())
-                .sum::<usize>()
-    }
-}
 impl From<ChartSpec> for ChartStyle {
     fn from(spec: ChartSpec) -> Self {
         Self {

@@ -1,11 +1,14 @@
 use crate::events::Cursor;
 use crate::tests::{forge, paired, read_events};
-use artisan_api::{Envelope, Event, ItemId, LiveCoverage, LiveTarget, ThreadId};
+use artisan_api::{
+    EditTotals, Envelope, Event, ItemId, LiveCoverage, LiveTarget, ThreadEdits, ThreadId,
+};
 
 fn live(text: &str, append: bool, total: u64, revision: u64) -> Envelope {
     Envelope {
         seq: None,
         live_revision: revision,
+        edits: None,
         event: Event::Live {
             thread_id: ThreadId::from("thread"),
             target: LiveTarget::Text {
@@ -23,6 +26,7 @@ fn render(snapshot: &[Event], queued: &[Envelope], cursor: &mut Cursor) -> Strin
     let snapshot = snapshot.iter().cloned().map(|event| Envelope {
         seq: None,
         live_revision: u64::MAX,
+        edits: None,
         event,
     });
     let delivered = queued
@@ -67,6 +71,7 @@ fn a_reset_published_before_the_live_snapshot_still_reaches_the_client() {
     let reset = Envelope {
         seq: None,
         live_revision: 3,
+        edits: None,
         event: Event::Reset,
     };
     assert!(
@@ -509,6 +514,127 @@ async fn settling_a_thread_updates_the_settled_count_of_editors_that_ask_for_it(
     );
 }
 
+fn edit(
+    id: &ItemId,
+    thread: &ThreadId,
+    status: artisan_api::Status,
+    diff: &str,
+) -> forge_store::NewItem {
+    forge_store::NewItem {
+        id: id.clone(),
+        thread_id: thread.clone(),
+        run_id: None,
+        parent_id: None,
+        native_id: None,
+        status,
+        kind: artisan_api::ItemKind::Tool {
+            tool: artisan_api::ToolKind::Edit {
+                changes: vec![artisan_api::FileChange {
+                    path: "garden.rs".into(),
+                    op: artisan_api::FileOp::Modify,
+                    diff: Some(diff.into()),
+                }]
+                .into(),
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+    }
+}
+
+fn edits_sent(events: Vec<Envelope>) -> Vec<ThreadEdits> {
+    events
+        .into_iter()
+        .filter_map(|envelope| envelope.edits)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_edit_of_the_open_thread_carries_what_its_edits_add_up_to() {
+    use artisan_api::Status::{Done, Running};
+    const ONE: &str = "@@ -1 +1,2 @@\n-old\n+new\n+more\n";
+    const TWO: &str = "@@ -1,2 +1 @@\n-old\n-older\n+new\n";
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "laptop").await;
+    let ids = seed_delta_threads(&store).await;
+    let since = store.head();
+    let path = editor.url(&format!(
+        "/events?since={since}&summary=true&deltas=true&thread={}",
+        ids.observed
+    ));
+    let open = || async { editor.http().get(&path).send().await.unwrap() };
+    let (first, second) = (ItemId::from("first"), ItemId::from("second"));
+    store
+        .upsert_item(edit(&ItemId::from("elsewhere"), &ids.background, Done, ONE))
+        .await
+        .unwrap();
+    let replaced = |id: &ItemId| forge_store::NewItem {
+        kind: artisan_api::ItemKind::Tool {
+            tool: artisan_api::ToolKind::Shell {
+                command: "cat garden.rs".into(),
+                cwd: None,
+                background: false,
+                watch: false,
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+        ..edit(id, &ids.observed, Done, ONE)
+    };
+    let changes = std::sync::Mutex::new(
+        [
+            edit(&first, &ids.observed, Running, ONE),
+            edit(&first, &ids.observed, Done, ONE),
+            edit(&second, &ids.observed, Done, TWO),
+            edit(&second, &ids.observed, Done, ONE),
+            replaced(&second),
+            replaced(&first),
+        ]
+        .into_iter(),
+    );
+    let received = read_events(open().await, "the last edit", |envelope| {
+        if !matches!(envelope.event, Event::Hello { .. } | Event::Item { .. }) {
+            return false;
+        }
+        let next = changes.lock().unwrap().next();
+        let done = next.is_none();
+        if let Some(change) = next {
+            let store = store.clone();
+            tokio::spawn(async move { store.upsert_item(change).await.unwrap() });
+        }
+        done
+    })
+    .await;
+    let edited = |added, removed| ThreadEdits::Edited(EditTotals { added, removed });
+    assert_eq!(
+        edits_sent(received),
+        [
+            ThreadEdits::Unedited,
+            edited(2, 1),
+            edited(3, 3),
+            edited(4, 2),
+            edited(2, 1),
+            ThreadEdits::Unedited,
+        ],
+        "another thread's edit sends no totals"
+    );
+
+    let last = store
+        .upsert_item(edit(&second, &ids.observed, Done, TWO))
+        .await
+        .unwrap()
+        .seq;
+    let received = read_events(open().await, "the replayed edit", |envelope| {
+        envelope.seq == Some(last)
+    })
+    .await;
+    assert_eq!(edits_sent(received).last(), Some(&edited(1, 2)));
+}
+
 async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: ThreadId) {
     use artisan_api::UpdateThread;
     use std::collections::HashSet;
@@ -634,4 +760,164 @@ async fn multiple_settled_streams_track_settle_unread_archive_and_removal() {
     for handle in handles {
         assert_eq!(handle.await.unwrap(), [0, 1, 0, 1, 0, 1, 0]);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_computers_receive_counts_without_a_backlog_or_conversation_content() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "idle").await;
+    let ids = seed_delta_threads(&store).await;
+    let response = editor
+        .http()
+        .get(editor.url("/events?since=0&view=activity&browsers=true&settled=true"))
+        .send()
+        .await
+        .unwrap();
+    let received = read_events(response, "activity after a run starts", move |envelope| {
+        if let Event::Activity { activity } = &envelope.event {
+            if activity.running == 1 {
+                return true;
+            }
+            let store = store.clone();
+            let ids = ids.clone();
+            tokio::spawn(async move {
+                publish_delta_workload(&store, &ids).await;
+            });
+        }
+        false
+    })
+    .await;
+    assert!(matches!(received[0].event, Event::Hello { .. }));
+    assert_eq!(received.len(), 3, "{received:?}");
+    assert!(matches!(received[1].event, Event::Activity { activity } if activity.running == 0));
+    assert!(matches!(received[2].event, Event::Activity { activity } if activity.running == 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sidebar_has_projects_and_summaries_and_cannot_request_transcript_or_engine_events() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "sidebar").await;
+    let ids = seed_delta_threads(&store).await;
+    let state: artisan_api::State = editor
+        .http()
+        .get(editor.url("/state?view=sidebar"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(state.threads.iter().any(|thread| thread.id == ids.observed));
+    assert!(!state.projects.is_empty());
+    assert!(state.engines.is_empty() && state.settings.is_empty() && state.browsers.is_none());
+    publish_delta_workload(&store, &ids).await;
+    let response = editor
+        .http()
+        .get(editor.url(&format!(
+            "/events?since={}&view=sidebar&thread={}&browsers=true&settled=true",
+            state.head, ids.background
+        )))
+        .send()
+        .await
+        .unwrap();
+    let received = read_events(response, "sidebar after answering a question", |envelope| {
+        matches!(&envelope.event, Event::ItemState { id, status: artisan_api::Status::Done, .. } if id == &ids.wait_item)
+    }).await;
+    assert!(received.iter().all(|env| matches!(
+        env.event,
+        Event::Hello { .. } | Event::Run { .. } | Event::ItemState { .. } | Event::Thread { .. }
+    )));
+    assert!(
+        received
+            .iter()
+            .any(|env| matches!(&env.event, Event::Run { run } if run.id == ids.obs_run))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_conversation_is_validated_without_sending_the_transcript_twice() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "resume").await;
+    let ids = seed_delta_threads(&store).await;
+    let head = store.state_compact().await.unwrap().head;
+    let url = editor.url(&format!(
+        "/threads/{}/transcript?compact=true&resume={head}",
+        ids.background
+    ));
+    let unchanged: Option<artisan_api::ItemsPage> = editor
+        .http()
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(unchanged.is_none());
+    publish_delta_workload(&store, &ids).await;
+    let updated: artisan_api::ItemsPage = editor
+        .http()
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(updated.items.iter().any(|item| item.id == ids.noop_item));
+    let metadata: serde_json::Value = editor
+        .http()
+        .get(editor.url(&format!("/state?compact=true&resume={head}")))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metadata["resumed_from"], head);
+    let state: artisan_api::State = serde_json::from_value(metadata).unwrap();
+    assert!(state.threads.is_empty() && state.projects.is_empty());
+    assert!(state.head > head);
+    let response = editor
+        .http()
+        .get(editor.url(&format!(
+            "/events?since={head}&summary=true&thread={}",
+            ids.background
+        )))
+        .send()
+        .await
+        .unwrap();
+    let events = read_events(
+        response,
+        "backlog for the saved conversation",
+        |event| matches!(&event.event, Event::Item { item } if item.id == ids.wait_item),
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(&event.event, Event::Item { item } if item.id == ids.noop_item))
+    );
+    let invalid = state.head + 100;
+    let response = editor
+        .http()
+        .get(editor.url(&format!("/events?since={invalid}&view=sidebar")))
+        .send()
+        .await
+        .unwrap();
+    let events = read_events(response, "a sidebar reset after rollback", |event| {
+        matches!(event.event, Event::Reset)
+    })
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.event, Event::Reset))
+    );
 }

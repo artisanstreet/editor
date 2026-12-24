@@ -10,4 +10,3 @@ WHERE message_search MATCH ?1
   AND COALESCE(json_extract(h.body, '$.archived'), 0) = 0
   AND json_extract(h.body, '$.parent_thread_id') IS NULL
 ORDER BY s.rowid DESC
-LIMIT ?2

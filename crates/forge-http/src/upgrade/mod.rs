@@ -6,7 +6,15 @@ use forge_runs::runtime::{Member, PROTOCOL, Registry, RegistryFileError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub use controller::ServeError;
+pub use controller::{Ended, LEFTOVERS_DEADLINE, ServeError};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtStop {
+    #[default]
+    LeavesProcesses,
+    EndsProcesses,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Gateway {
@@ -18,6 +26,14 @@ pub struct Gateway {
     pub binary: PathBuf,
     pub protocol: u32,
     pub backend: Member,
+    #[serde(default)]
+    pub at_stop: AtStop,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Health {
+    pub gateway: Gateway,
+    pub direct_port: Option<crate::endpoints::DirectPort>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -213,7 +229,7 @@ pub async fn serve(
     handoff: Option<PathBuf>,
     log: diagnostics::Destination,
     stop: impl Future<Output = ()>,
-) -> Result<(), ServeError> {
+) -> Result<Ended, ServeError> {
     controller::serve(config, binary, handoff, log, stop).await
 }
 

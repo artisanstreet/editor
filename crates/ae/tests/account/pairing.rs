@@ -73,10 +73,7 @@ impl Core {
     }
 
     fn login(&self, home: &Path) -> String {
-        let output = self.ae(
-            home,
-            &["login", "--email", EMAIL, "--label", "server", "--yes"],
-        );
+        let output = self.ae(home, &["login", "--label", "my server", "--yes"]);
         let said = said(&output);
         assert!(output.status.success(), "{said}");
         said
@@ -109,16 +106,9 @@ async fn answer(
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let body = match (method.as_str(), path.as_str()) {
-        ("POST", "/v1/auth/magic/request") => json!({
-            "request_id": "mlr_1", "request_secret": "s", "expires_at": "2030-01-01T00:00:00.000Z",
-        }),
-        ("POST", "/v1/auth/magic/status") => json!({
-            "request_id": "mlr_1", "status": "email_approved", "totp_required": false,
-            "email": EMAIL, "expires_at": "2030-01-01T00:00:00.000Z",
-        }),
-        ("POST", "/v1/auth/magic/finalize") => {
+        ("POST", "/v1/auth/remote/redeem") => {
             let body = json!({
-                "session_id": "ses_1", "account_id": ACCOUNT,
+                "outcome": "signed_in", "session_id": "ses_1", "account_id": ACCOUNT,
                 "expires_at": "2030-01-01T00:00:00.000Z", "totp_verified": false,
             });
             let cookie = format!("ast_session={SESSION}; HttpOnly");
@@ -218,6 +208,11 @@ fn signing_in_pairs_this_computer_and_leaves_no_session_behind() {
     let told = core.login(home.path());
 
     assert!(!told.contains(CODE), "nobody needs the code: {told}");
+    assert!(
+        told.contains("https://artisan.st/auth/device?challenge=")
+            && told.contains("&name=my%20server"),
+        "the link to approve is shown: {told}"
+    );
     assert_eq!(bound(home.path())["machine_id"], ADDED);
     assert_eq!(core.machines(), [PAIRED, ADDED]);
     assert_eq!(core.calls("/v1/sessions/current/revoke"), 1);
@@ -280,15 +275,15 @@ fn moving_to_another_account_leaves_the_old_one() {
 }
 
 #[test]
-fn signing_in_without_a_terminal_needs_yes_before_any_email_is_sent() {
+fn signing_in_without_a_terminal_needs_yes_before_any_sign_in_starts() {
     let home = tempfile::tempdir().unwrap();
     let core = Core::with_machines(&[]);
 
-    let refused = core.ae(home.path(), &["login", "--email", EMAIL]);
+    let refused = core.ae(home.path(), &["login"]);
 
     assert!(!refused.status.success());
     assert!(said(&refused).contains("--yes"));
-    assert_eq!(core.calls("/v1/auth/magic/request"), 0);
+    assert_eq!(core.calls("/v1/auth/remote/redeem"), 0);
     assert!(!account_file(home.path()).exists());
 }
 

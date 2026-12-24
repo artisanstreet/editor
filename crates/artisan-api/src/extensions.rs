@@ -183,6 +183,17 @@ pub struct McpSignInStarted {
 pub struct McpSignInFinish {
     pub state: String,
     pub code: String,
+    #[serde(default)]
+    pub issuer: CallbackIssuer,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallbackIssuer {
+    #[default]
+    Unreported,
+    Absent,
+    Named(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

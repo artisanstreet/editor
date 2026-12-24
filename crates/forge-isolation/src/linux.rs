@@ -17,6 +17,7 @@ const ENGINE_OOM_SCORE: &[u8] = b"500";
 const OWN_OOM_SCORE: &CStr = c"/proc/self/oom_score_adj";
 const RUN_PREFIX: &str = "run-";
 const EMPTY_WITHIN: Duration = Duration::from_secs(10);
+const KILLED_WITHIN: Duration = Duration::from_secs(1);
 const EVENTS_BYTES: usize = 256;
 
 static ENGINES_FOLDER: OnceLock<PathBuf> = OnceLock::new();
@@ -566,6 +567,111 @@ fn populated(events: &str) -> Option<bool> {
         })
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum EndEnginesError {
+    #[error("list the processes engines left in {}", path.display())]
+    List {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{} names {line:?}, which is not a process id", path.display())]
+    NotAProcess { path: PathBuf, line: String },
+    #[error("ask process {pid} an engine left running to stop")]
+    Ask {
+        pid: i32,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Kill(#[from] EndRunError),
+}
+
+pub fn processes_under(group: &Path) -> Result<Vec<rustix::process::Pid>, EndEnginesError> {
+    let mut found = Vec::new();
+    let mut groups = vec![group.to_path_buf()];
+    while let Some(group) = groups.pop() {
+        let listing = |path: &Path| {
+            let path = path.to_path_buf();
+            move |source| EndEnginesError::List { path, source }
+        };
+        let procs = group.join("cgroup.procs");
+        let text = match std::fs::read_to_string(&procs) {
+            Ok(text) => text,
+            Err(error) if vanished(&error) => continue,
+            Err(source) => return Err(listing(&procs)(source)),
+        };
+        for line in text.lines() {
+            let pid = line
+                .parse()
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+                .ok_or_else(|| EndEnginesError::NotAProcess {
+                    path: procs.clone(),
+                    line: line.to_owned(),
+                })?;
+            found.push(pid);
+        }
+        let entries = match std::fs::read_dir(&group) {
+            Ok(entries) => entries,
+            Err(error) if vanished(&error) => continue,
+            Err(source) => return Err(listing(&group)(source)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(listing(&group))?;
+            if entry.file_type().map_err(listing(&entry.path()))?.is_dir() {
+                groups.push(entry.path());
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn vanished(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+        || rustix::io::Errno::from_io_error(error) == Some(rustix::io::Errno::NODEV)
+}
+
+fn ask_to_stop(pid: rustix::process::Pid) -> Result<(), EndEnginesError> {
+    match rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(errno) => Err(EndEnginesError::Ask {
+            pid: pid.as_raw_nonzero().get(),
+            source: errno.into(),
+        }),
+    }
+}
+
+pub fn end_engines(within: Duration) -> Result<(), EndEnginesError> {
+    ENGINES_FOLDER
+        .get()
+        .map_or(Ok(()), |engines| end_all_in(engines, within))
+}
+
+fn end_all_in(engines: &Path, within: Duration) -> Result<(), EndEnginesError> {
+    let left = processes_under(engines)?;
+    if left.is_empty() {
+        return Ok(());
+    }
+    tracing::info!(
+        processes = left.len(),
+        "ending the processes engines left running"
+    );
+    let asked = left.into_iter().try_for_each(ask_to_stop);
+    match asked.and_then(|()| Ok(wait_empty(engines, within)?)) {
+        Ok(()) => Ok(()),
+        Err(
+            EndEnginesError::Ask { .. } | EndEnginesError::Kill(EndRunError::StillPopulated { .. }),
+        ) => {
+            let kill = engines.join("cgroup.kill");
+            std::fs::write(&kill, b"1")
+                .map_err(|source| EndRunError::Kill { path: kill, source })?;
+            Ok(wait_empty(engines, KILLED_WITHIN)?)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl RunGroup {
     fn create() -> Result<Option<Self>, RunGroupError> {
         match ENGINES_FOLDER.get() {
@@ -628,7 +734,7 @@ impl RunGroup {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(source) => return Err(EndRunError::Kill { path: kill, source }),
         }
-        self.wait_empty(EMPTY_WITHIN)?;
+        wait_empty(&self.folder, EMPTY_WITHIN)?;
         match std::fs::remove_dir(&self.folder) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -638,50 +744,50 @@ impl RunGroup {
             }),
         }
     }
+}
 
-    fn wait_empty(&self, within: Duration) -> Result<(), EndRunError> {
-        let path = self.folder.join("cgroup.events");
-        let watching = |source: std::io::Error| EndRunError::Watch {
-            path: path.clone(),
-            source,
-        };
-        let events = match std::fs::File::open(&path) {
-            Ok(events) => events,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(source) => return Err(watching(source)),
-        };
-        let deadline = Instant::now() + within;
-        loop {
-            let mut buffer = [0_u8; EVENTS_BYTES];
-            let read = events.read_at(&mut buffer, 0).map_err(watching)?;
-            let text = String::from_utf8_lossy(&buffer[..read]);
-            match populated(&text) {
-                Some(false) => return Ok(()),
-                Some(true) => {}
-                None => {
-                    return Err(watching(std::io::Error::other(format!(
-                        "{} names no populated state",
-                        path.display()
-                    ))));
-                }
+fn wait_empty(group: &Path, within: Duration) -> Result<(), EndRunError> {
+    let path = group.join("cgroup.events");
+    let watching = |source: std::io::Error| EndRunError::Watch {
+        path: path.clone(),
+        source,
+    };
+    let events = match std::fs::File::open(&path) {
+        Ok(events) => events,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(watching(source)),
+    };
+    let deadline = Instant::now() + within;
+    loop {
+        let mut buffer = [0_u8; EVENTS_BYTES];
+        let read = events.read_at(&mut buffer, 0).map_err(watching)?;
+        let text = String::from_utf8_lossy(&buffer[..read]);
+        match populated(&text) {
+            Some(false) => return Ok(()),
+            Some(true) => {}
+            None => {
+                return Err(watching(std::io::Error::other(format!(
+                    "{} names no populated state",
+                    path.display()
+                ))));
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(EndRunError::StillPopulated {
-                    path: self.folder.clone(),
-                    after: within,
-                });
-            }
-            let timeout = rustix::time::Timespec::try_from(remaining)
-                .expect("invariant: a wait of at most ten seconds fits a timespec");
-            let mut watched = [rustix::event::PollFd::new(
-                &events,
-                rustix::event::PollFlags::PRI,
-            )];
-            match rustix::event::poll(&mut watched, Some(&timeout)) {
-                Ok(_) | Err(rustix::io::Errno::INTR) => {}
-                Err(source) => return Err(watching(source.into())),
-            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(EndRunError::StillPopulated {
+                path: group.to_path_buf(),
+                after: within,
+            });
+        }
+        let timeout = rustix::time::Timespec::try_from(remaining)
+            .expect("invariant: a wait of at most ten seconds fits a timespec");
+        let mut watched = [rustix::event::PollFd::new(
+            &events,
+            rustix::event::PollFlags::PRI,
+        )];
+        match rustix::event::poll(&mut watched, Some(&timeout)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(source) => return Err(watching(source.into())),
         }
     }
 }

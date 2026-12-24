@@ -1,4 +1,4 @@
-use super::{Account, Message, is_session_invalid};
+use super::{Account, Message, SessionEnd};
 use crate::core::access;
 use crate::core::runtime::{AbortOnDropHandle, runtime};
 use crate::core::screen::{Screen, SettingsPage};
@@ -80,6 +80,9 @@ impl Account {
 
     fn watch_machines(&mut self, first: Duration) {
         self.stop_watching_machines();
+        if !self.network.online() {
+            return;
+        }
         let (Some(session), Some(profile)) = (self.session.clone(), self.profile()) else {
             return;
         };
@@ -100,7 +103,7 @@ impl Account {
                         let listed = live_ids(&machines);
                         listed.len() != known.len() || !listed.iter().all(|id| known.contains(*id))
                     }
-                    Err(error) if is_session_invalid(&error) => true,
+                    Err(error) if SessionEnd::of(&error).is_some() => true,
                     Err(error) => {
                         tracing::debug!(
                             generation,

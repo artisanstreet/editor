@@ -2,13 +2,18 @@ use crate::Store;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
 use artisan_api::{Project, ProjectId, Run, Thread, ThreadCursor, ThreadId};
-use rusqlite::params;
+use rusqlite::types::Value;
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
 
 operation_error!(FileActivityError(StorageError), "discover file activity");
 operation_error!(DiscoverWorkersError(StorageError), "discover workers");
+
+const INDEXED_CHARS: usize = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileCursor {
@@ -62,6 +67,113 @@ pub struct Page {
     pub next_cursor: Option<String>,
 }
 
+struct Needles {
+    paths: Vec<String>,
+    contains: bool,
+}
+
+impl Needles {
+    fn indexed(&self) -> Option<String> {
+        let paths = self
+            .paths
+            .iter()
+            .map(|path| {
+                let parts: Vec<String> = path
+                    .split('/')
+                    .filter(|part| part.chars().count() >= INDEXED_CHARS && !part.contains('\0'))
+                    .map(|part| format!("\"{}\"", part.replace('"', "\"\"")))
+                    .collect();
+                (!parts.is_empty()).then(|| format!("({})", parts.join(" AND ")))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!paths.is_empty()).then(|| format!("paths : ({})", paths.join(" OR ")))
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        let ignores_case = path.chars().nth(1) == Some(':') || path.starts_with("//");
+        let path = if ignores_case {
+            Cow::Owned(path.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(path)
+        };
+        self.paths.iter().any(|needle| {
+            if self.contains {
+                path.contains(needle.as_str())
+            } else {
+                path == *needle
+            }
+        })
+    }
+}
+
+fn file_activity(
+    conn: &Connection,
+    project: Option<&ProjectId>,
+    needles: &Needles,
+    after: Option<&FileCursor>,
+    limit: usize,
+) -> Result<FilePage> {
+    let candidates = needles.indexed();
+    let (step, sql) = match &candidates {
+        Some(_) => ("files/indexed.sql", include_str!("sql/files/indexed.sql")),
+        None => ("files/every.sql", include_str!("sql/files/every.sql")),
+    };
+    let mut values = vec![
+        Value::Integer(after.map_or(i64::MAX, |after| after.row_id)),
+        Value::from(project.map(ToString::to_string)),
+    ];
+    values.extend(candidates.map(Value::Text));
+    let mut statement = conn.prepare_cached(sql).at(step)?;
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values))
+        .at(step)?;
+    let mut activity = Vec::new();
+    let mut last: Option<FileCursor> = None;
+    while let Some(row) = rows.next().at(step)? {
+        let row_id: i64 = row.get(0).at(step)?;
+        let paths = row
+            .get_ref(4)
+            .at(step)?
+            .as_str()
+            .map_err(rusqlite::Error::from)
+            .at(step)?;
+        let lines: BTreeSet<&str> = paths.split('\n').collect();
+        let unread = lines.into_iter().rev().filter(|line| {
+            after.is_none_or(|after| after.row_id != row_id || *line < after.line.as_str())
+        });
+        for (line, (operation, path)) in
+            unread.filter_map(|line| line.split_once('\t').map(|touch| (line, touch)))
+        {
+            let path = path.replace('\\', "/");
+            if !needles.matches(&path) {
+                continue;
+            }
+            if activity.len() == limit {
+                return Ok(FilePage {
+                    activity,
+                    next_cursor: last.as_ref().map(crate::read::to_body).transpose()?,
+                });
+            }
+            activity.push(FileActivity {
+                thread: ThreadId::from(row.get::<_, String>(1).at(step)?),
+                title: row.get(2).at(step)?,
+                item: artisan_api::ItemId::from(row.get::<_, String>(3).at(step)?),
+                operation: operation.to_owned(),
+                path,
+                created_at: row.get(5).at(step)?,
+            });
+            last = Some(FileCursor {
+                row_id,
+                line: line.to_owned(),
+            });
+        }
+    }
+    Ok(FilePage {
+        activity,
+        next_cursor: None,
+    })
+}
+
 impl Store {
     pub async fn discover_file_activity(
         &self,
@@ -71,53 +183,14 @@ impl Store {
         cursor: Option<FileCursor>,
         limit: u32,
     ) -> Result<FilePage, FileActivityError> {
-        self.read(move |conn| {
-            let limit = limit.clamp(1, 200) as usize;
-            let mut statement = conn
-                .prepare(include_str!("sql/files.sql"))
-                .at("files.sql")?;
-            let rows = statement
-                .query_map(
-                    params![
-                        project.map(|id| id.to_string()),
-                        crate::read::to_body(&paths)?,
-                        contains,
-                        cursor.as_ref().map(|c| c.row_id),
-                        cursor.as_ref().map(|c| &c.line),
-                        limit + 1
-                    ],
-                    |row| {
-                        Ok((
-                            FileCursor {
-                                row_id: row.get(0)?,
-                                line: row.get(1)?,
-                            },
-                            FileActivity {
-                                thread: ThreadId::from(row.get::<_, String>(2)?),
-                                title: row.get(3)?,
-                                item: artisan_api::ItemId::from(row.get::<_, String>(4)?),
-                                operation: row.get(5)?,
-                                path: row.get(6)?,
-                                created_at: row.get(7)?,
-                            },
-                        ))
-                    },
-                )
-                .at("files.sql")?;
-            let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>().at("files.sql")?;
-            let next_cursor = if entries.len() > limit {
-                entries.truncate(limit);
-                entries
-                    .last()
-                    .map(|entry| crate::read::to_body(&entry.0))
-                    .transpose()?
-            } else {
-                None
-            };
-            Ok(FilePage {
-                activity: entries.into_iter().map(|entry| entry.1).collect(),
-                next_cursor,
-            })
+        self.scan(move |conn| {
+            file_activity(
+                conn,
+                project.as_ref(),
+                &Needles { paths, contains },
+                cursor.as_ref(),
+                limit.clamp(1, 200) as usize,
+            )
         })
         .await
         .map_err(|cause| FileActivityError {
@@ -194,3 +267,7 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/discovery/unit.rs"]
+mod tests;

@@ -1,5 +1,5 @@
 use super::realize::RowContext;
-use super::{RealizeRowError, RowFactory, Staleness, StoredResources, media_width};
+use super::{RealizeRowError, RowFactory, Staleness, StoredResources};
 use crate::conversation::fold::{self, Slot};
 use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::{StoredLeafServices, StoredLeafTarget};
@@ -117,7 +117,12 @@ impl RowFactory {
                 return Ok((self.page_failure(&key, offset, &cause), None));
             }
         }
-        let preparation = services.owner.borrow_mut().leaf(&key, &source, block);
+        let preparation = services.owner.borrow_mut().leaf(
+            &key,
+            &source,
+            block,
+            super::blobs::sent_images(item).len(),
+        );
         let leaf = match preparation {
             LeafPreparation::Pending => return Ok((self.pending_text("Loading content…"), None)),
             LeafPreparation::Failed(error) => {
@@ -149,10 +154,11 @@ impl RowFactory {
         let mut order = fold::selection_order(self.scope.agent.is_some(), item.position, slot);
         order.push(block as u64);
         let media = if let (Some(width), Some(factory)) = (content_width, &self.media) {
-            let width = media_width(
-                super::super::reading_width(width, self.theme.form),
+            let width = self.media_width(
+                width,
                 slot,
                 leaf.context().lists.len(),
+                leaf.context().quote_depth,
             );
             if width.is_nan() || width <= 0.0 {
                 return Err(RealizeRowError::Unmeasured);
@@ -183,6 +189,7 @@ impl RowFactory {
                 on_link: Some(&self.on_link),
                 on_color: Some(&self.on_color),
                 scope: Some(&resource_scope),
+                images: &self.inline_images(item),
             },
             SelectionPlace {
                 document,
@@ -321,10 +328,7 @@ impl RowFactory {
                 return Ok(self.page_failure(&key, offset, &cause));
             }
         }
-        let preparation = services
-            .owner
-            .borrow_mut()
-            .literal_leaf(&key, &source, block);
+        let preparation = services.owner.borrow_mut().literal_leaf(&source, block);
         let leaf = match preparation {
             LiteralPreparation::Pending => return Ok(self.pending_text("Loading content…")),
             LiteralPreparation::Failed(error) => {

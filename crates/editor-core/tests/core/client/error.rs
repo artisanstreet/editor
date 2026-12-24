@@ -1,10 +1,11 @@
 use artisan_api::{ApiError, AuthFailure, ErrorCode, Failure, ThreadFailure, ThreadId};
-use editor_core::client::{CallError, CallFailure, ForgeFault, Outdated, ResponseError};
+use editor_core::client::{CallError, CallFailure, ForgeFault, ForgeName, Outdated, ResponseError};
 use editor_core::{HostId, LoadThreadError, ThreadUnavailable};
 use std::sync::Arc;
 
 fn call(failure: CallFailure) -> CallError {
     CallError {
+        forge: ForgeName::Unnamed,
         method: reqwest::Method::GET,
         path: "/threads/missing".to_owned(),
         failure: Box::new(failure),
@@ -117,4 +118,45 @@ fn a_thread_forge_does_not_know_reads_as_a_sentence_without_the_error_chain() {
             .is_some_and(|detail| detail.contains("load thread missing")),
         "the technical chain stays available as the detail: {problem:?}"
     );
+}
+
+#[test]
+fn a_relay_close_tells_a_removed_computer_and_a_spent_quota_from_a_dropped_connection() {
+    use artisan_account::relay_client::{
+        CallFailure as Relay, ExchangeError, RelayCallError, RelayClose, SocketError,
+    };
+    let closed = |socket: SocketError| {
+        call(CallFailure::Relay(RelayCallError {
+            method: "GET".to_owned(),
+            path: "/state".to_owned(),
+            failure: Box::new(Relay::Exchange(ExchangeError::Socket(socket))),
+        }))
+    };
+    let cases = [
+        (
+            SocketError::Closed(RelayClose::Revoked),
+            ForgeFault::Removed,
+        ),
+        (
+            SocketError::Closed(RelayClose::Forbidden),
+            ForgeFault::Removed,
+        ),
+        (
+            SocketError::Closed(RelayClose::OverQuota),
+            ForgeFault::OverQuota,
+        ),
+        (
+            SocketError::Closed(RelayClose::Replaced),
+            ForgeFault::Unreachable,
+        ),
+        (
+            SocketError::Closed(RelayClose::Other { code: 1001 }),
+            ForgeFault::Unreachable,
+        ),
+        (SocketError::PeerClosed, ForgeFault::Unreachable),
+    ];
+    for (socket, fault) in cases {
+        let error = closed(socket);
+        assert_eq!(error.fault(), fault, "{error:?}");
+    }
 }

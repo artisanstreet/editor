@@ -1,5 +1,6 @@
 use artisan_api::EngineId;
 use test_support::scenario::{Key, Modifiers, Opening, Role, Scenario, View};
+use test_support::wait::{LIVENESS, wait_until};
 
 #[test]
 fn a_thread_forge_does_not_have_says_so_without_an_empty_state_or_a_retry() {
@@ -29,7 +30,7 @@ fn a_lost_forge_drops_out_of_the_workspace_and_its_thread_comes_back_with_it() {
         view.shows("Forge is unavailable")
             && view.find_showing(Role::List, "Greeting").is_none()
             && view.find_showing(Role::List, "Studio work").is_some()
-            && view.find(Role::TextInput, "Message").is_some()
+            && view.find(Role::MultilineTextInput, "Message").is_some()
             && view.find(Role::ProgressIndicator, "Artisan").is_none()
     });
     assert!(!settled.contains("Greeting"), "{settled}");
@@ -60,7 +61,8 @@ fn a_window_with_no_forge_left_tells_assistive_tech_why() {
     editor.shows("Message");
     editor.stop_forge();
     let settled = editor.settle("the loading screen to explain", |view| {
-        view.find(Role::TextInput, "Message").is_none() && loading_screen_explains_outage(*view)
+        view.find(Role::MultilineTextInput, "Message").is_none()
+            && loading_screen_explains_outage(*view)
     });
     assert!(
         !settled.contains("Greeting"),
@@ -93,7 +95,7 @@ fn the_loading_screen_closes_a_command_palette_left_open_over_the_workspace() {
 
 #[test]
 fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_retry() {
-    const HEADLINE: &str = "Couldn't load earlier messages. Forge ran into a problem.";
+    const HEADLINE: &str = "Couldn't load earlier messages. Forge on Forge ran into a problem.";
     let mut scenario =
         Scenario::replaying(EngineId::Claude, "reply").thread("thread-a", "Greeting");
     for turn in 1..=150 {
@@ -106,12 +108,10 @@ fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_
     let mut editor = scenario.open(Opening::Thread("thread-a"));
     editor.shows("Answer 150");
     editor.damage_items("thread-a");
-    for _ in 0..80 {
-        if editor.view(|view| view.shows(HEADLINE)) {
-            break;
-        }
+    wait_until("the reader to reach the earlier page", LIVENESS, || {
         editor.wheel(Role::List, "Answer", -400.0);
-    }
+        editor.view(|view| view.shows(HEADLINE))
+    });
     let settled = editor.settle("the earlier page to fail", |view| {
         view.shows(HEADLINE) && view.find(Role::Button, "Try again").is_some()
     });
@@ -145,7 +145,7 @@ fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_
         .expect("the transcript is laid out");
     let composer = editor
         .view(|view| {
-            view.find(Role::TextInput, "Message")
+            view.find(Role::MultilineTextInput, "Message")
                 .and_then(|found| found.bounds)
         })
         .expect("the composer is laid out");

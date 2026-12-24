@@ -1,7 +1,7 @@
 use crate::core::HostId;
 use artisan_api::{
     CreateProject, CreateThread, Item, ItemId, ItemKind, ItemsQuery, Project, Run, RunId, Status,
-    Thread, ThreadId,
+    Thread, ThreadId, ThreadWindow, ThreadsQuery,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1038,7 +1038,7 @@ impl ForgeServer {
     pub async fn start(data_dir: PathBuf, listen: SocketAddr) -> Result<Self, StartForgeError> {
         let server = forge_http::start(forge_http::ServeConfig {
             data_dir: data_dir.clone(),
-            listen,
+            listen: listen.into(),
         })
         .await
         .map_err(|source| StartForgeError::Start {
@@ -1308,8 +1308,15 @@ pub enum SeedError {
 pub enum SnapshotError {
     #[error("read Forge's state")]
     State(#[source] forge_store::StateError),
-    #[error("Forge's state has an unread page of threads")]
-    UnobservedThreadPage,
+    #[error("read the page of threads before {thread} at sequence {seq}")]
+    Threads {
+        thread: ThreadId,
+        seq: u64,
+        #[source]
+        source: forge_store::ThreadsPageError,
+    },
+    #[error("the thread cursor did not advance past {thread} at sequence {seq}")]
+    ThreadsStuck { thread: ThreadId, seq: u64 },
     #[error("read a page of items")]
     Page(#[source] forge_store::ItemsPageError),
     #[error("the item cursor of thread {thread} did not advance past {position}")]
@@ -1677,10 +1684,48 @@ impl StoreSnapshot {
         store: &forge_store::Store,
         fixture: &Fixture,
     ) -> Result<Self, SnapshotError> {
-        let state = store.state().await.map_err(SnapshotError::State)?;
+        let mut state = store.state().await.map_err(SnapshotError::State)?;
         let head = state.head;
         if state.threads_next.is_some() {
-            return Err(SnapshotError::UnobservedThreadPage);
+            let mut threads: BTreeSet<_> = state
+                .threads
+                .iter()
+                .map(|thread| thread.id.clone())
+                .collect();
+            let mut runs: BTreeSet<_> = state.runs.iter().map(|run| run.id.clone()).collect();
+            while let Some(before) = state.threads_next.take() {
+                let page = store
+                    .threads_page(ThreadsQuery {
+                        window: ThreadWindow::Before(before.clone()),
+                        limit: Some(200),
+                        ..ThreadsQuery::default()
+                    })
+                    .await
+                    .map_err(|source| SnapshotError::Threads {
+                        thread: before.id.clone(),
+                        seq: before.activity_seq,
+                        source,
+                    })?;
+                if page.next.as_ref().is_some_and(|next| {
+                    (next.activity_seq, &next.id) >= (before.activity_seq, &before.id)
+                }) {
+                    return Err(SnapshotError::ThreadsStuck {
+                        thread: before.id,
+                        seq: before.activity_seq,
+                    });
+                }
+                state.threads.extend(
+                    page.threads
+                        .into_iter()
+                        .filter(|thread| threads.insert(thread.id.clone())),
+                );
+                state.runs.extend(
+                    page.runs
+                        .into_iter()
+                        .filter(|run| runs.insert(run.id.clone())),
+                );
+                state.threads_next = page.next;
+            }
         }
         let mut items = BTreeMap::new();
         for thread in &fixture.threads {

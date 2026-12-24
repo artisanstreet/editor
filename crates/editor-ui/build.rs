@@ -27,6 +27,8 @@ fn visibility(key: &str) -> &'static str {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    artisan_payload::embed("ARTISAN_FFMPEG_PAYLOAD", "ffmpeg.gz")?;
+    artisan_payload::embed("ARTISAN_FFPROBE_PAYLOAD", "ffprobe.gz")?;
     let tokens: Tokens = serde_json::from_str(include_str!("src/ui/carved/tokens.json"))?;
     let mut source = String::new();
     for (key, colors) in tokens.colors {

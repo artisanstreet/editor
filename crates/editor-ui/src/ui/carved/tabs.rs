@@ -1,4 +1,4 @@
-use crate::ui::kit::bare_button;
+use crate::ui::kit::{Inset, bare_button};
 use aqua_core::Role;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
@@ -9,7 +9,10 @@ use super::glyph::{Icon, glyph};
 use super::{Carve, RADIUS_MD, Type};
 use crate::ui::theme::ArtisanTheme;
 
-const HEIGHT: f32 = 30.0;
+const WELL_HEIGHT: f32 = 36.0;
+const GAP: f32 = Inset::Edge.px();
+const HEIGHT: f32 = 2.0f32.mul_add(-GAP, WELL_HEIGHT);
+const TAB_RADIUS: f32 = RADIUS_MD - GAP;
 const MIN_WIDTH: f32 = 72.0;
 const ICON_WIDTH: f32 = 36.0;
 const PAD_X: f32 = 12.0;
@@ -18,7 +21,7 @@ const LABEL: Type = Type::sans(13.0, 20.0, 500);
 #[must_use]
 pub(crate) fn well(carve: &Carve) -> Style {
     Style::new()
-        .padding(Length::Px(3.0))
+        .padding(Length::Px(GAP))
         .radius(Length::Px(RADIUS_MD))
         .background(carve.well.to_paint())
         .shadows(carve.inset())
@@ -78,17 +81,16 @@ pub(crate) fn tab(
                 bottom: 0.0,
             })
     };
-    let radius = RADIUS_MD - 3.0;
     let mut style = Style::new()
         .align(AlignItems::CENTER)
         .justify(JustifyContent::CENTER)
-        .radius(Length::Px(radius));
+        .radius(Length::Px(TAB_RADIUS));
     style.merge(&width);
     let mut button = bare_button().height(HEIGHT).style(style);
     if tab.chosen {
         button = button.child(selection(
             carve,
-            radius,
+            TAB_RADIUS,
             Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
         ));
     }

@@ -35,17 +35,18 @@ pub mod trace;
 #[path = "../tests/transcript/unit.rs"]
 mod transcript_tests;
 mod usage;
+pub mod wsl;
 
 pub use account::{SignIn, SubmitCodeError};
 pub use commands::{MissingPrompt, normalize_command};
 pub use compaction::{COMPACTION_NUDGE, compaction_prompt, is_compaction_summary};
 pub(crate) use customise::materialize;
 pub use customise::{
-    ARTISAN_MCP, BROWSER_MCP, COMPUTER_MCP, Customisation, McpServer, PackSkillError, PackedSkills,
-    PlacedSkill, PortableFile, PortableSkill, PromptApplied, PromptFile, RetireSkillError,
-    UnpackSkillError, adopt_skill, apply_prompt, discard_skill, enabled_skills, inspect_prompt,
-    install_skill, normalize_prompt, pack_skills, place_skill, prompt_digest, read_prompt_file,
-    reconcile_skills, retire_skill, skill_catalog, undo_skill, with_gateway_mcp,
+    ARTISAN_MCP, BROWSER_MCP, Customisation, McpServer, PackSkillError, PackedSkills, PlacedSkill,
+    PortableFile, PortableSkill, PromptApplied, PromptFile, RetireSkillError, UnpackSkillError,
+    adopt_skill, apply_prompt, discard_skill, enabled_skills, inspect_prompt, install_skill,
+    normalize_prompt, pack_skills, place_skill, prompt_digest, read_prompt_file, reconcile_skills,
+    retire_skill, skill_catalog, undo_skill, with_gateway_mcp,
 };
 pub use customise::{
     AdoptSkillError, ApplyPromptError, DiscardSkillError, FindSkillError, ImportError,
@@ -64,7 +65,7 @@ pub use manager::{
 };
 pub use manager::{BinaryLease, EngineChange, Engines, credentials};
 pub use marketplace::{
-    FetchSkillError, SKILLS_SH_URL, SearchSkillsError, fetch_skill, search_skills,
+    FetchSkillError, Marketplace, SearchSkillsError, fetch_skill, search_skills,
 };
 pub use mentions::{with_skill_mentions, with_thread_mentions};
 pub use safety::is_downgrade;

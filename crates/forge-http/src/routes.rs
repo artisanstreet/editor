@@ -1,4 +1,5 @@
 use crate::events;
+use crate::query::Query;
 use crate::repository::{Icon, IconSource};
 use artisan_api::{
     Answer, ApiError, BlobHash, BlobRef, ContentId, CreateProject, CreateThread, DirEntry,
@@ -7,7 +8,7 @@ use artisan_api::{
     UpdateThread,
 };
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State as AppState};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Request, State as AppState};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -16,7 +17,7 @@ use axum::{Json, Router};
 use forge_runs::Hub;
 use forge_runs::failure as wire;
 use forge_store::ImageVariant;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -116,6 +117,7 @@ pub(crate) struct TunnelAuth {
 
 const PAIR_BODY_BYTES: usize = 4 * 1024;
 
+#[expect(clippy::too_many_lines, reason = "one line for each route")]
 pub(crate) fn router(app: App) -> Router {
     let authorized = Router::new()
         .route("/state", get(state))
@@ -145,6 +147,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/read", post(read_for_peer))
         .route("/threads/{id}/agent-watch", post(watch_for_peer))
         .route("/threads/{id}/cancel", post(cancel))
+        .route("/threads/{id}/restarts/{run}/{due}", delete(cancel_restart))
         .route("/threads/{id}/continue", post(continue_turn))
         .route("/threads/{id}/goal/clear", post(clear_goal))
         .route("/items/{id}/answer", post(answer))
@@ -154,6 +157,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/index", get(source_index))
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
+        .merge(daemon_routes())
         .route("/mcp", patch(mutate_mcp))
         .merge(browser_routes())
         .route(
@@ -203,6 +207,7 @@ pub(crate) fn router(app: App) -> Router {
         )
         .route("/prompt/resolve", post(crate::extensions::resolve_prompt))
         .merge(crate::folders::routes())
+        .merge(crate::memories::routes())
         .route("/fs/list", get(list_dir))
         .route(artisan_api::UPDATE_PATH, post(crate::update::start))
         .layer(middleware::from_fn_with_state(app.clone(), authorize));
@@ -216,6 +221,13 @@ pub(crate) fn router(app: App) -> Router {
         .layer(compression())
         .layer(middleware::from_fn(log_internal))
         .with_state(app)
+}
+
+fn daemon_routes() -> Router<App> {
+    Router::new()
+        .route("/daemon", post(manage_daemon))
+        .route("/daemon/projects", get(daemon_projects))
+        .route("/daemon/tasks", post(daemon_task))
 }
 
 fn browser_routes() -> Router<App> {
@@ -330,6 +342,8 @@ impl Missing {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Rejected {
+    #[error("read the parameters of the address")]
+    Query(#[source] axum::extract::rejection::QueryRejection),
     #[error("{path} is not a directory on this host")]
     NotADirectory { path: String },
     #[error("invalid source identity or range limit for {content}")]
@@ -361,6 +375,10 @@ impl Rejected {
             SettingValueError as Value,
         };
         match self {
+            Self::Query(rejection) => Failure::Resource(ResourceFailure::InvalidQuery {
+                detail: std::error::Error::source(rejection)
+                    .map_or_else(|| rejection.body_text(), diagnostics::chain),
+            }),
             Self::NotADirectory { path } => {
                 Failure::Project(ProjectFailure::NotADirectory { path: path.clone() })
             }
@@ -371,11 +389,13 @@ impl Rejected {
             }
             Self::SettingValue(
                 error @ (Value::NotBool { key }
+                | Value::Daemon { key, .. }
                 | Value::NotSystemSwitch { key }
                 | Value::NotText { key, .. }
                 | Value::InvalidSubagentLimit { key, .. }
                 | Value::NotAChoice { key, .. }
                 | Value::NotAnOption { key, .. }
+                | Value::RemoteDesktops { key, .. }
                 | Value::ModelCustomizations { key, .. }),
             ) => Failure::Setting(SettingFailure::InvalidValue {
                 key: (*key).to_owned(),
@@ -662,6 +682,8 @@ macro_rules! route_errors {
 
 route_errors! {
     Missing(Missing) => Missing::wire,
+    ManageDaemon(forge_runs::daemon::ManageError) => internal,
+    DelegateDaemon(forge_runs::daemon::DelegateError) => internal,
     Rejected(Rejected) => Rejected::wire,
     Unauthorized(Unauthorized) => Unauthorized::wire,
     ListDirectory(ListDirectoryError) => ListDirectoryError::wire,
@@ -672,6 +694,7 @@ route_errors! {
     ImageVariant(forge_store::ImageVariantError) => internal,
     Authorize(forge_store::AuthorizeError) => internal,
     AwaitingItems(forge_store::AwaitingItemsError) => internal,
+    Unpark(forge_store::UnparkError) => internal,
     TurnHolders(forge_store::TurnHoldersError) => internal,
     DismissRollback(forge_store::DismissRollbackError) => internal,
     CreateProject(forge_store::CreateProjectError) => |error| wire::create_project(&error.cause),
@@ -739,6 +762,11 @@ route_errors! {
     PairBrowser(forge_browser::PairCodeError) => internal,
     RemoveBrowser(forge_browser::RemoveBrowserError) => remove_browser_failure,
     StartUpdate(crate::update::StartUpdateError) => crate::update::StartUpdateError::wire,
+    Memory(crate::memories::MemoryRouteError) => crate::memories::MemoryRouteError::wire,
+    MemorySummaries(forge_store::memories::MemorySummariesError) => internal,
+    OneMemory(forge_store::memories::OneMemoryError) => internal,
+    ReviseMemory(forge_store::memories::ReviseMemoryError) => internal,
+    ForgetMemory(forge_store::memories::ForgetError) => internal,
 }
 
 fn remove_browser_failure(error: &forge_browser::RemoveBrowserError) -> artisan_api::Failure {
@@ -823,8 +851,14 @@ pub(crate) type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Default, Deserialize)]
 struct WireMode {
+    resume: Option<artisan_api::Seq>,
+    #[serde(default)]
+    view: events::View,
     #[serde(default)]
     compact: bool,
+    #[serde(default)]
+    desktop_approval: bool,
+    rows: Option<artisan_api::RowsView>,
 }
 
 fn strip_wire_runs(runs: &mut [artisan_api::Run]) {
@@ -884,11 +918,49 @@ fn default_engine_model(
     Some((config.engine, config.model?))
 }
 
-async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Result<Json<State>> {
-    let mut snapshot = if wire.compact {
-        app.hub.store().state_compact().await?
-    } else {
-        app.hub.store().state().await?
+#[derive(serde::Serialize)]
+struct WorkspaceState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resumed_from: Option<artisan_api::Seq>,
+    #[serde(flatten)]
+    state: State,
+}
+
+async fn state(
+    AppState(app): AppState<App>,
+    Query(wire): Query<WireMode>,
+) -> Result<Json<WorkspaceState>> {
+    if wire.view == events::View::Sidebar {
+        let mut snapshot = app.hub.store().state_compact().await?;
+        strip_wire_runs(&mut snapshot.runs);
+        return Ok(Json(WorkspaceState {
+            resumed_from: None,
+            state: State {
+                platform: artisan_api::platform::Platform::current(),
+                head: snapshot.head,
+                protocol: artisan_api::PROTOCOL_VERSION,
+                forge_version: app.forge_version.clone(),
+                desktop: artisan_api::desktop::Support::Unreported,
+                projects: snapshot.projects,
+                threads: snapshot.threads,
+                threads_next: snapshot.threads_next,
+                runs: snapshot.runs,
+                waiting: app.hub.store().items_awaiting_user().await?,
+                turn_holders: app.hub.store().items_holding_the_turn().await?,
+                settings: serde_json::Map::new(),
+                engines: Vec::new(),
+                engines_revision: None,
+                browsers: None,
+                browsers_revision: None,
+                account: None,
+                database_rollback: None,
+            },
+        }));
+    }
+    let (mut snapshot, resumed_from) = match (wire.compact, wire.resume) {
+        (true, Some(since)) => app.hub.store().resume_state(since).await?,
+        (true, None) => (app.hub.store().state_compact().await?, None),
+        (false, _) => (app.hub.store().state().await?, None),
     };
     let engines_revision = app.hub.engines().revision();
     let preferred = wire
@@ -917,24 +989,30 @@ async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Re
     let browsers = app.browsers.browsers();
     let waiting = app.hub.store().items_awaiting_user().await?;
     let turn_holders = app.hub.store().items_holding_the_turn().await?;
-    Ok(Json(State {
-        waiting,
-        turn_holders,
-        account: Some(account()),
-        head: snapshot.head,
-        forge_version: app.forge_version.clone(),
-        desktop: crate::desktop::support().await,
-        protocol: artisan_api::PROTOCOL_VERSION,
-        projects: snapshot.projects,
-        threads: snapshot.threads,
-        threads_next: snapshot.threads_next,
-        runs: snapshot.runs,
-        settings: snapshot.settings,
-        engines,
-        engines_revision: Some(engines_revision),
-        browsers: Some(browsers),
-        browsers_revision: Some(browsers_revision),
-        database_rollback: snapshot.database_rollback,
+    Ok(Json(WorkspaceState {
+        resumed_from,
+        state: State {
+            waiting,
+            turn_holders,
+            account: Some(account()),
+            head: snapshot.head,
+            forge_version: app.forge_version.clone(),
+            platform: artisan_api::platform::Platform::current(),
+            desktop: forge_desktop::support()
+                .await
+                .advertised(wire.desktop_approval),
+            protocol: artisan_api::PROTOCOL_VERSION,
+            projects: snapshot.projects,
+            threads: snapshot.threads,
+            threads_next: snapshot.threads_next,
+            runs: snapshot.runs,
+            settings: snapshot.settings,
+            engines,
+            engines_revision: Some(engines_revision),
+            browsers: Some(browsers),
+            browsers_revision: Some(browsers_revision),
+            database_rollback: snapshot.database_rollback,
+        },
     }))
 }
 
@@ -1223,7 +1301,29 @@ async fn mark_unread(
         .ok_or_else(|| Missing::Thread(id).into())
 }
 
-fn wire_page(mut page: ItemsPage, compact: bool) -> Json<ItemsPage> {
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WirePage {
+    Items(ItemsPage),
+    Rows(artisan_api::RowsPage),
+}
+
+impl WirePage {
+    fn for_wire(mut self, compact: bool) -> Self {
+        if let Self::Items(page) = &mut self {
+            clean_antigravity_replies(page);
+        }
+        if compact {
+            strip_wire_runs(match &mut self {
+                Self::Items(page) => &mut page.runs,
+                Self::Rows(page) => &mut page.runs,
+            });
+        }
+        self
+    }
+}
+
+fn clean_antigravity_replies(page: &mut ItemsPage) {
     for item in &mut page.items {
         if let artisan_api::ItemKind::AssistantMessage {
             text: artisan_api::TextContent::Inline(text),
@@ -1236,13 +1336,9 @@ fn wire_page(mut page: ItemsPage, compact: bool) -> Json<ItemsPage> {
                 .iter()
                 .any(|run| run.id == *id && run.engine == EngineId::Antigravity)
         {
-            forge_engines::antigravity::clean_saved_reply(text);
+            artisan_api::antigravity::clean_saved_reply(text);
         }
     }
-    if compact {
-        strip_wire_runs(&mut page.runs);
-    }
-    Json(page)
 }
 
 async fn items(
@@ -1250,13 +1346,13 @@ async fn items(
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<ItemsPage>> {
+) -> Result<Json<WirePage>> {
     let page = app
         .hub
         .store()
         .transcript_page(&ThreadId(id), None, query)
         .await?;
-    Ok(wire_page(page, wire.compact))
+    Ok(Json(WirePage::Items(page).for_wire(wire.compact)))
 }
 
 async fn transcript(
@@ -1264,13 +1360,21 @@ async fn transcript(
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<ItemsPage>> {
-    let page = app
-        .hub
-        .store()
-        .transcript_rows(&ThreadId(id), query)
-        .await?;
-    Ok(wire_page(page, wire.compact))
+) -> Result<Json<Option<WirePage>>> {
+    let id = ThreadId(id);
+    let store = app.hub.store();
+    if let Some(since) = wire.resume
+        && query.before.is_none()
+        && query.after.is_none()
+        && store.transcript_unchanged(&id, since).await?
+    {
+        return Ok(Json(None));
+    }
+    let page = match wire.rows {
+        None => WirePage::Items(store.transcript_rows(&id, query).await?),
+        Some(view) => WirePage::Rows(store.transcript_row_page(&id, query, view).await?),
+    };
+    Ok(Json(Some(page.for_wire(wire.compact))))
 }
 
 async fn text_search(
@@ -1285,9 +1389,13 @@ async fn work(
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<ItemsPage>> {
-    let page = app.hub.store().work_page(&ThreadId(id), query).await?;
-    Ok(wire_page(page, wire.compact))
+) -> Result<Json<WirePage>> {
+    let (id, store) = (ThreadId(id), app.hub.store());
+    let page = match wire.rows {
+        None => WirePage::Items(store.work_page(&id, query).await?),
+        Some(view) => WirePage::Rows(store.work_row_page(&id, query, view).await?),
+    };
+    Ok(Json(page.for_wire(wire.compact)))
 }
 
 async fn agent_items(
@@ -1295,7 +1403,7 @@ async fn agent_items(
     Path((thread, agent)): Path<(ThreadId, ItemId)>,
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
-) -> Result<Json<ItemsPage>> {
+) -> Result<Json<WirePage>> {
     let owner = app
         .hub
         .store()
@@ -1305,12 +1413,12 @@ async fn agent_items(
     if owner.thread_id != thread || !matches!(owner.kind, artisan_api::ItemKind::Agent { .. }) {
         return Err(Missing::AgentInThread { thread, agent }.into());
     }
-    let page = app
-        .hub
-        .store()
-        .transcript_page(&thread, Some(&agent), query)
-        .await?;
-    Ok(wire_page(page, wire.compact))
+    let store = app.hub.store();
+    let page = match wire.rows {
+        None => WirePage::Items(store.transcript_page(&thread, Some(&agent), query).await?),
+        Some(view) => WirePage::Rows(store.agent_row_page(&thread, &agent, query, view).await?),
+    };
+    Ok(Json(page.for_wire(wire.compact)))
 }
 
 async fn inspector(
@@ -1500,6 +1608,17 @@ async fn cancel(AppState(app): AppState<App>, Path(id): Path<String>) -> Result<
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn cancel_restart(
+    AppState(app): AppState<App>,
+    Path((thread, run, due)): Path<(String, String, artisan_api::Timestamp)>,
+) -> Result<StatusCode> {
+    app.hub
+        .store()
+        .cancel_restart(ThreadId(thread), artisan_api::RunId(run), due)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn continue_turn(AppState(app): AppState<App>, Path(id): Path<String>) -> Result<StatusCode> {
     app.hub.continue_turn(&ThreadId(id)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -1532,6 +1651,26 @@ async fn answer(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn daemon_projects(
+    AppState(app): AppState<App>,
+) -> Result<Json<Vec<artisan_api::daemon::relay::Destination>>> {
+    Ok(Json(app.hub.daemon_projects().await?))
+}
+
+async fn daemon_task(
+    AppState(app): AppState<App>,
+    Json(brief): Json<artisan_api::daemon::relay::Brief>,
+) -> Result<Json<artisan_api::daemon::relay::Reply>> {
+    Ok(Json(app.hub.receive_daemon_task(brief).await?))
+}
+
+async fn manage_daemon(
+    AppState(app): AppState<App>,
+    Json(command): Json<artisan_api::daemon::control::Manage>,
+) -> Result<Json<artisan_api::daemon::control::Report>> {
+    Ok(Json(app.hub.manage_daemon(command).await?))
+}
+
 async fn set_setting(
     AppState(app): AppState<App>,
     Path(key): Path<String>,
@@ -1554,14 +1693,17 @@ async fn set_setting(
         });
         return Ok(Json(artisan_api::SettingSaved { revision }));
     }
-    if let Some(switch) = artisan_api::setting_decl(&key).filter(|decl| {
+    if let Some(setting) = artisan_api::setting_decl(&key).filter(|decl| {
         decl.owner == artisan_api::SettingOwner::Forge
             && matches!(
                 decl.kind,
-                artisan_api::SettingKind::Bool | artisan_api::SettingKind::SubagentLimit
+                artisan_api::SettingKind::Bool
+                    | artisan_api::SettingKind::SubagentLimit
+                    | artisan_api::SettingKind::ModelCustomizations
+                    | artisan_api::SettingKind::Daemon
             )
     }) {
-        switch.check(&value).map_err(Rejected::from)?;
+        setting.check(&value).map_err(Rejected::from)?;
         let revision = app.hub.store().set_setting(key, value).await?;
         return Ok(Json(artisan_api::SettingSaved { revision }));
     }

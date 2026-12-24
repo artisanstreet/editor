@@ -61,6 +61,68 @@ fn settings_panel_bounds(viewport: Size) -> aqua_core::Rect {
 }
 
 #[test]
+fn hovering_in_settings_leaves_the_rest_of_the_blurred_window_alone() {
+    use aqua::render::damage::{DamagePlanner, LastLowering, Plan};
+    use aqua_core::{InputEvent, PointerEvent, PointerKind};
+
+    const SCALE: f32 = 2.0;
+    let viewport = Size::new(1500.0, 900.0);
+    let runtime = aqua::Aqua::new(aqua::AquaConfig {
+        headless: true,
+        ..aqua::AquaConfig::default()
+    })
+    .unwrap();
+    let mut resources = ShellResources::for_runtime(&runtime, SCALE).unwrap();
+    let app = &mut resources.ui;
+    app.set_viewport(viewport.w, viewport.h, SCALE);
+    app.mount(|_| {
+        Container::new()
+            .width(viewport.w)
+            .height(viewport.h)
+            .build()
+    })
+    .unwrap();
+    app.build_frame().unwrap();
+    let owner = app.tree().root().unwrap();
+    let dialog = general_dialog(
+        viewport,
+        &ArtisanTheme::resolved(),
+        &SettingsController::default(),
+    );
+    let _host = DialogHost::open(app, owner, dialog).unwrap();
+    app.build_frame().unwrap();
+    let mut planner = DamagePlanner::new();
+    let runs = runtime.runs().clone();
+    planner.plan(app.scene(), &runs, viewport, SCALE, LastLowering::SETTLED);
+    planner.commit();
+    let close = keyed_node(app, "settings-close").unwrap();
+    let hovered = app.tree().visual_rect(close).unwrap();
+    app.handle_input(&InputEvent::PointerMove(PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
+        position: hovered.center(),
+        contact: 0,
+        kind: PointerKind::Mouse,
+        buttons: 0,
+    }));
+    editor_aqua::ui::kit::live::advance(app, std::time::Instant::now(), true);
+    app.build_frame().unwrap();
+    let plan = planner.plan(app.scene(), &runs, viewport, SCALE, LastLowering::SETTLED);
+    let Plan::Regions(regions) = plan else {
+        panic!("hovering one button repainted the whole window");
+    };
+    let hovered_area = hovered.w * hovered.h * SCALE * SCALE;
+    let repainted: f32 = regions.iter().map(|region| region.w * region.h).sum();
+    assert!(
+        repainted >= hovered_area,
+        "the hover never repainted: {regions:?}"
+    );
+    assert!(
+        repainted < viewport.w * viewport.h * SCALE * SCALE * 0.1,
+        "hovering one button repainted {regions:?}"
+    );
+}
+
+#[test]
 fn scroll_fades_stay_inside_the_settings_page_and_behind_its_outline() {
     use editor_aqua::ui::{scroll_edge::Hidden, theme::ThemeMode};
     use test_support::editor::shell::render_region;

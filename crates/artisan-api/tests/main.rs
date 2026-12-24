@@ -1,9 +1,12 @@
+mod daemon;
 #[path = "failure.rs"]
 mod failure;
 #[path = "model.rs"]
 mod model;
 #[path = "request.rs"]
 mod request;
+#[path = "rows.rs"]
+mod rows;
 #[path = "secret.rs"]
 mod secret;
 #[path = "settings.rs"]
@@ -12,3 +15,5 @@ mod settings;
 mod thread;
 #[path = "tls.rs"]
 mod tls;
+#[path = "item/transcript.rs"]
+mod transcript;

@@ -23,14 +23,24 @@ impl Method {
 }
 
 #[derive(Deserialize, Debug)]
-pub struct Linked {
-    pub kind: Method,
-    pub created_at: DateTime<FixedOffset>,
+struct Linked {
+    kind: Method,
+    created_at: DateTime<FixedOffset>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodState {
+    Linked { since: DateTime<FixedOffset> },
+    LinkProvider,
+    EnableEmail,
+    Retired,
 }
 
 #[derive(Deserialize, Debug)]
 struct Methods {
     methods: Vec<Linked>,
+    #[serde(default)]
+    legacy_email: bool,
 }
 
 #[derive(Deserialize, Debug)]
@@ -90,10 +100,38 @@ impl Sessions {
 #[derive(Debug)]
 pub struct Settings {
     pub phone: Option<String>,
-    pub methods: Vec<Linked>,
+    sign_in: Methods,
     pub passkeys: Option<Vec<Passkey>>,
     pub sessions: Vec<Session>,
     pub deletion: Deletion,
+}
+
+impl Settings {
+    #[must_use]
+    pub fn multiple_methods(&self) -> bool {
+        let passkeys = self.passkeys.as_deref().map_or(0, <[Passkey]>::len);
+        let methods = self
+            .sign_in
+            .methods
+            .iter()
+            .filter(|link| passkeys == 0 || link.kind != Method::Email)
+            .count();
+        methods + passkeys > 1
+    }
+
+    #[must_use]
+    pub fn method(&self, method: Method) -> MethodState {
+        let has_passkey = self.passkeys.as_ref().is_some_and(|keys| !keys.is_empty());
+        match self.sign_in.methods.iter().find(|item| item.kind == method) {
+            _ if method == Method::Email && has_passkey => MethodState::Retired,
+            Some(link) => MethodState::Linked {
+                since: link.created_at,
+            },
+            None if method != Method::Email => MethodState::LinkProvider,
+            None if self.sign_in.legacy_email => MethodState::EnableEmail,
+            None => MethodState::Retired,
+        }
+    }
 }
 
 pub enum Change {
@@ -137,7 +175,7 @@ impl CoreSessionClient {
             .expect("invariant: the current time follows the Unix epoch");
         Ok(Settings {
             phone: details.phone,
-            methods: methods.methods,
+            sign_in: methods,
             passkeys,
             sessions: sessions.active(
                 i64::try_from(now.as_secs()).expect("invariant: current Unix seconds fit in i64"),

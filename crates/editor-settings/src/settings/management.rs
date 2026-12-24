@@ -1,3 +1,5 @@
+#[cfg(target_arch = "wasm32")]
+mod browser_picture;
 pub mod picture;
 mod view;
 pub(crate) use view::{editing, profile_rows, sections};
@@ -38,6 +40,8 @@ pub enum Action {
     Crop(i32, i32, i32),
     #[cfg(target_os = "ios")]
     Picked(Result<Option<std::path::PathBuf>, Problem>),
+    #[cfg(target_arch = "wasm32")]
+    Picked(Result<picture::Encoded, Problem>),
 }
 
 #[derive(Default)]
@@ -172,6 +176,18 @@ impl Form {
                     self.error = Some(problem);
                 }
             },
+            #[cfg(target_arch = "wasm32")]
+            Action::Picked(chosen) if self.edit == Some(Edit::Picture) => {
+                match chosen.and_then(|encoded| encoded.decode()) {
+                    Ok(picture) => self.picture = picture::Selection::Ready(picture),
+                    Err(problem) => {
+                        self.reset();
+                        self.error = Some(problem);
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Action::Picked(_) => {}
         }
     }
 

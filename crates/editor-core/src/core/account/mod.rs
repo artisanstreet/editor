@@ -1,9 +1,15 @@
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod approval;
 mod enrollment;
 mod fleet;
 mod local;
 use local::LocalAccount;
+pub mod failure;
 pub mod management;
 pub mod passkeys;
+mod phone;
+mod push;
+pub use push::PushSession;
 pub(crate) mod watch;
 use artisan_account::network::settings::Outcome;
 use management::Management;
@@ -22,7 +28,8 @@ use crate::core::{
 pub use artisan_account::browser::Provider;
 use artisan_account::browser::{self, Callback, Handoff, Problem, ReceiveError};
 use artisan_account::network::{
-    AccountProfile, CoreSessionClient, NetworkError, RelayQuota, SessionToken,
+    AccountProfile, CoreSessionClient, FinalizeProof, MagicStatus, NetworkError,
+    PhoneSignInResponse, RelayQuota, SecondStep, SessionToken,
 };
 pub use enrollment::LocalForge;
 use enrollment::{AeBinding, BindForgeError};
@@ -33,7 +40,7 @@ use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
 pub const HAS_LOCAL_FORGE: bool = !cfg!(any(target_arch = "wasm32", target_os = "ios"));
-pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
+pub use artisan_account::AUTH_ORIGIN;
 
 #[must_use]
 pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {
@@ -60,7 +67,6 @@ pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {
 pub enum AccountLink {
     Terms,
     Privacy,
-    Recover,
 }
 
 impl AccountLink {
@@ -69,7 +75,6 @@ impl AccountLink {
         let path = match self {
             Self::Terms => "/terms",
             Self::Privacy => "/privacy",
-            Self::Recover => "/recover",
         };
         format!("https://artisan.st{path}")
     }
@@ -78,13 +83,49 @@ use crate::core::runtime::AbortOnDropHandle;
 
 pub type AccountMachine = artisan_account::network::MachineEntry;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    Expired,
+    AccountGone,
+}
+
+impl SessionEnd {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Expired => "You were signed out. Sign in again.",
+            Self::AccountGone => "This account is no longer available.",
+        }
+    }
+
+    pub(super) fn of(error: &NetworkError) -> Option<Self> {
+        match error.core_code() {
+            Some("unauthorized") => Some(Self::Expired),
+            Some("gone") => Some(Self::AccountGone),
+            Some(_) | None => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserSignIn {
+    Provider(Provider),
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    ExistingSession,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum AccountPhase {
-    SignedOut,
+    SignedOut {
+        ended: Option<SessionEnd>,
+    },
     Restoring,
     Requesting,
     Browser {
         provider: Provider,
+    },
+    DeviceApproval {
+        code: String,
     },
     Passkey,
     Pending {
@@ -115,7 +156,83 @@ pub struct Approval {
     pub request_id: String,
     pub request_secret: String,
     pub email: String,
-    pub totp_required: bool,
+    pub challenge: Challenge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhoneWait {
+    Asking,
+    Showing {
+        label: String,
+        code: String,
+        authenticator: bool,
+    },
+    Declined,
+    Expired,
+    Unreachable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Challenge {
+    None,
+    Authenticator,
+    Phone(PhoneWait),
+}
+
+impl Challenge {
+    const fn of(step: SecondStep) -> Self {
+        match step {
+            SecondStep::None => Self::None,
+            SecondStep::Authenticator => Self::Authenticator,
+            SecondStep::Phone => Self::Phone(PhoneWait::Asking),
+        }
+    }
+
+    #[must_use]
+    pub const fn needs_code(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Authenticator | Self::Phone(_) => true,
+        }
+    }
+
+    #[must_use]
+    pub fn instruction(&self) -> String {
+        match self {
+            Self::None => "Finish signing in on this device.".to_owned(),
+            Self::Authenticator => {
+                "Enter the 6-digit code from your authenticator app, or a recovery code.".to_owned()
+            }
+            Self::Phone(PhoneWait::Asking) => {
+                "Asking your phone to approve this sign-in. You can also enter a recovery code."
+                    .to_owned()
+            }
+            Self::Phone(PhoneWait::Showing {
+                label,
+                code,
+                authenticator,
+            }) => format!(
+                "Open Artisan Passwords on {label} and approve the sign-in that shows {code}. You can also enter {}.",
+                if *authenticator {
+                    "a 6-digit code from your authenticator app, or a recovery code"
+                } else {
+                    "a recovery code, which turns off phone approval"
+                }
+            ),
+            Self::Phone(PhoneWait::Declined) => {
+                "The sign-in was declined on your phone. Start again, or enter a recovery code."
+                    .to_owned()
+            }
+            Self::Phone(PhoneWait::Expired) => {
+                "The request to your phone expired. Start again, or enter a recovery code."
+                    .to_owned()
+            }
+            Self::Phone(PhoneWait::Unreachable) => {
+                "Couldn't ask your phone yet. Trying again. You can also enter a recovery code."
+                    .to_owned()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +245,7 @@ pub enum Factor {
 pub enum SecondFactor {
     Authenticator(String),
     Recovery(String),
+    Phone(String),
 }
 
 impl SecondFactor {
@@ -144,11 +262,11 @@ impl SecondFactor {
         }
     }
 
-    #[must_use]
-    pub const fn kind(&self) -> Factor {
+    fn proof(&self) -> FinalizeProof {
         match self {
-            Self::Authenticator(_) => Factor::Authenticator,
-            Self::Recovery(_) => Factor::Recovery,
+            Self::Authenticator(code) => FinalizeProof::Authenticator(code.clone()),
+            Self::Recovery(code) => FinalizeProof::Recovery(code.clone()),
+            Self::Phone(approval) => FinalizeProof::Phone(approval.clone()),
         }
     }
 }
@@ -234,7 +352,7 @@ enum RestoreError {
 
 enum SignInStatus {
     Waiting,
-    Approved { email: String, totp_required: bool },
+    Approved { email: String, step: SecondStep },
     Expired,
 }
 
@@ -242,7 +360,7 @@ enum Message {
     Fleet(
         u64,
         Option<artisan_account::network::fleet::Update>,
-        Result<artisan_account::network::fleet::Fleet, NetworkError>,
+        Result<artisan_account::network::fleet::Fleet, artisan_account::network::fleet::FleetError>,
     ),
     Requested(
         u64,
@@ -258,10 +376,15 @@ enum Message {
         Result<SignInStatus, NetworkError>,
         tokio::sync::oneshot::Sender<()>,
     ),
+    Phone(
+        u64,
+        Result<PhoneSignInResponse, NetworkError>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
     Finalized(u64, Result<SessionToken, NetworkError>),
-    BrowserFailed(u64, Provider, BrowserFailure),
+    BrowserFailed(u64, BrowserFailure),
     PasskeyFailed(u64, PasskeySignInError),
-    PasskeyAdded(u64, Result<(), AddPasskeyError>),
+    PasskeyAdded(u64, failure::Attempt, Result<(), AddPasskeyError>),
     Synced(
         u64,
         Result<AccountProfile, NetworkError>,
@@ -270,7 +393,7 @@ enum Message {
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
     Request(u64, Result<(), NetworkError>, bool),
-    Managed(u64, Result<Outcome, NetworkError>),
+    Managed(u64, failure::Attempt, Result<Outcome, NetworkError>),
     MachinesChanged(u64),
 }
 
@@ -296,6 +419,7 @@ pub struct Account {
     base_url: String,
     phase: AccountPhase,
     session: Option<SessionToken>,
+    pub(crate) network: crate::core::store::Network,
     watch: watch::MachineWatch,
     binding: Option<AeBinding>,
     last_error: Option<crate::core::Problem>,
@@ -430,8 +554,8 @@ impl Account {
             #[cfg(not(target_arch = "wasm32"))]
             (None, Some(_), None) => AccountPhase::Restoring,
             #[cfg(target_arch = "wasm32")]
-            (None, Some(_), None) => AccountPhase::SignedOut,
-            (None, None, _) => AccountPhase::SignedOut,
+            (None, Some(_), None) => AccountPhase::SignedOut { ended: None },
+            (None, None, _) => AccountPhase::SignedOut { ended: None },
         };
         #[cfg(target_arch = "wasm32")]
         let phase = redirect_problem().map_or(phase, |message| AccountPhase::Error { message });
@@ -446,6 +570,7 @@ impl Account {
             base_url,
             phase,
             session,
+            network: crate::core::store::Network::Online(0),
             watch: watch::MachineWatch::default(),
             binding: None,
             last_error: None,
@@ -492,10 +617,11 @@ impl Account {
     pub fn profile(&self) -> Option<&AccountProfile> {
         match &self.phase {
             AccountPhase::Authenticated { profile, .. } => Some(profile),
-            AccountPhase::SignedOut
+            AccountPhase::SignedOut { .. }
             | AccountPhase::Restoring
             | AccountPhase::Requesting
             | AccountPhase::Browser { .. }
+            | AccountPhase::DeviceApproval { .. }
             | AccountPhase::Passkey
             | AccountPhase::Pending { .. }
             | AccountPhase::EmailApproved { .. }
@@ -559,6 +685,12 @@ impl Account {
     pub fn relay_quota(&self) -> Option<&RelayQuota> {
         self.relay_quota.as_ref()
     }
+    pub(crate) fn trusts_machine_key(&self, machine: &str, presented: &str) -> bool {
+        self.machine_keys
+            .get(machine)
+            .is_none_or(|key| key == presented)
+    }
+
     pub(crate) fn pin_machine_key(
         &mut self,
         machine: &str,
@@ -603,7 +735,7 @@ impl Account {
         self.last_error = Some(problem);
         self.changed();
     }
-    fn clear_session(&mut self) {
+    fn clear_session(&mut self, ended: Option<SessionEnd>) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_some()
             && let Err(error) = self.services.vault.delete(&self.files.dir, &self.base_url)
@@ -622,7 +754,7 @@ impl Account {
             };
         }
         self.binding = None;
-        self.phase = AccountPhase::SignedOut;
+        self.phase = AccountPhase::SignedOut { ended };
         self.reset_fleet();
         self.stop_watching_machines();
         self.relay_quota = None;
@@ -647,9 +779,11 @@ impl Account {
         self.changed();
     }
     fn fail_sign_in(&mut self, error: &NetworkError) {
-        self.phase = AccountPhase::Error {
-            message: plain_failure(error),
-        };
+        self.reject_sign_in(failure::sign_in_failure(error).to_owned());
+    }
+    fn reject_sign_in(&mut self, message: String) {
+        self.sign_in = None;
+        self.phase = AccountPhase::Error { message };
         self.changed();
     }
     pub fn request_link(&mut self, email: &str, device_name: String) {
@@ -695,16 +829,17 @@ impl Account {
                     sender.offer(Message::PollFailed(generation, error)).await;
                     return;
                 }
-                let result = http.magic_status(&id, &secret).await.map(|status| {
-                    match status.status.as_str() {
-                        "pending" => SignInStatus::Waiting,
-                        "email_approved" => SignInStatus::Approved {
-                            email: status.email,
-                            totp_required: status.totp_required,
-                        },
-                        _ => SignInStatus::Expired,
-                    }
-                });
+                let result =
+                    http.magic_status(&id, &secret)
+                        .await
+                        .map(|status| match status.status {
+                            MagicStatus::Pending => SignInStatus::Waiting,
+                            MagicStatus::EmailApproved => SignInStatus::Approved {
+                                email: status.email,
+                                step: status.second_step,
+                            },
+                            MagicStatus::Completed | MagicStatus::Expired => SignInStatus::Expired,
+                        });
                 let done = !matches!(&result, Ok(SignInStatus::Waiting))
                     && !result.as_ref().is_err_and(NetworkError::is_unreachable);
                 let (applied, acknowledged) = tokio::sync::oneshot::channel();
@@ -728,8 +863,20 @@ impl Account {
         })));
     }
 
+    pub fn begin_browser_sign_in(
+        &mut self,
+        method: BrowserSignIn,
+        auth_origin: &str,
+    ) -> Option<String> {
+        match method {
+            BrowserSignIn::Provider(provider) => self.sign_in_with(provider, auth_origin),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            BrowserSignIn::ExistingSession => self.sign_in_from_browser(auth_origin),
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
+    fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
         let started = Handoff::generate()
             .map_err(StartBrowserSignInError::Handoff)
             .and_then(|handoff| {
@@ -771,10 +918,10 @@ impl Account {
                         .map(|(_, token)| token),
                 ),
                 Ok(Callback::Problem(problem)) => {
-                    Message::BrowserFailed(generation, provider, BrowserFailure::Problem(problem))
+                    Message::BrowserFailed(generation, BrowserFailure::Problem(provider, problem))
                 }
                 Err(error) => {
-                    Message::BrowserFailed(generation, provider, BrowserFailure::Receive(error))
+                    Message::BrowserFailed(generation, BrowserFailure::Receive(provider, error))
                 }
             };
             sender.offer(message).await;
@@ -783,7 +930,7 @@ impl Account {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
+    fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
         let provider = match provider {
             Provider::Google => "google",
             Provider::GitHub => "github",
@@ -807,16 +954,14 @@ impl Account {
         let generation = self.sign_generation;
         let http = self.http.clone();
         let sender = self.delivery.sender();
-        let (totp, recovery) = match &factor {
-            Some(SecondFactor::Authenticator(code)) => (Some(code.clone()), None),
-            Some(SecondFactor::Recovery(code)) => (None, Some(code.clone())),
-            None => (None, None),
-        };
+        let proof = factor
+            .as_ref()
+            .map_or(FinalizeProof::None, SecondFactor::proof);
         self.phase = AccountPhase::Finalizing { approval, factor };
         self.changed();
         self.sign_in = Some(AbortOnDropHandle::new(runtime().spawn(async move {
             let result = http
-                .magic_finalize(&id, &secret, totp.as_deref(), recovery.as_deref())
+                .magic_finalize(&id, &secret, proof)
                 .await
                 .map(|(_, token)| token);
             sender.offer(Message::Finalized(generation, result)).await;
@@ -832,10 +977,40 @@ impl Account {
     pub fn dismiss_error(&mut self) {
         self.sign_in = None;
         self.sign_generation += 1;
-        self.phase = AccountPhase::SignedOut;
+        self.phase = AccountPhase::SignedOut { ended: None };
         self.changed();
     }
+    fn shared_relay(&self) -> Option<&artisan_account::relay_client::Fleet> {
+        match &self.services.relay {
+            crate::core::services::RelayRoute::Dial(route) => route.fleet().map(|(_, fleet)| fleet),
+            crate::core::services::RelayRoute::Off => None,
+        }
+    }
+
+    pub(crate) fn suspend_network(&mut self) {
+        self.stop_watching_machines();
+        self.stop_fleet();
+        self.sync_generation += 1;
+        self.sync = None;
+        if let Some(fleet) = self.shared_relay() {
+            fleet.suspend();
+        }
+    }
+
+    pub(crate) fn resume_network(&mut self) {
+        if let Some(fleet) = self.shared_relay() {
+            fleet.resume();
+        }
+        self.refresh();
+        if self.profile().is_some() {
+            self.refresh_fleet();
+        }
+    }
+
     pub fn refresh(&mut self) {
+        if !self.network.online() {
+            return;
+        }
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -861,7 +1036,7 @@ impl Account {
                     },
                     Err(_) => None,
                 };
-                let retry = matches!(&result, Err(error) if !is_session_invalid(error));
+                let retry = matches!(&result, Err(error) if SessionEnd::of(error).is_none());
                 let (applied, acknowledged) = tokio::sync::oneshot::channel();
                 if sender
                     .send(Message::Synced(generation, result, quota, applied))
@@ -893,7 +1068,7 @@ impl Account {
                 }
             });
         }
-        self.clear_session();
+        self.clear_session(None);
     }
     pub fn sign_out_everywhere(&mut self) {
         self.request_action(None);
@@ -1039,11 +1214,7 @@ impl Account {
             }
             Message::PollFailed(generation, error) if generation == self.sign_generation => {
                 tracing::warn!(generation, %error, "couldn't schedule sign-in polling");
-                self.sign_in = None;
-                self.phase = AccountPhase::Error {
-                    message: "Couldn't check your sign-in. Request a new link.".to_owned(),
-                };
-                self.changed();
+                self.reject_sign_in("Couldn't check your sign-in. Request a new link.".to_owned());
                 None
             }
             Message::Status(generation, id, secret, result, applied)
@@ -1052,28 +1223,26 @@ impl Account {
                 self.status(id, secret, result);
                 Some(applied)
             }
+            Message::Phone(generation, result, applied) if generation == self.sign_generation => {
+                self.phone_answered(result);
+                Some(applied)
+            }
             Message::Finalized(generation, result) if generation == self.sign_generation => {
                 self.finalized(result);
                 None
             }
-            Message::BrowserFailed(generation, provider, failure)
-                if generation == self.sign_generation =>
-            {
-                self.sign_in = None;
-                self.phase = AccountPhase::Error {
-                    message: failure.message(provider),
-                };
-                self.changed();
+            Message::BrowserFailed(generation, failure) if generation == self.sign_generation => {
+                self.reject_sign_in(failure.message());
                 None
             }
             Message::PasskeyFailed(generation, error) if generation == self.sign_generation => {
                 self.passkey_failed(&error);
                 None
             }
-            Message::PasskeyAdded(generation, result)
+            Message::PasskeyAdded(generation, attempt, result)
                 if generation == self.management.generation =>
             {
-                self.passkey_added(result);
+                self.passkey_added(attempt, result);
                 None
             }
             Message::Synced(generation, result, quota, applied)
@@ -1101,8 +1270,10 @@ impl Account {
                 self.request_finished(result, remove);
                 None
             }
-            Message::Managed(generation, result) if generation == self.management.generation => {
-                self.managed(result);
+            Message::Managed(generation, attempt, result)
+                if generation == self.management.generation =>
+            {
+                self.managed(attempt, result);
                 None
             }
             Message::MachinesChanged(generation) => {
@@ -1113,6 +1284,7 @@ impl Account {
             | Message::Requested(..)
             | Message::PollFailed(..)
             | Message::Status(..)
+            | Message::Phone(..)
             | Message::Finalized(..)
             | Message::BrowserFailed(..)
             | Message::PasskeyFailed(..)
@@ -1141,24 +1313,22 @@ impl Account {
             Err(error) if error.is_unreachable() => {}
             Err(error) => self.fail_sign_in(&error),
             Ok(SignInStatus::Waiting) => {}
-            Ok(SignInStatus::Approved {
-                email,
-                totp_required,
-            }) => {
+            Ok(SignInStatus::Approved { email, step }) => {
                 self.phase = AccountPhase::EmailApproved {
                     approval: Approval {
                         request_id: id,
                         request_secret: secret,
                         email,
-                        totp_required,
+                        challenge: Challenge::of(step),
                     },
                     rejected: None,
                 };
+                self.watch_phone();
                 self.changed();
             }
             Ok(SignInStatus::Expired) => {
                 self.phase = AccountPhase::Error {
-                    message: "That sign-in request expired. Request a new link.".to_owned(),
+                    message: "That sign-in request expired. Start again.".to_owned(),
                 };
                 self.changed();
             }
@@ -1198,10 +1368,20 @@ impl Account {
                     },
                     NetworkError::Core { code, .. },
                 ) if code == "forbidden" => {
-                    self.phase = AccountPhase::EmailApproved {
-                        approval: approval.clone(),
-                        rejected: Some(factor.kind()),
+                    let mut approval = approval.clone();
+                    let rejected = match factor {
+                        SecondFactor::Phone(_) => {
+                            approval.challenge = Challenge::Phone(PhoneWait::Expired);
+                            None
+                        }
+                        SecondFactor::Authenticator(_) => Some(Factor::Authenticator),
+                        SecondFactor::Recovery(_) => Some(Factor::Recovery),
                     };
+                    let asking = rejected.is_some();
+                    self.phase = AccountPhase::EmailApproved { approval, rejected };
+                    if asking {
+                        self.watch_phone();
+                    }
                     self.changed();
                 }
                 _ => self.fail_sign_in(&error),
@@ -1235,7 +1415,9 @@ impl Account {
                 self.events.account(AccountEvent::Synced);
                 self.changed();
             }
-            Err(error) if is_session_invalid(&error) => self.clear_session(),
+            Err(error) if let Some(ended) = SessionEnd::of(&error) => {
+                self.clear_session(Some(ended));
+            }
             Err(error) => {
                 tracing::warn!(?error, "Core unreachable; keeping the saved session");
                 if let AccountPhase::Authenticated { verified, .. } = &mut self.phase {
@@ -1262,8 +1444,10 @@ impl Account {
         self.request = None;
         match result {
             Ok(()) if remove => self.refresh(),
-            Ok(()) => self.clear_session(),
-            Err(error) if is_session_invalid(&error) => self.clear_session(),
+            Ok(()) => self.clear_session(None),
+            Err(error) if let Some(ended) = SessionEnd::of(&error) => {
+                self.clear_session(Some(ended));
+            }
             Err(source) if remove => self.report(
                 "Couldn't remove this Forge from your account.",
                 &AccountRequestError::RemoveForge(source),
@@ -1278,22 +1462,26 @@ impl Account {
 
 #[derive(Debug)]
 enum BrowserFailure {
-    Problem(Problem),
-    Receive(ReceiveError),
+    Problem(Provider, Problem),
+    Receive(Provider, ReceiveError),
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    Approval(artisan_account::remote::ApprovalError),
 }
 
 impl BrowserFailure {
-    fn message(&self, provider: Provider) -> String {
+    fn message(&self) -> String {
         match self {
-            Self::Problem(problem) => problem.message(provider),
-            Self::Receive(error) => {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Self::Approval(error) => approval::message(error),
+            Self::Problem(provider, problem) => problem.message(*provider),
+            Self::Receive(provider, error) => {
                 tracing::warn!(
                     provider = provider.name(),
                     "browser sign-in failed: {}",
                     ::diagnostics::chain(error)
                 );
                 match error {
-                    ReceiveError::TimedOut { .. } => Problem::Unfinished.message(provider),
+                    ReceiveError::TimedOut { .. } => Problem::Unfinished.message(*provider),
                     ReceiveError::Listen(_) | ReceiveError::Accept(_) => format!(
                         "Couldn't receive the {} sign-in from your browser. Press the button to try again.",
                         provider.name()
@@ -1304,29 +1492,14 @@ impl BrowserFailure {
     }
 }
 
-fn is_session_invalid(error: &NetworkError) -> bool {
-    matches!(error, NetworkError::Core { code, .. } if matches!(code.as_str(), "unauthorized" | "gone"))
-}
-fn plain_failure(error: &NetworkError) -> String {
-    match error.core_code() {
-        Some("bad_request") => "Core could not use that request. Check the email address.",
-        Some("unauthorized") => "That sign-in link is invalid or already used.",
-        Some("forbidden") => "The email link is not approved yet, or the second factor is missing.",
-        Some("gone") => "That sign-in request expired. Request a new link.",
-        Some("rate_limited") => "Too many attempts. Wait a while and try again.",
-        Some(_) => "Core could not do that right now. Try again in a bit.",
-        None => "Could not reach Core. Check the connection and try again.",
-    }
-    .to_owned()
-}
-
 impl std::fmt::Debug for AccountPhase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
-            Self::SignedOut => "SignedOut",
+            Self::SignedOut { .. } => "SignedOut",
             Self::Restoring => "Restoring",
             Self::Requesting => "Requesting",
             Self::Browser { .. } => "Browser",
+            Self::DeviceApproval { .. } => "DeviceApproval",
             Self::Passkey => "Passkey",
             Self::Pending { .. } => "Pending",
             Self::EmailApproved { .. } => "EmailApproved",

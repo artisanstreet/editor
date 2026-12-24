@@ -4,6 +4,7 @@ use crate::core::host::HostMessage;
 use crate::core::hosts::HostId;
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::runtime::runtime;
+use artisan_account::relay_client::{Redial, RelayClose};
 use artisan_api::{Envelope, Event, Seq, ThreadId};
 use futures::StreamExt as _;
 use sse_core::{SseDecoder, SseEvent, SseStream, SseStreamError};
@@ -21,9 +22,18 @@ const _: () = assert!(
     "an admitted event must fit the event budget"
 );
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationSource {
+    Editor,
+    Forge,
+}
+
 #[derive(Debug)]
 pub enum Update {
+    Notifications(NotificationSource),
     State(Box<artisan_api::State>),
+    Sidebar(Box<artisan_api::State>),
+    Resume(Box<artisan_api::State>),
     Event(Box<Envelope>, tokio::sync::OwnedSemaphorePermit),
     Status(ConnectionStatus),
 }
@@ -145,6 +155,49 @@ impl SessionError {
         }
     }
 
+    fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::State(error) => match &*error.failure {
+                crate::core::client::CallFailure::Relay(error) => error.relay_close(),
+                crate::core::client::CallFailure::Build(_)
+                | crate::core::client::CallFailure::Reach(_)
+                | crate::core::client::CallFailure::Answer(_)
+                | crate::core::client::CallFailure::Read(_)
+                | crate::core::client::CallFailure::Preview(_)
+                | crate::core::client::CallFailure::ReserveResource { .. }
+                | crate::core::client::CallFailure::WriteResource { .. }
+                | crate::core::client::CallFailure::Decode(_)
+                | crate::core::client::CallFailure::Inconsistent { .. }
+                | crate::core::client::CallFailure::Incompatible { .. }
+                | crate::core::client::CallFailure::StreamingBody
+                | crate::core::client::CallFailure::EncodeBody(_)
+                | crate::core::client::CallFailure::Task(_) => None,
+            },
+            Self::Subscribe(error) => error.relay_close(),
+            Self::RelayEvent(error) => error.relay_close(),
+            Self::OpenTimedOut { .. }
+            | Self::Open(_)
+            | Self::Refused(_)
+            | Self::Read(_)
+            | Self::Silent { .. }
+            | Self::FrameTooLarge { .. }
+            | Self::InvalidEvent(_)
+            | Self::UnsequencedSetting { .. }
+            | Self::ProtocolChanged { .. }
+            | Self::Encode(_) => None,
+        }
+    }
+
+    async fn diagnose(&self, client: &ForgeClient) -> Option<ForgeFault> {
+        if !self.timed_out() {
+            self.fault()
+        } else if client.accepts_connections().await {
+            Some(ForgeFault::Unresponsive)
+        } else {
+            Some(ForgeFault::Unreachable)
+        }
+    }
+
     fn fault(&self) -> Option<ForgeFault> {
         match self {
             Self::State(error) => Some(error.fault()),
@@ -156,14 +209,17 @@ impl SessionError {
                 artisan_account::relay_client::CallFailure::Refused(error) => {
                     Some(ForgeFault::of(&error.failure))
                 }
+                artisan_account::relay_client::CallFailure::Open(_)
+                | artisan_account::relay_client::CallFailure::Exchange(_) => {
+                    error.relay_close().and_then(ForgeFault::of_close)
+                }
                 artisan_account::relay_client::CallFailure::Closed
-                | artisan_account::relay_client::CallFailure::Open(_)
-                | artisan_account::relay_client::CallFailure::Exchange(_)
                 | artisan_account::relay_client::CallFailure::TimedOut
                 | artisan_account::relay_client::CallFailure::Decode(_)
                 | artisan_account::relay_client::CallFailure::Bytes(_)
                 | artisan_account::relay_client::CallFailure::TooLarge { .. } => None,
             },
+            Self::RelayEvent(error) => error.relay_close().and_then(ForgeFault::of_close),
             Self::OpenTimedOut { .. }
             | Self::Open(_)
             | Self::Read(_)
@@ -171,7 +227,6 @@ impl SessionError {
             | Self::FrameTooLarge { .. }
             | Self::InvalidEvent(_)
             | Self::UnsequencedSetting { .. }
-            | Self::RelayEvent(_)
             | Self::Encode(_) => None,
         }
     }
@@ -202,16 +257,67 @@ impl UpdateSink for tokio::sync::mpsc::Sender<Update> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Demand {
+    Paused,
+    Offline,
+    Activity,
+    Sidebar,
+    Workspace,
+    #[default]
+    Conversation,
+    Desktop,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Subscription {
+    pub(super) demand: Demand,
+    network: u64,
+}
+
+impl Subscription {
+    pub(super) const fn new(demand: Demand) -> Self {
+        Self { demand, network: 0 }
+    }
+
+    pub(super) fn change(&mut self, demand: Demand) {
+        if demand.stopped() {
+            self.network += 1;
+        }
+        self.demand = demand;
+    }
+}
+
+impl Demand {
+    pub(super) const fn stopped(self) -> bool {
+        matches!(self, Self::Paused | Self::Offline)
+    }
+
+    pub(super) const fn active(self) -> bool {
+        matches!(self, Self::Workspace | Self::Conversation | Self::Desktop)
+    }
+}
+
 pub(super) fn follow(
     host: &HostId,
     client: ForgeClient,
     updates: MappedSender<Update, HostMessage>,
     retry: Arc<Notify>,
     observed: watch::Receiver<Option<ThreadId>>,
+    demand: watch::Receiver<Subscription>,
+    cursor: Cursor,
 ) -> AbortOnDropHandle<()> {
     let span = tracing::info_span!("host_events", %host);
     AbortOnDropHandle::new(runtime().spawn(tracing::Instrument::instrument(
-        run(client, updates, retry, observed, Deadlines::FORGE),
+        run_scoped(
+            client,
+            updates,
+            retry,
+            observed,
+            demand,
+            Deadlines::FORGE,
+            cursor,
+        ),
         span,
     )))
 }
@@ -220,33 +326,100 @@ pub async fn run(
     client: ForgeClient,
     updates: impl UpdateSink,
     retry: Arc<Notify>,
-    mut observed: watch::Receiver<Option<ThreadId>>,
+    observed: watch::Receiver<Option<ThreadId>>,
     deadlines: Deadlines,
 ) {
-    let budget = Arc::new(tokio::sync::Semaphore::new(EVENT_BUDGET));
-    let mut cursor = Cursor::default();
-    let mut opening = Opening::Fresh;
+    let (_fixed, demand) = watch::channel(Subscription::new(Demand::Conversation));
+    run_scoped(
+        client,
+        updates,
+        retry,
+        observed,
+        demand,
+        deadlines,
+        Cursor::default(),
+    )
+    .await;
+}
+
+async fn ready(
+    demand: &mut watch::Receiver<Subscription>,
+    cursor: &mut Cursor,
+    updates: &impl UpdateSink,
+) -> Option<Subscription> {
     loop {
+        let subscription = *demand.borrow_and_update();
+        if !subscription.demand.stopped() {
+            return Some(subscription);
+        }
+        cursor.stream = None;
+        if subscription.demand == Demand::Offline
+            && !updates
+                .deliver(Update::Status(ConnectionStatus::Offline {
+                    attempt: 1,
+                    reason: crate::core::Problem::new("This device is offline."),
+                    fault: Some(ForgeFault::Unreachable),
+                }))
+                .await
+        {
+            return None;
+        }
+        if demand.changed().await.is_err() {
+            return None;
+        }
+    }
+}
+
+async fn run_scoped(
+    client: ForgeClient,
+    updates: impl UpdateSink,
+    retry: Arc<Notify>,
+    mut observed: watch::Receiver<Option<ThreadId>>,
+    mut demand: watch::Receiver<Subscription>,
+    deadlines: Deadlines,
+    mut cursor: Cursor,
+) {
+    let budget = Arc::new(tokio::sync::Semaphore::new(EVENT_BUDGET));
+    let mut opening = Opening::Fresh;
+    let mut network = demand.borrow().network;
+    loop {
+        let Some(subscription) = ready(&mut demand, &mut cursor, &updates).await else {
+            return;
+        };
+        if network != subscription.network {
+            network = subscription.network;
+            cursor.stream = None;
+            opening = Opening::Observed { failures: 0 };
+        }
+        cursor.select(subscription.demand);
         if let Some(status) = opening.status()
             && !updates.deliver(Update::Status(status)).await
         {
             return;
         }
         cursor.live_since = None;
-        let result = session(
-            &client,
-            &mut cursor,
-            &updates,
-            &retry,
-            &mut observed,
-            &budget,
-            deadlines,
-        )
-        .await;
+        let route = client.relay();
+        let result = tokio::select! {
+            biased;
+            changed = demand.changed() => {
+                if changed.is_err() { return; }
+                Ok(End::Observation)
+            }
+            result = session(&client, &mut cursor, &updates, &retry, &mut observed, &budget, deadlines) => result,
+        };
+        if !matches!(result, Ok(End::Observation)) {
+            cursor.stream = None;
+        }
+        if matches!(result, Err(_) | Ok(End::Closed)) && client.fallback(route.as_ref()) {
+            opening = Opening::Observed {
+                failures: opening.failures(),
+            };
+            continue;
+        }
         if updates.receiver_gone() {
             return;
         }
-        let (reason, fault) = match result {
+        let failure = match result {
             Ok(End::Reset) => {
                 cursor.since = None;
                 cursor.engines_revision = None;
@@ -261,55 +434,101 @@ pub async fn run(
                 continue;
             }
             Ok(End::Dropped) => return,
-            Ok(End::Closed) => (
-                crate::core::Problem::new("Forge closed its event stream."),
-                None,
-            ),
-            Err(error) => {
-                let fault = if error.timed_out() {
-                    Some(if client.accepts_connections().await {
-                        ForgeFault::Unresponsive
-                    } else {
-                        ForgeFault::Unreachable
-                    })
-                } else {
-                    error.fault()
-                };
-                (
-                    crate::core::Problem::caused_by(
-                        fault.map_or("Lost the connection to Forge.", ForgeFault::sentence),
-                        &error,
-                    ),
-                    fault,
-                )
-            }
+            Ok(End::Closed) => Failure::closed(&client),
+            Err(error) => tokio::select! {
+                biased;
+                changed = demand.wait_for(|current| current.network != network) => {
+                    if changed.is_err() { return; }
+                    continue;
+                }
+                failure = Failure::diagnose(&client, &error) => failure,
+            },
         };
-        let failures_before = if cursor
-            .live_since
-            .is_some_and(|live| live.elapsed() >= HEALTHY_STREAM)
-        {
-            0
-        } else {
-            opening.failures()
-        };
-        let attempt = NonZeroU32::MIN.saturating_add(failures_before);
+        let attempt = opening.next_attempt(&cursor);
         opening = Opening::Failed { attempt };
         if !updates
             .deliver(Update::Status(ConnectionStatus::Offline {
                 attempt: attempt.get(),
-                reason,
-                fault,
+                reason: failure.reason,
+                fault: failure.fault,
             }))
             .await
         {
             return;
         }
+        let presence = route.as_ref().and_then(|client| client.take_presence());
         tokio::select! {
-            Ok(()) = artisan_runtime::sleep(backoff(attempt.get())) => {},
             () = retry.notified() => {},
-            _ = observed.changed() => {},
+            changed = demand.wait_for(|current| current.network != network) => {
+                if changed.is_err() { return; }
+            }
+            () = wait_for_redial(attempt, failure.close, presence) => {},
         }
     }
+}
+
+struct Failure {
+    reason: crate::core::Problem,
+    fault: Option<ForgeFault>,
+    close: Option<RelayClose>,
+}
+
+impl Failure {
+    fn closed(client: &ForgeClient) -> Self {
+        Self {
+            reason: crate::core::Problem::new(format!(
+                "{} closed its event stream.",
+                client.name()
+            )),
+            fault: None,
+            close: None,
+        }
+    }
+
+    async fn diagnose(client: &ForgeClient, error: &SessionError) -> Self {
+        let fault = error.diagnose(client).await;
+        Self {
+            reason: crate::core::Problem::caused_by(
+                fault.map_or_else(
+                    || format!("Lost the connection to {}.", client.name()),
+                    |fault| fault.sentence(client.name()),
+                ),
+                error,
+            ),
+            fault,
+            close: error.relay_close(),
+        }
+    }
+}
+
+async fn wait_for_redial(
+    attempt: NonZeroU32,
+    close: Option<RelayClose>,
+    presence: Option<artisan_account::relay_client::Presence>,
+) {
+    let Some(wait) = redial_wait(attempt.get(), close) else {
+        tracing::warn!(
+            close = close.as_ref().map(tracing::field::display),
+            "the Relay turned this computer away for good; waiting to be asked before reconnecting"
+        );
+        return std::future::pending().await;
+    };
+    if let Some(presence) = presence {
+        match presence.online().await {
+            Ok(()) => return,
+            Err(error) => {
+                tracing::debug!(error = %::diagnostics::chain(&error), "lost the Forge presence subscription");
+            }
+        }
+    }
+    if let Err(error) = artisan_runtime::sleep(wait).await {
+        tracing::warn!(%error, "could not wait to resume the Forge subscription");
+    }
+}
+
+#[must_use]
+pub fn redial_wait(attempt: u32, close: Option<RelayClose>) -> Option<Duration> {
+    Redial::after(close).delay(backoff(attempt))
 }
 
 enum Opening {
@@ -319,6 +538,17 @@ enum Opening {
 }
 
 impl Opening {
+    fn next_attempt(&self, cursor: &Cursor) -> NonZeroU32 {
+        if cursor
+            .live_since
+            .is_some_and(|live| live.elapsed() >= HEALTHY_STREAM)
+        {
+            NonZeroU32::MIN
+        } else {
+            NonZeroU32::MIN.saturating_add(self.failures())
+        }
+    }
+
     fn status(&self) -> Option<ConnectionStatus> {
         match self {
             Self::Fresh => Some(ConnectionStatus::Connecting),
@@ -338,8 +568,28 @@ impl Opening {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Sidebar,
+    Workspace,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct BackgroundStarts(Arc<tokio::sync::Semaphore>);
+
+impl Default for BackgroundStarts {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::Semaphore::new(3)))
+    }
+}
+
 #[derive(Debug, Default)]
-struct Cursor {
+pub(super) struct Cursor {
+    requested: Demand,
+    background: BackgroundStarts,
+    snapshot: Option<Coverage>,
+    legacy: bool,
+    stream: Option<artisan_account::relay_client::RelayEventStream>,
     since: Option<Seq>,
     engines_revision: Option<u64>,
     browsers_revision: Option<u64>,
@@ -347,6 +597,89 @@ struct Cursor {
 }
 
 impl Cursor {
+    pub(super) fn restored(since: Option<Seq>, background: BackgroundStarts) -> Self {
+        Self {
+            background,
+            snapshot: since.map(|_| Coverage::Sidebar),
+            since,
+            ..Self::default()
+        }
+    }
+
+    fn needs_metadata(&self) -> bool {
+        self.scope().active() && self.snapshot == Some(Coverage::Sidebar)
+    }
+
+    fn scope(&self) -> Demand {
+        if self.legacy && !self.requested.active() {
+            Demand::Workspace
+        } else {
+            self.requested
+        }
+    }
+
+    async fn start(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if self.requested.active()
+            || (self.stream.is_some()
+                && (self.since.is_some() || self.requested == Demand::Activity))
+        {
+            return None;
+        }
+        Some(
+            Arc::clone(&self.background.0)
+                .acquire_owned()
+                .await
+                .expect("invariant: the background connection queue is never closed"),
+        )
+    }
+
+    fn select(&mut self, requested: Demand) {
+        self.requested = requested;
+        if self.scope() == Demand::Sidebar && self.since.is_some() {
+            self.snapshot = Some(Coverage::Sidebar);
+        }
+    }
+
+    fn events_path(&self, head: Seq, observed: Option<&ThreadId>) -> String {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query
+            .append_pair("since", &head.to_string())
+            .append_pair("summary", "true")
+            .append_pair("deltas", "true");
+        match self.scope() {
+            Demand::Paused | Demand::Offline => {
+                unreachable!("invariant: a paused Forge never opens a stream")
+            }
+            Demand::Activity => {
+                query.append_pair("view", "activity");
+            }
+            Demand::Sidebar => {
+                query.append_pair("view", "sidebar");
+            }
+            Demand::Workspace | Demand::Conversation | Demand::Desktop => {
+                query.append_pair("browsers", "true");
+                if self.scope() == Demand::Conversation
+                    && let Some(thread) = observed
+                {
+                    query.append_pair("thread", &thread.to_string());
+                }
+                if let Some(revision) = self.engines_revision {
+                    query.append_pair("engines_since", &revision.to_string());
+                }
+                if let Some(revision) = self.browsers_revision {
+                    query.append_pair("browsers_since", &revision.to_string());
+                }
+            }
+        }
+        format!("/events?{}", query.finish())
+    }
+
+    fn needs_fallback(&mut self, supports_views: bool) -> bool {
+        let fallback = !supports_views && !self.scope().active();
+        self.legacy = !supports_views;
+        fallback
+    }
+
     fn note_revisions(&mut self, event: &Event) {
         if let Some(revision) = event.engines_revision() {
             self.engines_revision = Some(revision);
@@ -369,24 +702,11 @@ async fn open_events(
     deadlines: Deadlines,
 ) -> Result<reqwest::Response, SessionError> {
     let observation = observed.borrow_and_update().clone();
-    let mut query = vec![
-        ("summary", "true".to_owned()),
-        ("deltas", "true".to_owned()),
-    ];
-    if let Some(thread) = observation {
-        query.push(("thread", thread.to_string()));
-    }
-    if let Some(revision) = cursor.engines_revision {
-        query.push(("engines_since", revision.to_string()));
-    }
-    if let Some(revision) = cursor.browsers_revision {
-        query.push(("browsers_since", revision.to_string()));
-    }
+    let path = cursor.events_path(head, observation.as_ref());
     artisan_runtime::timeout(deadlines.open, async {
         let response = client
             .raw()
-            .get(client.events_url(head))
-            .query(&query)
+            .get(client.url(&path))
             .header("accept", "text/event-stream")
             .send()
             .await
@@ -401,6 +721,64 @@ async fn open_events(
     })?
 }
 
+async fn load_snapshot(
+    client: &ForgeClient,
+    cursor: &mut Cursor,
+    updates: &impl UpdateSink,
+) -> Result<Option<Seq>, SessionError> {
+    if cursor.scope() == Demand::Activity {
+        return Ok(Some(Seq::MAX));
+    }
+    let (state, coverage, resume) = match cursor.since {
+        Some(since) if cursor.needs_metadata() => {
+            let (state, resumed) = client
+                .resume_state(since)
+                .await
+                .map_err(SessionError::State)?;
+            (state, Coverage::Workspace, resumed.then_some(since))
+        }
+        Some(head) => return Ok(Some(head)),
+        None if cursor.scope() == Demand::Sidebar => (
+            client.sidebar_state().await.map_err(SessionError::State)?,
+            Coverage::Sidebar,
+            None,
+        ),
+        None => (
+            client.state().await.map_err(SessionError::State)?,
+            Coverage::Workspace,
+            None,
+        ),
+    };
+    let head = resume.unwrap_or(state.head);
+    let engines_revision = state.engines_revision;
+    let browsers_revision = state.browsers_revision;
+    let update = match coverage {
+        Coverage::Sidebar => Update::Sidebar(Box::new(state)),
+        Coverage::Workspace if resume.is_some() => Update::Resume(Box::new(state)),
+        Coverage::Workspace => Update::State(Box::new(state)),
+    };
+    if !updates.deliver(update).await {
+        return Ok(None);
+    }
+    cursor.snapshot = Some(coverage);
+    cursor.since = Some(head);
+    cursor.engines_revision = engines_revision;
+    cursor.browsers_revision = browsers_revision;
+    Ok(Some(head))
+}
+
+async fn live(updates: &impl UpdateSink, push: bool) -> bool {
+    let source = if push {
+        NotificationSource::Forge
+    } else {
+        NotificationSource::Editor
+    };
+    updates.deliver(Update::Notifications(source)).await
+        && updates
+            .deliver(Update::Status(ConnectionStatus::Live))
+            .await
+}
+
 async fn session(
     client: &ForgeClient,
     cursor: &mut Cursor,
@@ -410,32 +788,17 @@ async fn session(
     budget: &Arc<tokio::sync::Semaphore>,
     deadlines: Deadlines,
 ) -> Result<End, SessionError> {
-    let head = if let Some(head) = cursor.since {
-        head
-    } else {
-        let state = client.state().await.map_err(SessionError::State)?;
-        let head = state.head;
-        let engines_revision = state.engines_revision;
-        let browsers_revision = state.browsers_revision;
-        if !updates.deliver(Update::State(Box::new(state))).await {
-            return Ok(End::Dropped);
-        }
-        cursor.since = Some(head);
-        cursor.engines_revision = engines_revision;
-        cursor.browsers_revision = browsers_revision;
-        head
-    };
     if client.is_relay() {
-        return relay_session(
-            client, &head, cursor, updates, retry, observed, budget, deadlines,
-        )
-        .await;
+        return relay_session(client, cursor, updates, retry, observed, budget, deadlines).await;
     }
+    let Some(head) = load_snapshot(client, cursor, updates).await? else {
+        return Ok(End::Dropped);
+    };
     let response = open_events(client, head, cursor, observed, deadlines).await?;
-    if !updates
-        .deliver(Update::Status(ConnectionStatus::Live))
-        .await
-    {
+    if cursor.needs_fallback(response.headers().contains_key("x-artisan-event-views")) {
+        return Ok(End::Reset);
+    }
+    if !live(updates, response.headers().contains_key("x-artisan-push")).await {
         return Ok(End::Dropped);
     }
     cursor.live_since = Some(crate::core::runtime::TimerInstant::now());
@@ -446,7 +809,7 @@ async fn session(
         let event = tokio::select! {
             event = stream.next() => event,
             () = retry.notified() => return Ok(End::Observation),
-            _ = observed.changed() => return Ok(End::Observation),
+            _ = observed.changed(), if cursor.scope() == Demand::Conversation => return Ok(End::Observation),
         };
         let Some(event) = event else {
             return Ok(End::Closed);
@@ -476,7 +839,7 @@ async fn session(
         let Some(admitted) = admit(
             envelope,
             message.data.len(),
-            &mut cursor.since,
+            cursor,
             budget,
             retry,
             observed,
@@ -573,7 +936,7 @@ pub fn admission_bytes(bytes: usize) -> Result<u32, SessionError> {
 async fn admit(
     envelope: Envelope,
     bytes: usize,
-    since: &mut Option<Seq>,
+    cursor: &mut Cursor,
     budget: &Arc<tokio::sync::Semaphore>,
     retry: &Notify,
     observed: &mut watch::Receiver<Option<ThreadId>>,
@@ -584,33 +947,28 @@ async fn admit(
     if let Event::Hello { protocol, .. } = &envelope.event
         && *protocol != artisan_api::PROTOCOL_VERSION
     {
-        *since = None;
+        cursor.since = None;
         return Err(SessionError::ProtocolChanged {
             protocol: *protocol,
         });
     }
     if let (Event::Setting { key, .. }, None) = (&envelope.event, envelope.seq) {
-        *since = None;
+        cursor.since = None;
         return Err(SessionError::UnsequencedSetting { key: key.clone() });
     }
-    let permits = admission_bytes(bytes).inspect_err(|_too_large| *since = None)?;
+    let permits = admission_bytes(bytes).inspect_err(|_too_large| cursor.since = None)?;
     let permit = tokio::select! {
         permit = Arc::clone(budget).acquire_many_owned(permits) => {
             permit.expect("invariant: the event budget semaphore is never closed")
         }
         () = retry.notified() => return Ok(None),
-        _ = observed.changed() => return Ok(None),
+        _ = observed.changed(), if cursor.scope() == Demand::Conversation => return Ok(None),
     };
     Ok(Some(Admitted::Event(Box::new(envelope), permit)))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "session, cursor, channels, and budget travel together; boxing them would churn the hot reconnect path"
-)]
 async fn relay_session(
     client: &ForgeClient,
-    head: &Seq,
     cursor: &mut Cursor,
     updates: &impl UpdateSink,
     retry: &Notify,
@@ -618,46 +976,37 @@ async fn relay_session(
     budget: &Arc<tokio::sync::Semaphore>,
     deadlines: Deadlines,
 ) -> Result<End, SessionError> {
-    let relay = Arc::clone(
-        client
-            .relay()
-            .expect("invariant: a relay session runs only for a Relay client"),
-    );
+    let opening = cursor.start().await;
+    let Some(head) = load_snapshot(client, cursor, updates).await? else {
+        return Ok(End::Dropped);
+    };
+    let relay = client
+        .relay()
+        .expect("invariant: a relay session runs only for a Relay client");
     let observation = observed.borrow_and_update().clone();
-    let mut path = format!("/events?since={head}&summary=true&browsers=true&deltas=true");
-    if let Some(thread) = observation {
-        path.push_str("&thread=");
-        path.push_str(&thread.to_string());
-    }
-    if let Some(revision) = cursor.engines_revision {
-        path.push_str("&engines_since=");
-        path.push_str(&revision.to_string());
-    }
-    if let Some(revision) = cursor.browsers_revision {
-        path.push_str("&browsers_since=");
-        path.push_str(&revision.to_string());
-    }
-    let mut stream = relay
-        .subscribe(&path)
+    let path = cursor.events_path(head, observation.as_ref());
+    let stream = relay
+        .subscribe_reusing(&path, cursor.stream.take())
         .await
         .map_err(SessionError::Subscribe)?;
-    if !updates
-        .deliver(Update::Status(ConnectionStatus::Live))
-        .await
-    {
+    drop(opening);
+    if cursor.needs_fallback(stream.supports_views()) {
+        return Ok(End::Reset);
+    }
+    let supports_push = stream.supports_push();
+    cursor.stream = Some(stream);
+    if !live(updates, supports_push).await {
         return Ok(End::Dropped);
     }
     cursor.live_since = Some(crate::core::runtime::TimerInstant::now());
     let silence = Silence::new(deadlines.unannounced_silence);
     loop {
         let next = tokio::select! {
-            next = stream.next_event(silence.cutoff()) => next,
+            next = cursor.stream.as_mut().expect("invariant: a live session has an open stream").next_event(silence.cutoff()) => next,
             () = retry.notified() => {
-                unsubscribe(&mut stream).await;
                 return Ok(End::Observation);
             },
-            _ = observed.changed() => {
-                unsubscribe(&mut stream).await;
+            _ = observed.changed(), if cursor.scope() == Demand::Conversation => {
                 return Ok(End::Observation);
             },
         };
@@ -668,10 +1017,7 @@ async fn relay_session(
         let bytes = serde_json::to_vec(&envelope)
             .map_err(SessionError::Encode)?
             .len();
-        let Some(admitted) =
-            admit(envelope, bytes, &mut cursor.since, budget, retry, observed).await?
-        else {
-            unsubscribe(&mut stream).await;
+        let Some(admitted) = admit(envelope, bytes, cursor, budget, retry, observed).await? else {
             return Ok(End::Observation);
         };
         match admitted {
@@ -690,18 +1036,13 @@ async fn relay_session(
     }
 }
 
-async fn unsubscribe(stream: &mut artisan_account::relay_client::RelayEventStream) {
-    if let Err(error) = stream.unsubscribe().await {
-        tracing::debug!(
-            error = %::diagnostics::chain(&error),
-            "unsubscribe from Forge's events through the Relay"
-        );
-    }
-}
-
 fn decode_envelope(data: &str, since: &mut Option<Seq>) -> Result<Envelope, SessionError> {
     serde_json::from_str(data).map_err(|error| {
         *since = None;
         SessionError::InvalidEvent(error)
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/core/connection/subscriptions.rs"]
+mod subscriptions;

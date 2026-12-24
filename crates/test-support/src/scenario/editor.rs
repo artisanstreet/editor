@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const SETTLE: Duration = Duration::from_secs(20);
-const QUIET: Duration = Duration::from_millis(300);
+const QUIET: Duration = Duration::from_millis(500);
 const WIDTH: f64 = 1000.0;
 const HEIGHT: f64 = 700.0;
 const PROJECT: &str = "project";
@@ -48,6 +48,7 @@ pub enum Opening {
 
 #[derive(Debug)]
 struct Seed {
+    project_name: String,
     name: String,
     threads: Vec<CreateThread>,
     items: Vec<FixtureItem>,
@@ -57,6 +58,7 @@ struct Seed {
 pub struct Scenario {
     engine: EngineId,
     case: &'static str,
+    claude_model: Option<&'static str>,
     forges: Vec<Seed>,
 }
 
@@ -75,6 +77,7 @@ pub struct Editor {
 impl Seed {
     fn named(name: &str) -> Self {
         Self {
+            project_name: "Project".into(),
             name: name.to_owned(),
             threads: Vec::new(),
             items: Vec::new(),
@@ -88,8 +91,26 @@ impl Scenario {
         Self {
             engine,
             case,
+            claude_model: None,
             forges: vec![Seed::named("Forge")],
         }
+    }
+
+    #[must_use]
+    pub fn signed_in_claude(mut self, model: &'static str) -> Self {
+        assert_eq!(
+            self.engine,
+            EngineId::Claude,
+            "a Claude model requires a Claude replay"
+        );
+        self.claude_model = Some(model);
+        self
+    }
+
+    #[must_use]
+    pub fn project_name(mut self, name: &str) -> Self {
+        name.clone_into(&mut self.seed().project_name);
+        self
     }
 
     #[must_use]
@@ -105,11 +126,16 @@ impl Scenario {
     }
 
     #[must_use]
-    pub fn thread(mut self, id: &str, title: &str) -> Self {
+    pub fn thread(self, id: &str, title: &str) -> Self {
+        self.thread_in(PROJECT.into(), id, title)
+    }
+
+    #[must_use]
+    pub fn thread_in(mut self, project_id: artisan_api::ProjectId, id: &str, title: &str) -> Self {
         let config = EngineConfig::new(self.engine);
         self.seed().threads.push(CreateThread {
             id: ThreadId::from(id),
-            project_id: PROJECT.into(),
+            project_id,
             config,
             title: Some(title.to_owned()),
             parent_thread_id: None,
@@ -184,8 +210,16 @@ fn duration_length(text: &str) -> usize {
 }
 
 fn steady(text: &str) -> String {
+    let text = text.replace(
+        concat!(
+            "  Button \"Minimize window\"\n",
+            "  Button \"Maximize window\"\n",
+            "  Button \"Close window\"\n",
+        ),
+        "",
+    );
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = text.as_str();
     while let Some((at, lead)) = [" for ", " after "]
         .into_iter()
         .filter_map(|lead| rest.find(lead).map(|at| (at, lead)))
@@ -222,6 +256,7 @@ fn engines_checked(host: &HostData) -> bool {
 
 fn pointer(at: Point, buttons: u8) -> PointerEvent {
     PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: at,
@@ -281,17 +316,46 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
             scenario.engine,
             scenario.case,
         ));
+        if let Some(model) = scenario.claude_model {
+            let catalog = forge_data.join("engines/claude/home/.claude/cache/model-catalog");
+            std::fs::create_dir_all(&catalog)
+                .expect("create the replayed Claude catalog directory");
+            let account = serde_json::json!({
+                "catalog":{"surface":"cc","config":{"id":"cc","models":[{"id":model,"name":model}]}}
+            });
+            std::fs::write(catalog.join("replay-cc.json"), account.to_string())
+                .expect("write the replayed Claude catalog");
+        }
         let (reservation, loopback) = reserve();
         let forge = runtime
             .block_on(ForgeServer::start(forge_data, loopback))
             .unwrap_or_else(|error| panic!("start the Forge {}: {}", seed.name, causes(&error)));
+        let mut projects = vec![CreateProject {
+            id: PROJECT.into(),
+            path: work.display().to_string(),
+            name: Some(seed.project_name),
+        }];
+        if seed
+            .threads
+            .iter()
+            .any(|thread| thread.project_id.is_scratch())
+        {
+            projects.push(CreateProject {
+                id: artisan_api::ProjectId::scratch(),
+                path: forge
+                    .store()
+                    .blob_dir()
+                    .parent()
+                    .expect("a Forge data directory")
+                    .join("scratch")
+                    .display()
+                    .to_string(),
+                name: Some("No project".to_owned()),
+            });
+        }
         let fixture = Fixture {
             version: 1,
-            projects: vec![CreateProject {
-                id: PROJECT.into(),
-                path: work.display().to_string(),
-                name: Some("Project".to_owned()),
-            }],
+            projects,
             threads: seed.threads,
             runs: Vec::new(),
             items: seed.items,
@@ -300,7 +364,7 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
         };
         runtime
             .block_on(fixture.seed(forge.store()))
-            .unwrap_or_else(|error| panic!("seed the Forge {}: {error}", seed.name));
+            .unwrap_or_else(|error| panic!("seed the Forge {}: {}", seed.name, causes(&error)));
         let pairing = runtime
             .block_on(forge.pairing_input())
             .unwrap_or_else(|error| panic!("invite the Editor to {}: {error}", seed.name));
@@ -507,12 +571,14 @@ impl Editor {
         loop {
             self.pump();
             let core = &self.app.shell.core;
-            if core.hosts().count() == hosts && core.hosts().all(|(_, host)| engines_checked(host))
+            if core.hosts().count() == hosts
+                && core.active_host().is_some_and(engines_checked)
+                && core.hosts().all(|(_, host)| host.is_live())
             {
                 return;
             }
             if Instant::now() >= deadline {
-                self.fail("every Forge to finish checking its engines");
+                self.fail("all Forges to connect and the active Forge to check its engines");
             }
             std::thread::park_timeout(pause);
             pause = (pause * 2).min(Duration::from_millis(10));
@@ -560,11 +626,17 @@ impl Editor {
     }
 
     pub fn damage_items(&self, thread: &str) {
+        use rusqlite::fallible_iterator::FallibleIterator as _;
         let database = self.directory.path().join("forge-0").join("forge.sqlite3");
-        let damaged = rusqlite::Connection::open(&database)
-            .and_then(|connection| connection.execute(include_str!("damage_items.sql"), [thread]))
-            .expect("damage the scenario Forge's items");
-        assert!(damaged > 0, "{thread} has no items");
+        let connection =
+            rusqlite::Connection::open(&database).expect("open the scenario Forge's store");
+        let mut damage = rusqlite::Batch::new(&connection, include_str!("damage_items.sql"));
+        while let Some(mut statement) = damage.next().expect("read the damage to the store") {
+            let damaged = statement
+                .execute([thread])
+                .expect("damage the scenario Forge's items");
+            assert!(damaged > 0, "{thread} has no items");
+        }
     }
 
     fn pump(&mut self) {
@@ -716,6 +788,26 @@ impl Editor {
     }
 
     #[track_caller]
+    pub fn resize(&mut self, width: f64, height: f64) {
+        self.aqua.dispatch_window_event(
+            &mut self.app,
+            self.id,
+            &WindowEvent::Resized(self.id, LogicalSize { width, height }),
+        );
+        self.pump();
+    }
+
+    #[track_caller]
+    pub fn right_click(&mut self, role: Role, label: &str) {
+        let at = self.center(role, label);
+        self.dispatch(&[
+            InputEvent::PointerMove(pointer(at, 0)),
+            InputEvent::PointerDown(pointer(at, 2), PointerButton::Secondary),
+            InputEvent::PointerUp(pointer(at, 0), PointerButton::Secondary),
+        ]);
+    }
+
+    #[track_caller]
     pub fn click(&mut self, role: Role, label: &str) {
         let at = self.center(role, label);
         self.dispatch(&[
@@ -745,8 +837,10 @@ impl Editor {
         self.dispatch(&[
             InputEvent::PointerMove(pointer(at, 0)),
             InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at,
-                delta: ScrollDelta { x: 0.0, y: lines },
+                delta: ScrollDelta::Pixels { x: 0.0, y: lines },
             },
         ]);
     }

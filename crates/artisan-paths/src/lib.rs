@@ -5,7 +5,7 @@ mod migration;
 pub mod private;
 
 pub use layout::{Paths, RuntimeError, RuntimePath};
-pub use listen::{ForgeListenError, forge_listen};
+pub use listen::{BindError, ForgeListen, ForgeListenError, Listening, RecordError, forge_listen};
 pub use migration::MigrationError;
 
 use std::io::ErrorKind;

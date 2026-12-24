@@ -1,4 +1,4 @@
-use super::{Browser, Engine, SearchError, pick, search_query};
+use super::{Browser, Engine, SearchError, search_query};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSPerformService, NSWorkspace};
 use objc2_foundation::{NSBundle, NSString, NSURL};
 use std::path::Path;
@@ -38,7 +38,7 @@ fn browser(url: &NSURL) -> Option<Browser> {
     })
 }
 
-pub(crate) fn resolve(preferred: Option<&str>) -> Option<Browser> {
+pub(crate) fn candidates() -> (Vec<Browser>, Option<String>) {
     let page = NSURL::URLWithString(&NSString::from_str("https://artisan.st"))
         .expect("invariant: the sample address is a valid URL");
     let workspace = NSWorkspace::sharedWorkspace();
@@ -52,7 +52,7 @@ pub(crate) fn resolve(preferred: Option<&str>) -> Option<Browser> {
         .and_then(|url| NSBundle::bundleWithURL(&url))
         .and_then(|bundle| bundle.bundleIdentifier())
         .map(|identifier| identifier.to_string());
-    pick(installed, preferred, default.as_deref())
+    (installed, default)
 }
 
 impl Browser {

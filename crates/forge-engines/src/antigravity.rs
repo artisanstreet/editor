@@ -1,14 +1,14 @@
 mod brain;
+mod summary;
+pub use summary::SummaryError;
 mod decoder;
 mod protocol;
-mod reply;
 #[cfg(test)]
 #[path = "../tests/antigravity/unit.rs"]
 mod tests;
 mod wake;
 
 pub use protocol::FrameError;
-pub use reply::clean_saved_reply;
 
 use crate::process::{self, EngineProcess, ReadError, SendError, SpawnError, StderrWritten};
 use crate::rpc::RpcError;
@@ -85,9 +85,28 @@ impl RunError {
 pub struct AntigravityHarness;
 
 impl Harness for AntigravityHarness {
+    fn maintenance(
+        &self,
+        turn: Turn,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'static, Result<crate::SideReply, crate::SideQueryError>> {
+        Box::pin(summary::query(turn, cancel))
+    }
+
     fn run(&self, turn: Turn, mut io: RunIo) -> BoxFuture<'static, Outcome> {
         Box::pin(async move {
-            let mut decoder = Decoder::default();
+            let mut decoder = Decoder::serving(
+                turn.launch
+                    .gateway_mcp
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .chain(
+                        turn.launch
+                            .mcp_servers
+                            .iter()
+                            .map(|server| server.name.clone()),
+                    ),
+            );
             let outcome = match run(&turn, &mut io, &mut decoder).await {
                 Ok(outcome) => outcome,
                 Err(failure) if failure.signed_out() => Outcome::failed(SIGN_IN),

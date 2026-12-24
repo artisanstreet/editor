@@ -4,6 +4,8 @@ mod account;
 mod agent_calls;
 #[path = "core/host/browsers.rs"]
 mod browsers;
+#[path = "core/host/change.rs"]
+mod change;
 #[path = "core/client.rs"]
 mod client;
 #[path = "core/client/error.rs"]

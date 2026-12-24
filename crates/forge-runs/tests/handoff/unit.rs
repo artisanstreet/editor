@@ -121,6 +121,7 @@ async fn summarized_on(
         artisan_paths::Paths::isolated(data.clone()),
         harness_for,
         crate::Surroundings {
+            catalog: forge_engines::Engines::status,
             disk: crate::disk::Probe::system(),
             stop_deadline: crate::STOP_DEADLINE,
         },
@@ -229,6 +230,7 @@ async fn an_unrelated_failure_mentioning_context_fails_without_shrinking_the_his
     let (summary, prompts) = summarized_against(|turn| SideQueryError::Codex {
         thread: turn.thread_id.clone(),
         source: Box::new(forge_engines::codex::SideQueryError::Failed {
+            retry: None,
             fork: "fork".to_owned(),
             message: "unexpected status 400 Bad Request: Unsupported parameter: 'context_management' is not supported with this model.".to_owned(),
         }),

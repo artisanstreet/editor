@@ -395,6 +395,16 @@ pub(crate) struct ModelCustomizationSet {
     rules: Vec<ModelCustomization>,
 }
 
+pub fn model_customizations_value(
+    rules: Vec<ModelCustomization>,
+) -> Result<serde_json::Value, ModelCustomizationsError> {
+    validate_model_customizations(&rules)?;
+    Ok(
+        serde_json::to_value(ModelCustomizationSet { version: 1, rules })
+            .expect("invariant: a validated model customization set serializes to JSON"),
+    )
+}
+
 pub fn model_customizations(
     value: &serde_json::Value,
 ) -> Result<Vec<ModelCustomization>, ModelCustomizationsError> {

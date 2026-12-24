@@ -149,8 +149,10 @@ expression: "replay(\"tool-fields\")"
                     server: "github",
                     tool: "create_issue",
                     input: Some(
-                        Inline(
-                            "{\"title\":\"x\"}",
+                        Full(
+                            Inline(
+                                "{\"title\":\"x\"}",
+                            ),
                         ),
                     ),
                 },
@@ -170,8 +172,10 @@ expression: "replay(\"tool-fields\")"
                 tool: Other {
                     name: "execute",
                     input: Some(
-                        Inline(
-                            "{\"code\":\"return 1\"}",
+                        Full(
+                            Inline(
+                                "{\"code\":\"return 1\"}",
+                            ),
                         ),
                     ),
                 },

@@ -1,4 +1,5 @@
-use crate::endpoints::{DIRECT_PORT, Stack};
+use crate::endpoints::{DIRECT_PORT, DirectPort, FALLBACK_DIRECT_PORT, Stack};
+use artisan_account::relay_client::{Redial, RelayClose};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -6,6 +7,35 @@ const CONFIG_SYNC_INTERVAL: Duration = Duration::from_mins(5);
 const RELAY_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const RELAY_BACKOFF_MAX: Duration = Duration::from_secs(60);
 const RELAY_HEALTHY_AFTER: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RelayPace {
+    backoff: Duration,
+}
+
+impl RelayPace {
+    pub(crate) const START: Self = Self {
+        backoff: RELAY_BACKOFF_MIN,
+    };
+
+    pub(crate) fn after_turn(
+        self,
+        lasted: Duration,
+        close: Option<RelayClose>,
+    ) -> (Option<Duration>, Self) {
+        let backoff = if lasted >= RELAY_HEALTHY_AFTER {
+            RELAY_BACKOFF_MIN
+        } else {
+            self.backoff
+        };
+        (
+            Redial::after(close).delay(backoff),
+            Self {
+                backoff: (backoff * 2).min(RELAY_BACKOFF_MAX),
+            },
+        )
+    }
+}
 
 const DEFAULT_RELAY_URL: &str = "wss://relay.editor.artisan.st";
 
@@ -57,6 +87,7 @@ pub(crate) async fn run(
     app: crate::routes::App,
     shutdown: tokio_util::sync::CancellationToken,
     tasks: tokio_util::task::TaskTracker,
+    direct_port: tokio::sync::watch::Sender<Option<DirectPort>>,
 ) {
     let identity = match crate::sync::load_machine_identity(&data_dir) {
         Ok(Some(identity)) => identity,
@@ -83,12 +114,17 @@ pub(crate) async fn run(
         shutdown.clone(),
         CONFIG_SYNC_INTERVAL,
     ));
+    tasks.spawn(crate::push::run(
+        identity.clone(),
+        app.hub.store().clone(),
+        shutdown.clone(),
+    ));
     tasks.spawn(crate::settings::run(
         identity.clone(),
         app.hub.clone(),
         shutdown.clone(),
     ));
-    spawn_direct(&identity, &app, &shutdown, &tasks).await;
+    spawn_direct(&identity, &app, &shutdown, &tasks, direct_port).await;
     let Some(url) = relay_url() else {
         tracing::info!("AST_RELAY_URL is empty; the Relay connector stays off");
         return;
@@ -153,18 +189,47 @@ async fn bind_direct(port: u16) -> Result<(tokio::net::TcpListener, Stack), Dire
     }
 }
 
+struct DirectListener {
+    listener: tokio::net::TcpListener,
+    stack: Stack,
+    selection: DirectPort,
+}
+
+async fn bind_first_free(
+    preferred: u16,
+    fallback: u16,
+) -> Result<DirectListener, DirectListenError> {
+    let (selection, (listener, stack)) = match bind_direct(preferred).await {
+        Ok(bound) => (DirectPort::Primary, bound),
+        Err(error) => {
+            tracing::info!(
+                error = diagnostics::chain(&error),
+                fallback,
+                "trying the fallback port for direct connections"
+            );
+            (DirectPort::Fallback, bind_direct(fallback).await?)
+        }
+    };
+    Ok(DirectListener {
+        listener,
+        stack,
+        selection,
+    })
+}
+
 async fn spawn_direct(
     identity: &crate::sync::MachineIdentity,
     app: &crate::routes::App,
     shutdown: &tokio_util::sync::CancellationToken,
     tasks: &tokio_util::task::TaskTracker,
+    direct_port: tokio::sync::watch::Sender<Option<DirectPort>>,
 ) {
     let bound = async {
         let core = crate::core::CoreClient::new(&crate::core::core_base_url(None))?;
-        let (listener, stack) = bind_direct(DIRECT_PORT).await?;
-        Ok::<_, DirectListenError>((core, listener, stack))
+        let direct = bind_first_free(DIRECT_PORT, FALLBACK_DIRECT_PORT).await?;
+        Ok::<_, DirectListenError>((core, direct))
     };
-    let (core, listener, stack) = match bound.await {
+    let (core, direct) = match bound.await {
         Ok(bound) => bound,
         Err(error) => {
             tracing::warn!(
@@ -175,14 +240,21 @@ async fn spawn_direct(
             return;
         }
     };
-    tracing::info!(machine = %identity.machine_id, port = DIRECT_PORT, ?stack, "listening for direct connections");
+    let DirectListener {
+        listener,
+        stack,
+        selection,
+    } = direct;
+    let port = selection.number();
+    direct_port.send_modify(|active| *active = Some(selection));
+    tracing::info!(machine = %identity.machine_id, port, ?stack, "listening for direct connections");
     tasks.spawn(
         crate::endpoints::Publisher {
             core: core.clone(),
             machine: identity.machine_id.clone(),
             secret: identity.secret,
             stack,
-            port: DIRECT_PORT,
+            port,
         }
         .run(shutdown.clone()),
     );
@@ -200,6 +272,7 @@ async fn spawn_direct(
         if let Err(error) = crate::relay::serve_direct(listener, peer, shutdown).await {
             tracing::warn!(%machine, error = diagnostics::chain(&error), "direct connections stopped");
         }
+        direct_port.send_modify(|active| *active = None);
     });
 }
 
@@ -221,6 +294,27 @@ enum RelayTurnError {
     Serve(#[from] crate::relay::ServeChannelError),
 }
 
+impl RelayTurnError {
+    fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Serve(error) => error.relay_close(),
+            Self::Ticket { source, .. } => match source {
+                crate::core::CoreCallError::Refused { status, .. }
+                    if *status == reqwest::StatusCode::TOO_MANY_REQUESTS =>
+                {
+                    Some(RelayClose::OverQuota)
+                }
+                crate::core::CoreCallError::Refused { .. }
+                | crate::core::CoreCallError::Proof { .. }
+                | crate::core::CoreCallError::Encode { .. }
+                | crate::core::CoreCallError::Reach { .. }
+                | crate::core::CoreCallError::ReadRefusal { .. }
+                | crate::core::CoreCallError::Decode { .. } => None,
+            },
+        }
+    }
+}
+
 async fn relay_loop(
     relay_base_url: &str,
     machine_id: &str,
@@ -237,7 +331,7 @@ async fn relay_loop(
     )
     .replacen("https://", "wss://", 1)
     .replacen("http://", "ws://", 1);
-    let mut backoff = RELAY_BACKOFF_MIN;
+    let mut pace = RelayPace::START;
     let mut failing = false;
     while !shutdown.is_cancelled() {
         let started = tokio::time::Instant::now();
@@ -246,18 +340,37 @@ async fn relay_loop(
             result = turn => result,
             () = shutdown.cancelled() => return Ok(()),
         };
-        if started.elapsed() >= RELAY_HEALTHY_AFTER {
-            backoff = RELAY_BACKOFF_MIN;
+        let lasted = started.elapsed();
+        if lasted >= RELAY_HEALTHY_AFTER {
             failing = false;
         }
-        if let Err(error) = result {
-            if failing {
-                tracing::debug!(
-                    machine = machine_id,
-                    error = diagnostics::chain(&error),
-                    "Relay connection ended"
-                );
-            } else {
+        let close = match &result {
+            Ok(()) => None,
+            Err(error) => error.relay_close(),
+        };
+        let (wait, next) = pace.after_turn(lasted, close);
+        pace = next;
+        let Some(wait) = wait else {
+            tracing::warn!(
+                machine = machine_id,
+                close = close.as_ref().map(tracing::field::display),
+                "the Relay turned this machine away for good; the Relay connector stays off until Forge restarts"
+            );
+            return Ok(());
+        };
+        match (close, result) {
+            (Some(close), _) => tracing::warn!(
+                machine = machine_id,
+                %close,
+                wait_secs = wait.as_secs(),
+                "the Relay turned this machine away"
+            ),
+            (None, Err(error)) if failing => tracing::debug!(
+                machine = machine_id,
+                error = diagnostics::chain(&error),
+                "Relay connection ended"
+            ),
+            (None, Err(error)) => {
                 tracing::warn!(
                     machine = machine_id,
                     error = diagnostics::chain(&error),
@@ -265,12 +378,12 @@ async fn relay_loop(
                 );
                 failing = true;
             }
+            (None, Ok(())) => {}
         }
         tokio::select! {
             () = shutdown.cancelled() => return Ok(()),
-            () = tokio::time::sleep(backoff) => {},
+            () = tokio::time::sleep(wait) => {},
         }
-        backoff = (backoff * 2).min(RELAY_BACKOFF_MAX);
     }
     Ok(())
 }
@@ -305,3 +418,11 @@ async fn relay_turn(
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/account_service/relay.rs"]
+mod relay_tests;
+
+#[cfg(test)]
+#[path = "../tests/account_service/unit.rs"]
+mod tests;
