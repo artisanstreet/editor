@@ -48,7 +48,7 @@ impl Turn {
             1 => Rotation::ThreeQuarters,
             2 => Rotation::Half,
             3 => Rotation::Quarter,
-            quarters => unreachable!("invariant: a turn has 0 to 3 quarters, got {quarters}"),
+            _ => panic!("invariant: a turn has 0 to 3 quarters"),
         }
     }
 }

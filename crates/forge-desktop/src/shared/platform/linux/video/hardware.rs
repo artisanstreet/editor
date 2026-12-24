@@ -105,7 +105,7 @@ const fn check(failure: RawFailure) -> Result<(), HardwareError> {
         8 => "describe a picture to the video encoder",
         9 => "encode a picture",
         10 => "read an encoded picture",
-        step => unreachable!("invariant: the encoder bridge reports steps 0 to 10, got {step}"),
+        _ => panic!("invariant: the encoder bridge reports steps 0 to 10"),
     };
     Err(HardwareError::Step { step, status })
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 #[cfg(all(any(feature = "platform", test), target_os = "linux"))]
-pub(super) mod linux;
+pub mod linux;
 #[cfg(all(feature = "helper", target_os = "macos"))]
 #[expect(
     unsafe_code,

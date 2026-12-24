@@ -29,7 +29,7 @@ pub use link::{
 };
 #[cfg(feature = "helper")]
 pub use platform::Current;
-#[cfg(all(feature = "platform", target_os = "linux"))]
+#[cfg(all(any(feature = "platform", test), target_os = "linux"))]
 pub use platform::linux;
 #[cfg(all(feature = "helper", target_os = "macos"))]
 pub use platform::run_mac_helper;
