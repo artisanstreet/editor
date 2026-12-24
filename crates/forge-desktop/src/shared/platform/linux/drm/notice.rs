@@ -15,6 +15,33 @@ fn body(viewers: usize) -> String {
     }
 }
 
+type Message = (
+    &'static str,
+    u32,
+    &'static str,
+    &'static str,
+    String,
+    &'static [&'static str],
+    BTreeMap<&'static str, Value<'static>>,
+    i32,
+);
+
+fn message(replaces: u32, viewers: usize) -> Message {
+    (
+        "Artisan Remote Desktop",
+        replaces,
+        "",
+        "This computer is shared",
+        body(viewers),
+        &[STOP, "Stop"],
+        BTreeMap::from([
+            ("urgency", Value::from(URGENT)),
+            ("resident", Value::from(true)),
+        ]),
+        STAY,
+    )
+}
+
 async fn show(
     viewers: &mut watch::Receiver<usize>,
     stops: &mpsc::Sender<()>,
@@ -32,25 +59,7 @@ async fn show(
     loop {
         let count = *viewers.borrow_and_update();
         if count > 0 {
-            let hints = BTreeMap::from([
-                ("urgency", Value::from(URGENT)),
-                ("resident", Value::from(true)),
-            ]);
-            shown = desk
-                .call(
-                    "Notify",
-                    &(
-                        "Artisan Remote Desktop",
-                        shown,
-                        "",
-                        "This computer is shared",
-                        body(count),
-                        [STOP, "Stop"],
-                        hints,
-                        STAY,
-                    ),
-                )
-                .await?;
+            shown = desk.call("Notify", &message(shown, count)).await?;
         } else if shown != 0 {
             desk.call::<_, _, ()>("CloseNotification", &shown).await?;
             shown = 0;
@@ -100,3 +109,7 @@ impl Notice {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/shared/platform/linux/drm/notice.rs"]
+mod tests;
