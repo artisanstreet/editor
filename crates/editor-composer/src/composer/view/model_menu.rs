@@ -249,10 +249,8 @@ pub(super) fn engine_tab(
     let active = spied == Some(engine);
     let opacity = if reason.is_some() {
         Opacity::Unavailable.alpha()
-    } else if active {
-        1.0
     } else {
-        0.65
+        1.0
     };
     let button = bare_button()
         .width(width)
@@ -266,7 +264,6 @@ pub(super) fn engine_tab(
                 .justify(JustifyContent::CENTER)
                 .opacity(opacity),
         )
-        .children((!active).then(|| live::layer(Hover::Neutral, theme, ENG_BTN_RADIUS, false)))
         .child(glyph(engine_icon(theme, engine), 16.0, palette.ink))
         .on_activate(move || action(ComposerAction::JumpEngine(engine)))
         .build()
@@ -277,7 +274,6 @@ pub(super) fn engine_tab(
         .cursor(CursorIcon::Pointer)
         .on_hover_change(move |hovered| explain(hovered))
         .on_focus_change(move |focused| focus_explain(focused));
-    let button = if active { button } else { live::track(button) };
     match reason {
         Some(reason) => button.aria_description(reason),
         None => button,
