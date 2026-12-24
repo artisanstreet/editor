@@ -21,9 +21,7 @@ pub(crate) type Found = (Option<Browser>, Option<aqua::prelude::FileIcon>);
     clippy::unnecessary_wraps,
     reason = "the desktop Editor's lookup can fail to start"
 )]
-pub(crate) fn look_up(
-    _preferred: Option<String>,
-) -> std::io::Result<std::sync::mpsc::Receiver<Found>> {
+pub(crate) fn look_up() -> std::io::Result<std::sync::mpsc::Receiver<Found>> {
     let (found, receiver) = std::sync::mpsc::channel();
     let google = Browser {
         name: "Google".to_owned(),
