@@ -1,5 +1,6 @@
 use super::{
     environment,
+    lockers::{self, Screensaver},
     login::{self, CONSOLE, Graphics, LoginError},
 };
 use crate::ipc::{Account, ScreenSession, Seat, SessionId, SessionScene};
@@ -18,24 +19,6 @@ const HANDOVER: Duration = Duration::from_secs(4);
 const DISPLAY_START: Duration = Duration::from_secs(12);
 const TEXT_START: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_secs(2);
-const LOCKERS: [&str; 16] = [
-    "gtklock",
-    "hyprlock",
-    "i3lock",
-    "i3lock-color",
-    "kscreenlocker_g",
-    "mate-screensaver-dialog",
-    "physlock",
-    "slock",
-    "swaylock",
-    "swaylock-effects",
-    "vlock",
-    "waylock",
-    "xfce4-screensaver-dialog",
-    "xlock",
-    "xsecurelock",
-    "xtrlock",
-];
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
@@ -76,13 +59,11 @@ pub(super) struct Facts {
     pub(super) lock_hint: bool,
 }
 
-pub(super) fn locker(program: &str) -> bool {
-    LOCKERS
-        .iter()
-        .any(|locker| *locker == program || (program.len() == 15 && locker.starts_with(program)))
+fn signs_in(class: &str) -> bool {
+    matches!(class, "greeter" | "lock-screen")
 }
 
-pub(super) fn seat(facts: Option<&Facts>, locker_runs: bool, empty_for: Duration) -> Seat {
+pub(super) fn seat(facts: Option<&Facts>, covered: bool, empty_for: Duration) -> Seat {
     let Some(facts) = facts else {
         return if empty_for < HANDOVER {
             Seat::Changing
@@ -97,9 +78,9 @@ pub(super) fn seat(facts: Option<&Facts>, locker_runs: bool, empty_for: Duration
         return Seat::Changing;
     }
     let account = Account::new(facts.user.to_string());
-    let scene = if matches!(facts.class.as_str(), "greeter" | "lock-screen") {
+    let scene = if signs_in(&facts.class) {
         SessionScene::SignIn
-    } else if facts.lock_hint || locker_runs {
+    } else if facts.lock_hint || covered {
         SessionScene::Locked { account }
     } else {
         SessionScene::Active { account }
@@ -134,6 +115,7 @@ pub struct Sessions {
     watch: Option<Watch>,
     last: Option<Seat>,
     empty_since: Option<Instant>,
+    screensaver: Option<Screensaver>,
 }
 
 async fn property<T>(
@@ -271,7 +253,7 @@ impl Sessions {
         arrival.displayed
     }
 
-    fn settle(&mut self, facts: Option<&Facts>) -> Seat {
+    fn settle(&mut self, facts: Option<&Facts>, covered: bool) -> Seat {
         let empty_for = match facts {
             Some(_) => {
                 self.empty_since = None;
@@ -279,17 +261,7 @@ impl Sessions {
             }
             None => self.empty_since.get_or_insert_with(Instant::now).elapsed(),
         };
-        let locker_runs =
-            facts.filter(|facts| !facts.lock_hint).is_some_and(
-                |facts| match environment::programs(facts.user) {
-                    Ok(programs) => programs.iter().any(|program| locker(program)),
-                    Err(error) => {
-                        tracing::warn!(session = %facts.id, %error, "look for a screen locker");
-                        false
-                    }
-                },
-            );
-        let seat = seat(facts, locker_runs, empty_for);
+        let seat = seat(facts, covered, empty_for);
         match &seat {
             Seat::Showing(shown) if shown.id.as_str() != CONSOLE && !self.ready(&shown.id) => {
                 Seat::Changing
@@ -298,13 +270,43 @@ impl Sessions {
         }
     }
 
+    async fn covered(&mut self, facts: &Facts) -> bool {
+        match environment::programs(facts.user) {
+            Ok(programs) if programs.iter().any(|program| lockers::locks(program)) => return true,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(session = %facts.id, %error, "look for a screen locker");
+            }
+        }
+        let session = SessionId::new(&facts.id);
+        let known = self
+            .screensaver
+            .take()
+            .filter(|known| known.watches(&session));
+        let screensaver = match known {
+            Some(known) => known,
+            None => match login::look_up(&session) {
+                Ok(entry) => Screensaver::new(session, entry),
+                Err(error) => {
+                    tracing::info!(%session, error = %diagnostics::chain(&error), "look for the screensaver of a session");
+                    return false;
+                }
+            },
+        };
+        self.screensaver.insert(screensaver).covering().await
+    }
+
     async fn look(&mut self) -> Result<Seat, SessionError> {
         let watch = match &mut self.watch {
             Some(watch) => watch,
             empty @ None => empty.insert(watch().await?),
         };
         let facts = facts(&watch.bus).await?;
-        Ok(self.settle(facts.as_ref()))
+        let covered = match &facts {
+            Some(facts) if !facts.lock_hint && !signs_in(&facts.class) => self.covered(facts).await,
+            Some(_) | None => false,
+        };
+        Ok(self.settle(facts.as_ref(), covered))
     }
 
     async fn changed(&mut self) {

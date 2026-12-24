@@ -150,23 +150,35 @@ pub(super) fn processes() -> Result<Vec<Process>, std::io::Error> {
     Ok(found)
 }
 
+fn names(directory: &Path, user: u32) -> Result<Vec<String>, std::io::Error> {
+    let status = std::fs::read_to_string(directory.join("status"))?;
+    if number(&status, "Uid") != Some(user) {
+        return Ok(Vec::new());
+    }
+    let started = std::fs::read_to_string(directory.join("comm"))?;
+    let mut names = vec![started.trim_end().to_owned()];
+    match std::fs::read_link(directory.join("exe")) {
+        Ok(program) => names.extend(
+            program
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+        ),
+        Err(error) => {
+            tracing::trace!(path = ?directory, %error, "a process ended or has no program file");
+        }
+    }
+    Ok(names)
+}
+
 pub(super) fn programs(user: u32) -> Result<Vec<String>, std::io::Error> {
-    use std::os::unix::fs::MetadataExt as _;
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
         let entry = entry?;
         if !numbered(&entry.file_name()) {
             continue;
         }
-        let name = entry.metadata().and_then(|about| {
-            if about.uid() == user {
-                std::fs::read_to_string(entry.path().join("comm")).map(Some)
-            } else {
-                Ok(None)
-            }
-        });
-        match name {
-            Ok(name) => found.extend(name.map(|name| name.trim_end().to_owned())),
+        match names(&entry.path(), user) {
+            Ok(names) => found.extend(names),
             Err(error) => {
                 tracing::trace!(path = ?entry.path(), %error, "a process ended");
             }

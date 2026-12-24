@@ -1,4 +1,4 @@
-use super::{Facts, locker, seat};
+use super::{Facts, seat};
 use crate::ipc::{Account, ScreenSession, Seat, SessionId, SessionScene};
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ fn greeters_show_sign_in_and_people_show_their_desktop() {
 }
 
 #[test]
-fn either_the_hint_or_a_running_locker_means_locked() {
+fn either_the_hint_or_a_covered_screen_means_locked() {
     let locked = showing("4", SessionScene::Locked { account: account() });
     let hinted = Facts {
         lock_hint: true,
@@ -60,13 +60,4 @@ fn an_empty_seat_becomes_a_text_sign_in_only_after_a_handover() {
         ..facts("user")
     };
     assert_eq!(seat(Some(&closing), false, Duration::ZERO), Seat::Changing);
-}
-
-#[test]
-fn process_names_cut_by_the_kernel_still_name_a_locker() {
-    assert!(locker("swaylock"));
-    assert!(locker("xfce4-screensav") && "xfce4-screensaver-dialog".len() > 15);
-    assert!(locker("kscreenlocker_g"));
-    assert!(!locker("sway"));
-    assert!(!locker("xfce4-session"));
 }

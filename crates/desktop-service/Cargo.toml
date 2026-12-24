@@ -36,7 +36,7 @@ tracing.workspace = true
 drm = "=0.15.0"
 futures.workspace = true
 libc.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "std"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "std", "thread"] }
 tokio = { workspace = true, features = ["net"] }
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
 
