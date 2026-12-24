@@ -36,7 +36,7 @@ pub(super) enum LearnError {
     #[error("the compositor has no keyboard layout")]
     Silent,
     #[error("ask the X11 server for its keyboard layout")]
-    X11(#[source] std::io::Error),
+    X11(#[from] x11::LayoutError),
     #[error("ask the system for its keyboard layout")]
     System(#[from] zbus::Error),
     #[error("understand the keyboard layout")]
@@ -132,7 +132,7 @@ fn from_wayland() -> Result<Keyboard, LearnError> {
 }
 
 fn from_x11() -> Result<Keyboard, LearnError> {
-    let source = x11::keymap().map_err(LearnError::X11)?;
+    let source = x11::keymap()?;
     Ok(Keyboard::new(source)?)
 }
 

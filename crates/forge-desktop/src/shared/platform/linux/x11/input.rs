@@ -13,12 +13,11 @@ use crate::shared::{
 use artisan_api::desktop::shared::{
     At, Button, ButtonChange, InputFailure, KeyChange, Phase, Wheel,
 };
-use std::{
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use kbvm::xkb::x11::{KbvmX11Ext as _, X11Error};
+use std::time::{Duration, Instant};
 use x11rb::{
     connection::Connection as _,
+    errors::ConnectError,
     protocol::{
         xkb::{ConnectionExt as _, GetStateReply},
         xproto::{
@@ -78,15 +77,19 @@ fn failed(error: &XError) -> InputFailure {
     InputFailure::Failed
 }
 
-pub(in crate::shared::platform::linux) fn keymap() -> Result<String, std::io::Error> {
-    let output = Command::new("xkbcomp")
-        .args(["-w", "0", "-xkb"])
-        .arg(std::env::var_os("DISPLAY").unwrap_or_default())
-        .arg("-")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+#[derive(Debug, thiserror::Error)]
+pub(in crate::shared::platform::linux) enum LayoutError {
+    #[error("connect to the X11 display")]
+    Connect(#[from] ConnectError),
+    #[error("read the keyboard layout from the X11 server")]
+    Read(#[from] X11Error),
+}
+
+pub(in crate::shared::platform::linux) fn keymap() -> Result<String, LayoutError> {
+    let (display, _) = x11rb::connect(None)?;
+    display.setup_xkb_extension()?;
+    let keyboard = display.get_xkb_core_device_id()?;
+    Ok(display.get_xkb_keymap(keyboard)?.format().to_string())
 }
 
 fn state(display: &RustConnection) -> Result<GetStateReply, XError> {
@@ -105,7 +108,7 @@ pub(in crate::shared::platform::linux) fn group() -> Result<u32, OpenError> {
 
 fn learn() -> Result<Keyboard, InputFailure> {
     let source = keymap().map_err(|error| {
-        tracing::warn!(%error, "read the X11 keyboard layout with xkbcomp");
+        tracing::warn!(error = %diagnostics::chain(&error), "read the X11 keyboard layout");
         InputFailure::Failed
     })?;
     Keyboard::new(source).map_err(|error| {

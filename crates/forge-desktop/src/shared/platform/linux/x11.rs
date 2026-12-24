@@ -8,7 +8,7 @@ mod person;
 mod pointer;
 
 pub(super) use engine::open;
-pub(super) use input::{NOTCH_PIXELS, group, keymap};
+pub(super) use input::{LayoutError, NOTCH_PIXELS, group, keymap};
 
 use super::compositor::{
     ipc::Ipc,
