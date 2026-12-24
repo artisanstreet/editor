@@ -1,4 +1,5 @@
-use editor_core::mcp_sign_in::{CallbackError, wait_for_code};
+use artisan_api::CallbackIssuer;
+use editor_core::mcp_sign_in::{CallbackError, Granted, wait_for_code};
 use editor_core::{EditorFiles, ForgeClient, HostConfig, HostId, HostKind};
 use std::time::Duration;
 use test_support::wait::{wait_for, within};
@@ -83,17 +84,23 @@ async fn only_this_attempts_callback_brings_back_a_code() {
     let _browser = send(
         port,
         format!(
-            "GET /callback?state={ENCODED_STATE}&code=a%2Fb%20c HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            "GET /callback?state={ENCODED_STATE}&code=a%2Fb%20c&iss=https%3A%2F%2Fauth.example HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         )
         .as_bytes(),
     )
     .await;
-    let (code, _stream) = within("the code", LIMIT, waiting)
+    let (granted, _stream) = within("the code", LIMIT, waiting)
         .await
         .expect("the wait runs to the end")
         .expect("the wait succeeds")
         .expect("the wait was not cancelled");
-    assert_eq!(code, "a/b c");
+    assert_eq!(
+        granted,
+        Granted {
+            code: "a/b c".to_owned(),
+            issuer: CallbackIssuer::Named("https://auth.example".to_owned()),
+        }
+    );
 }
 
 #[tokio::test]

@@ -807,6 +807,10 @@ impl McpSignInFinishError {
             Self::SignedOut { server } => McpFailure::SignedOutDuringSignIn {
                 server: server.clone(),
             },
+            Self::Callback { server, source } => McpFailure::Exchange {
+                server: server.clone(),
+                detail: diagnostics::chain(source),
+            },
             Self::Exchange { server, source } => McpFailure::Exchange {
                 server: server.clone(),
                 detail: diagnostics::chain(source),

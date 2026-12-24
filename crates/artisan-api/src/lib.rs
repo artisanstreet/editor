@@ -52,10 +52,10 @@ pub use engine::{
 };
 pub use event::{Activity, Envelope, Event, LiveCoverage, LiveTarget};
 pub use extensions::{
-    CatalogSkill, EngineCommand, GlobalPrompt, InstallListing, Listing, MCP_AUTH_KEY,
-    McpAuthStatus, McpMutation, McpServer, McpSignInFinish, McpSignInStart, McpSignInStarted,
-    McpSignOut, PromptCandidate, PromptEngineState, PromptEngineStatus, ResolvePrompt, SavePrompt,
-    SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin,
+    CallbackIssuer, CatalogSkill, EngineCommand, GlobalPrompt, InstallListing, Listing,
+    MCP_AUTH_KEY, McpAuthStatus, McpMutation, McpServer, McpSignInFinish, McpSignInStart,
+    McpSignInStarted, McpSignOut, PromptCandidate, PromptEngineState, PromptEngineStatus,
+    ResolvePrompt, SavePrompt, SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin,
 };
 pub use failure::{
     AgentFailure, AnswerRefusal, ApiError, AuthFailure, DraftFailure, EngineFailure,

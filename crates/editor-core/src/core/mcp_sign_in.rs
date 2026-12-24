@@ -9,7 +9,7 @@ use crate::core::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_account::browser;
-use artisan_api::{McpSignInFinish, McpSignInStart};
+use artisan_api::{CallbackIssuer, McpSignInFinish, McpSignInStart};
 use std::{collections::HashMap, num::NonZeroUsize, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::io::AsyncWriteExt as _;
@@ -18,7 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(not(target_arch = "wasm32"))]
-const PREFERRED_PORT: u16 = 33418;
+const PUBLISHED_PORTS: [u16; 4] = [33418, 33419, 33420, 33421];
 const WAITS: Duration = Duration::from_mins(10);
 
 pub const RETURN_CHANNEL: &str = "artisan-mcp-sign-in";
@@ -93,12 +93,19 @@ pub enum StartMcpSignInError {
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn bind() -> Result<(TcpListener, String), std::io::Error> {
-    let listener = match TcpListener::bind(("127.0.0.1", PREFERRED_PORT)).await {
-        Ok(listener) => listener,
-        Err(taken) => {
-            tracing::debug!("port {PREFERRED_PORT} is taken ({taken}); using another");
-            TcpListener::bind(("127.0.0.1", 0)).await?
+    let mut published = None;
+    for port in PUBLISHED_PORTS {
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => {
+                published = Some(listener);
+                break;
+            }
+            Err(taken) => tracing::debug!("port {port} is taken ({taken}); using another"),
         }
+    }
+    let listener = match published {
+        Some(listener) => listener,
+        None => TcpListener::bind(("127.0.0.1", 0)).await?,
     };
     let port = listener.local_addr()?.port();
     Ok((listener, format!("http://127.0.0.1:{port}/callback")))
@@ -135,10 +142,10 @@ impl Listening {
         self,
         state: String,
         cancel: CancellationToken,
-    ) -> Result<Option<(String, Answering)>, CallbackError> {
+    ) -> Result<Option<(Granted, Answering)>, CallbackError> {
         Ok(wait_for_code(self.0, state, cancel)
             .await?
-            .map(|(code, stream)| (code, Answering(stream))))
+            .map(|(granted, stream)| (granted, Answering(stream))))
     }
 }
 
@@ -158,7 +165,9 @@ use browser_return::Listening;
 
 #[cfg(target_arch = "wasm32")]
 mod browser_return {
-    use super::{Callback, CallbackError, RETURN_CHANNEL, Relayed, Settlement, WAITS, callback};
+    use super::{
+        Callback, CallbackError, Granted, RETURN_CHANNEL, Relayed, Settlement, WAITS, callback,
+    };
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
     use web_sys::wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
@@ -230,7 +239,7 @@ mod browser_return {
             mut self,
             state: String,
             cancel: CancellationToken,
-        ) -> Result<Option<(String, Answering)>, CallbackError> {
+        ) -> Result<Option<(Granted, Answering)>, CallbackError> {
             let deadline = artisan_runtime::sleep(WAITS);
             tokio::pin!(deadline);
             loop {
@@ -252,8 +261,8 @@ mod browser_return {
                 };
                 let target = format!("/callback?{}", query.trim_start_matches('?'));
                 match callback(&target, &state) {
-                    Callback::Code(code) => {
-                        return Ok(Some((code, Answering(self.channel.clone()))));
+                    Callback::Granted(granted) => {
+                        return Ok(Some((granted, Answering(self.channel.clone()))));
                     }
                     Callback::Denied(code) => {
                         Answering(self.channel.clone()).answer(&state, Settlement::Failed);
@@ -295,12 +304,18 @@ mod browser_return {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Granted {
+    pub code: String,
+    pub issuer: CallbackIssuer,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn wait_for_code(
     listener: TcpListener,
     state: String,
     cancel: CancellationToken,
-) -> Result<Option<(String, TcpStream)>, CallbackError> {
+) -> Result<Option<(Granted, TcpStream)>, CallbackError> {
     let deadline = tokio::time::sleep(WAITS);
     tokio::pin!(deadline);
     loop {
@@ -325,7 +340,7 @@ pub async fn wait_for_code(
             }
         };
         match callback(&target, &state) {
-            Callback::Code(code) => return Ok(Some((code, stream))),
+            Callback::Granted(granted) => return Ok(Some((granted, stream))),
             Callback::Denied(code) => {
                 let denied = CallbackError::Denied { code };
                 respond(stream, Page::failed("the server", &denied.to_string())).await;
@@ -396,7 +411,7 @@ impl Refusal {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Callback {
-    Code(String),
+    Granted(Granted),
     Denied(Refusal),
     Other,
 }
@@ -418,7 +433,14 @@ fn callback(target: &str, state: &str) -> Callback {
     pairs
         .get("code")
         .filter(|code| !code.is_empty())
-        .map_or(Callback::Other, |code| Callback::Code(code.clone()))
+        .map_or(Callback::Other, |code| {
+            Callback::Granted(Granted {
+                code: code.clone(),
+                issuer: pairs.get("iss").map_or(CallbackIssuer::Absent, |issuer| {
+                    CallbackIssuer::Named(issuer.clone())
+                }),
+            })
+        })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -660,7 +682,7 @@ async fn sign_in(
     }
     reply(answer, &task_key, Ok(started.authorize_url));
     let state = started.state;
-    let (code, answering) = match listener.code(state.clone(), cancel).await {
+    let (granted, answering) = match listener.code(state.clone(), cancel).await {
         Ok(Some(found)) => found,
         Ok(None) => {
             sender.offer(Message::Finished { key: task_key, id }).await;
@@ -690,7 +712,8 @@ async fn sign_in(
     let finished = client
         .mcp_sign_in_finish(&McpSignInFinish {
             state: state.clone(),
-            code,
+            code: granted.code,
+            issuer: granted.issuer,
         })
         .await;
     answering.settle(
