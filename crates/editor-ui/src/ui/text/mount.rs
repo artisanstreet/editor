@@ -865,7 +865,7 @@ fn token_presentation(
                         intrinsic: asset.intrinsic_dimensions(),
                     }
                 }
-                TokenGlyph::Image(image) => super::tokens::image_paint(image, theme),
+                TokenGlyph::Image(image) => super::tokens::image_paint(image, style.size_px, theme),
             };
             aqua_ui::tree::TextInlinePaint {
                 bytes: glyph.range,
