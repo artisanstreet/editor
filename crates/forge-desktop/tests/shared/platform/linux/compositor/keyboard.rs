@@ -42,6 +42,8 @@ const CAPS: u16 = 58;
 const TWO: u16 = 3;
 const OE: u16 = 39;
 
+const SHIFT_L: u32 = 0xffe1;
+
 fn keyboard() -> Keyboard {
     Keyboard::new(NORWEGIAN.to_owned()).unwrap()
 }
@@ -142,6 +144,15 @@ fn any_text_is_typed_letter_for_letter() {
         assert!(!plan.is_empty(), "{text}");
     }
     assert_eq!(keys.plan("again €")[0].keymap, None);
+}
+
+#[test]
+fn the_keymap_for_text_holds_a_key_that_x11_apps_need_to_accept_it() {
+    let plan = TextKeys::default().plan("å");
+    let keymap = plan[0].keymap.as_ref().expect("a new keymap");
+    let keyboard = Keyboard::new(keymap.clone()).expect("a keymap that parses");
+    assert_eq!(keyboard.symbol(SHIFT_L), Some(chord(&[], 247)));
+    assert_eq!(keyboard.letters().get(&'å'), Some(&chord(&[], 16)));
 }
 
 #[test]

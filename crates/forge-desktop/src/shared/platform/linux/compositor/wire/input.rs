@@ -1,10 +1,10 @@
-use super::{Memory, Wire, memory};
+use super::{Memory, Picked, Wire, memory};
 use crate::shared::{
     Action,
     keys::evdev,
     platform::linux::{
         compositor::{
-            keyboard::{Held, Keyboard, generated},
+            keyboard::{Chord, Held, Keyboard, SILENT, Typed, generated},
             layout::Spot,
         },
         typing::chords,
@@ -97,6 +97,19 @@ fn send(keyboard: &ZwpVirtualKeyboardV1, held: Held) {
     keyboard.modifiers(held.pressed, held.latched, held.locked, held.group);
 }
 
+fn take_over(keyboard: &ZwpVirtualKeyboardV1, held: Held, now: u32) {
+    send(
+        keyboard,
+        Held {
+            pressed: held.pressed ^ UNUSED_MODIFIER,
+            ..held
+        },
+    );
+    send(keyboard, held);
+    keyboard.key(now, u32::from(SILENT), 1);
+    keyboard.key(now, u32::from(SILENT), 0);
+}
+
 impl Wire {
     pub(super) fn learn_keymap(&mut self, file: &File, size: u32) {
         let source = match read_keymap(file, size) {
@@ -107,17 +120,8 @@ impl Wire {
             }
         };
         let source = if generated(&source) {
-            if self.keyboard.is_some() {
-                return;
-            }
-            match recall() {
-                Ok(Some(source)) => source,
-                Ok(None) => return,
-                Err(error) => {
-                    tracing::warn!(%error, "read the remembered keyboard layout");
-                    return;
-                }
-            }
+            self.use_remembered_keymap();
+            return;
         } else {
             if self
                 .keyboard
@@ -131,6 +135,23 @@ impl Wire {
             }
             source
         };
+        self.use_keymap(source);
+    }
+
+    fn use_remembered_keymap(&mut self) {
+        if self.keyboard.is_some() {
+            return;
+        }
+        match recall() {
+            Ok(Some(source)) => self.use_keymap(source),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "read the remembered keyboard layout");
+            }
+        }
+    }
+
+    fn use_keymap(&mut self, source: String) {
         let Some(keys) = &self.keys else { return };
         match Keyboard::new(source) {
             Ok(keyboard) => {
@@ -244,6 +265,7 @@ impl Wire {
         change: KeyChange,
         group: Option<u32>,
     ) -> Result<(), InputFailure> {
+        self.use_remembered_keymap();
         let now = self.now();
         let seat_group = self.seat_group;
         let (Some(keys), Some(keyboard)) = (&self.keys, &mut self.keyboard) else {
@@ -263,13 +285,72 @@ impl Wire {
         Ok(())
     }
 
+    fn chords(&mut self, written: &str, group: Option<u32>) -> Option<Vec<Chord>> {
+        self.use_remembered_keymap();
+        let keyboard = self.keyboard.as_mut()?;
+        keyboard.start_from(group?);
+        chords(keyboard, written)
+    }
+
+    pub(super) fn pick_keyboard(
+        &mut self,
+        action: &Action,
+        group: Option<u32>,
+    ) -> Result<Picked, InputFailure> {
+        match action {
+            Action::Text(text) if self.chords(text.as_str(), group).is_none() => {
+                self.pick_letters(text.as_str())
+            }
+            Action::Key {
+                change: KeyChange::Down,
+                ..
+            }
+            | Action::Text(_) => Ok(if self.hand_back.is_some() {
+                self.pick_own_keys(Instant::now());
+                Picked::Another
+            } else {
+                Picked::Same
+            }),
+            Action::Key { .. }
+            | Action::Move { .. }
+            | Action::MoveBy { .. }
+            | Action::Button { .. }
+            | Action::Wheel { .. }
+            | Action::Touch { .. }
+            | Action::Pen { .. } => Ok(Picked::Same),
+        }
+    }
+
+    fn pick_letters(&mut self, written: &str) -> Result<Picked, InputFailure> {
+        let text = self.text.as_ref().ok_or(InputFailure::Unsupported)?;
+        let fresh = match self.letters.plan(written).first() {
+            Some(Typed {
+                keymap: Some(keymap),
+                ..
+            }) => {
+                if let Err(error) = upload(text, keymap) {
+                    self.letters.forget();
+                    return Err(error);
+                }
+                true
+            }
+            Some(Typed { keymap: None, .. }) | None => false,
+        };
+        let another = fresh || self.hand_back.is_none();
+        if another {
+            take_over(text, Held::default(), self.now());
+            self.presence.inject(Instant::now());
+        }
+        self.hand_back = Some(Instant::now() + HAND_BACK);
+        Ok(if another {
+            Picked::Another
+        } else {
+            Picked::Same
+        })
+    }
+
     fn write_text(&mut self, written: &str, group: Option<u32>) -> Result<(), InputFailure> {
-        let chords = group.and_then(|group| {
-            let keyboard = self.keyboard.as_mut()?;
-            keyboard.start_from(group);
-            chords(keyboard, written)
-        });
-        if let Some(chords) = chords {
+        if let Some(chords) = self.chords(written, group) {
             for chord in chords {
                 for modifier in &chord.modifiers {
                     self.key(*modifier, KeyChange::Down, group)?;
@@ -289,17 +370,13 @@ impl Wire {
         if self.hand_back.is_none_or(|until| until > now) {
             return;
         }
+        self.pick_own_keys(now);
+    }
+
+    fn pick_own_keys(&mut self, now: Instant) {
         self.hand_back = None;
         if let (Some(keys), Some(keyboard)) = (&self.keys, &self.keyboard) {
-            let held = keyboard.held();
-            send(
-                keys,
-                Held {
-                    pressed: held.pressed ^ UNUSED_MODIFIER,
-                    ..held
-                },
-            );
-            send(keys, held);
+            take_over(keys, keyboard.held(), self.now());
             self.presence.inject(now);
         }
     }

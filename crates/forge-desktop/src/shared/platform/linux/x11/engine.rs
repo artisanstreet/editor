@@ -7,7 +7,7 @@ use super::{
     person::Person,
     pointer::Mouse,
 };
-use crate::shared::platform::linux::compositor::wire::{Engine, Order, View};
+use crate::shared::platform::linux::compositor::wire::{Engine, Order, Picked, View};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{rc::Rc, sync::mpsc as threads, time::Duration};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -187,6 +187,11 @@ impl Front {
                 };
                 if let Err(error) = self.shots.send(shot) {
                     tracing::warn!(%error, "the X11 capture thread ended");
+                }
+            }
+            Order::PickKeyboard { reply, .. } => {
+                if reply.send(Ok(Picked::Same)).is_err() {
+                    tracing::debug!("the sender of desktop input left");
                 }
             }
             Order::Act { action, reply, .. } => {

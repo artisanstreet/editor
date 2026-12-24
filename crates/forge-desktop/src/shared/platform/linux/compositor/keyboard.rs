@@ -11,6 +11,8 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 const TEXT_NAME: &str = "artisan_text";
 const SPACE: u16 = 57;
+pub(crate) const SILENT: u16 = 240;
+const SHIFT: u16 = 247;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum KeymapError {
@@ -258,11 +260,12 @@ fn slot(index: usize) -> Option<u16> {
         .chain(30..=41)
         .chain(43..=53)
         .chain(2..=13)
-        .chain(195..=247)
+        .chain(195..SILENT)
+        .chain(SILENT + 1..SHIFT)
         .nth(index)
 }
 
-const SLOTS: usize = 12 + 12 + 11 + 12 + 53;
+const SLOTS: usize = 12 + 12 + 11 + 12 + 51;
 
 impl TextKeys {
     pub(crate) fn plan(&mut self, text: &str) -> Vec<Typed> {
@@ -328,6 +331,12 @@ impl TextKeys {
             )
             .expect("invariant: writing to a string succeeds");
         }
+        writeln!(codes, "<TS> = {};", SHIFT + 8).expect("invariant: writing to a string succeeds");
+        writeln!(
+            symbols,
+            "key <TS> {{ [ Shift_L ] }};\nmodifier_map Shift {{ <TS> }};"
+        )
+        .expect("invariant: writing to a string succeeds");
         format!(
             "xkb_keymap {{\n\
              xkb_keycodes \"{TEXT_NAME}\" {{\nminimum = 8;\nmaximum = 255;\n{codes}}};\n\

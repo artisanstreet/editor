@@ -121,6 +121,12 @@ pub struct View {
     pub touches: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picked {
+    Same,
+    Another,
+}
+
 #[derive(Debug)]
 pub enum Order {
     Grab {
@@ -130,6 +136,11 @@ pub enum Order {
     Decoded {
         display: DisplayId,
         result: Result<Image, RasterError>,
+    },
+    PickKeyboard {
+        action: Action,
+        group: Option<u32>,
+        reply: oneshot::Sender<Result<Picked, InputFailure>>,
     },
     Act {
         action: Action,
@@ -345,6 +356,16 @@ impl Wire {
         match order {
             Order::Grab { display, reply } => self.grab(display, reply),
             Order::Decoded { display, result } => self.decoded(display, result),
+            Order::PickKeyboard {
+                action,
+                group,
+                reply,
+            } => {
+                let picked = self.pick_keyboard(&action, group);
+                if reply.send(picked).is_err() {
+                    tracing::debug!("the sender of desktop input left");
+                }
+            }
             Order::Act {
                 action,
                 group,

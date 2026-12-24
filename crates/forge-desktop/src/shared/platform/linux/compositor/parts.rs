@@ -1,6 +1,6 @@
 use super::{
     ipc::Ipc,
-    wire::{Engine, Order, View, WireError},
+    wire::{Engine, Order, Picked, View, WireError},
 };
 use crate::shared::{
     Action, ClipboardItem,
@@ -21,6 +21,7 @@ use tokio::{
 };
 
 const GROUP_AGE: Duration = Duration::from_secs(1);
+const LAYOUT_REST: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub struct Watcher {
@@ -120,6 +121,28 @@ pub struct Fingers {
 }
 
 impl Fingers {
+    async fn pick_keyboard(
+        &self,
+        action: Action,
+        group: Option<u32>,
+    ) -> Result<Picked, InputFailure> {
+        let (reply, answer) = oneshot::channel();
+        self.orders
+            .send(Order::PickKeyboard {
+                action,
+                group,
+                reply,
+            })
+            .map_err(|error| {
+                unsent(&error);
+                InputFailure::Failed
+            })?;
+        answer.await.map_err(|error| {
+            unanswered(&error);
+            InputFailure::Failed
+        })?
+    }
+
     async fn group(&mut self) -> Option<u32> {
         if self
             .group
@@ -152,6 +175,17 @@ impl Input for Fingers {
             | Action::Touch { .. }
             | Action::Pen { .. } => None,
         };
+        if matches!(
+            action,
+            Action::Text(_)
+                | Action::Key {
+                    change: KeyChange::Down,
+                    ..
+                }
+        ) && self.pick_keyboard(action.clone(), group).await? == Picked::Another
+        {
+            tokio::time::sleep(LAYOUT_REST).await;
+        }
         let (reply, answer) = oneshot::channel();
         self.orders
             .send(Order::Act {
