@@ -309,7 +309,10 @@ impl Transcript {
         let Open {
             markdown, scope, ..
         } = open();
-        let mut app = ui_app(600.0, 400.0);
+        let fonts = aqua_text::SharedFonts::new();
+        editor_ui::fonts::register_bundled_fonts(&fonts);
+        let mut app = aqua::UiApp::new(fonts, aqua_text::SharedRuns::new());
+        app.set_viewport(600.0, 400.0, 1.0);
         app.set_editing_conventions(aqua_core::EditingConventions::Mac);
         test_support::editor::ui::mount(&mut app, aqua_ui::element::ui::Container::new().build());
         Self {
