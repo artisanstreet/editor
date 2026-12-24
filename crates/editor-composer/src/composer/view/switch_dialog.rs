@@ -15,11 +15,11 @@ use std::rc::Rc;
 impl ComposerOwner {
     pub fn sync_switch_dialog(&mut self, app: &mut aqua::UiApp, theme: &ArtisanTheme) {
         let prompt = self.controller.borrow().switch_prompt.clone();
-        if let Some((shown, host)) = &self.switch_dialog {
-            host.sync(app);
-            if prompt.as_ref() == Some(shown) && host.is_open(app) {
-                return;
-            }
+        if let Some((shown, host)) = &self.switch_dialog
+            && prompt.as_ref() == Some(shown)
+            && host.is_open(app)
+        {
+            return;
         }
         self.dispose_switch_dialog(app);
         let Some(prompt) = prompt else {
@@ -42,12 +42,6 @@ impl ComposerOwner {
             Err(error) => {
                 tracing::warn!(error = %diagnostics::chain(&error), "could not show the model switch warning");
             }
-        }
-    }
-
-    pub fn sync_switch_dialog_input(&self, app: &mut aqua::UiApp) {
-        if let Some((_, host)) = &self.switch_dialog {
-            host.sync(app);
         }
     }
 

@@ -173,9 +173,6 @@ impl SidebarOverlays {
         now: f64,
         emit: &Rc<dyn Fn(ViewAction)>,
     ) -> Result<(), SyncOverlaysError> {
-        if let Some(rename) = &self.rename {
-            rename.dialog.sync(app);
-        }
         self.sync_menu(app, owner, sidebar, core, theme, now, emit)?;
         let rename_identity = sidebar.rename.as_ref().and_then(|target| {
             target.owner(core).map(|host| Identity {

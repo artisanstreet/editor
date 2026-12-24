@@ -1180,12 +1180,6 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn sync_switch_dialog_input(&self, ui: &mut aqua::UiApp) {
-        if let Some(owner) = &self.composer {
-            owner.sync_switch_dialog_input(ui);
-        }
-    }
-
     pub(crate) fn drain_inspector(
         &mut self,
         core: &mut Core,

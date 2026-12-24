@@ -207,7 +207,6 @@ fn outcome(status: RunStatus) -> &'static str {
 impl Activity {
     pub(super) fn sync(&mut self, ui: &mut aqua::UiApp) -> bool {
         if let Self::Showing(_, _, dialog, closed) = self {
-            dialog.sync(ui);
             if closed.get() || !dialog.is_open(ui) {
                 self.close(ui);
                 return true;

@@ -296,9 +296,6 @@ impl RootViews {
             }
             self.scroll_transcript(shell, ui, *at, delta.y, ctx.now());
         }
-        if let Some(dialog) = &self.dialogs.palette_dialog {
-            dialog.sync(ui);
-        }
         if self.scroll.wheel.active() || self.transcript.observations.has_deferred_scroll() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
@@ -316,10 +313,8 @@ impl RootViews {
         };
         self.noted.note(Cause::PaletteInput, palette);
         self.noted.note(Cause::SidebarActions, sidebar);
-        self.dialogs.browser_pairing.sync(ui);
-        if let Some(dialog) = &self.dialogs.settings {
-            dialog.sync(ui);
-        }
+        let failures = Self::dispatch_failures(shell, ui, ctx);
+        self.noted.note(Cause::ActionFailures, failures);
         if self.dialogs.activity.sync(ui) {
             self.noted.note(Cause::ActivityDialog, true);
             return;
@@ -402,6 +397,28 @@ impl RootViews {
         }
     }
 
+    fn dispatch_failures(shell: &mut Shell, ui: &mut UiApp, ctx: &mut AppCtx<'_>) -> bool {
+        use crate::shell::action_failure::{CopySubject, Effect};
+        let shown = shell.failures.failure().is_some();
+        match shell.failures.drain(ui) {
+            Some(Effect::CopyUrl(url)) => {
+                if let Err(error) = ctx.clipboard().set_text(url) {
+                    shell.failures.copy(CopySubject::Link, &error);
+                }
+                true
+            }
+            Some(Effect::KeepDrafts) => {
+                let unkept = shell
+                    .entry
+                    .workspace_mut()
+                    .and_then(crate::shell::workspace::Workspace::keep_unkept_drafts);
+                shell.failures.retried_drafts(unkept);
+                true
+            }
+            None => shown && shell.failures.failure().is_none(),
+        }
+    }
+
     pub(super) fn wake_views(
         &mut self,
         shell: &mut Shell,
@@ -429,25 +446,8 @@ impl RootViews {
             let offered = shell.failures.offer_drafts(workspace.unkept_drafts());
             self.noted.note(Cause::ActionFailures, offered);
         }
-        match shell.failures.drain(ui) {
-            Some(crate::shell::action_failure::Effect::CopyUrl(url)) => {
-                if let Err(error) = ctx.clipboard().set_text(url) {
-                    shell
-                        .failures
-                        .copy(crate::shell::action_failure::CopySubject::Link, &error);
-                }
-                self.noted.note(Cause::ActionFailures, true);
-            }
-            Some(crate::shell::action_failure::Effect::KeepDrafts) => {
-                let unkept = shell
-                    .entry
-                    .workspace_mut()
-                    .and_then(crate::shell::workspace::Workspace::keep_unkept_drafts);
-                shell.failures.retried_drafts(unkept);
-                self.noted.note(Cause::ActionFailures, true);
-            }
-            None => {}
-        }
+        let failures = Self::dispatch_failures(shell, ui, ctx);
+        self.noted.note(Cause::ActionFailures, failures);
         let closed = self.dialogs.activity.sync(ui);
         self.noted.note(Cause::ActivityDialog, closed);
         if self.dialogs.settings_dismissed.replace(false) {
