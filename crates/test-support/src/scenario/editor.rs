@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const SETTLE: Duration = Duration::from_secs(20);
-const QUIET: Duration = Duration::from_millis(300);
+const QUIET: Duration = Duration::from_millis(500);
 const WIDTH: f64 = 1000.0;
 const HEIGHT: f64 = 700.0;
 const PROJECT: &str = "project";
