@@ -456,12 +456,19 @@ impl Hub {
         }
     }
 
-    fn end_parked_session(&self, thread: &ThreadId) {
-        let parked = self
-            .parked_gateways()
+    fn parked_lodging(&self, thread: &ThreadId) -> Option<forge_engines::Lodging> {
+        self.parked_gateways()
             .get(thread)
-            .map(|(lodging, _)| *lodging);
-        if let Some(lodging) = parked {
+            .map(|(lodging, _)| *lodging)
+    }
+
+    pub(crate) fn holds_parked_session(&self, thread: &ThreadId, engine: EngineId) -> bool {
+        self.parked_lodging(thread)
+            .is_some_and(|lodging| (self.inner.harness_for)(engine).lodges(thread, lodging))
+    }
+
+    fn end_parked_session(&self, thread: &ThreadId) {
+        if let Some(lodging) = self.parked_lodging(thread) {
             tracing::info!(%thread, "stopping the thread ends its parked session and the background work in it");
             for engine in EngineId::ALL {
                 let harness = (self.inner.harness_for)(engine);

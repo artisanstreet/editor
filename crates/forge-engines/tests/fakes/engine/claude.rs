@@ -1,4 +1,4 @@
-use crate::{alive, drain_input, emit, live_until_killed, read_line, touch};
+use crate::{alive, drain_input, emit, live_until_killed, read_line, touch, wait_at_gate};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
@@ -226,6 +226,29 @@ pub(crate) fn background_shell() -> ExitCode {
     emit(r#"{"type":"result","subtype":"success","result":"The render finished.","usage":{}}"#);
     while input.recv().is_ok() {}
     touch("input_closed");
+    ExitCode::SUCCESS
+}
+
+pub(crate) fn dies_woken() -> ExitCode {
+    let message = read_line().unwrap_or_default();
+    emit(REPLAYED);
+    emit(INIT);
+    if std::fs::exists("died").expect("the fake looks for its marker") {
+        std::fs::write("recovered", message).expect("the fake records the message");
+        emit(r#"{"type":"result","subtype":"success","result":"carried on","usage":{}}"#);
+        drain_input();
+        return ExitCode::SUCCESS;
+    }
+    emit(AGENT_STARTED);
+    emit(r#"{"type":"result","subtype":"success","result":"started","usage":{}}"#);
+    let input = follow_input();
+    let _synced = synced(&input);
+    emit(NO_BACKGROUND);
+    emit(
+        r#"{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Reading the report."}]}}"#,
+    );
+    wait_at_gate("ARTISAN_TEST_END_GATE");
+    touch("died");
     ExitCode::SUCCESS
 }
 

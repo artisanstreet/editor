@@ -106,6 +106,8 @@ pub(crate) enum DriveError {
     #[error(transparent)]
     Begin(#[from] forge_store::BeginRunError),
     #[error(transparent)]
+    DropWake(#[from] forge_store::TakeContinueError),
+    #[error(transparent)]
     Restore(#[from] forge_store::RestoreInputsError),
     #[error(transparent)]
     Carried(#[from] forge_store::CarriedItemsError),
@@ -119,7 +121,8 @@ impl DriveError {
             | Self::ReadThread(_)
             | Self::Restore(_)
             | Self::Carried(_)
-            | Self::Begin(_) => true,
+            | Self::Begin(_)
+            | Self::DropWake(_) => true,
             Self::Route(_)
             | Self::ThreadGone { .. }
             | Self::LatestRun(_)
@@ -344,6 +347,13 @@ pub(crate) async fn drive(
         thread.config = selected.selection.config.clone();
     }
     let engine = thread.config.engine;
+    if continuation == Some(artisan_api::Continuation::Background)
+        && !hub.holds_parked_session(thread_id, engine)
+    {
+        tracing::info!(thread = %thread_id, %engine, "the session that asked for a run is gone; nothing to pick up");
+        store.take_continue(thread_id.clone()).await?;
+        return Ok(Drove::Nothing);
+    }
     if let Some(live) = hub.lock().get_mut(thread_id) {
         live.engine = Some(engine);
     }
@@ -457,19 +467,30 @@ async fn start(
         (None, Some(parent)) => store.latest_run(parent).await?,
         (Some(_) | None, _) => None,
     };
-    run.seat = route.map_or_else(
-        || {
+    let woken = run.continuation == Some(artisan_api::Continuation::Background);
+    run.seat = match route {
+        _ if woken => crate::seat::kept(hub.engines(), thread, previous.as_ref()),
+        Some(route) => route.selection.seat.clone(),
+        None => {
+            let occupancy = if hub.holds_parked_session(&thread.id, run.engine) {
+                crate::seat::Occupancy::Parked
+            } else {
+                crate::seat::Occupancy::Vacant
+            };
             crate::seat::choose(
                 hub.engines(),
                 thread,
                 previous.as_ref().or(inherited.as_ref()),
+                occupancy,
                 store.now(),
             )
-        },
-        |route| route.selection.seat.clone(),
-    );
+        }
+    };
     let compatible = previous.as_ref().filter(|previous| {
-        route.is_none_or(|route| crate::daemon::reusable(previous, &run, route.reset, store.now()))
+        woken
+            || route.is_none_or(|route| {
+                crate::daemon::reusable(previous, &run, route.reset, store.now())
+            })
     });
     let launch = LaunchSession::current(run.engine, compatible);
     let carried = launch.resume().and(previous.as_ref());

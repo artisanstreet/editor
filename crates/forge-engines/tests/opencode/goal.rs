@@ -268,9 +268,16 @@ async fn goal_commands_use_the_native_endpoint_and_clearing_reaches_the_server()
         matches!(output.recv().await.unwrap(), EngineEvent::InputAccepted { id } if id == input.id)
     );
     changed(&mut decoder, "root", expected_goal);
-    super::handle_input(&api, "root", &mut decoder, &io, Input::ClearGoal)
-        .await
-        .unwrap();
+    super::handle_input(
+        &api,
+        "root",
+        &mut decoder,
+        &io,
+        Input::ClearGoal,
+        &mut artisan_api::EngineConfig::new(artisan_api::EngineId::OpenCode),
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(output.recv().await.unwrap(), EngineEvent::Item { kind: ItemKind::Notice { kind: NoticeKind::Goal { state }, .. }, .. } if state == "cleared")
     );
