@@ -77,6 +77,7 @@ pub(super) fn latest_visible(
             && composer_present
             && conversation.agent.is_none()
             && !view.viewport.state().is_following()
+            && !conversation.turns_in_place()
             && conversation.host_is_current(core)
     })
 }

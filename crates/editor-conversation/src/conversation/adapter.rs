@@ -346,6 +346,7 @@ fn row_model_from(
 pub enum ScrollDirective {
     FollowEnd,
     HoldEnd,
+    Stay,
     EaseToEnd,
     ToRow { index: usize, animate: bool },
 }
@@ -371,6 +372,7 @@ pub fn resolve_scroll(
             ScrollResolution::Ready(ScrollDirective::FollowEnd)
         }
         ScrollAction::Hold => ScrollResolution::Ready(ScrollDirective::HoldEnd),
+        ScrollAction::Stay => ScrollResolution::Ready(ScrollDirective::Stay),
         ScrollAction::To(position) => conversation
             .jump_row(*position)
             .map_or(ScrollResolution::AwaitingRows, |index| {

@@ -36,7 +36,7 @@ impl RootViews {
         }
     }
 
-    fn follow_tail_early(
+    pub(super) fn follow_tail_early(
         &mut self,
         conversation: &mut crate::conversation::controller::Conversation,
         ui: &mut UiApp,
@@ -53,7 +53,9 @@ impl RootViews {
             self.scroll.wheel.cancel_transcript();
         }
         let directive = match resolve_scroll(conversation, action, reduced) {
-            ScrollResolution::Ready(directive @ ScrollDirective::FollowEnd) => directive,
+            ScrollResolution::Ready(
+                directive @ (ScrollDirective::FollowEnd | ScrollDirective::Stay),
+            ) => directive,
             ScrollResolution::Cancelled => {
                 self.scroll.scroll_request = None;
                 return;

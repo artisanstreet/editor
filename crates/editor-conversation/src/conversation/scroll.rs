@@ -262,6 +262,10 @@ pub fn apply_directive(
             Some(enter_tail(ui))
         }
         ScrollDirective::HoldEnd => hold_end(ui, smooth, x),
+        ScrollDirective::Stay => {
+            smooth.cancel();
+            Some(leave_tail(ui))
+        }
         ScrollDirective::EaseToEnd => {
             let left = leave_tail(ui);
             if !matches!(smooth, SmoothScroll::Tail { .. }) {

@@ -1,4 +1,4 @@
-use super::{DisclosureState, Row, RowKey, ThreadView, fold};
+use super::{DisclosureState, Row, RowKey, Shared, ThreadView, Turn, fold};
 use artisan_api::{Item, ItemId, ItemKind, RunId, ThreadId};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -19,8 +19,25 @@ fn step(id: &str, seq: u64) -> Item {
     }
 }
 
-fn header() -> RowKey {
-    RowKey::Work(RunId("run".into()), 0)
+fn arrange(
+    state: &mut DisclosureState,
+    view: &ThreadView,
+    heights: &HashMap<RowKey, f32>,
+    now: Instant,
+) -> Vec<(Row, u64)> {
+    let folded = fold::fold(view, None, None);
+    let sections = fold::sections(&folded.rows, &state.runs());
+    let expanded = fold::expanded(view, folded.rows, &folded.runs);
+    state.arrange(expanded, &sections, heights, now)
+}
+
+fn toggle(state: &mut DisclosureState, shown: &[(Row, u64)], open: bool, at: Instant) {
+    state.toggle(
+        Shared::new(shown.to_vec()),
+        RunId("run".into()),
+        if open { Turn::Open } else { Turn::Close },
+        at,
+    );
 }
 
 fn rows(view: &ThreadView) -> Vec<(Row, u64)> {
@@ -42,10 +59,9 @@ fn work_reveals_rows_in_order_and_reverses_without_losing_its_height() {
     let closed = rows(&view);
     let now = Instant::now();
     let mut state = DisclosureState::default();
-    state.start_disclosure(&closed, &HashMap::new(), header(), true, now);
+    toggle(&mut state, &closed, true, now);
     set_open(&mut view, true);
-    let opened = state.retain_disclosure_rows(rows(&view));
-    state.index_disclosure_rows(&opened);
+    let opened = arrange(&mut state, &view, &HashMap::new(), now);
     let heights: HashMap<_, _> = opened
         .iter()
         .filter(|(row, _)| row.member().is_some())
@@ -60,9 +76,9 @@ fn work_reveals_rows_in_order_and_reverses_without_losing_its_height() {
     assert!(top.height > 0.0 && top.height < 40.0);
     assert!(top.opacity > bottom.opacity);
     test_support::assert_near!(bottom.height, 0.0);
-    state.start_disclosure(&opened, &heights, header(), false, at(115));
-    let closing = state.retain_disclosure_rows(closed);
-    state.index_disclosure_rows(&closing);
+    toggle(&mut state, &opened, false, at(115));
+    set_open(&mut view, false);
+    let closing = arrange(&mut state, &view, &heights, at(115));
     state.advance_disclosures(&closing, &heights, None, at(115), false);
     assert_eq!(before, state.disclosure_clips);
     state.advance_disclosures(&closing, &heights, None, at(120), false);
@@ -84,10 +100,9 @@ fn long_work_reveals_at_the_same_pace_while_hidden_rows_await_measurement() {
     let first = ItemId::from("file-1");
     let now = Instant::now();
     let mut state = DisclosureState::default();
-    state.start_disclosure(&rows(&view), &HashMap::new(), header(), true, now);
+    toggle(&mut state, &rows(&view), true, now);
     set_open(&mut view, true);
-    let opened = state.retain_disclosure_rows(rows(&view));
-    state.index_disclosure_rows(&opened);
+    let opened = arrange(&mut state, &view, &HashMap::new(), now);
     state.advance_disclosures(&opened, &HashMap::new(), None, now, false);
     let last = &opened.last().unwrap().0;
     let last_row = state.row_disclosure(last);

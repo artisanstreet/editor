@@ -1,17 +1,79 @@
-use super::fold::{self, Row, RowKey};
+use super::fold::{self, Follows, Row, RowKey, WorkSection};
+use super::shared::Shared;
 use super::thread::ThreadView;
-use artisan_api::ItemId;
+use artisan_api::{ItemId, RunId};
 use editor_ui::motion::MotionCurve;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use web_time::Instant;
+
+type Rows = Vec<(Row, u64)>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Turning {
+    #[default]
+    Settled,
+    Moving,
+    InPlace,
+}
 
 #[derive(Debug, Default)]
 pub struct DisclosureState {
-    disclosures: BTreeMap<RowKey, Flight>,
+    pub(crate) turning: Turning,
+    toggle: Option<Toggle>,
+    flights: BTreeMap<(RunId, Stretch), Flight>,
     pub(crate) disclosure_clips: HashMap<RowKey, RowClip>,
     disclosure_hidden: HashSet<ItemId>,
     disclosure_fractions: HashMap<RowKey, f32>,
     disclosure_gaps: HashMap<RowKey, f32>,
+}
+
+#[derive(Debug)]
+struct Toggle {
+    run: RunId,
+    turn: Turn,
+    at: Instant,
+    shown: Shared<Rows>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Turn {
+    Open,
+    Close,
+    Finish { folds: bool },
+}
+
+impl Turn {
+    const fn opens(self) -> bool {
+        matches!(self, Self::Open)
+    }
+
+    const fn moves_steps(self) -> bool {
+        matches!(
+            self,
+            Self::Open | Self::Close | Self::Finish { folds: true }
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Stretch {
+    Steps(usize),
+    Status,
+}
+
+#[derive(Debug)]
+enum Members {
+    Steps(HashSet<ItemId>),
+    Status(RowKey),
+}
+
+impl Members {
+    fn includes(&self, row: &Row) -> bool {
+        match self {
+            Self::Steps(steps) => row.member().is_some_and(|id| steps.contains(id)),
+            Self::Status(key) => row.semantic().key() == *key,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -21,7 +83,6 @@ pub(crate) struct DisclosureFrame {
     pub(crate) released: Vec<RowKey>,
 }
 
-const MAX_FLIGHTS: usize = 8;
 const MAX_ROWS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,14 +105,31 @@ impl RowDisclosure {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chevron {
+    Follows,
+    Independent,
+}
+
+#[derive(Debug)]
+enum Phase {
+    AwaitingSteps,
+    Moving {
+        motion: Expansion,
+        chevron: Chevron,
+        shown: Option<f32>,
+        landed: bool,
+    },
+}
+
 #[derive(Debug)]
 struct Flight {
-    members: HashSet<ItemId>,
-    retained: Vec<(Row, u64)>,
+    members: Members,
+    follows: Follows,
+    retained: Rows,
     keys: Vec<RowKey>,
     heights: HashMap<RowKey, f32>,
-    motion: Expansion,
-    landed: bool,
+    phase: Phase,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,9 +193,110 @@ impl Expansion {
     }
 }
 
+impl Phase {
+    const fn moving(motion: Expansion, chevron: Chevron) -> Self {
+        Self::Moving {
+            motion,
+            chevron,
+            shown: None,
+            landed: false,
+        }
+    }
+}
+
 impl Flight {
-    fn includes(&self, row: &Row) -> bool {
-        row.member().is_some_and(|id| self.members.contains(id))
+    fn opening(section: &WorkSection, at: Instant) -> Self {
+        Self {
+            members: Members::Steps(section.members.clone()),
+            follows: section.follows.clone(),
+            retained: Vec::new(),
+            keys: Vec::new(),
+            heights: HashMap::new(),
+            phase: if section.awaits_steps() {
+                Phase::AwaitingSteps
+            } else {
+                Phase::moving(Expansion::new(true, 0.0, at), Chevron::Follows)
+            },
+        }
+    }
+
+    fn closing(
+        members: Members,
+        follows: Follows,
+        shown: &[(Row, u64)],
+        row_heights: &HashMap<RowKey, f32>,
+        at: Instant,
+    ) -> Self {
+        let mut flight = Self {
+            members,
+            follows,
+            retained: Vec::new(),
+            keys: Vec::new(),
+            heights: HashMap::new(),
+            phase: Phase::moving(Expansion::new(false, 1.0, at), Chevron::Follows),
+        };
+        let mut seen = HashSet::new();
+        for (row, version) in shown {
+            if !flight.members.includes(row) {
+                continue;
+            }
+            let Some(height) = row_heights.get(&row.key()).copied() else {
+                continue;
+            };
+            flight.heights.insert(row.key(), height);
+            let semantic = row.semantic().clone();
+            if seen.insert(semantic.key()) {
+                flight.retained.push((semantic, *version));
+            }
+            if flight.heights.len() >= MAX_ROWS {
+                break;
+            }
+        }
+        flight
+    }
+
+    fn receive(&mut self, section: &WorkSection, now: Instant) {
+        if matches!(self.phase, Phase::AwaitingSteps) && !section.awaits_steps() {
+            self.members = Members::Steps(section.members.clone());
+            self.phase = Phase::moving(Expansion::new(true, 0.0, now), Chevron::Independent);
+        }
+    }
+
+    const fn is_open(&self) -> bool {
+        match &self.phase {
+            Phase::AwaitingSteps => true,
+            Phase::Moving { motion, .. } => motion.open,
+        }
+    }
+
+    const fn is_landed(&self) -> bool {
+        matches!(self.phase, Phase::Moving { landed: true, .. })
+    }
+
+    fn arrange(&mut self, rows: &mut Rows) {
+        if self.is_open() {
+            self.retained = rows
+                .iter()
+                .filter(|(row, _)| self.members.includes(row))
+                .take(MAX_ROWS)
+                .cloned()
+                .collect();
+        } else if let Some(before) = rows.iter().rposition(|(row, _)| self.follows.is(row)) {
+            let present: HashSet<_> = rows.iter().map(|(row, _)| row.key()).collect();
+            let retained: Vec<_> = self
+                .retained
+                .iter()
+                .filter(|(row, _)| !present.contains(&row.key()))
+                .cloned()
+                .collect();
+            rows.splice((before + 1)..=before, retained);
+        }
+        self.keys = rows
+            .iter()
+            .filter(|(row, _)| self.members.includes(row))
+            .take(MAX_ROWS)
+            .map(|(row, _)| row.key())
+            .collect();
     }
 
     fn estimated_height(&self) -> f32 {
@@ -174,117 +353,119 @@ impl Flight {
 impl DisclosureState {
     #[must_use]
     pub fn active(&self) -> bool {
-        !self.disclosures.is_empty()
+        self.flights
+            .values()
+            .any(|flight| matches!(flight.phase, Phase::Moving { .. }))
     }
 
-    pub(crate) fn start_disclosure(
-        &mut self,
-        rows: &[(Row, u64)],
-        row_heights: &HashMap<RowKey, f32>,
-        header: RowKey,
-        open: bool,
-        now: Instant,
-    ) {
-        if let Some(flight) = self.disclosures.get_mut(&header) {
-            flight.motion = flight.motion.retarget(open, now);
-            flight.landed = false;
-            return;
-        }
-        if self.disclosures.len() >= MAX_FLIGHTS {
-            return;
-        }
-        let Some(index) = rows.iter().position(|(row, _)| row.key() == header) else {
-            return;
-        };
-        let members: HashSet<_> = match &rows[index].0 {
-            Row::Work { members, .. } => members.entries().iter().cloned().collect(),
-            Row::WorkHeader(_) => HashSet::new(),
-            Row::Projected { .. }
-            | Row::WorkEntry { .. }
-            | Row::Chain { .. }
-            | Row::Text { .. }
-            | Row::Prompt(_)
-            | Row::Compaction(_)
-            | Row::Failure(..)
-            | Row::Notice(..)
-            | Row::Image(_)
-            | Row::Unread
-            | Row::Status(_)
-            | Row::AgentResult(_)
-            | Row::AgentStatus(..) => return,
-        };
-        let heights = row_heights;
-        let mut retained = Vec::new();
-        let mut captured = HashMap::new();
-        let mut seen = HashSet::new();
-        for (row, version) in &rows[index + 1..] {
-            if !row.member().is_some_and(|id| members.contains(id)) {
-                break;
-            }
-            let Some(height) = heights.get(&row.key()).copied() else {
-                continue;
-            };
-            if captured.len() >= MAX_ROWS {
-                break;
-            }
-            captured.insert(row.key(), height);
-            let semantic = row.semantic().clone();
-            if seen.insert(semantic.key()) {
-                retained.push((semantic, *version));
-            }
-            if retained.len() >= MAX_ROWS {
-                break;
-            }
-        }
-        self.disclosures.insert(
-            header,
-            Flight {
-                members,
-                retained,
-                keys: Vec::new(),
-                heights: captured,
-                motion: Expansion::new(open, if open { 0.0 } else { 1.0 }, now),
-                landed: false,
-            },
-        );
+    pub(crate) fn toggle(&mut self, shown: Shared<Rows>, run: RunId, turn: Turn, at: Instant) {
+        self.toggle = Some(Toggle {
+            run,
+            turn,
+            at,
+            shown,
+        });
     }
-    pub(crate) fn retain_disclosure_rows(&mut self, mut rows: Vec<(Row, u64)>) -> Vec<(Row, u64)> {
-        for (header, flight) in &mut self.disclosures {
-            let Some(index) = rows.iter().position(|(row, _)| row.key() == *header) else {
-                continue;
-            };
-            if flight.motion.open {
-                flight.retained = rows[index + 1..]
-                    .iter()
-                    .take_while(|(row, _)| flight.includes(row))
-                    .take(MAX_ROWS)
-                    .cloned()
-                    .collect();
-            } else {
-                let present: HashSet<_> = rows.iter().map(|(row, _)| row.key()).collect();
-                let retained = flight
-                    .retained
-                    .iter()
-                    .filter(|(row, _)| !present.contains(&row.key()))
-                    .cloned();
-                rows.splice((index + 1)..=index, retained);
+
+    pub(crate) fn moving(&self) -> bool {
+        self.toggle.is_some() || !self.flights.is_empty()
+    }
+
+    pub(crate) fn runs(&self) -> BTreeSet<RunId> {
+        self.toggle
+            .iter()
+            .map(|toggle| &toggle.run)
+            .chain(self.flights.keys().map(|(run, _)| run))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn arrange(
+        &mut self,
+        mut rows: Rows,
+        sections: &[WorkSection],
+        row_heights: &HashMap<RowKey, f32>,
+        now: Instant,
+    ) -> Rows {
+        if let Some(toggle) = self.toggle.take() {
+            for section in sections
+                .iter()
+                .filter(|section| section.run == toggle.run && toggle.turn.moves_steps())
+            {
+                self.turn(section, &toggle, row_heights);
             }
+            if matches!(toggle.turn, Turn::Finish { .. }) {
+                self.dismiss_status(&toggle, row_heights);
+            }
+        }
+        for section in sections {
+            if let Some(flight) = self
+                .flights
+                .get_mut(&(section.run.clone(), Stretch::Steps(section.segment)))
+            {
+                flight.receive(section, now);
+            }
+        }
+        for flight in self.flights.values_mut() {
+            flight.arrange(&mut rows);
         }
         rows
     }
-    pub(crate) fn index_disclosure_rows(&mut self, rows: &[(Row, u64)]) {
-        for (header, flight) in &mut self.disclosures {
-            let Some(index) = rows.iter().position(|(row, _)| row.key() == *header) else {
-                continue;
-            };
-            flight.keys = rows[index + 1..]
-                .iter()
-                .take_while(|(row, _)| flight.includes(row))
-                .take(MAX_ROWS)
-                .map(|(row, _)| row.key())
-                .collect();
+
+    fn turn(&mut self, section: &WorkSection, toggle: &Toggle, row_heights: &HashMap<RowKey, f32>) {
+        use std::collections::btree_map::Entry;
+        match self
+            .flights
+            .entry((section.run.clone(), Stretch::Steps(section.segment)))
+        {
+            Entry::Vacant(entry) => {
+                entry.insert(if toggle.turn.opens() {
+                    Flight::opening(section, toggle.at)
+                } else {
+                    Flight::closing(
+                        Members::Steps(section.members.clone()),
+                        section.follows.clone(),
+                        &toggle.shown,
+                        row_heights,
+                        toggle.at,
+                    )
+                });
+            }
+            Entry::Occupied(mut entry) => match &mut entry.get_mut().phase {
+                Phase::Moving { motion, landed, .. } => {
+                    *motion = motion.retarget(toggle.turn.opens(), toggle.at);
+                    *landed = false;
+                }
+                Phase::AwaitingSteps if toggle.turn.opens() => {}
+                Phase::AwaitingSteps => {
+                    entry.remove();
+                }
+            },
         }
     }
+
+    fn dismiss_status(&mut self, toggle: &Toggle, row_heights: &HashMap<RowKey, f32>) {
+        let status = Row::Status(toggle.run.clone()).key();
+        let Some((last, _)) = toggle
+            .shown
+            .iter()
+            .position(|(row, _)| row.semantic().key() == status)
+            .and_then(|index| toggle.shown.get(index.checked_sub(1)?))
+        else {
+            return;
+        };
+        self.flights.insert(
+            (toggle.run.clone(), Stretch::Status),
+            Flight::closing(
+                Members::Status(status),
+                Follows::Row(last.semantic().key()),
+                &toggle.shown,
+                row_heights,
+                toggle.at,
+            ),
+        );
+    }
+
     pub(crate) fn advance_disclosures(
         &mut self,
         rows: &[(Row, u64)],
@@ -293,45 +474,49 @@ impl DisclosureState {
         now: Instant,
         reduce_motion: bool,
     ) -> DisclosureFrame {
-        if self.disclosures.is_empty() && self.disclosure_clips.is_empty() {
+        if self.flights.is_empty() && self.disclosure_clips.is_empty() {
             return DisclosureFrame::default();
         }
-        let completed: Vec<_> = self
-            .disclosures
-            .iter()
-            .filter(|(_, flight)| reduce_motion || flight.landed)
-            .map(|(key, _)| key.clone())
-            .collect();
-        let refold = !completed.is_empty();
+        let mut refold = false;
         let mut released = Vec::new();
-        for key in completed {
-            if let Some(flight) = self.disclosures.remove(&key) {
-                released.extend(flight.keys);
-                released.extend(flight.heights.into_keys());
+        self.flights.retain(|_, flight| {
+            let done = reduce_motion || flight.is_landed();
+            if done {
+                refold = true;
+                released.append(&mut flight.keys);
+                released.extend(std::mem::take(&mut flight.heights).into_keys());
             }
-        }
+            !done
+        });
         let mut clips: HashMap<RowKey, RowClip> = HashMap::new();
         let mut hidden = HashSet::new();
         let mut fractions = HashMap::new();
         let mut gaps = HashMap::new();
-        {
-            let heights = row_heights;
-            for (header, flight) in &mut self.disclosures {
-                if flight.motion.open {
-                    for key in &flight.keys {
-                        if let Some(height) = heights.get(key) {
-                            flight.heights.insert(key.clone(), *height);
-                        }
+        for ((run, stretch), flight) in &mut self.flights {
+            let Phase::Moving {
+                motion, chevron, ..
+            } = &flight.phase
+            else {
+                continue;
+            };
+            let fraction = motion.fraction(now);
+            if *stretch != Stretch::Status && *chevron == Chevron::Follows {
+                fractions.insert(RowKey::Work(run.clone(), 0), fraction);
+            }
+            if motion.open {
+                for key in &flight.keys {
+                    if let Some(height) = row_heights.get(key) {
+                        flight.heights.insert(key.clone(), *height);
                     }
                 }
-                let fraction = flight.motion.fraction(now);
-                fractions.insert(header.clone(), fraction);
-                if let Some((key, gap)) = trailing_gap(view, rows, header, flight, fraction) {
-                    gaps.insert(key, gap);
-                }
-                hidden.extend(flight.members.iter().cloned());
-                flight.clip_rows(fraction, &mut clips);
             }
+            if let Some((key, gap)) = trailing_gap(view, rows, flight, fraction) {
+                gaps.insert(key, gap);
+            }
+            if let Members::Steps(steps) = &flight.members {
+                hidden.extend(steps.iter().cloned());
+            }
+            flight.clip_rows(fraction, &mut clips);
         }
         let changed: HashSet<_> = {
             let old = &self.disclosure_clips;
@@ -349,12 +534,21 @@ impl DisclosureState {
                 .cloned()
                 .collect()
         };
-        for (header, flight) in &mut self.disclosures {
-            let target = if flight.motion.open { 1.0 } else { 0.0 };
-            flight.landed = fractions.get(header) == Some(&target)
-                && self.disclosure_fractions.get(header) == Some(&target)
-                && !flight.keys.iter().any(|key| changed.contains(key))
-                && !respaced.iter().any(|key| gaps.contains_key(key));
+        let respacing = respaced.iter().any(|key| gaps.contains_key(key));
+        for flight in self.flights.values_mut() {
+            let still = !respacing && !flight.keys.iter().any(|key| changed.contains(key));
+            if let Phase::Moving {
+                motion,
+                shown,
+                landed,
+                ..
+            } = &mut flight.phase
+            {
+                let target = Some(motion.target());
+                let fraction = Some(motion.fraction(now));
+                *landed = still && fraction == target && *shown == target;
+                *shown = fraction;
+            }
         }
         self.disclosure_clips = clips;
         self.disclosure_gaps = gaps;
@@ -387,20 +581,20 @@ impl DisclosureState {
 fn trailing_gap(
     view: Option<(&ThreadView, &fold::Turns)>,
     rows: &[(Row, u64)],
-    header: &RowKey,
     flight: &Flight,
     fraction: f32,
 ) -> Option<(RowKey, f32)> {
     let (view, turns) = view?;
-    let index = rows.iter().position(|(row, _)| row.key() == *header)?;
-    let members = rows[index + 1..]
+    let first = rows
         .iter()
-        .take_while(|(row, _)| flight.includes(row))
-        .count();
-    let after = index + 1 + members;
-    let trailing = rows.get(after)?;
-    let closed = fold::gap(view, turns, &[rows[index].clone(), trailing.clone()], 1);
-    let open = fold::gap(view, turns, &rows[after - 1..=after], 1);
+        .position(|(row, _)| flight.members.includes(row))?;
+    let last = rows
+        .iter()
+        .rposition(|(row, _)| flight.members.includes(row))?;
+    let before = &rows[first.checked_sub(1)?];
+    let trailing = rows.get(last + 1)?;
+    let closed = fold::gap(view, turns, &[before.clone(), trailing.clone()], 1);
+    let open = fold::gap(view, turns, &rows[last..=last + 1], 1);
     (closed != open).then(|| (trailing.0.key(), (open - closed).mul_add(fraction, closed)))
 }
 

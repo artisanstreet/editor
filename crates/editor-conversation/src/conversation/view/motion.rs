@@ -172,7 +172,7 @@ impl RowMotion {
         }
         self.animating = true;
         Some(EntranceFrame {
-            grow: MotionCurve::SmoothOut.sample_f32(elapsed.as_secs_f64() / 0.25),
+            grow: MotionCurve::EaseInOut.sample_f32(elapsed.as_secs_f64() / 0.25),
             reveal: MotionCurve::EaseOut.sample_f32(elapsed.as_secs_f64() / 0.25),
             height,
             settling: elapsed < std::time::Duration::from_millis(205),
@@ -305,11 +305,12 @@ impl EntranceFrame {
         self.settling
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the entrance collapses the gap above the row while it grows; the negative margin is motion, not spacing"
-    )]
-    pub fn wrap(self, element: Element, gap: f32, invalidate: Rc<dyn Fn()>) -> Element {
+    #[must_use]
+    pub fn gap(&self, settled: f32) -> f32 {
+        settled * self.grow
+    }
+
+    pub fn wrap(self, element: Element, invalidate: Rc<dyn Fn()>) -> Element {
         use aqua_ui::element::{Canvas, Container};
         use aqua_ui::style::{Length, Style};
         let measured = Rc::clone(&self.height);
@@ -350,11 +351,7 @@ impl EntranceFrame {
                     } else {
                         Length::Px(self.height.get() * self.grow)
                     })
-                    .clip(true)
-                    .margin_insets(aqua_core::Insets {
-                        top: -gap * (1.0 - self.grow),
-                        ..Default::default()
-                    }),
+                    .clip(true),
             )
             .child(content)
             .build()

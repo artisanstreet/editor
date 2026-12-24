@@ -1,4 +1,4 @@
-use super::disclosure::DisclosureState;
+use super::disclosure::{DisclosureState, Turn, Turning};
 use super::fold::{self, Row, RowKey, RunSummary};
 use super::shared::Shared;
 use super::thread::{self, AnswerRequest, ItemAnswer, ThreadView};
@@ -153,6 +153,7 @@ enum Completion {
 pub enum ScrollAction {
     End,
     Hold,
+    Stay,
     Tail,
     To(Seq),
     Row(RowKey),
@@ -256,6 +257,24 @@ fn unread_after(core: &Core, host: &HostId, thread: &ThreadId) -> Option<Seq> {
         .get(thread)
         .filter(|summary| summary.is_unread())
         .map(|summary| summary.read_seq)
+}
+
+fn finished_run<'a>(
+    shown: &BTreeMap<RunId, RunSummary>,
+    next: &'a BTreeMap<RunId, RunSummary>,
+) -> Option<(&'a RunId, Turn)> {
+    next.iter()
+        .rev()
+        .filter(|(_, summary)| !summary.live())
+        .find_map(|(run, summary)| {
+            let before = shown.get(run).filter(|before| before.live())?;
+            Some((
+                run,
+                Turn::Finish {
+                    folds: before.open && !summary.open,
+                },
+            ))
+        })
 }
 
 fn end_hold(view: &ThreadView, shown: &[(Row, u64)], next: &[(Row, u64)]) -> Option<ScrollAction> {
@@ -834,6 +853,14 @@ impl Conversation {
             let fold_started = Instant::now();
             let folded = fold::fold(view, run.as_ref(), self.agent.as_ref());
             let fold_time = fold_started.elapsed();
+            if self.landing.is_none()
+                && view.viewport.state().is_following()
+                && let Some((run, turn)) = finished_run(&self.runs, &folded.runs)
+            {
+                self.disclosures
+                    .toggle(self.rows.clone(), run.clone(), turn, self.clock.now());
+            }
+            let sections = fold::sections(&folded.rows, &self.disclosures.runs());
             let expand_started = Instant::now();
             let fold::Expansion {
                 rows: expanded,
@@ -846,31 +873,21 @@ impl Conversation {
             };
             let expand_time = expand_started.elapsed();
             let project_started = Instant::now();
-            self.body_versions.clear();
-            for (row, version) in &expanded {
-                if let Row::Text { id, slot, .. } = row {
-                    self.body_versions.insert(
-                        super::presentation::BodyKey {
-                            item: id.clone(),
-                            slot: *slot,
-                        },
-                        *version,
-                    );
-                }
-            }
+            self.body_versions = body_versions(&expanded);
             let projected = self.projections.expand(
                 expanded,
                 |id, slot| slot.inline_text(view.item(id)?).map(str::to_owned),
                 |id, slot| shape_source(view, id, slot),
             );
-            let rows = self.disclosures.retain_disclosure_rows(projected);
+            let rows =
+                self.disclosures
+                    .arrange(projected, &sections, &self.row_heights, self.clock.now());
             if self.rows != rows {
                 self.scroll.extend(end_hold(view, &self.rows, &rows));
                 self.rows = Shared::new(rows);
                 self.rows_epoch = next_rows_epoch();
                 self.retain_row_heights();
             }
-            self.disclosures.index_disclosure_rows(&self.rows);
             self.frozen_at = if self.reachable(core) {
                 None
             } else {
@@ -1446,45 +1463,67 @@ impl Conversation {
         reduce_motion: bool,
         now: Instant,
     ) {
+        let turn = if open { Turn::Open } else { Turn::Close };
         if !reduce_motion {
-            let headers: Vec<_> = self
-                .rows
-                .iter()
-                .filter_map(|(row, _)| match row {
-                    Row::Work {
-                        run: Some(row_run), ..
-                    }
-                    | Row::WorkHeader(row_run)
-                        if row_run == run =>
-                    {
-                        Some(row.key())
-                    }
-                    Row::Projected { .. }
-                    | Row::Work { .. }
-                    | Row::WorkHeader(_)
-                    | Row::WorkEntry { .. }
-                    | Row::Chain { .. }
-                    | Row::Text { .. }
-                    | Row::Prompt(_)
-                    | Row::Compaction(_)
-                    | Row::Failure(..)
-                    | Row::Notice(..)
-                    | Row::Image(_)
-                    | Row::Unread
-                    | Row::Status(_)
-                    | Row::AgentResult(_)
-                    | Row::AgentStatus(..) => None,
-                })
-                .collect();
-            for header in headers {
-                self.disclosures
-                    .start_disclosure(&self.rows, &self.row_heights, header, open, now);
-            }
+            self.disclosures
+                .toggle(self.rows.clone(), run.clone(), turn, now);
         }
+        let in_place = open
+            && self.runs.get(run).is_some_and(|summary| !summary.live())
+            && self.read_in_place(core);
+        self.disclosures.turning = if in_place {
+            Turning::InPlace
+        } else {
+            Turning::Moving
+        };
         if let Some(view) = &mut self.view {
             view.work_open.make_mut().insert(run.clone(), open);
             self.rebuild(core);
         }
+        if in_place {
+            self.scroll.push(ScrollAction::Stay);
+        }
+    }
+
+    fn read_in_place(&mut self, core: &Core) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
+        let visible = || {
+            self.visible_items
+                .iter()
+                .filter_map(|id| view.position_of(id))
+        };
+        let (Some(anchor), Some(through)) = (visible().min(), visible().max()) else {
+            return false;
+        };
+        let following = view.viewport.state().is_following();
+        if following {
+            self.viewport(core, Input::ScrolledAway { anchor, through });
+        }
+        following || self.turns_in_place()
+    }
+
+    #[must_use]
+    pub fn turns_in_place(&self) -> bool {
+        self.disclosures.turning == Turning::InPlace
+    }
+
+    #[must_use]
+    pub fn take_turned(&mut self) -> bool {
+        if self.disclosures.turning == Turning::Settled
+            || self.disclosures.moving()
+            || self
+                .work_boundaries
+                .iter()
+                .any(|boundary| boundary.demand == fold::WorkDemand::Visible)
+        {
+            return false;
+        }
+        self.disclosures.turning = Turning::Settled;
+        self.view
+            .as_ref()
+            .is_some_and(|view| !view.viewport.state().is_following())
     }
 
     pub(crate) fn toggle_item(&mut self, core: &Core, id: &ItemId, open: bool) {
@@ -2033,6 +2072,22 @@ fn answer_failure(error: &CallError) -> String {
         Some(Failure::Internal | Failure::Legacy { .. }) | None => diagnostics::chain(error),
     };
     format!("Couldn't send the answer: {why}")
+}
+
+fn body_versions(rows: &[(Row, u64)]) -> HashMap<super::presentation::BodyKey, u64> {
+    let mut versions = HashMap::new();
+    for (row, version) in rows {
+        if let Row::Text { id, slot, .. } = row {
+            versions.insert(
+                super::presentation::BodyKey {
+                    item: id.clone(),
+                    slot: *slot,
+                },
+                *version,
+            );
+        }
+    }
+    versions
 }
 
 fn shape_source<'a>(

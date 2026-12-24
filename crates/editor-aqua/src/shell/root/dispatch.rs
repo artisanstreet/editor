@@ -80,6 +80,7 @@ impl RootViews {
             let agent = workspace.conversation.agent.clone();
             let reduced =
                 ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+            let acted = !row_actions.is_empty();
             for action in row_actions {
                 let acted = action.dispatch(
                     &mut workspace.conversation,
@@ -89,6 +90,10 @@ impl RootViews {
                     shell.core.clock().now(),
                 );
                 self.noted.note(Cause::RowActions, acted);
+            }
+            if acted {
+                let now = self.scroll.frame_time;
+                self.follow_tail_early(&mut workspace.conversation, ui, now);
             }
             self.noted.note(
                 Cause::ConversationInvalidated,

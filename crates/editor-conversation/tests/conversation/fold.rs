@@ -1682,3 +1682,42 @@ fn a_daemon_chat_shows_the_acknowledgement_and_correction_while_the_reply_is_in_
         ["prompt-1", "reply-2", "prompt-6", "reply-7"]
     );
 }
+
+#[test]
+fn a_server_warning_sits_above_its_turn_instead_of_splitting_the_work() {
+    use artisan_api::{McpServerIssue, McpServerOrigin, McpServerProblem, NoticeKind};
+
+    let asked = Item {
+        kind: test_support::items::user_message("Check every result."),
+        ..reply_in("a", 1)
+    };
+    let warning = Item {
+        kind: ItemKind::Notice {
+            kind: NoticeKind::McpServers {
+                servers: vec![McpServerIssue {
+                    name: "linear".into(),
+                    origin: McpServerOrigin::Artisan,
+                    problem: McpServerProblem::NeedsSignIn,
+                }],
+            },
+            text: String::new().into(),
+        },
+        ..reply_in("a", 2)
+    };
+    let step = tool_in("a", 3, Status::Done);
+    for opening in [Some(asked), None] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        for item in opening.into_iter().chain([warning.clone(), step.clone()]) {
+            assert!(view.apply_item(item, None));
+        }
+        let rows = fold(&view, None, None).rows;
+        assert!(
+            matches!(
+                rows.as_slice(),
+                [.., Row::Notice(id, _), Row::Work { segment: 0, members, .. }]
+                    if *id == warning.id && members.entries() == std::slice::from_ref(&step.id)
+            ),
+            "{rows:?}"
+        );
+    }
+}
