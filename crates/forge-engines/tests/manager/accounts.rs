@@ -69,7 +69,7 @@ async fn a_cold_opencode_catalog_still_offers_the_configured_local_models() {
         r#"#!/bin/sh
 case "$*" in
  "api --standalone model.list" | "api --standalone integration.list") printf '{"data":[]}\n' ;;
- "models --standalone") printf 'lmstudio/team/local-v2\nollama/code:latest\nlmstudio/team/local-v2\n/partial\nno model\n' ;;
+ "models --standalone") printf 'lmstudio/team/local-v2\nollama/code:latest\nlmstudio/team/local-v2\n/partial\nno model\nopencode/flint-v1.1-free\n' ;;
  *) exit 1 ;;
 esac
 "#,
@@ -77,7 +77,11 @@ esac
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let cache = layout.home(engine).join("cache");
     std::fs::create_dir_all(&cache).unwrap();
-    std::fs::write(cache.join("models-dev.json"), r#"{"contexts":{}}"#).unwrap();
+    std::fs::write(
+        cache.join("models-dev.json"),
+        r#"{"contexts":{},"names":{"opencode/flint-v1.1-free":"Flint 1.1 Free"}}"#,
+    )
+    .unwrap();
     engines.refresh_models(engine).await.unwrap();
     let status = engines.status(engine);
     let ids: Vec<_> = status
@@ -85,9 +89,17 @@ esac
         .iter()
         .map(|model| model.id.as_str())
         .collect();
-    assert_eq!(ids, ["lmstudio/team/local-v2", "ollama/code:latest"]);
+    assert_eq!(
+        ids,
+        [
+            "lmstudio/team/local-v2",
+            "ollama/code:latest",
+            "opencode/flint-v1.1-free"
+        ]
+    );
     assert_eq!(status.models[0].group.as_deref(), Some("lmstudio"));
     assert_eq!(status.models[0].name, "team/local v2");
+    assert_eq!(status.models[2].name, "Flint 1.1 Free");
     assert!(!status.models[0].supports_images);
 }
 
