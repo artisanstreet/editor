@@ -264,7 +264,11 @@ pub fn apply_directive(
         ScrollDirective::HoldEnd => hold_end(ui, smooth, x),
         ScrollDirective::Stay => {
             smooth.cancel();
-            Some(leave_tail(ui))
+            let left = leave_tail(ui);
+            if left && let Err(error) = ui.layout() {
+                tracing::warn!(%error, "could not rest the transcript on the rows being read");
+            }
+            Some(left)
         }
         ScrollDirective::EaseToEnd => {
             let left = leave_tail(ui);
