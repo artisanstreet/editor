@@ -2083,7 +2083,7 @@ impl Workspace {
         }
         if !self.composer.as_ref().is_some_and(|owner| {
             let composer = owner.controller.borrow();
-            draft.matches(&composer.target) && composer.draft_editable()
+            draft.matches(&composer.target) && composer.draft_restored()
         }) {
             *self.daemon_quote.borrow_mut() = Some(draft);
             return false;

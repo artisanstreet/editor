@@ -615,6 +615,14 @@ impl Composer {
             .is_some_and(|session| session.read(|state| !state.sending() && !state.recovering()))
     }
 
+    pub fn draft_restored(&self) -> bool {
+        self.draft_editable()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.read(|state| state.is_loaded() || state.halted()))
+    }
+
     pub(crate) fn metadata_ready(&self, host: &HostData) -> bool {
         match &self.target {
             ComposerTarget::Thread { thread, .. } => host.threads.contains_key(thread),
