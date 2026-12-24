@@ -187,17 +187,28 @@ fn services<'a>(engine: &'a MarkdownEngine, wake: &'a Wake) -> Services<'a> {
     Services { engine, wake }
 }
 
+fn hold_worker(engine: &MarkdownEngine) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel();
+    engine
+        .run(move || {
+            held.recv().expect("the test releases the worker");
+            std::future::ready(())
+        })
+        .unwrap();
+    release
+}
+
 #[test]
 fn a_diagram_is_drawn_off_the_ui_thread_in_the_shown_theme_only() {
-    let mut source = "flowchart LR\nA[Start] --> B[Finish]\n".to_owned();
-    source.push_str(&"%% Preserve this documentation in the source of the workflow.\n".repeat(700));
     let engine = MarkdownEngine::new();
     let mut arrivals = aqua::mailbox::Mailbox::new(std::num::NonZeroUsize::MIN);
     let wake = Wake::new(arrivals.sender());
-    let diagram = Diagram::new(&Arc::from(source));
+    let diagram = Diagram::new(&Arc::from("flowchart LR\nA[Start] --> B[Finish]"));
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let release = hold_worker(&engine);
     let shown = diagram.show(theme, services(&engine, &wake));
-    assert!(!matches!(shown, Shown::Ready { ink: Some(_), .. }));
+    assert!(matches!(shown, Shown::Pending));
+    release.send(()).unwrap();
     engine.settle();
     assert_eq!(arrivals.drain().len(), 1);
     let Shown::Ready {
@@ -217,10 +228,12 @@ fn a_diagram_is_drawn_off_the_ui_thread_in_the_shown_theme_only() {
     };
     assert_eq!(painted(&diagram), 1);
     let light = ArtisanTheme::for_mode(ThemeMode::Light);
+    let release = hold_worker(&engine);
     assert!(matches!(
         diagram.show(light, services(&engine, &wake)),
         Shown::Ready { ink: None, .. }
     ));
+    release.send(()).unwrap();
     engine.settle();
     assert!(matches!(
         diagram.show(light, services(&engine, &wake)),
@@ -233,13 +246,7 @@ fn a_diagram_nobody_shows_any_more_is_not_drawn() {
     let engine = MarkdownEngine::new();
     let mut arrivals = aqua::mailbox::Mailbox::new(std::num::NonZeroUsize::MIN);
     let wake = Wake::new(arrivals.sender());
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    engine
-        .run(move || {
-            held.recv().expect("the test releases the worker");
-            std::future::ready(())
-        })
-        .unwrap();
+    let release = hold_worker(&engine);
     let diagram = Diagram::new(&Arc::from("flowchart LR\nA --> B"));
     diagram.show(
         ArtisanTheme::for_mode(ThemeMode::Dark),
