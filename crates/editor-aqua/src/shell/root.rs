@@ -153,7 +153,6 @@ pub struct RootViews {
     read_watch: Option<read_watch::ReadWatch>,
     composer_measurement: Rc<Cell<Option<f32>>>,
     composer_height: Option<f32>,
-    side_panel_toggled: Rc<Cell<bool>>,
     resize_key: Option<ResizeKey>,
     dialogs: owners::DialogHosts,
     transcript: owners::TranscriptViews,

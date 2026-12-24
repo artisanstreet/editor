@@ -453,30 +453,15 @@ impl RootViews {
                 &self.sidebar_views.sidebar.emit(),
             ))
             .collect();
-        let compact = if daemon {
-            (self.panel_slot == PanelSlot::Absent)
-                .then(|| {
-                    crate::frame::overview::compact_activity(
-                        theme,
-                        &shell.core,
-                        self.sidebar_views.sidebar.emit(),
-                    )
-                })
-                .flatten()
-        } else {
-            overview_shown(
-                shell.core.workspace_screen(),
-                self.card_width(frame),
-                daemon,
-            )
+        let compact = (daemon && self.panel_slot == PanelSlot::Absent)
             .then(|| {
-                crate::frame::overview::toggle(
+                crate::frame::overview::compact_activity(
                     theme,
-                    workspace.side_panel,
-                    Rc::clone(&self.side_panel_toggled),
+                    &shell.core,
+                    self.sidebar_views.sidebar.emit(),
                 )
             })
-        };
+            .flatten();
         (!untitled || compact.is_some()).then(|| {
             shell
                 .titlebar

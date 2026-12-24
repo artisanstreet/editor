@@ -194,15 +194,6 @@ impl RootViews {
         self.offer_wheel(ui, input, now)
     }
 
-    fn toggle_side_panel(&mut self, shell: &mut Shell) {
-        if self.side_panel_toggled.replace(false)
-            && let Some(workspace) = shell.entry.workspace_mut()
-        {
-            workspace.side_panel = workspace.side_panel.toggled();
-            self.noted.note(Cause::SidePanel, true);
-        }
-    }
-
     fn note_settings_pane(&mut self) {
         let turned = self.dialogs.settings_pane.get() != self.dialogs.settings_pane_shown;
         self.noted.note(Cause::SettingsPane, turned);
@@ -337,7 +328,6 @@ impl RootViews {
             shell.core.close_settings();
             return;
         }
-        self.toggle_side_panel(shell);
         self.note_settings_pane();
         if consumed || self.media_views.image_preview.is_some() {
             return;
@@ -389,8 +379,10 @@ impl RootViews {
         let alt = modifiers.contains(aqua_core::Modifiers::ALT);
         match event.key {
             aqua_core::Key::Char('b' | 'B') if alt => {
-                self.side_panel_toggled.set(true);
-                self.toggle_side_panel(shell);
+                if let Some(workspace) = shell.entry.workspace_mut() {
+                    workspace.side_panel = workspace.side_panel.toggled();
+                    self.noted.note(Cause::SidePanel, true);
+                }
             }
             aqua_core::Key::Char('b' | 'B') if !alt => {
                 (self.sidebar_views.sidebar.emit())(crate::frame::sidebar::Event::Toggle);
@@ -437,7 +429,6 @@ impl RootViews {
             let offered = shell.failures.offer_drafts(workspace.unkept_drafts());
             self.noted.note(Cause::ActionFailures, offered);
         }
-        self.toggle_side_panel(shell);
         match shell.failures.drain(ui) {
             Some(crate::shell::action_failure::Effect::CopyUrl(url)) => {
                 if let Err(error) = ctx.clipboard().set_text(url) {
