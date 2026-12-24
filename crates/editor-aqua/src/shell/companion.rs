@@ -90,7 +90,7 @@ fn activity(shell: &Shell, working: &mut Option<(crate::core::HostId, ThreadId)>
 
 fn smooth(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
-    t * t * (3. - 2. * t)
+    t * t * 2.0f32.mul_add(-t, 3.)
 }
 
 fn pose(mode: Mode, t: f32) -> Pose {
@@ -102,7 +102,7 @@ fn pose(mode: Mode, t: f32) -> Pose {
             let working = smooth((t - 0.62) / 0.38);
             p.lift = 0.027 * (1. - (phase * 2.).cos());
             p.squash = 0.055 * (phase * 2.).cos() * working;
-            p.lean = 0.105 * phase.sin() - 0.16 * thinking;
+            p.lean = 0.16f32.mul_add(-thinking, 0.105 * phase.sin());
             p.shift = 0.048 * (phase - 0.2).sin() * working;
             p.turn = 0.48 * (phase + 0.3).sin() * working;
             p.blink = (-((t % 3.36 - 1.45) * 14.).powi(2)).exp();
@@ -183,14 +183,14 @@ impl Companion {
     }
 
     fn dance(phase: f32, energy: f32, accent: f32) -> Pose {
-        let energy = 0.4 + 0.6 * energy;
+        let energy = 0.6f32.mul_add(energy, 0.4);
         let swing = PI * phase;
         let down = (TAU * (phase - 0.045)).cos();
         Pose {
             lean: 0.255 * energy * (swing - 0.55).cos(),
             shift: 0.068 * energy * (swing - 0.23).cos(),
-            lift: energy * (0.045 - 0.065 * down - 0.023 * accent),
-            squash: energy * (0.065 * down + 0.035 * accent),
+            lift: energy * 0.023f32.mul_add(-accent, 0.065f32.mul_add(-down, 0.045)),
+            squash: energy * 0.035f32.mul_add(accent, 0.065 * down),
             blink: energy * smooth((phase - 11.) * 8.) * smooth((11.4 - phase) * 8.),
             turn: 0.,
         }
@@ -235,7 +235,7 @@ impl Companion {
             self.mode = mode;
             self.since = now;
         }
-        let elapsed = (now - self.since) as f32;
+        let elapsed = crate::measure::narrow(now - self.since);
         let listening =
             active && shell.core.settings().preferences().daemon_groove.on() && mode != Mode::Sleep;
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -260,7 +260,7 @@ impl Companion {
         }
         self.grooving = groove.is_some() && mode == Mode::Idle;
         let frame = if let Some(start) = self.preview {
-            let t = (now - start) as f32;
+            let t = crate::measure::narrow(now - start);
             Self::dance(t * 124. / 60., smooth(t * 4.) * smooth((6. - t) * 4.), 0.35)
         } else if mode == Mode::Idle {
             groove.unwrap_or_else(|| pose(mode, elapsed))

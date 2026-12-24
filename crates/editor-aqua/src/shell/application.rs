@@ -241,6 +241,57 @@ impl ShellApplication<crate::shell::root::RootViews> {
 }
 
 impl<V: SectionViews> ShellApplication<V> {
+    fn model_popup_input(
+        &mut self,
+        ctx: &mut AppCtx<'_>,
+        id: AquaWindowId,
+        event: &InputEvent,
+    ) -> bool {
+        if let InputEvent::PointerDown(pointer, aqua_core::PointerButton::Secondary) = event
+            && self.model_popups[0]
+                .as_ref()
+                .and_then(|popup| popup.bounds(self.ui.ui()))
+                .is_some_and(|rect| rect.contains(pointer.position))
+            && let Some(workspace) = self.shell.entry.workspace()
+            && let Some(host) = self.shell.core.active_host()
+            && crate::settings::daemon::models::context(
+                &workspace.settings,
+                self.ui.ui(),
+                host,
+                self.shell.core.clock().timestamp(),
+                pointer.position,
+                &workspace.settings_emit(),
+            )
+        {
+            self.drain(ctx, id, Cause::SettingsActions.into());
+            ctx.request_frame(id, FrameReason::ANIMATION);
+            return true;
+        }
+        let pressed_outside = matches!(
+            event,
+            InputEvent::PointerDown(pointer, aqua_core::PointerButton::Primary)
+                if !self.model_popups.iter().flatten().any(|popup| {
+                    popup
+                        .bounds(self.ui.ui())
+                        .is_some_and(|bounds| bounds.contains(pointer.position))
+                })
+        );
+        let escaped = matches!(
+            event,
+            InputEvent::KeyDown(key)
+                if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
+        );
+        if pressed_outside || escaped {
+            for popup in self.model_popups.iter_mut().rev() {
+                close_popup(self.ui.ui_mut(), popup);
+            }
+            self.drain(ctx, id, Cause::SettingsActions.into());
+            ctx.request_frame(id, FrameReason::ANIMATION);
+            return true;
+        }
+        false
+    }
+
     fn apply_motion_policy(&mut self, ctx: &mut AppCtx<'_>) {
         let preference = match self.shell.preferences.reduced_motion {
             None => aqua::MotionPreference::System,
@@ -1853,48 +1904,8 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let _tm = Tm::new("input");
         #[cfg(target_arch = "wasm32")]
         self.drain_browser_input(ctx, id);
-        if self.model_popups[0].is_some() {
-            if let InputEvent::PointerDown(pointer, aqua_core::PointerButton::Secondary) = event
-                && self.model_popups[0]
-                    .as_ref()
-                    .and_then(|popup| popup.bounds(self.ui.ui()))
-                    .is_some_and(|rect| rect.contains(pointer.position))
-                && let Some(workspace) = self.shell.entry.workspace()
-                && let Some(host) = self.shell.core.active_host()
-                && crate::settings::daemon::models::context(
-                    &workspace.settings,
-                    self.ui.ui(),
-                    host,
-                    self.shell.core.clock().timestamp(),
-                    pointer.position,
-                    workspace.settings_emit(),
-                )
-            {
-                self.drain(ctx, id, Cause::SettingsActions.into());
-                ctx.request_frame(id, FrameReason::ANIMATION);
-                return;
-            }
-            let outside = match event {
-                InputEvent::PointerDown(pointer, aqua_core::PointerButton::Primary) => {
-                    !self.model_popups.iter().flatten().any(|popup| {
-                        popup
-                            .bounds(self.ui.ui())
-                            .is_some_and(|bounds| bounds.contains(pointer.position))
-                    })
-                }
-                InputEvent::KeyDown(key) => {
-                    key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
-                }
-                _ => false,
-            };
-            if outside {
-                for popup in self.model_popups.iter_mut().rev() {
-                    close_popup(self.ui.ui_mut(), popup);
-                }
-                self.drain(ctx, id, Cause::SettingsActions.into());
-                ctx.request_frame(id, FrameReason::ANIMATION);
-                return;
-            }
+        if self.model_popups[0].is_some() && self.model_popup_input(ctx, id, event) {
+            return;
         }
         for popup in [
             &mut self.font_popup,

@@ -317,7 +317,7 @@ fn a_tool_call_in_the_open_thread_refreshes_the_transcript_once_per_update_and_n
             tool("thread", &id, 400 + 2 * call, Status::Running),
             tool("thread", &id, 401 + 2 * call, Status::Done),
         ];
-        let sent = updates.len() as u32;
+        let sent = u32::try_from(updates.len()).expect("two updates");
         take_tally();
         reader.apply(updates);
         reader.draw(FRAME);

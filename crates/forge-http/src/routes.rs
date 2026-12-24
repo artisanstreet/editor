@@ -117,6 +117,7 @@ pub(crate) struct TunnelAuth {
 
 const PAIR_BODY_BYTES: usize = 4 * 1024;
 
+#[expect(clippy::too_many_lines, reason = "one line for each route")]
 pub(crate) fn router(app: App) -> Router {
     let authorized = Router::new()
         .route("/state", get(state))

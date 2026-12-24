@@ -750,9 +750,9 @@ fn typing_advances_from_left_to_right_and_reduced_motion_needs_no_frames() {
     );
     assert!(!motion.animating());
     motion.typing(now, false);
-    for index in 0..3 {
-        let dots = motion.typing(now + Duration::from_millis(250 + 150 * index), false);
-        assert!(dots[index as usize] > dots[((index + 1) % 3) as usize]);
+    for (index, elapsed) in [250, 400, 550].into_iter().enumerate() {
+        let dots = motion.typing(now + Duration::from_millis(elapsed), false);
+        assert!(dots[index] > dots[(index + 1) % 3]);
     }
     assert!(motion.animating());
 }

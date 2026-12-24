@@ -53,6 +53,10 @@ fn action(kind: &ItemKind) -> Option<(&'static str, &'static str)> {
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "collects one sorted list from messages, runs and delegated tasks"
+)]
 fn content(shell: &Shell, id: &HostId, instance: HostInstance) -> Option<Element> {
     let Screen::Thread { host, thread } = shell.core.screen() else {
         return None;
@@ -154,7 +158,7 @@ fn content(shell: &Shell, id: &HostId, instance: HostInstance) -> Option<Element
             let at = machine
                 .runs
                 .get(&task.id)
-                .and_then(|run| run.ended_at())
+                .and_then(artisan_api::Run::ended_at)
                 .unwrap_or(task.activity_at);
             entries.push((at, format!("{} — {update}", project.name)));
         }
@@ -206,11 +210,11 @@ fn outcome(status: RunStatus) -> &'static str {
 
 impl Activity {
     pub(super) fn sync(&mut self, ui: &mut aqua::UiApp) -> bool {
-        if let Self::Showing(_, _, dialog, closed) = self {
-            if closed.get() || !dialog.is_open(ui) {
-                self.close(ui);
-                return true;
-            }
+        if let Self::Showing(_, _, dialog, closed) = self
+            && (closed.get() || !dialog.is_open(ui))
+        {
+            self.close(ui);
+            return true;
         }
         false
     }

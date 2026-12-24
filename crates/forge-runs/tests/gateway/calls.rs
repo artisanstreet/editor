@@ -173,7 +173,6 @@ async fn a_threads_gateway_address_acts_only_while_one_of_its_runs_is_live() {
     let side_query = fixture
         .hub
         .gateway_pass(&fixture.thread_id)
-        .await
         .expect("a side query of the thread gets the gateway");
     let listing = fixture
         .hub
@@ -266,7 +265,6 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
     let title = fixture
         .hub
         .gateway_pass(&fixture.thread_id)
-        .await
         .expect("a side query of the same thread gets the gateway");
     title_open.notify_one();
     test_support::wait::within(
@@ -349,7 +347,6 @@ async fn a_stopped_runs_artisan_call_ends_although_a_title_query_keeps_the_threa
     let title = fixture
         .hub
         .gateway_pass(&fixture.thread_id)
-        .await
         .expect("a title query of the same thread gets the gateway");
     title_open.notify_one();
     test_support::wait::within(

@@ -332,10 +332,7 @@ impl Hub {
         self.inner.gateway.revoke(thread);
     }
 
-    pub(crate) async fn gateway_pass(
-        &self,
-        thread: &ThreadId,
-    ) -> Result<GatewayPass, GatewayError> {
+    pub(crate) fn gateway_pass(&self, thread: &ThreadId) -> Result<GatewayPass, GatewayError> {
         let Some((base, browser)) = self.inner.gateway.address() else {
             return Ok(GatewayPass::isolated(self.clone()));
         };

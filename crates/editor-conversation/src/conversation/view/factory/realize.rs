@@ -740,7 +740,7 @@ impl RowFactory {
                         .build()
                         .style(
                             Style::new()
-                                .opacity(0.45 + 0.55 * pulse)
+                                .opacity(0.55f32.mul_add(pulse, 0.45))
                                 .transform(aqua_core::Transform2D::translate(0.0, -3.0 * pulse)),
                         )
                 }))

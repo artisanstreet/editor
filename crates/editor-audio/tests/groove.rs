@@ -8,7 +8,7 @@ fn loud_sustained_bass_does_not_hide_the_pulse_and_silence_settles() {
         let t = i as f32 / 24_000.;
         let phase = t * std::f32::consts::TAU;
         let kick = (phase * 51.).sin() * (-13. * (t * 148. / 60.).fract()).exp();
-        let sample = (0.52 * (phase * 72.).sin() + 0.8 * kick).tanh();
+        let sample = 0.8f32.mul_add(kick, 0.52 * (phase * 72.).sin()).tanh();
         if let Some(beat) = detector.sample(sample)
             && t > 10.
             && beat.energy > 0.35

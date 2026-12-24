@@ -20,7 +20,10 @@ pub enum Error {
     },
 }
 
-pub(super) fn run(output: Arc<Signal>, stop: crossbeam_channel::Receiver<()>) -> Result<(), Error> {
+pub(super) fn run(
+    output: Arc<Signal>,
+    stop: &crossbeam_channel::Receiver<()>,
+) -> Result<(), Error> {
     let client = pulse::connect().map_err(Error::Connect)?;
     let sink = block_on(client.sink_info_by_name(protocol::DEFAULT_SINK.to_owned()))
         .map_err(Error::Output)?;
@@ -43,9 +46,9 @@ pub(super) fn run(output: Arc<Signal>, stop: crossbeam_channel::Receiver<()>) ->
     };
     let mut detector = Detector::new(24000);
     let stream = block_on(client.create_record_stream(params, move |bytes: &[u8]| {
-        for s in bytes.chunks_exact(4) {
+        for s in bytes.as_chunks::<4>().0 {
             if let Some(beat) = detector.sample(f32::from_le_bytes([s[0], s[1], s[2], s[3]])) {
-                output.push(beat)
+                output.push(beat);
             }
         }
     }))

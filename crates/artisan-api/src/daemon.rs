@@ -165,8 +165,8 @@ impl Default for Pearl {
 
 impl std::fmt::Display for Pearl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self([r, g, b], [x, y, z]) = *self;
-        write!(f, "#{r:02X}{g:02X}{b:02X} #{x:02X}{y:02X}{z:02X}")
+        let hex = |[red, green, blue]: [u8; 3]| format!("#{red:02X}{green:02X}{blue:02X}");
+        write!(f, "{} {}", hex(self.0), hex(self.1))
     }
 }
 

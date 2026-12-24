@@ -311,6 +311,10 @@ pub(crate) enum Drove {
     Concluded(RunStatus),
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one run in order: route, claim, execute, conclude"
+)]
 pub(crate) async fn drive(
     hub: &Hub,
     thread_id: &ThreadId,
@@ -1427,7 +1431,6 @@ pub(crate) async fn prepare(
         );
         let gateway = hub
             .gateway_pass(&thread.id)
-            .await
             .map_err(|source| PrepareError::Gateway(Box::new(source)))?;
         for (name, url) in gateway.servers() {
             forge_engines::with_gateway_mcp(engine, &mut launch, name, url);

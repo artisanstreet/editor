@@ -83,7 +83,7 @@ impl Studio {
             }
         }
         CURRENT.with(|slot| {
-            *slot.borrow_mut() = self.0.as_ref().map_or_else(Weak::new, Rc::downgrade)
+            *slot.borrow_mut() = self.0.as_ref().map_or_else(Weak::new, Rc::downgrade);
         });
         Ok(())
     }
@@ -142,6 +142,10 @@ fn tint(atlas: &mut image::RgbaImage, pearl: Pearl) {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the atlas holds five columns and six rows"
+)]
 fn draw(p: &Portrait, bounds: Rect, look: Appearance) -> Vec<DisplayItem> {
     let pose = p.pose.get();
     let c = bounds.center();
@@ -172,13 +176,13 @@ fn draw(p: &Portrait, bounds: Rect, look: Appearance) -> Vec<DisplayItem> {
             .then(Transform2D::translate(c.x, c.y))
     };
     let body = centered(
-        (1. + pose.squash * 0.6) * pose.turn.cos().abs().max(0.64),
+        pose.squash.mul_add(0.6, 1.) * pose.turn.cos().abs().max(0.64),
         1. - pose.squash,
     )
     .then(Transform2D::rotate_about(c, pose.lean))
     .then(Transform2D::translate(
         size * pose.shift,
-        size * (pose.squash * 0.28 - pose.lift),
+        size * pose.squash.mul_add(0.28, -pose.lift),
     ));
     let mut layers = vec![
         DisplayItem::PushTransform(body),
@@ -193,8 +197,8 @@ fn draw(p: &Portrait, bounds: Rect, look: Appearance) -> Vec<DisplayItem> {
     ];
     if pose.turn.cos() > 0. {
         layers.push(DisplayItem::PushTransform(
-            centered(pose.turn.cos(), 1. - pose.blink * 0.94).then(Transform2D::translate(
-                size * (pose.turn.sin() * 0.24 + pose.lean * 0.12),
+            centered(pose.turn.cos(), pose.blink.mul_add(-0.94, 1.)).then(Transform2D::translate(
+                size * pose.lean.mul_add(0.12, pose.turn.sin() * 0.24),
                 0.,
             )),
         ));
@@ -203,7 +207,7 @@ fn draw(p: &Portrait, bounds: Rect, look: Appearance) -> Vec<DisplayItem> {
     }
     layers.push(DisplayItem::PopTransform);
     if look.extra != Extra::None {
-        layers.push(image(20 + look.extra as usize))
+        layers.push(image(20 + look.extra as usize));
     }
     layers.push(DisplayItem::PopTransform);
     layers

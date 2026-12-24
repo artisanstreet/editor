@@ -240,7 +240,7 @@ fn set_text(
         Field::Pearl => {
             profile.appearance.pearl = value
                 .parse::<artisan_api::daemon::Pearl>()
-                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
         }
         Field::Name => profile.name = value.trim().to_owned(),
         Field::Personality => profile.personality = value,

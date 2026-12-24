@@ -633,8 +633,8 @@ impl ClaudeDecoder {
     #[must_use]
     pub(crate) fn succeeded(&self) -> Self {
         Self {
-            counter: self.counter,
             session_cost_usd: self.session_cost_usd,
+            counter: self.counter,
             ..Self::default()
         }
     }

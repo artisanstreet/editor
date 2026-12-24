@@ -19,6 +19,10 @@ use std::rc::Rc;
 
 pub(crate) const ASSISTANT: &str = "artisan-daemon-card";
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one card, read from top to bottom in the order it is drawn"
+)]
 pub(crate) fn assistant(
     theme: &ArtisanTheme,
     core: &Core,
@@ -199,13 +203,15 @@ fn identity(
     let mark = crate::ui::project_mark::Mark::default();
     let portrait = match profile.avatar {
         Avatar::Studio => editor_ui::companion::view(profile.appearance, 144.),
-        icon => crate::frame::inbox::avatar(
-            theme,
-            &ProjectId::scratch(),
-            &mark,
-            (icon, profile.appearance),
-            IconSize::Xl,
-        ),
+        icon @ (Avatar::Robot | Avatar::Sun | Avatar::Moon | Avatar::Bolt | Avatar::User) => {
+            crate::frame::inbox::avatar(
+                theme,
+                &ProjectId::scratch(),
+                &mark,
+                (icon, profile.appearance),
+                IconSize::Xl,
+            )
+        }
     };
     let settings = Rc::clone(send);
     let name = Container::row()
@@ -332,7 +338,7 @@ fn details(theme: &ArtisanTheme, inspector: &Inspector) -> Option<Element> {
                 TextContent::Inline(text) if s.status == StepStatus::InProgress => {
                     Some(text.as_str())
                 }
-                _ => None,
+                TextContent::Inline(_) | TextContent::Stored(_) => None,
             })
             .unwrap_or("Plan");
         rows.push(fact(

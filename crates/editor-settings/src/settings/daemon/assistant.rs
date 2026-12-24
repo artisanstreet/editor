@@ -50,6 +50,10 @@ fn identity(panel: &Panel<'_>, profile: &Profile) -> Group {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one labelled row for each part of the avatar"
+)]
 fn studio(panel: &Panel<'_>, profile: &Profile, core: &editor_core::Core) -> Group {
     let look = profile.appearance;
     let value = |v| OptionValue::Change(Change::Appearance(v));

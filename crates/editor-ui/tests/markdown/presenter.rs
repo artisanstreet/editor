@@ -349,7 +349,7 @@ fn drawn_rows(
 fn painted(presenter: &MarkdownPresenter, engine: &MarkdownEngine) -> Vec<String> {
     let rows = drawn_rows(presenter, engine);
     let column = aqua_ui::element::ui::Container::column()
-        .children(rows.into_iter().map(|row| row.element).collect::<Vec<_>>())
+        .children(rows.into_iter().map(|row| row.element))
         .build();
     let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
     app.mount(move |_| column).expect("mounted");

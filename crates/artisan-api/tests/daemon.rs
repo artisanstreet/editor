@@ -481,7 +481,7 @@ fn editing_pearl_colors_preserves_rgb_channels_and_rejects_partial_input() {
         "zz0033 774411",
         "112233 445566 778899",
     ] {
-        assert!(invalid.parse::<Pearl>().is_err());
+        invalid.parse::<Pearl>().expect_err(invalid);
     }
 }
 

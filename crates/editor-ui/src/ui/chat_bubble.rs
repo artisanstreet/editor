@@ -109,7 +109,7 @@ impl ChatBubbleSegment {
 
     #[must_use]
     pub fn content_width(available: f32) -> f32 {
-        available.min(Self::MAX_WIDTH) - 2.0 * Self::SIDE
+        2.0f32.mul_add(-Self::SIDE, available.min(Self::MAX_WIDTH))
     }
 
     #[expect(

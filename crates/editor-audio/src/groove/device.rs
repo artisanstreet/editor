@@ -17,7 +17,10 @@ pub enum Error {
     #[error("system playback changed")]
     Changed(#[source] cpal::Error),
 }
-pub(super) fn run(output: Arc<Signal>, stop: crossbeam_channel::Receiver<()>) -> Result<(), Error> {
+pub(super) fn run(
+    output: Arc<Signal>,
+    stop: &crossbeam_channel::Receiver<()>,
+) -> Result<(), Error> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or(Error::NoOutput)?;

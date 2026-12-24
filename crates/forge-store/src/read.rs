@@ -822,6 +822,10 @@ pub(crate) fn work_page(
     Ok(page)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each kind of change the query names"
+)]
 pub(crate) fn changes_since(
     conn: &Connection,
     since: Seq,

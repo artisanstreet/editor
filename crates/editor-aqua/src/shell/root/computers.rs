@@ -122,7 +122,7 @@ impl Grid {
             match crate::frame::imprint::load(assets, Artwork::CherryBlossom) {
                 Ok(image) => self.picture = Some(image),
                 Err(error) => {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not show the computer artwork")
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not show the computer artwork");
                 }
             }
         }

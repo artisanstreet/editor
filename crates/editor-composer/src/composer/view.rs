@@ -276,6 +276,10 @@ pub(crate) fn model_trigger(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the one builder behind the composer trigger and the settings trigger"
+)]
 fn selection_trigger(
     settings_key: Option<&'static str>,
     theme: &ArtisanTheme,

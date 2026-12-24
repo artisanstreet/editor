@@ -800,6 +800,10 @@ fn reads_for_many_threads_go_out_a_few_at_a_time() {
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the braces are a route parameter"
+)]
 fn every_thread_read_while_forge_is_slow_is_marked_read_in_the_end() {
     let (answer, answering) = tokio::sync::watch::channel(false);
     let slow = axum::Router::new().route(

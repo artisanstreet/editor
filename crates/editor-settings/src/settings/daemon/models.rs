@@ -143,12 +143,12 @@ fn config(host: &HostData, choice: &Choice) -> EngineConfig {
 }
 
 fn sender(emit: &Emit, agent: Agent) -> Dispatch {
-    let emit = emit.clone();
+    let emit = Rc::clone(emit);
     Rc::new(move |action| {
         emit(ViewAction::Daemon(Action::Model(
             agent,
             Event::Picker(action),
-        )))
+        )));
     })
 }
 
@@ -189,7 +189,8 @@ pub(in crate::settings) fn models(
 }
 
 fn matches_target(choice: &Choice, target: &ModelTarget) -> bool {
-    choice.engine == target.engine && choice.model == target.id
+    let ModelTarget { engine, id } = target;
+    choice.engine == *engine && choice.model == *id
 }
 
 fn shown(
@@ -214,7 +215,7 @@ pub fn context(
     host: &HostData,
     now: Timestamp,
     position: aqua_core::Point,
-    emit: Emit,
+    emit: &Emit,
 ) -> bool {
     let Some(session) = controller.daemon.session.as_ref() else {
         return false;
@@ -259,7 +260,7 @@ pub fn popups(
         host,
         current: shown(host, &assignment, None),
         viewport,
-        dispatch: dispatch.clone(),
+        dispatch: Rc::clone(&dispatch),
     };
     let alternate = assignment
         .fallbacks
@@ -292,7 +293,7 @@ pub fn popups(
                 Icon::Check,
             )
         };
-        let pick = emit.clone();
+        let pick = Rc::clone(&emit);
         let dismiss = target.clone();
         let (element, _) = ActionMenu::new(
             *theme,
@@ -301,7 +302,7 @@ pub fn popups(
                 pick(ViewAction::Daemon(Action::Model(
                     agent,
                     Event::Fallback(choice),
-                )))
+                )));
             },
             || {},
         )
@@ -311,7 +312,7 @@ pub fn popups(
             emit(ViewAction::Daemon(Action::Model(
                 agent,
                 Event::Dismiss(dismiss.clone()),
-            )))
+            )));
         }));
         return [main, None, Some((key, element, options))];
     }
@@ -322,6 +323,7 @@ pub fn popups(
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm for each picker event")]
 pub(super) fn dispatch(
     controller: &mut SettingsController,
     core: &mut Core,

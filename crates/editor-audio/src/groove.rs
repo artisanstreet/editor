@@ -1,3 +1,10 @@
+#![expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "sample counts, lags and packed beats stay far below the precision of an f32"
+)]
+
 use crossbeam_channel::{Sender, bounded};
 use std::sync::{
     Arc,
@@ -59,11 +66,11 @@ impl Detector {
     }
 
     pub fn sample(&mut self, x: f32) -> Option<Beat> {
-        self.low += self.gains[0] * (x - self.low);
-        self.high += self.gains[1] * (x - self.high);
-        self.bands[0] += self.low * self.low;
+        self.low = self.gains[0].mul_add(x - self.low, self.low);
+        self.high = self.gains[1].mul_add(x - self.high, self.high);
+        self.bands[0] = self.low.mul_add(self.low, self.bands[0]);
         self.bands[1] += (x - self.high).powi(2);
-        self.bands[2] += x * x;
+        self.bands[2] = x.mul_add(x, self.bands[2]);
         self.clock += 100;
         if self.clock < self.rate {
             return None;
@@ -74,11 +81,11 @@ impl Detector {
         for (band, previous) in self.bands.iter_mut().zip(&mut self.previous) {
             let v = (48. * (*band * 100. / self.rate as f32).sqrt()).ln_1p();
             attack += (v - *previous - 0.05).max(0.);
-            *previous = v.max(*previous * 0.76 + v * 0.24);
+            *previous = v.max(v.mul_add(0.24, *previous * 0.76));
             *band = 0.;
         }
-        self.average += 0.055 * (attack - self.average);
-        let onset = (attack - 1.3 * self.average).clamp(0., 3.);
+        self.average = 0.055f32.mul_add(attack - self.average, self.average);
+        let onset = 1.3f32.mul_add(-self.average, attack).clamp(0., 3.);
         self.head = (self.head + 1) % self.flux.len();
         self.flux[self.head] = onset;
         self.ticks += 1;
@@ -93,7 +100,7 @@ impl Detector {
             if self.since_attack > 100 {
                 self.beat.phase = self.beat.phase.round() % 16.;
             } else if delta.abs() < 0.23 {
-                self.beat.phase += delta * 0.3;
+                self.beat.phase = delta.mul_add(0.3, self.beat.phase);
             }
             self.since_attack = 0;
             self.beat.accent = onset.min(1.);
@@ -103,7 +110,8 @@ impl Detector {
         } else {
             0.
         };
-        self.beat.energy += (target - self.beat.energy) * if target > 0. { 0.13 } else { 0.045 };
+        self.beat.energy = (target - self.beat.energy)
+            .mul_add(if target > 0. { 0.13 } else { 0.045 }, self.beat.energy);
         Some(self.beat)
     }
 
@@ -112,17 +120,20 @@ impl Detector {
         let mut history = [0.; 640];
         for (i, v) in history[..n].iter_mut().enumerate() {
             let j = self.head + 640 - i;
-            *v = self.flux[j % 640] + 0.64 * (self.flux[(j + 1) % 640] + self.flux[(j - 1) % 640]);
+            *v = 0.64f32.mul_add(
+                self.flux[(j + 1) % 640] + self.flux[(j - 1) % 640],
+                self.flux[j % 640],
+            );
         }
         let mut correlations = [0.; 342];
         for lag in 32..=340.min(n / 2) {
             let (mut xy, mut xx, mut yy) = (0., 0., 0.);
             for (&x, &y) in history[lag..n].iter().zip(history.iter()) {
-                xy += x * y;
-                xx += x * x;
-                yy += y * y;
+                xy = f32::mul_add(x, y, xy);
+                xx = f32::mul_add(x, x, xx);
+                yy = f32::mul_add(y, y, yy);
             }
-            correlations[lag] = xy / (xx * yy + 0.00001).sqrt();
+            correlations[lag] = xy / f32::mul_add(xx, yy, 0.00001).sqrt();
         }
         let mut best = 0.23;
         let mut period = self.period;
@@ -131,7 +142,9 @@ impl Detector {
             let at = |multiplier: f32| {
                 let offset = lag * multiplier;
                 let i = offset as usize;
-                correlations[i] + offset.fract() * (correlations[i + 1] - correlations[i])
+                offset
+                    .fract()
+                    .mul_add(correlations[i + 1] - correlations[i], correlations[i])
             };
             let prior = if (lag - self.period).abs() < 1.2 {
                 0.064
@@ -139,16 +152,21 @@ impl Detector {
                 0.
             };
             let tempo_weight = if lag > 75. { 0.78 } else { 1. };
-            let score = tempo_weight
-                * (0.36 * at(1.) + 0.30 * at(2.) + 0.19 * at(3.) + 0.15 * at(4.))
-                + prior;
+            let score = f32::mul_add(
+                tempo_weight,
+                0.15f32.mul_add(
+                    at(4.),
+                    0.19f32.mul_add(at(3.), 0.30f32.mul_add(at(2.), 0.36 * at(1.))),
+                ),
+                prior,
+            );
             if score > best {
                 best = score;
                 period = lag;
             }
         }
         if period < 38. {
-            period *= 2.
+            period *= 2.;
         }
         self.period = period;
     }
@@ -178,10 +196,10 @@ impl Listener {
     pub fn start() -> Result<Self, std::io::Error> {
         let (stop, rx) = bounded(1);
         let signal = Arc::new(Signal::default());
-        let output = signal.clone();
+        let output = Arc::clone(&signal);
         let worker = std::thread::Builder::new()
             .name("groove".into())
-            .spawn(move || monitor::run(output, rx))?;
+            .spawn(move || monitor::run(output, &rx))?;
         Ok(Self {
             signal,
             stop,
@@ -191,7 +209,11 @@ impl Listener {
     }
 
     pub fn poll(&mut self) -> Result<Beat, monitor::Error> {
-        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
             self.worker
                 .take()
                 .expect("invariant: finished Groove worker exists")
@@ -200,16 +222,15 @@ impl Listener {
         }
         let word = self.signal.0.load(Ordering::Relaxed);
         if word != self.last.0 {
-            self.last = (word, Instant::now())
+            self.last = (word, Instant::now());
         }
-        let fade = (1.
-            - self
-                .last
-                .1
-                .elapsed()
-                .saturating_sub(Duration::from_millis(80))
-                .as_secs_f32()
-                * 3.)
+        let fade = self
+            .last
+            .1
+            .elapsed()
+            .saturating_sub(Duration::from_millis(80))
+            .as_secs_f32()
+            .mul_add(-3., 1.)
             .max(0.);
         Ok(Beat {
             phase: (word >> 16) as f32 / 4095.,
@@ -221,7 +242,7 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        if let Err(crossbeam_channel::TrySendError::Full(())) = self.stop.try_send(()) {
+        if self.stop.try_send(()) == Err(crossbeam_channel::TrySendError::Full(())) {
             unreachable!("invariant: Groove is stopped only once")
         }
     }

@@ -17,20 +17,20 @@ impl Links {
             return Self::default();
         };
         for item in view.items.values().rev() {
-            match &item.kind {
-                ItemKind::UserMessage { .. } => break,
-                ItemKind::AssistantMessage {
-                    phase: Phase::Final,
-                    text,
-                } => {
-                    if let TextContent::Inline(body) = text
-                        && item.status == Status::Done
-                    {
-                        return Self::from_reply(body);
-                    }
-                    break;
+            if matches!(item.kind, ItemKind::UserMessage { .. }) {
+                break;
+            }
+            if let ItemKind::AssistantMessage {
+                phase: Phase::Final,
+                text,
+            } = &item.kind
+            {
+                if let TextContent::Inline(body) = text
+                    && item.status == Status::Done
+                {
+                    return Self::from_reply(body);
                 }
-                _ => {}
+                break;
             }
         }
         Self::default()
@@ -67,7 +67,7 @@ impl Links {
                 Some("localhost" | "127.0.0.1" | "[::1]")
                     if url.port().is_some() && links.preview.is_none() =>
                 {
-                    links.preview = Some(url)
+                    links.preview = Some(url);
                 }
                 _ => {}
             }
