@@ -282,11 +282,6 @@ impl RootViews {
         let previewed = self.sync_image_preview(shell, ui, ctx, window);
         self.noted.note(Cause::ImagePreview, previewed);
         self.warm_browser(shell);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let listed = self.list_browsers(shell);
-            self.noted.note(Cause::SettingsState, listed);
-        }
         if self.open_selection_menu(shell, ui, ctx) {
             ctx.request_frame(window, aqua::prelude::FrameReason::INPUT);
         }

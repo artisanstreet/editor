@@ -144,8 +144,6 @@ pub enum ViewAction {
     SetHighContrast(bool),
     MotionMenu(bool),
     SetReducedMotion(Option<bool>),
-    BrowserMenu(bool),
-    SetBrowser(editor_core::Browser),
     ZoomMenu(bool),
     SetZoom(u32),
     StreamingMenu(bool),
@@ -447,7 +445,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
         ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
         ViewAction::MotionMenu(open) => controller.reported_menus.report(Menu::Motion, open),
-        ViewAction::BrowserMenu(open) => controller.reported_menus.report(Menu::Browser, open),
         ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
         ViewAction::SetFont(font) => controller.set_editor_setting(core, "font_set", font.into()),
         ViewAction::SetDarkMode(enabled) => {
@@ -478,13 +475,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 "reduced_motion",
                 choice.map_or(serde_json::Value::Null, Into::into),
             );
-        }
-        ViewAction::SetBrowser(browser) => {
-            let name = match browser {
-                editor_core::Browser::SystemDefault => String::new(),
-                editor_core::Browser::Named(name) => name,
-            };
-            controller.set_editor_setting(core, "browser", name.into());
         }
         ViewAction::SetZoom(percent) => {
             controller.set_editor_setting(core, artisan_api::ZOOM_KEY, percent.into());
@@ -2306,7 +2296,6 @@ fn interface_rows(
     [
         (!core.daemon_enabled()).then(|| streaming_row(controller, theme, core, Rc::clone(&emit))),
         Some(artwork_row(controller, theme, core, Rc::clone(&emit))),
-        browser_row(controller, theme, core, Rc::clone(&emit)),
         Some(Row::setting(
             "System notifications",
             "notify alerts",
@@ -2340,109 +2329,6 @@ fn interface_rows(
     .into_iter()
     .flatten()
     .collect()
-}
-
-pub fn offered_browsers(
-    installed: &[String],
-    chosen: &editor_core::Browser,
-) -> Vec<editor_core::Browser> {
-    let elsewhere = match chosen {
-        editor_core::Browser::Named(name)
-            if !installed
-                .iter()
-                .any(|browser| browser.eq_ignore_ascii_case(name)) =>
-        {
-            Some(name.clone())
-        }
-        editor_core::Browser::Named(_) | editor_core::Browser::SystemDefault => None,
-    };
-    std::iter::once(editor_core::Browser::SystemDefault)
-        .chain(
-            installed
-                .iter()
-                .cloned()
-                .chain(elsewhere)
-                .map(editor_core::Browser::Named),
-        )
-        .collect()
-}
-
-fn browser_entries(
-    installed: &[String],
-    chosen: &editor_core::Browser,
-) -> Vec<SelectEntry<editor_core::Browser>> {
-    offered_browsers(installed, chosen)
-        .into_iter()
-        .map(|browser| {
-            let label = match &browser {
-                editor_core::Browser::SystemDefault => "System default".to_owned(),
-                editor_core::Browser::Named(name) => name.clone(),
-            };
-            SelectEntry::item(browser, label)
-        })
-        .collect()
-}
-
-fn browser_value(controller: &SettingsController, core: &Core) -> editor_core::Browser {
-    match &core.settings().preferences().browser {
-        editor_core::Browser::SystemDefault => editor_core::Browser::SystemDefault,
-        editor_core::Browser::Named(name) => editor_core::Browser::Named(
-            controller
-                .installed_browsers
-                .iter()
-                .find(|browser| browser.eq_ignore_ascii_case(name))
-                .unwrap_or(name)
-                .clone(),
-        ),
-    }
-}
-
-pub fn browser_menu(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> SelectMenu<editor_core::Browser> {
-    let chosen = browser_value(controller, core);
-    let change = Rc::clone(&emit);
-    SelectMenu::new(
-        *theme,
-        Some(chosen.clone()),
-        browser_entries(&controller.installed_browsers, &chosen),
-        Rc::clone(&controller.browser_select),
-        ui::CONTROL_WIDTH,
-    )
-    .on_change(move |browser| change(ViewAction::SetBrowser(browser)))
-    .on_open_change(move |open| emit(ViewAction::BrowserMenu(open)))
-}
-
-fn browser_row(
-    controller: &SettingsController,
-    theme: &ArtisanTheme,
-    core: &Core,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> Option<Row<Element>> {
-    if controller.installed_browsers.is_empty() {
-        return None;
-    }
-    let chosen = browser_value(controller, core);
-    let change = Rc::clone(&emit);
-    let select = Select::new(
-        "settings-search-browser",
-        *theme,
-        Some(chosen.clone()),
-        browser_entries(&controller.installed_browsers, &chosen),
-        Rc::clone(&controller.browser_select),
-    )
-    .label("Search with")
-    .on_change(move |browser| change(ViewAction::SetBrowser(browser)))
-    .on_open_change(move |open| emit(ViewAction::BrowserMenu(open)))
-    .build();
-    Some(Row::setting(
-        "Search with",
-        "browser selected text web",
-        ui::fixed(select),
-    ))
 }
 
 fn font_entries() -> Vec<SelectEntry<&'static str>> {
@@ -2653,7 +2539,6 @@ struct ViewSnapshot {
     local_forge: editor_core::LocalForge,
     machine_connections: Vec<(String, bool, bool)>,
     device_settings: ShownPreferences,
-    installed_browsers: Vec<String>,
     device_settings_error: (bool, Option<Problem>),
     host_settings: Vec<Option<serde_json::Value>>,
     setting_failures: Vec<(SettingKey, super::preferences::SettingFailure)>,
@@ -2694,7 +2579,6 @@ type ShownPreferences = (
     u32,
     editor_core::Fonts,
     editor_core::Streaming,
-    editor_core::Browser,
 );
 
 fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
@@ -2713,7 +2597,6 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
         preferences.zoom_percent,
         preferences.fonts,
         preferences.streaming,
-        preferences.browser.clone(),
     )
 }
 
@@ -2762,7 +2645,6 @@ impl ViewSnapshot {
                 Vec::new()
             },
             device_settings: shown(core.settings().preferences()),
-            installed_browsers: controller.installed_browsers.clone(),
             device_settings_error: (
                 core.settings().unreadable().is_some(),
                 controller.editor_setting_error.clone(),

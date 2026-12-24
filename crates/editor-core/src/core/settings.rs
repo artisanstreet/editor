@@ -95,12 +95,6 @@ impl DisplayedArtwork {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Browser {
-    SystemDefault,
-    Named(String),
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemePreference {
     #[default]
@@ -140,7 +134,6 @@ pub struct EditorPreferences {
     pub fonts: Fonts,
     pub streaming: Streaming,
     pub displayed_artwork: DisplayedArtwork,
-    pub browser: Browser,
 }
 
 impl EditorPreferences {
@@ -229,10 +222,6 @@ impl EditorPreferences {
                     .into_iter()
                     .find(|artwork| artwork.key() == key)
                     .map_or_else(|| accepted("displayed_artwork"), DisplayedArtwork::Shown),
-            },
-            browser: match text("browser").trim() {
-                "" => Browser::SystemDefault,
-                name => Browser::Named(name.to_owned()),
             },
         }
     }

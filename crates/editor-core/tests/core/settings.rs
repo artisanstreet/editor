@@ -1,6 +1,6 @@
 use artisan_api::Switch;
 use editor_core::{
-    Artwork, Browser, DisplayedArtwork, Fonts, SetSettingError, StoredSettingError, Streaming,
+    Artwork, DisplayedArtwork, Fonts, SetSettingError, StoredSettingError, Streaming,
 };
 use serde_json::json;
 
@@ -33,7 +33,6 @@ fn stored_editor_settings_read_as_typed_values_with_their_declared_defaults() {
             "high_contrast": "bright",
             "reduced_motion": false,
             "streaming_mode": "swift",
-            "browser": "  Helium ",
             "fonts": "system"
         }"#,
     )
@@ -51,7 +50,6 @@ fn stored_editor_settings_read_as_typed_values_with_their_declared_defaults() {
     assert_eq!(preferences.high_contrast, Switch::Damaged(false));
     assert_eq!(preferences.reduced_motion, Some(false));
     assert_eq!(preferences.streaming, Streaming::Swift);
-    assert_eq!(preferences.browser, Browser::Named("Helium".to_owned()));
     assert_eq!(
         preferences.fonts,
         Fonts::Spline,
@@ -185,11 +183,8 @@ fn the_editor_refuses_a_setting_it_does_not_declare_or_a_value_its_declaration_d
         .expect("high contrast takes on");
     core.set_setting("reduced_motion", json!(null))
         .expect("reduced motion can follow the system again");
-    core.set_setting("browser", json!(""))
-        .expect("an empty browser is the system default");
     let preferences = core.settings().preferences();
     assert_eq!(preferences.zoom_percent, 150);
     assert_eq!(preferences.high_contrast, Switch::Stored(true));
     assert_eq!(preferences.reduced_motion, None);
-    assert_eq!(preferences.browser, Browser::SystemDefault);
 }
