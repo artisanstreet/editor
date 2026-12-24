@@ -40,13 +40,14 @@ impl MarkdownEngine {
     pub(super) fn settle(&self) {
         let (done, finished) = std::sync::mpsc::channel();
         self.run(move || {
-            done.send(()).expect("the test waits for the worker");
+            done.send(())
+                .expect("invariant: the test waits for the worker");
             std::future::ready(())
         })
-        .expect("the worker runs");
+        .expect("invariant: the worker runs");
         finished
             .recv_timeout(std::time::Duration::from_secs(60))
-            .expect("the worker finishes its jobs");
+            .expect("invariant: the worker finishes its jobs");
     }
 }
 

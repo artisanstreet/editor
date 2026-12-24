@@ -63,7 +63,9 @@ pub struct PairInvite {
 }
 
 pub const STOP_TIME: std::time::Duration = std::time::Duration::from_secs(30);
-const STOP_GRACE: std::time::Duration = STOP_TIME.checked_div(3).expect("a third of the stop time");
+const STOP_GRACE: std::time::Duration = STOP_TIME
+    .checked_div(3)
+    .expect("invariant: a third of the stop time");
 
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 

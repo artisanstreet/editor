@@ -12,7 +12,7 @@ const SETTLES_WITHIN: Duration = Duration::from_secs(20);
 const SETTLE_RETRY: Duration = Duration::from_millis(20);
 const WRITERS_WAIT_AT_MOST: Duration = BUSY_TIMEOUT
     .checked_div(2)
-    .expect("half of how long a writer waits for the lock");
+    .expect("invariant: half of how long a writer waits for the lock");
 
 #[derive(Debug, thiserror::Error)]
 pub enum CopyAheadError {

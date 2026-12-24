@@ -772,9 +772,9 @@ const EXIT_MARGIN: Duration = Duration::from_secs(2);
 
 const SETTLE_DEADLINE: Duration = crate::STOP_TIME
     .checked_sub(LEFTOVERS_DEADLINE)
-    .expect("ending leftover workers takes a part of the stop time")
+    .expect("invariant: ending leftover workers takes a part of the stop time")
     .checked_sub(EXIT_MARGIN)
-    .expect("settling, ending leftover workers and exiting fit in the stop time");
+    .expect("invariant: settling, ending leftover workers and exiting fit in the stop time");
 
 const SETTLE_POLL: Duration = Duration::from_millis(50);
 
