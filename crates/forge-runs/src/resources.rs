@@ -1,5 +1,7 @@
+pub(crate) mod nested;
 mod shown;
 
+use self::nested::Nested;
 use self::shown::Shown;
 use crate::Hub;
 use crate::beneath::{self, Directory, OpenBeneathError, OpenRootError, Placed, Relative};
@@ -528,12 +530,42 @@ impl Access {
         folder: &Path,
         host: &Host,
     ) -> Result<Shown, ResourceError> {
-        match self.open_shown(&host_path(written, folder, host)?) {
-            Err(ResourceError::Missing) => match written.unescaped() {
-                Some(unescaped) => self.open_shown(&host_path(&unescaped, folder, host)?),
-                None => Err(ResourceError::Missing),
-            },
-            opened => opened,
+        let unescaped = written.unescaped();
+        let spellings = || std::iter::once(written).chain(unescaped.as_ref());
+        for spelling in spellings() {
+            match self.open_shown(&host_path(spelling, folder, host)?) {
+                Err(ResourceError::Missing) => {}
+                opened => return opened,
+            }
+        }
+        for spelling in spellings() {
+            match self.open_nested(spelling, folder, host) {
+                Err(ResourceError::Missing) => {}
+                opened => return opened,
+            }
+        }
+        Err(ResourceError::Missing)
+    }
+
+    fn open_nested(
+        &self,
+        written: &Written,
+        folder: &Path,
+        host: &Host,
+    ) -> Result<Shown, ResourceError> {
+        let path = Path::new(&written.path);
+        if written.from_home
+            || path.is_absolute()
+            || host_path(written, folder, host)? != folder.join(path)
+        {
+            return Err(ResourceError::Missing);
+        }
+        match nested::find(folder, path) {
+            Nested::Only(found) => self.open_shown(&found),
+            unsettled @ (Nested::Nowhere | Nested::Several | Nested::TooManyFolders) => {
+                tracing::debug!(path = %path.display(), ?unsettled, "no single file in the thread's folder matches the link");
+                Err(ResourceError::Missing)
+            }
         }
     }
 

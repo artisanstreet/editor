@@ -51,6 +51,8 @@ mod parked;
 mod resource_beneath;
 #[path = "../resources/limit.rs"]
 mod resource_limit;
+#[path = "../resources/nested.rs"]
+mod resource_nested;
 #[path = "../resources/paths.rs"]
 mod resource_paths;
 #[path = "../resources/snapshot.rs"]

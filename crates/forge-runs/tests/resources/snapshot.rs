@@ -202,6 +202,48 @@ async fn a_gallery_keeps_late_images_and_large_files_after_the_originals_are_rem
     ));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clip_linked_from_the_subfolder_the_agent_worked_in_plays_and_is_kept() {
+    let fixture = fixture(Arc::new(|_, io| {
+        Box::pin(async move {
+            io.emit(reply("reply", "[A](previews/close-a.wav)")).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let previews = fixture.dir.path().join("weapons/aks-74u/audio/previews");
+    std::fs::create_dir_all(&previews).unwrap();
+    std::fs::write(previews.join("close-a.wav"), b"gunshot").unwrap();
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("make sounds"))
+        .await
+        .unwrap();
+    fixture.settled().await;
+    let item = fixture.by_native("reply").await.id;
+    let written = Written {
+        path: "previews/close-a.wav".to_owned(),
+        from_home: false,
+    };
+    let thread = fixture
+        .hub
+        .store()
+        .thread(&fixture.thread_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fixture
+            .hub
+            .read_resource(&thread, None, &written)
+            .await
+            .unwrap(),
+        b"gunshot"
+    );
+    std::fs::remove_dir_all(&previews).unwrap();
+    assert_eq!(kept(&fixture, &item, &written).await, b"gunshot");
+}
+
 async fn reply_naming_a_missing_plot(fixture: &Fixture) -> (artisan_api::Thread, ItemId, Written) {
     fixture
         .hub
