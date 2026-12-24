@@ -608,7 +608,7 @@ impl AnimatedPickerHost {
                 && let Some(mut style) = app.tree().get(node).map(|record| record.style.clone())
                 && let Some(edges) = &mut style.absolute
             {
-                edges.bottom = Some(rest.h - drawn.h);
+                edges.bottom = (rest.h - drawn.h).into();
                 app.tree_mut().set_style(node, style);
             }
         }
@@ -617,7 +617,11 @@ impl AnimatedPickerHost {
         {
             paint.clip_path = (drawn.h < rest.h).then(|| aqua_ui::style::ClipPath {
                 size: rest.size(),
-                ..super::media_frame::rounded_clip(rest.w, drawn.h, paint.radius)
+                ..super::media_frame::rounded_clip(
+                    rest.w,
+                    drawn.h,
+                    paint.radius.resolve(rest.size()),
+                )
             });
             app.tree_mut().set_paint(node, paint);
         }

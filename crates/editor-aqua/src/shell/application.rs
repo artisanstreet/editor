@@ -2,8 +2,9 @@ use crate::shell::host::{Shell, ShellResources, ShellUpdates, set_window_scale};
 use crate::shell::native_notifications::NativeNotifications;
 use crate::shell::refresh::{Cause, Invalidation, Outcome, Refresh, Section};
 use aqua::prelude::{
-    A11yActionRequest, A11yNode, AquaWindowId, CursorIcon, DragRegions, FrameReason, InputEvent,
-    Instant, ManagedUiApp, NodeId, ObservedWindowState, Scene, WindowEvent,
+    A11yActionRequest, A11yNode, AccessRevision, AquaWindowId, CursorIcon, DragRegions,
+    FrameReason, InputEvent, Instant, ManagedUiApp, NodeId, ObservedWindowState, Scene,
+    WindowEvent,
 };
 use aqua::{AppCtx, Application, ExternalFrame, UiApp};
 use aqua_protocol::ViewInsets;
@@ -1996,7 +1997,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             .read(id, nodes.iter_mut().map(|node| &mut node.semantic));
         Some((root, focus, nodes))
     }
-    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<u64> {
+    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<AccessRevision> {
         self.ui.ui().a11y_revision_for(id)
     }
     fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {

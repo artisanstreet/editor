@@ -223,7 +223,7 @@ impl Reader {
         })
     }
 
-    fn animate(&mut self) {
+    fn animate_frame(&mut self) {
         self.draw(FRAME);
         let now = self.runtime.clock() + FRAME;
         self.runtime.draw_ready(&mut self.app, now);
@@ -520,7 +520,7 @@ fn typing_a_title_updates_the_header_text_and_builds_the_header_only_at_the_end(
     let mut headers = 0;
     while headers == 0 {
         assert!(typed.len() < 60, "the title never finished: {typed:?}");
-        reader.animate();
+        reader.animate_frame();
         typed.push(reader.header_title());
         let tally = take_tally();
         assert_eq!(tally.rebuilds, 0, "{tally:?}");

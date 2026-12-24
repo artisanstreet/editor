@@ -80,6 +80,7 @@ impl Window {
             kind: PointerKind::Mouse,
             position: at,
             buttons: 1,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         };
         let released = PointerEvent { buttons: 0, ..held };
         for event in [

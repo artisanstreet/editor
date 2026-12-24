@@ -306,10 +306,7 @@ pub(crate) fn selection_order(agent_scope: bool, position: u64, slot: Slot) -> V
             match slot {
                 Slot::Text(TextSection::AgentTask) => 0,
                 Slot::Text(TextSection::AgentResult) => 2,
-                Slot::Prose
-                | Slot::Plain(_)
-                | Slot::Text(_)
-                | Slot::Answer => 1,
+                Slot::Prose | Slot::Plain(_) | Slot::Text(_) | Slot::Answer => 1,
             },
             position,
         ]

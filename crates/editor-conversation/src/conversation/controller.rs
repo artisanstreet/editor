@@ -2104,10 +2104,7 @@ fn shape_source<'a>(
             item.seq.hash(&mut hasher);
             hasher.finish()
         }
-        fold::Slot::Prose
-        | fold::Slot::Plain(_)
-        | fold::Slot::Text(_)
-        | fold::Slot::Answer => 0,
+        fold::Slot::Prose | fold::Slot::Plain(_) | fold::Slot::Text(_) | fold::Slot::Answer => 0,
     };
     let saved = ShapeRevision::Saved(item.seq);
     match (slot, &item.kind) {

@@ -5,7 +5,7 @@ use crate::core::{
     ForgeClient,
     access::{self, EntryGate},
     account::{Account, AccountEvent, LocalForge},
-    client::ForgeFault,
+    client::{ForgeFault, ForgeName},
     config_file::{ReadConfigError, UpdateConfigError},
     delivery::{AdmissionOrder, Delivery},
     host::{HostData, HostEvent, HostInstance, ThreadChange},
@@ -1429,8 +1429,16 @@ impl Core {
             Err(error) => {
                 let fault = error.relay_close().and_then(ForgeFault::of_close);
                 if failures == 0 || fault.is_some() {
+                    let forge = self
+                        .account
+                        .profile()
+                        .and_then(|profile| access::live_machine(profile, &opened.id.0))
+                        .map_or(ForgeName::Unnamed, |machine| ForgeName::on(&machine.label));
                     self.account.report(
-                        fault.map_or("Couldn't connect to this Forge.", ForgeFault::sentence),
+                        &fault.map_or_else(
+                            || format!("Couldn't connect to {forge}."),
+                            |fault| fault.sentence(&forge),
+                        ),
                         &error,
                     );
                 }

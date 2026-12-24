@@ -476,7 +476,10 @@ struct Failure {
 impl Failure {
     fn closed(client: &ForgeClient) -> Self {
         Self {
-            reason: crate::core::Problem::new(format!("{} closed its event stream.", client.name())),
+            reason: crate::core::Problem::new(format!(
+                "{} closed its event stream.",
+                client.name()
+            )),
             fault: None,
             close: None,
         }
