@@ -340,7 +340,10 @@ let
     linux = pkgs.mkShell (
       platforms.linux.fastLinker
       // {
-        nativeBuildInputs = platforms.linux.fastLinker.nativeBuildInputs ++ [ rust ];
+        nativeBuildInputs = platforms.linux.fastLinker.nativeBuildInputs ++ [
+          rust
+          (pkgs.lib.getBin pkgs.ffmpeg-headless)
+        ];
       }
     );
     macos = pkgs.mkShell (
