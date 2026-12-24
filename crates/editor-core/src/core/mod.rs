@@ -10,6 +10,7 @@ pub mod completion;
 pub mod config_file;
 pub mod connection;
 pub mod delivery;
+pub mod desktop;
 pub mod display;
 pub mod host;
 pub mod hosts;

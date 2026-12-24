@@ -10,6 +10,11 @@ pub struct State {
     pub forge_version: String,
     #[serde(default)]
     pub desktop: crate::desktop::Support,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::desktop::shared::Place::unreported"
+    )]
+    pub desktop_place: crate::desktop::shared::Place,
     #[serde(default)]
     pub platform: crate::platform::Platform,
     pub protocol: u32,

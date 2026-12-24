@@ -4,6 +4,9 @@ use crate::core::{AccountPhase, Core, CoreEvent, EntryGate, Screen};
 use crate::shell::workspace::{NotificationEffects, Workspace};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
+const EMAIL_FIELD: &str = "artisan-sign-in-email";
+const CODE_FIELD: &str = "artisan-sign-in-code";
+
 pub struct Entry {
     pub(crate) setup: setup::Setup,
     workspace: Option<(EntryGate, Workspace)>,
@@ -268,14 +271,14 @@ impl Entry {
         let email = editor(
             Rc::clone(&self.controller.sign_in.email),
             TextPurpose::Email,
-            "artisan-sign-in-email",
+            EMAIL_FIELD,
             "you@artisan.email",
             Event::SubmitEmail,
         );
         let code_field = editor(
             Rc::clone(&self.controller.sign_in.second_factor),
             TextPurpose::OneTimeCode,
-            "artisan-sign-in-code",
+            CODE_FIELD,
             "123456",
             Event::SubmitCode,
         );
@@ -306,6 +309,15 @@ impl Entry {
             return;
         }
         self.controller.sync_editors(ui);
+        for (key, editor) in [
+            (EMAIL_FIELD, &self.controller.sign_in.email),
+            (CODE_FIELD, &self.controller.sign_in.second_factor),
+        ] {
+            if let Some(node) = crate::shell::wheel::keyed_node(ui, key) {
+                crate::ui::text::mount::EditorController::from_shared(Rc::clone(editor), |_| {})
+                    .sync(ui.tree_mut(), node);
+            }
+        }
     }
 
     pub fn workspace(&self) -> Option<&Workspace> {

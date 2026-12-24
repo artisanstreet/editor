@@ -59,10 +59,19 @@ pub enum Setup {
     PermissionsMissing(Vec<Permission>),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Upkeep {
+    #[default]
+    Current,
+    UpdateLater,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub platform: HostPlatform,
     pub setup: Setup,
+    #[serde(default)]
+    pub upkeep: Upkeep,
     pub capabilities: Vec<Capability>,
 }
 

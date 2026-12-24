@@ -107,6 +107,19 @@ impl Surface {
         self.size
     }
 
+    #[cfg(all(target_os = "macos", feature = "platform"))]
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.bgrx
+    }
+
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "platform"
+    ))]
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bgrx
+    }
+
     fn row(&self, region: Region, row: u32) -> &[u8] {
         let offset = ((row * self.size.width + region.x) * 4) as usize;
         &self.bgrx[offset..offset + region.width as usize * 4]

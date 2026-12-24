@@ -16,6 +16,8 @@ pub(crate) struct Report {
     #[serde(default)]
     forge: Option<ForgeReport>,
     #[serde(default)]
+    desktop: Option<crate::desktop::Report>,
+    #[serde(default)]
     problems: Vec<String>,
 }
 
@@ -71,6 +73,7 @@ impl Report {
     fn only_services(self) -> Self {
         Self {
             forge: None,
+            desktop: None,
             problems: Vec::new(),
             ..self
         }
@@ -88,6 +91,7 @@ pub(crate) fn services(json_output: bool) {
         machine: machine_name(),
         apps,
         forge: None,
+        desktop: None,
         problems,
     };
     let wsl = in_wsl()
@@ -110,6 +114,7 @@ pub(crate) fn forge_status(json_output: bool) {
         machine: machine_name(),
         apps: Vec::new(),
         forge: Some(forge),
+        desktop: None,
         problems,
     };
     if json_output {
@@ -292,11 +297,26 @@ fn local() -> Report {
     let mut problems = Vec::new();
     let (apps, present) = installed(&mut problems);
     let forge = present.contains(&App::Forge).then(|| forge(&mut problems));
+    let desktop = forge.is_some().then(|| desktop(&mut problems)).flatten();
     Report {
         machine: machine_name(),
         apps,
         forge,
+        desktop,
         problems,
+    }
+}
+
+fn desktop(problems: &mut Vec<String>) -> Option<crate::desktop::Report> {
+    match crate::desktop::current() {
+        Ok(desktop) => Some(desktop),
+        Err(error) => {
+            problems.push(format!(
+                "Couldn't check remote desktop: {}",
+                diagnostics::chain(&error)
+            ));
+            None
+        }
     }
 }
 
@@ -506,6 +526,12 @@ fn print(report: &Report, distro: Option<&str>) {
             })
             .collect();
         crate::ui::print(format_args!("           engines: {}", engines.join(", ")));
+    }
+    if let Some(desktop) = &report.desktop {
+        for (index, line) in desktop.lines().iter().enumerate() {
+            let label = if index == 0 { "Desktop" } else { "" };
+            crate::ui::print(format_args!("  {label:<8} {line}"));
+        }
     }
     for problem in &report.problems {
         crate::ui::print(format_args!("  ! {problem}"));

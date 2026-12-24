@@ -30,6 +30,7 @@ pub mod upgrade;
 
 use artisan_api::EngineId;
 use artisan_api::Timestamp;
+use desktop_service::platform::Platform as _;
 use forge_engines::Engines;
 use forge_runs::Hub;
 use forge_store::Store;
@@ -487,6 +488,13 @@ async fn start_services(
     drain: &CancellationToken,
     tasks: &TaskTracker,
 ) -> Result<axum::Router, StartError> {
+    let machines = account_service::machines(data_dir);
+    let desktop = Arc::new(desktop::place::Desktop::start());
+    let computers = desktop::computer::computers(
+        &desktop,
+        desktop_service::platform::Current::connector(),
+        machines.clone(),
+    );
     let routes_app = routes::App {
         hub: hub.clone(),
         forge_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -499,6 +507,8 @@ async fn start_services(
         browsers: browsers.clone(),
         updates: Arc::new(update::Updates::new(update::Detached)),
         settled: Arc::default(),
+        desktop,
+        computers: computers.clone(),
     };
     tasks.spawn(Arc::clone(&routes_app.folders).expire(shutdown.clone()));
     let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;
@@ -507,14 +517,7 @@ async fn start_services(
         data_dir.to_path_buf(),
         core,
     ));
-    gateway::start(
-        hub,
-        account_service::machines(data_dir),
-        &browsers,
-        shutdown.clone(),
-        tasks,
-    )
-    .await?;
+    gateway::start(hub, machines, &browsers, computers, shutdown.clone(), tasks).await?;
     tasks.spawn({
         let generation = hub.generation().cloned();
         let drain = drain.clone();

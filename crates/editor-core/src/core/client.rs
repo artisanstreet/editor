@@ -1318,6 +1318,18 @@ impl ForgeClient {
             .await
     }
 
+    pub(crate) async fn desktop_session(&self, body: Vec<u8>) -> Result<Vec<u8>, CallError> {
+        self.call_bytes(
+            self.request(
+                reqwest::Method::POST,
+                artisan_api::desktop::shared::SESSION_PATH,
+            )
+            .body(body),
+            BodyLimit::RESOURCE,
+        )
+        .await
+    }
+
     pub async fn open_folders(
         &self,
     ) -> Result<Result<artisan_folders::Opened, artisan_folders::Failure>, CallError> {

@@ -229,6 +229,30 @@ mod tests {
                 .into_owned()
         }
 
+        fn logs(&self) -> String {
+            let mut folders = vec![self.root.path().to_owned()];
+            let mut logs = String::new();
+            while let Some(folder) = folders.pop() {
+                let entries = std::fs::read_dir(&folder)
+                    .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+                    .unwrap_or_else(|error| panic!("list {}: {error}", folder.display()));
+                for path in entries.iter().map(std::fs::DirEntry::path) {
+                    if path.is_dir() {
+                        folders.push(path);
+                    } else if path.extension().is_some_and(|extension| extension == "log") {
+                        let log = std::fs::read(&path)
+                            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                        logs.push_str(&format!(
+                            "\n{}:\n{}",
+                            path.display(),
+                            String::from_utf8_lossy(&log)
+                        ));
+                    }
+                }
+            }
+            logs
+        }
+
         fn listening(&self) -> bool {
             let answers =
                 |address| TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok();
@@ -266,13 +290,18 @@ mod tests {
                 .trim()
                 .parse()
                 .expect("the shell names the installed Forge's process");
-            let deadline = std::time::Instant::now() + test_support::wait::LIVENESS;
-            while !self.listening() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the installed Forge never listened"
+            let listens = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                test_support::wait::wait_until(
+                    "the installed Forge to listen",
+                    test_support::wait::LIVENESS,
+                    || self.listening(),
                 );
-            }
+            }));
+            assert!(
+                listens.is_ok(),
+                "the installed Forge never listened: {}",
+                self.logs()
+            );
             std::fs::write(data.join("forge.pid"), pid.to_string())
                 .expect("record the released Forge as the earlier ae did");
         }
@@ -284,35 +313,24 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn screen_setup_runs_the_installed_forge_outside_path_and_returns_its_result() {
-        let sandbox = Sandbox::without_forge(Listen::AnyPort);
-        script(&sandbox.root.path().join("bin/forge"), NO_SYSTEMD);
-        script(
-            &sandbox.installed,
-            "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --install-screen ] || exit 9\nexit 17\n",
-        );
-        let setup = sandbox.ae(&["forge", "install-screen"]);
-        assert_eq!(setup.status.code(), Some(17), "{setup:?}");
-        assert!(!sandbox.listening());
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn screen_setup_is_refused_off_macos_without_running_forge() {
+    fn remote_desktop_setup_says_when_this_build_does_not_carry_it() {
         let sandbox = Sandbox::without_forge(Listen::AnyPort);
         let ran = sandbox.root.path().join("forge-ran");
         script(
             &sandbox.installed,
             &format!("#!/bin/sh\ntouch '{}'\nexit 17\n", ran.display()),
         );
-        let setup = sandbox.ae(&["forge", "install-screen"]);
-        assert_eq!(setup.status.code(), Some(2), "{setup:?}");
-        assert!(
-            !ran.exists(),
-            "Forge ran with a flag it only takes on macOS"
-        );
+        std::fs::write(sandbox.installed.with_file_name("version"), "0.0.5\n")
+            .expect("record the installed version");
+        for command in [&["desktop", "install"][..], &["forge", "install-screen"]] {
+            let setup = sandbox.ae(&[&["--json"], command].concat());
+            assert_eq!(setup.status.code(), Some(1), "{setup:?}");
+            let reply: serde_json::Value =
+                serde_json::from_slice(&setup.stdout).expect("one JSON result");
+            assert_eq!(reply["error"]["code"], "desktop_not_carried", "{reply}");
+        }
+        assert!(!ran.exists(), "setting up remote desktop ran Forge");
     }
 
     #[test]

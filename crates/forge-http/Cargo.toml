@@ -22,10 +22,12 @@ artisan-account.workspace = true
 artisan-api = { workspace = true, features = ["tls"] }
 axum = { workspace = true }
 base64.workspace = true
+desktop-service = { workspace = true, features = ["service"] }
 diagnostics.workspace = true
 forge-desktop.workspace = true
 forge-engines.workspace = true
 forge-browser.workspace = true
+forge-computer.workspace = true
 forge-mcp.workspace = true
 forge-runs.workspace = true
 forge-store.workspace = true

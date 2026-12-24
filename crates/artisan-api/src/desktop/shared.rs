@@ -7,6 +7,7 @@ mod exchange;
 mod failure;
 mod input;
 mod picture;
+mod place;
 mod screen;
 mod version;
 
@@ -22,7 +23,7 @@ pub use display::{
 pub use envelope::{Blob, DecodeError, EncodeError, Envelope, MissingBlob};
 pub use exchange::{
     Capability, Command, Host, HostPlatform, Notice, Reply, Request, SESSION_PATH, SessionToken,
-    Setup, Update, Watch,
+    Setup, Update, Upkeep, Watch,
 };
 pub use failure::{
     CaptureFailure, ClipboardFailure, ControlFailure, EntryFailure, InputFailure, Refusal,
@@ -32,5 +33,6 @@ pub use input::{
     Pressure, TypedText, Wheel,
 };
 pub use picture::{Codecs, Content, CopyRows, Picture, PictureId, Tile, TileCodec, VideoCodec};
+pub use place::Place;
 pub use screen::{Access, Control, Obstacle, Permission, Prompt, Scene, Stage};
 pub use version::{InvalidVersions, PROTOCOL, Version, Versions};

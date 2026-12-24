@@ -1,13 +1,17 @@
 use crate::ipc::{
     Account, DeviceAccess, Endpoint, HelperRole, Program, ScreenSession, Seat, SessionId,
 };
-use std::{error::Error, path::PathBuf};
+use std::{collections::BTreeMap, error::Error, path::PathBuf};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[cfg(all(feature = "service", target_os = "linux"))]
-mod linux;
+pub mod linux;
 #[cfg(all(feature = "service", target_os = "macos"))]
-mod macos;
+#[expect(
+    unsafe_code,
+    reason = "the macOS service identifies peers and follows sessions through system APIs"
+)]
+pub mod macos;
 #[cfg(all(feature = "service", windows))]
 #[expect(
     unsafe_code,
@@ -64,6 +68,7 @@ pub enum ServiceStatus {
 pub struct Installation {
     pub owner: Account,
     pub files: PathBuf,
+    pub digests: BTreeMap<PathBuf, [u8; 32]>,
     pub version: String,
 }
 
@@ -106,6 +111,7 @@ pub trait Attention: Send + 'static {
 pub trait Service {
     type Error: Failure;
 
+    fn program(&self) -> PathBuf;
     fn status(&self) -> Result<ServiceStatus, Self::Error>;
     fn install(&self, installation: &Installation) -> Result<(), Self::Error>;
     fn start(&self) -> Result<(), Self::Error>;
@@ -133,6 +139,7 @@ pub trait Platform: Sized + 'static {
     type Connector: Connector;
     type Error: Failure;
 
+    fn account() -> Result<Account, Self::Error>;
     fn settings() -> PathBuf;
     fn listener() -> Result<Self::Listener, Self::Error>;
     fn helper_listener(forge: &Account) -> Result<(Endpoint, Self::Listener), Self::Error>;

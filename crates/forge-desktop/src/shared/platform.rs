@@ -13,6 +13,10 @@ pub mod linux;
 #[cfg(all(test, not(feature = "platform"), target_os = "linux"))]
 mod linux;
 #[cfg(all(feature = "helper", target_os = "macos"))]
+#[expect(
+    unsafe_code,
+    reason = "the Mac helper calls the screen capture, input and video frameworks"
+)]
 mod macos;
 #[cfg(all(feature = "helper", windows))]
 #[expect(
@@ -24,7 +28,7 @@ mod windows;
 #[cfg(all(feature = "helper", target_os = "linux"))]
 pub use linux::Linux as Current;
 #[cfg(all(feature = "helper", target_os = "macos"))]
-pub use macos::Macos as Current;
+pub use macos::{Macos as Current, run as run_mac_helper};
 #[cfg(all(feature = "helper", windows))]
 pub use windows::Windows as Current;
 
@@ -38,6 +42,21 @@ pub struct HelperContext {
 
 #[derive(Clone)]
 pub struct Image(pub(crate) Arc<Surface>);
+
+#[cfg(target_os = "linux")]
+impl Image {
+    #[must_use]
+    pub fn extent(&self) -> Extent {
+        let (width, height) = self.0.size().dimensions();
+        Extent { width, height }
+    }
+
+    #[cfg(feature = "platform")]
+    #[must_use]
+    pub fn bgrx(&self) -> &[u8] {
+        self.0.bytes()
+    }
+}
 
 impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

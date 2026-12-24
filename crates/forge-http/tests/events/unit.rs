@@ -197,6 +197,10 @@ fn settled_test_app(dir: &std::path::Path) -> (App, forge_store::Store) {
         browsers,
         updates: Arc::new(crate::update::Updates::new(crate::update::Detached)),
         settled: Arc::default(),
+        desktop: Arc::new(crate::desktop::place::Desktop::InWsl(Arc::new(
+            crate::desktop::place::WindowsComputer::named("Office"),
+        ))),
+        computers: crate::desktop::computer::tests::office(),
     };
     (app, store)
 }

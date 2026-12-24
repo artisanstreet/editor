@@ -16,12 +16,13 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{ReadHalf, WriteHalf, split},
+    io::{ReadHalf, WriteHalf, copy, sink, split},
     sync::mpsc,
     time::timeout,
 };
 
 const GREETING: Duration = Duration::from_secs(5);
+const FAREWELL: Duration = Duration::from_secs(5);
 const HELPER_START: Duration = Duration::from_secs(20);
 const HELPER_STOP: Duration = Duration::from_secs(5);
 const QUEUE: usize = 64;
@@ -112,6 +113,19 @@ async fn write<S: Stream, T: serde::Serialize + Send + Sync>(
     }
 }
 
+async fn refuse<S: Stream>(mut stream: S, process: u32, refusal: BrokerRefusal) {
+    let refusal = ForgeMessage::Reply(BrokerReply::Refused(refusal));
+    if let Err(error) = send(&mut stream, &refusal).await {
+        tracing::debug!(process, error = %diagnostics::chain(&error), "the refused Forge already left");
+        return;
+    }
+    match timeout(FAREWELL, copy(&mut stream, &mut sink())).await {
+        Ok(Ok(unread)) => tracing::debug!(process, unread, "the refused Forge left"),
+        Ok(Err(error)) => tracing::debug!(process, %error, "lose the refused Forge"),
+        Err(error) => tracing::debug!(process, %error, "hang up on the refused Forge"),
+    }
+}
+
 async fn read<S: Stream, T: serde::de::DeserializeOwned>(
     mut stream: ReadHalf<S>,
     arrivals: mpsc::Sender<Arrival<S>>,
@@ -139,7 +153,8 @@ async fn read<S: Stream, T: serde::de::DeserializeOwned>(
 
 async fn greet_peer<S: Stream>(mut stream: S, peer: Peer, arrivals: mpsc::Sender<Arrival<S>>) {
     match timeout(GREETING, greet(&mut stream)).await {
-        Ok(Ok(())) => {
+        Ok(Ok(met)) => {
+            tracing::info!(process = peer.process, protocol = %met.protocol, version = met.version, "greeted a desktop service peer");
             if arrivals
                 .send(Arrival::Greeted { stream, peer })
                 .await
@@ -163,22 +178,26 @@ impl<S: Stream, L: Launcher, A: Attention> Driver<'_, S, L, A> {
     fn greeted(&mut self, stream: S, peer: &Peer) -> Result<Vec<Input>, RunError> {
         match peer.program {
             Program::Helper => self.helper(stream, peer),
-            Program::Forge | Program::Administrator => Ok(self.link(stream, peer)),
+            Program::Forge | Program::UnrecognizedForge | Program::Administrator => {
+                Ok(self.link(stream, peer))
+            }
         }
     }
 
     fn link(&mut self, stream: S, peer: &Peer) -> Vec<Input> {
+        let refusal = match peer.program {
+            Program::Forge if peer.account != self.owner => Some(BrokerRefusal::NotOwner),
+            Program::UnrecognizedForge => Some(BrokerRefusal::UnrecognizedForge),
+            Program::Forge | Program::Administrator | Program::Helper => None,
+        };
+        if let Some(refusal) = refusal {
+            tracing::warn!(process = peer.process, account = %peer.account, %refusal, "refuse a desktop service connection");
+            tokio::spawn(refuse(stream, peer.process, refusal));
+            return Vec::new();
+        }
         let (reader, writer) = split(stream);
         let (messages, queue) = mpsc::channel(QUEUE);
         tokio::spawn(write(writer, queue));
-        if peer.program == Program::Forge && peer.account != self.owner {
-            tracing::warn!(process = peer.process, account = %peer.account, "refuse a Forge from another account");
-            let refusal = ForgeMessage::Reply(BrokerReply::Refused(BrokerRefusal::NotOwner));
-            if messages.try_send(refusal).is_err() {
-                tracing::debug!(process = peer.process, "the refused Forge already left");
-            }
-            return Vec::new();
-        }
         let link = LinkId::new(self.next_link);
         self.next_link = self
             .next_link

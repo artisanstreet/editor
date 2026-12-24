@@ -413,6 +413,12 @@ impl<B: Backend> Hub<B> {
         });
     }
 
+    pub async fn ask_person(&self, name: String) -> Result<Admission, EntryFailure> {
+        tokio::time::timeout(APPROVAL, self.backend.ask(name))
+            .await
+            .unwrap_or(Err(EntryFailure::ApprovalExpired))
+    }
+
     async fn close(&self, viewer: &Viewer, session: &str) -> Result<Envelope<Reply>, Refusal> {
         let mut state = self.state.lock().await;
         if state

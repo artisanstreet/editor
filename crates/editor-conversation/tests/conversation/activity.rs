@@ -143,6 +143,8 @@ fn artisan_tools_read_as_sentences_under_current_and_older_names_while_other_ser
         ("artisan", "wait_for_agents", "Waiting for agents"),
         ("artisan_browser", "snapshot", "Reading the page"),
         ("artisan", "browser_snapshot", "Reading the page"),
+        ("computer", "look", "Looking at a window"),
+        ("computer", "act", "Using an app"),
         ("linear", "list_threads", "Calling list_threads in Linear"),
         ("linear", "recall", "Calling recall in Linear"),
     ] {

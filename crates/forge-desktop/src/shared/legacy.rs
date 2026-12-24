@@ -163,6 +163,7 @@ const fn refused(refusal: &Refusal) -> Failure {
             EntryFailure::AnotherAccount | EntryFailure::HelperFailed => {
                 Failure::DesktopUnavailable
             }
+            EntryFailure::OnWindows { .. } => Failure::Unsupported,
         },
         Refusal::Expired => Failure::Expired,
         Refusal::ApproverLeft | Refusal::Stopped => Failure::Declined,

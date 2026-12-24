@@ -236,7 +236,7 @@ impl ResidentBytes for Item {
                     + payload(proposal.as_ref())
                     + approval(request.as_ref())
             }
-            ItemKind::Image { blob, caption } => blob.0.capacity() + payload(caption.as_ref()),
+            ItemKind::Image { blob, caption, .. } => blob.0.capacity() + payload(caption.as_ref()),
             ItemKind::Compaction { .. } => 0,
             ItemKind::Notice { kind, text } => text.resident_bytes() + notice_bytes(kind),
             ItemKind::Error { message, .. } => message.resident_bytes(),

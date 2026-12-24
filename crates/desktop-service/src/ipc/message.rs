@@ -61,6 +61,7 @@ pub enum Access {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Program {
     Forge,
+    UnrecognizedForge,
     Helper,
     Administrator,
 }
@@ -126,6 +127,8 @@ pub enum BrokerRequest {
 pub enum BrokerRefusal {
     #[error("only the account that set up remote desktop can use it")]
     NotOwner,
+    #[error("this Forge is not the one that remote desktop was set up with")]
+    UnrecognizedForge,
     #[error("only an administrator at the computer can allow unattended access")]
     NeedsAdministrator,
     #[error("the desktop lease is not held by this connection")]

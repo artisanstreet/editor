@@ -23,6 +23,10 @@ pub enum EntryFailure {
     AnotherAccount,
     #[error("The computer could not start screen sharing.")]
     HelperFailed,
+    #[error(
+        "This Forge runs inside WSL, which has no desktop of its own. Connect to {computer} on Windows, where Artisan must be installed."
+    )]
+    OnWindows { computer: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

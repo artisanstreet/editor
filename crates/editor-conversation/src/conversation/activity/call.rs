@@ -217,10 +217,13 @@ fn browser_words(tool: &str) -> (Cow<'static, str>, String) {
 
 fn computer_words(tool: &str) -> (Cow<'static, str>, String) {
     let (verb, object) = match tool {
+        "act" => ("Using", "an app"),
         "clipboard" => ("Using", "the clipboard"),
         "handoff" => ("Waiting", "for you at the computer"),
         "input" => ("Using", "the mouse and keyboard"),
-        "launch" => ("Opening", "an app"),
+        "launch" | "open" => ("Opening", "an app"),
+        "look" => ("Looking", "at a window"),
+        "screen" => ("Looking", "at the screen"),
         "screenshot" => ("Taking", "a screenshot"),
         "window" => ("Arranging", "a window"),
         "windows" => ("Reading", "the open windows"),

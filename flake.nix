@@ -57,6 +57,7 @@
       devShells = collect "devShells";
       formatter = collect "formatter";
       nixosModules.forge = import ./nix/forge-service.nix self;
+      nixosModules.remote-desktop = import ./nix/remote-desktop.nix self;
       nixosModules.default = self.nixosModules.forge;
     };
 }

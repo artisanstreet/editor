@@ -183,20 +183,13 @@ impl RootViews {
             Screen::Home => workspace.home_view(&shell.core, &theme, clearance),
             Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
             Screen::Computers | Screen::RemoteDesktop { .. } => {
-                let mut computers = || {
+                let computers = || {
                     self.computers
                         .build(&shell.core, &theme, &app_media.image_assets, card_width)
                 };
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.desktop
-                        .page(&shell.core, &theme, card_width)
-                        .unwrap_or_else(&mut computers)
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    computers()
-                }
+                self.desktop
+                    .page(&shell.core, &theme, card_width)
+                    .unwrap_or_else(computers)
             }
             Screen::Usage => workspace.usage_view(&shell.core, &theme, card_width),
             Screen::Thread { .. } => {

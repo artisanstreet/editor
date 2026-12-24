@@ -24,7 +24,34 @@ fn serve() -> Result<(), RunError> {
     })
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn keep_forge() -> Option<ExitCode> {
+    use desktop_service::startup::{KEEP_FORGE, host};
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next()? != KEEP_FORGE {
+        return None;
+    }
+    let Err(error) = host(arguments);
+    let error = diagnostics::chain(&error);
+    tracing::error!(error, "start Forge before sign-in");
+    report(&error);
+    Some(ExitCode::FAILURE)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[expect(
+    clippy::print_stderr,
+    reason = "a problem before the log opens is only visible to whoever started this program"
+)]
+fn report(error: &str) {
+    eprintln!("error: {error}");
+}
+
 fn main() -> ExitCode {
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(ended) = keep_forge() {
+        return ended;
+    }
     match Current::run(serve) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

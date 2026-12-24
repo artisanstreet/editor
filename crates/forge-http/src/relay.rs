@@ -1555,4 +1555,4 @@ mod relay_tests;
 
 #[cfg(test)]
 #[path = "../tests/relay/unit.rs"]
-mod tests;
+pub(crate) mod tests;

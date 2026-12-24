@@ -1,4 +1,5 @@
 use super::{
+    agent::{self, AgentError},
     clipboard::ClipboardItem,
     held::Action,
     link::{Answer, Ask, Clip, FromHelper, HelperSight, Question, View, Viewed},
@@ -16,12 +17,13 @@ use artisan_api::desktop::shared::{
 };
 use desktop_service::{
     ipc::{
-        Account, HandshakeError, HelperOrder, HelperReport, PICTURE_LIMIT, Program, ReceiveError,
-        SendError, Ticket, accept_link, greet, receive, receive_bytes, send, send_bytes,
+        Account, HandshakeError, HelperOrder, HelperReport, HelperRole, Lease, PICTURE_LIMIT,
+        Program, ReceiveError, ScreenSession, SendError, Ticket, accept_link, greet, receive,
+        receive_bytes, send, send_bytes,
     },
     platform::{Connector, Listener, Platform},
 };
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc, time::Duration};
 use tokio::{
     io::split,
     sync::{Mutex, mpsc, oneshot, watch},
@@ -54,6 +56,8 @@ pub enum HelperError {
     Desktop(#[from] EntryFailure),
     #[error("read a message from Forge")]
     Decode(#[from] DecodeError),
+    #[error("let an agent use the desktop")]
+    Agent(#[from] AgentError),
 }
 
 #[derive(Default)]
@@ -250,6 +254,7 @@ struct Canvas<V> {
     display: DisplayId,
     painter: Painter<V>,
     last: Option<(PictureId, Image)>,
+    link_free: Instant,
 }
 
 enum Painted {
@@ -260,6 +265,20 @@ enum Painted {
         after: Option<PictureId>,
         bytes: Vec<u8>,
     },
+}
+
+impl Painted {
+    fn size(&self) -> usize {
+        match self {
+            Self::Nothing => 0,
+            Self::Tiles(patch) => patch.tiles.iter().map(|tile| tile.bytes.len()).sum(),
+            Self::Video { bytes, .. } => bytes.len(),
+        }
+    }
+}
+
+fn sending_time(bytes: usize, mbps: NonZeroU32) -> Duration {
+    Duration::from_micros(bytes as u64 * 8 / u64::from(mbps.get()))
 }
 
 struct Painting {
@@ -362,12 +381,18 @@ fn paint<V: Video>(
                 return Ok(Painted::Nothing);
             }
             let after = canvas.last.as_ref().map(|(id, _)| *id);
-            let bytes = encoder.encode(*codec, image, after.is_none(), mbps)?;
-            Ok(Painted::Video {
-                codec: *codec,
-                after,
-                bytes,
-            })
+            match encoder.encode(*codec, image, after.is_none(), mbps) {
+                Ok(bytes) => Ok(Painted::Video {
+                    codec: *codec,
+                    after,
+                    bytes,
+                }),
+                Err(error) => {
+                    tracing::warn!(%error, "send pictures instead of video");
+                    canvas.painter = Painter::Tiles(Encoder::default());
+                    paint(canvas, image, quality, mbps)
+                }
+            }
         }
     }
 }
@@ -406,21 +431,23 @@ impl<D: Desktop> Studio<D> {
                         None => Painter::Tiles(Encoder::default()),
                     },
                     last: None,
+                    link_free: Instant::now(),
                 }
             });
         let result = loop {
+            if canvas.link_free > until {
+                tokio::time::sleep_until(until).await;
+                break Ok(None);
+            }
+            tokio::time::sleep_until(canvas.link_free).await;
+            let begun = Instant::now();
             let image = match self.capture.lock().await.grab(display).await {
                 Ok(image) => image,
                 Err(failure) => break Err(failure),
             };
             let copy = image.clone();
             let (back, painted) = tokio::task::spawn_blocking(move || {
-                let painted = paint(
-                    &mut canvas,
-                    &copy,
-                    quality,
-                    mbps.map(std::num::NonZero::get),
-                );
+                let painted = paint(&mut canvas, &copy, quality, mbps.map(NonZeroU32::get));
                 (canvas, painted)
             })
             .await
@@ -439,6 +466,8 @@ impl<D: Desktop> Studio<D> {
                     );
                     let (width, height) = image.0.size().dimensions();
                     canvas.last = Some((id, image));
+                    canvas.link_free =
+                        mbps.map_or(begun, |mbps| begun + sending_time(painted.size(), mbps));
                     break Ok(Some(Painting {
                         id,
                         display,
@@ -643,6 +672,36 @@ async fn write(
     ReceiveError::Closed.into()
 }
 
+async fn share_with_agents<P: Platform>(
+    mut broker: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    lease: Lease,
+    session: &ScreenSession,
+    forge: &Account,
+    ticket: &Ticket,
+) -> Result<(), HelperError> {
+    agent::open(session)?;
+    let program = agent::program()?;
+    let (endpoint, mut listener) =
+        P::helper_listener(forge).map_err(|error| HelperError::Listen(Box::new(error)))?;
+    send(&mut broker, &HelperReport::Ready { lease, endpoint }).await?;
+    let stream = tokio::time::timeout(FORGE_WAIT, forge_stream(&mut listener, forge, ticket))
+        .await
+        .map_err(HelperError::ForgeMissing)??;
+    let orders = async {
+        loop {
+            match receive(&mut broker).await? {
+                HelperOrder::Serve { .. } => return Err(HelperError::Order),
+                HelperOrder::SessionChanged(session) => agent::open(&session)?,
+                HelperOrder::Stop => return Ok(()),
+            }
+        }
+    };
+    tokio::select! {
+        ended = orders => ended,
+        ended = agent::serve(stream, program) => Ok(ended?),
+    }
+}
+
 pub async fn run<P: Platform, D: Desktop>() -> Result<(), HelperError> {
     let mut broker = P::connector()
         .connect()
@@ -660,6 +719,9 @@ pub async fn run<P: Platform, D: Desktop>() -> Result<(), HelperError> {
     else {
         return Err(HelperError::Order);
     };
+    if role == HelperRole::Agent {
+        return share_with_agents::<P>(broker, lease, &session, &forge, &ticket).await;
+    }
     let (endpoint, mut listener) =
         P::helper_listener(&forge).map_err(|error| HelperError::Listen(Box::new(error)))?;
     let (sessions, session) = watch::channel(session);

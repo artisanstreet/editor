@@ -44,6 +44,11 @@ pub(crate) enum Failure {
     UnsupportedPool,
     CreateAccount,
     Engine,
+    DesktopOnWindows,
+    DesktopNotCarried,
+    DesktopNotInstalled,
+    DesktopNotApproved,
+    Desktop,
 }
 
 impl From<&AeError> for Failure {
@@ -58,7 +63,8 @@ impl From<&AeError> for Failure {
             AeError::Uninstall(_) => Self::Uninstall,
             AeError::Open(_) => Self::Open,
             AeError::ForgeService(ForgeServiceError::NotInstalled)
-            | AeError::Engine(EngineError::ForgeNotInstalled) => Self::ForgeNotInstalled,
+            | AeError::Engine(EngineError::ForgeNotInstalled)
+            | AeError::Desktop(crate::desktop::DesktopError::NoForge) => Self::ForgeNotInstalled,
             AeError::ForgeService(_) => Self::ForgeService,
             AeError::Pair(_) => Self::Pair,
             AeError::Devices(_) => Self::Devices,
@@ -95,6 +101,15 @@ impl From<&AeError> for Failure {
             }
             AeError::Engine(EngineError::Login(_)) => Self::EngineLogin,
             AeError::Engine(_) => Self::Engine,
+            AeError::Desktop(crate::desktop::DesktopError::InsideWsl) => Self::DesktopOnWindows,
+            AeError::Desktop(crate::desktop::DesktopError::NotCarried) => Self::DesktopNotCarried,
+            AeError::Desktop(crate::desktop::DesktopError::NotInstalled) => {
+                Self::DesktopNotInstalled
+            }
+            AeError::Desktop(crate::desktop::DesktopError::Elevate(
+                crate::desktop::elevation::ElevateError::Unfinished { .. },
+            )) => Self::DesktopNotApproved,
+            AeError::Desktop(_) => Self::Desktop,
         }
     }
 }

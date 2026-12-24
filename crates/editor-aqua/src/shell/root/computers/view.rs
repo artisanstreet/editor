@@ -150,10 +150,8 @@ pub(super) fn card(
     let carve = Carve::of(theme);
     let (status, tint) = match computer.connection {
         Connection::Online { path, desktop, .. } => {
-            let label = if cfg!(not(target_arch = "wasm32"))
-                && desktop == super::Support::MacSetupRequired
-            {
-                format!("{}  ·  Setup required", route(path))
+            let label = if desktop == super::Support::MacSetupRequired {
+                format!("{}, setup required", route(path))
             } else {
                 route(path).to_owned()
             };
@@ -289,26 +287,27 @@ fn controls(theme: &ArtisanTheme, computer: &Computer, actions: &Actions) -> Ele
                         .build()
                         .aria_label(format!("{label} on {}", computer.name))
                 };
-            let controls = Container::row().spaced(Space::S8).child(button(
-                Destination::Thread,
-                "New thread",
-                "thread",
-                if cfg!(target_arch = "wasm32") || computer.connection.unsupported() {
-                    Tone::Secondary
-                } else {
-                    Tone::Quiet
-                },
-                false,
-            ));
-            #[cfg(not(target_arch = "wasm32"))]
-            let controls = controls.child(button(
-                Destination::Desktop,
-                "Remote desktop",
-                "desktop",
-                Tone::Secondary,
-                computer.connection.unsupported(),
-            ));
-            controls.build()
+            Container::row()
+                .spaced(Space::S8)
+                .child(button(
+                    Destination::Thread,
+                    "New thread",
+                    "thread",
+                    if computer.connection.unsupported() {
+                        Tone::Secondary
+                    } else {
+                        Tone::Quiet
+                    },
+                    false,
+                ))
+                .child(button(
+                    Destination::Desktop,
+                    "Remote desktop",
+                    "desktop",
+                    Tone::Secondary,
+                    computer.connection.unsupported(),
+                ))
+                .build()
         }
         Connection::RelayDisabled => {
             let manage = Rc::clone(actions);

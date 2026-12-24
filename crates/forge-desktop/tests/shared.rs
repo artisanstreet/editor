@@ -32,15 +32,21 @@ use std::{
     collections::BTreeMap,
     convert::Infallible,
     future::ready,
+    num::NonZeroU32,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
     io::{DuplexStream, duplex},
     sync::mpsc,
-    time::sleep,
+    time::{Instant, sleep},
 };
+
+const BUSY_PICTURE: usize = 25_000;
 
 type Calls = mpsc::UnboundedSender<(DuplexStream, Peer)>;
 
@@ -170,6 +176,10 @@ struct NoService;
 impl Service for NoService {
     type Error = Infallible;
 
+    fn program(&self) -> PathBuf {
+        PathBuf::new()
+    }
+
     fn status(&self) -> Result<ServiceStatus, Infallible> {
         Ok(ServiceStatus::Missing)
     }
@@ -235,6 +245,10 @@ impl Platform for Computer {
     type Service = NoService;
     type Connector = Wire;
     type Error = Unreachable;
+
+    fn account() -> Result<Account, Unreachable> {
+        Ok(Account::new("owner"))
+    }
 
     fn settings() -> PathBuf {
         PathBuf::from("settings.json")
@@ -416,9 +430,9 @@ impl Video for Film {
         _codec: VideoCodec,
         _image: &Image,
         key: bool,
-        _mbps: Option<u32>,
+        mbps: Option<u32>,
     ) -> Result<Vec<u8>, CaptureFailure> {
-        Ok(vec![u8::from(key)])
+        Ok(vec![u8::from(key); mbps.map_or(1, |_| BUSY_PICTURE)])
     }
 }
 
@@ -471,15 +485,16 @@ fn active(id: &str) -> Seat {
     })
 }
 
-fn forge() -> Arc<Hub<Link>> {
+fn forge(program: Program) -> Arc<Hub<Link>> {
     Hub::start(Link::start(
         Wire {
             process: 1000,
-            program: Program::Forge,
+            program,
         },
         Host {
             platform: HostPlatform::Linux,
             setup: Setup::ServiceMissing,
+            upkeep: artisan_api::desktop::shared::Upkeep::Current,
             capabilities: Vec::new(),
         },
     ))
@@ -510,7 +525,7 @@ fn start(access: Access, behaviour: Behaviour) -> Setting {
             .expect("the broker keeps running");
     });
     Setting {
-        hub: forge(),
+        hub: forge(Program::Forge),
         seats,
         device: DeviceId::new(),
         _files: files,
@@ -712,6 +727,49 @@ async fn video_continues_from_the_picture_a_viewer_has_and_restarts_when_it_lost
 }
 
 #[tokio::test(start_paused = true)]
+async fn pictures_that_stay_too_large_come_slower_instead_of_passing_the_bandwidth_limit() {
+    let behaviour = Behaviour {
+        video: true,
+        ..Behaviour::default()
+    };
+    let setting = start(Access::Unattended, behaviour);
+    setting.ready().await;
+    let session = setting.open().await;
+    let limit = NonZeroU32::MIN;
+    let mut pictures = Vec::new();
+    let mut shown = None;
+    for sequence in 0..12 {
+        let reply = setting
+            .ask(Request::Exchange {
+                session: session.clone(),
+                sequence,
+                commands: Vec::new(),
+                watch: Watch::Display {
+                    display: display(),
+                    quality: Quality::Native,
+                    mbps: Some(limit),
+                    codecs: Codecs::video(vec![VideoCodec::H264]),
+                    shown,
+                },
+            })
+            .await;
+        let Reply::Update(update) = reply.message else {
+            panic!("expected an update, got {:?}", reply.message);
+        };
+        if let Some(picture) = update.picture {
+            shown = Some(picture.id);
+            pictures.push(Instant::now());
+        }
+    }
+    let gaps: Vec<Duration> = pictures.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let allowed = Duration::from_millis(200)..=Duration::from_millis(220);
+    assert!(
+        gaps.iter().all(|gap| allowed.contains(gap)),
+        "25 kB pictures at {limit} Mbit/s came {gaps:?} apart"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn closing_a_viewer_takes_its_question_off_the_screen() {
     let setting = start(Access::AskSomeone, Behaviour::default());
     setting.ready().await;
@@ -729,13 +787,69 @@ async fn closing_a_viewer_takes_its_question_off_the_screen() {
 
 #[tokio::test(start_paused = true)]
 async fn a_forge_without_the_service_says_so() {
-    let hub = forge();
+    let hub = forge(Program::Forge);
     let version = PROTOCOL.agree(PROTOCOL).expect("one version");
     let name = "Laptop".to_owned();
     let reply = ask(&hub, &DeviceId::new(), Request::Open { version, name }).await;
     assert_eq!(
         reply.message,
         Reply::Refused(Refusal::Entry(EntryFailure::ServiceMissing))
+    );
+}
+
+struct Unplugged(Arc<AtomicU32>);
+
+impl Connector for Unplugged {
+    type Stream = DuplexStream;
+    type Error = Unreachable;
+
+    fn connect(&self) -> impl Future<Output = Result<DuplexStream, Unreachable>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        ready(Err(Unreachable))
+    }
+
+    fn link(&self, _: &Endpoint) -> impl Future<Output = Result<DuplexStream, Unreachable>> {
+        ready(Err(Unreachable))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forge_without_the_service_looks_ever_less_often_until_someone_asks() {
+    let tries = Arc::new(AtomicU32::new(0));
+    let link = Link::start(
+        Unplugged(Arc::clone(&tries)),
+        Host {
+            platform: HostPlatform::Linux,
+            setup: Setup::ServiceMissing,
+            upkeep: artisan_api::desktop::shared::Upkeep::Current,
+            capabilities: Vec::new(),
+        },
+    );
+    sleep(Duration::from_mins(10)).await;
+    let idle = tries.load(Ordering::Relaxed);
+    assert!(
+        (5..=12).contains(&idle),
+        "an idle Forge looked {idle} times in ten minutes"
+    );
+    link.interest().show();
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(tries.load(Ordering::Relaxed), idle + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forge_the_service_does_not_recognize_asks_for_an_update() {
+    let setting = start(Access::Unattended, Behaviour::default());
+    let hub = forge(Program::UnrecognizedForge);
+    hub.subscribe()
+        .wait_for(|facts| facts.host.setup != Setup::ServiceMissing)
+        .await
+        .expect("the service answers");
+    let version = PROTOCOL.agree(PROTOCOL).expect("one version");
+    let name = "Laptop".to_owned();
+    let reply = ask(&hub, &setting.device, Request::Open { version, name }).await;
+    assert_eq!(
+        reply.message,
+        Reply::Refused(Refusal::Entry(EntryFailure::ServiceOutdated))
     );
 }
 

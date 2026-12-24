@@ -369,14 +369,21 @@ impl Core {
         if let (
             Ok(next),
             Place::Starting {
-                helper, session, ..
+                helper,
+                session,
+                attempt,
             }
             | Place::Serving {
-                helper, session, ..
+                helper,
+                session,
+                attempt,
             },
         ) = (&target, &mut held.place)
             && next.id == session.id
         {
+            if next.scene != session.scene {
+                *attempt = 1;
+            }
             *session = next.clone();
             return vec![
                 Order::Update {

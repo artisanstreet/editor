@@ -38,6 +38,8 @@ pub(crate) struct App {
     pub browsers: forge_browser::Broker,
     pub updates: Arc<crate::update::Updates>,
     pub settled: Arc<events::SettledThreads>,
+    pub desktop: Arc<crate::desktop::place::Desktop>,
+    pub computers: forge_computer::Computers,
 }
 
 #[derive(Clone)]
@@ -119,10 +121,7 @@ const PAIR_BODY_BYTES: usize = 4 * 1024;
 pub(crate) fn router(app: App) -> Router {
     let authorized = Router::new()
         .route("/state", get(state))
-        .route(
-            "/desktop",
-            post(crate::desktop::handle).layer(DefaultBodyLimit::max(65536)),
-        )
+        .merge(desktop_routes())
         .route("/database-rollback", delete(dismiss_database_rollback))
         .route("/events", get(events::stream))
         .route("/projects", post(create_project))
@@ -221,6 +220,20 @@ pub(crate) fn router(app: App) -> Router {
         .with_state(app)
 }
 
+fn desktop_routes() -> Router<App> {
+    Router::new()
+        .route(
+            "/desktop",
+            post(crate::desktop::handle).layer(DefaultBodyLimit::max(65536)),
+        )
+        .route(
+            artisan_api::desktop::shared::SESSION_PATH,
+            post(crate::desktop::session::handle)
+                .layer(DefaultBodyLimit::max(crate::desktop::session::BODY_LIMIT)),
+        )
+        .merge(crate::desktop::computer::routes())
+}
+
 fn daemon_routes() -> Router<App> {
     Router::new()
         .route("/daemon", post(manage_daemon))
@@ -247,7 +260,10 @@ fn compression() -> CompressionLayer<impl Predicate> {
             SizeAbove::new(256)
                 .and(NotForContentType::IMAGES)
                 .and(NotForContentType::SSE)
-                .and(NotForContentType::GRPC),
+                .and(NotForContentType::GRPC)
+                .and(NotForContentType::const_new(
+                    crate::desktop::session::CONTENT_TYPE,
+                )),
         )
 }
 
@@ -932,6 +948,7 @@ async fn state(
                 protocol: artisan_api::PROTOCOL_VERSION,
                 forge_version: app.forge_version.clone(),
                 desktop: artisan_api::desktop::Support::Unreported,
+                desktop_place: artisan_api::desktop::shared::Place::Unreported,
                 projects: snapshot.projects,
                 threads: snapshot.threads,
                 threads_next: snapshot.threads_next,
@@ -989,9 +1006,12 @@ async fn state(
             head: snapshot.head,
             forge_version: app.forge_version.clone(),
             platform: artisan_api::platform::Platform::current(),
-            desktop: forge_desktop::support()
+            desktop: app
+                .desktop
+                .support()
                 .await
                 .advertised(wire.desktop_approval),
+            desktop_place: app.desktop.place().await,
             protocol: artisan_api::PROTOCOL_VERSION,
             projects: snapshot.projects,
             threads: snapshot.threads,

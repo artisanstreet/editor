@@ -5,15 +5,78 @@ use super::{
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Protocol(u16);
 
-pub const PROTOCOL: Protocol = Protocol(1);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Protocols {
+    oldest: Protocol,
+    newest: Protocol,
+}
+
+pub const PROTOCOLS: Protocols = Protocols {
+    oldest: Protocol(1),
+    newest: Protocol(1),
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Greeting {
+    protocols: Protocols,
+    version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Met {
+    pub protocol: Protocol,
+    pub version: String,
+}
+
+impl Met {
+    #[must_use]
+    pub fn same_release(&self) -> bool {
+        self.version == env!("CARGO_PKG_VERSION")
+    }
+}
+
+impl Protocols {
+    fn agree(self, theirs: Self) -> Option<Protocol> {
+        let newest = self.newest.min(theirs.newest);
+        (newest >= self.oldest && newest >= theirs.oldest).then_some(newest)
+    }
+}
+
+impl Greeting {
+    fn ours() -> Self {
+        Self {
+            protocols: PROTOCOLS,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        }
+    }
+
+    fn meet(&self, theirs: Self) -> Result<Met, HandshakeError> {
+        match self.protocols.agree(theirs.protocols) {
+            Some(protocol) => Ok(Met {
+                protocol,
+                version: theirs.version,
+            }),
+            None => Err(HandshakeError::Version {
+                ours: self.protocols,
+                theirs: theirs.protocols,
+            }),
+        }
+    }
+}
 
 impl std::fmt::Display for Protocol {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
+    }
+}
+
+impl std::fmt::Display for Protocols {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} to {}", self.oldest, self.newest)
     }
 }
 
@@ -23,30 +86,20 @@ pub enum HandshakeError {
     Send(#[from] SendError),
     #[error("receive the desktop service greeting")]
     Receive(#[from] ReceiveError),
-    #[error("the desktop service speaks version {theirs}, this program speaks {ours}")]
-    Version { ours: Protocol, theirs: Protocol },
+    #[error("the desktop service speaks versions {theirs}, this program speaks {ours}")]
+    Version { ours: Protocols, theirs: Protocols },
     #[error("create a desktop service challenge")]
     Challenge(#[from] getrandom::Error),
     #[error("the other end does not hold the ticket for this desktop connection")]
     Ticket,
 }
 
-fn check(theirs: Protocol) -> Result<(), HandshakeError> {
-    if theirs == PROTOCOL {
-        Ok(())
-    } else {
-        Err(HandshakeError::Version {
-            ours: PROTOCOL,
-            theirs,
-        })
-    }
-}
-
 pub async fn greet(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin + Send),
-) -> Result<(), HandshakeError> {
-    send(stream, &PROTOCOL).await?;
-    check(receive(stream).await?)
+) -> Result<Met, HandshakeError> {
+    let ours = Greeting::ours();
+    send(stream, &ours).await?;
+    ours.meet(receive(stream).await?)
 }
 
 pub async fn open_link(
@@ -80,3 +133,7 @@ pub async fn accept_link(
         Err(HandshakeError::Ticket)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/ipc/handshake.rs"]
+mod tests;

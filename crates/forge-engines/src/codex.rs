@@ -911,7 +911,8 @@ fn thread_params(turn: &Turn) -> (&'static str, Value) {
     for (name, url) in &turn.launch.gateway_mcp {
         let server = format!("mcp_servers.{name}");
         settings.insert(format!("{server}.url"), json!(url));
-        let timeout_sec = if name == crate::BROWSER_MCP { 660 } else { 600 };
+        let waits_for_people = [crate::BROWSER_MCP, crate::COMPUTER_MCP].contains(&name.as_str());
+        let timeout_sec = if waits_for_people { 660 } else { 600 };
         settings.insert(format!("{server}.tool_timeout_sec"), json!(timeout_sec));
     }
     let mut params = json!({

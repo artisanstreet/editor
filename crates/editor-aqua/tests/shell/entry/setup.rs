@@ -453,6 +453,92 @@ fn an_approved_sign_in_finishes_without_waiting_for_another_input() {
     });
 }
 
+struct Assistant {
+    requests: Vec<aqua_protocol::A11yActionRequest>,
+}
+
+impl aqua::AccessSink for Assistant {
+    fn needs_snapshot(&self) -> bool {
+        false
+    }
+
+    fn apply(&mut self, _update: &aqua_protocol::AccessTreeUpdate) {}
+
+    fn drain_actions(&mut self) -> Vec<aqua_protocol::A11yActionRequest> {
+        std::mem::take(&mut self.requests)
+    }
+}
+
+#[test]
+fn an_address_filled_in_by_an_accessibility_tool_is_kept_and_shown() {
+    use crate::core::EntryGate;
+    use crate::shell::application::ShellApplication;
+    use aqua_protocol::{A11yAction, A11yActionData, A11yActionRequest};
+    use test_support::editor::shell::{headless, window_id};
+    let stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut app = ShellApplication::new(
+        crate::core::EditorFiles {
+            dir: stub.directory.path().to_owned(),
+        },
+        crate::shell::host::ShellResources::new(1.0).unwrap(),
+        crate::shell::root::RootViews::default(),
+    );
+    app.shell.core = stub.core;
+    app.initial = None;
+    app.notifications_start = crate::shell::application::NotificationStart::Disabled;
+    app.shell.core.account_mut().sign_out();
+    wait_until("the account to sign out", LIVENESS, || {
+        app.shell.drain(true, app.ui.ui_mut());
+        matches!(app.shell.core.entry_gate(), EntryGate::SignedOut)
+    });
+    app.shell.entry.setup.page = Page::SignIn;
+    let mut runtime = headless(aqua::prelude::ObservedWindowState::new(
+        window_id(),
+        "Editor".into(),
+        aqua::prelude::WindowOptions::default().inner_size,
+    ));
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui.ui_mut().layout().unwrap();
+    let field = {
+        let tree = app.ui.ui().tree();
+        let fields: Vec<_> = tree
+            .traverse()
+            .into_iter()
+            .filter(|node| !tree.is_access_hidden(*node) && tree.editor_snapshot(*node).is_some())
+            .collect();
+        assert_eq!(
+            fields.len(),
+            1,
+            "one field is offered to accessibility tools"
+        );
+        fields[0]
+    };
+    runtime.attach_access(
+        window_id(),
+        Box::new(Assistant {
+            requests: vec![A11yActionRequest {
+                node: field,
+                action: A11yAction::SetValue,
+                data: A11yActionData::Value("someone@example.com".into()),
+            }],
+        }),
+    );
+    runtime.drain_access_actions(&mut app, window_id());
+    app.ui.ui_mut().layout().unwrap();
+    let email = &app.shell.entry.controller.sign_in.email;
+    assert_eq!(email.borrow().text(), "someone@example.com");
+    assert!(
+        app.ui
+            .ui()
+            .tree()
+            .traverse()
+            .into_iter()
+            .filter_map(|node| app.ui.ui().tree().editor_snapshot(node))
+            .any(|shown| shown.text == "someone@example.com"),
+        "the field shows the address"
+    );
+}
+
 #[test]
 fn the_welcome_gives_way_to_the_account_choice_without_input() {
     use std::time::Duration;

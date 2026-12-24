@@ -5,7 +5,7 @@ use super::{
     view::ViewAction,
 };
 use aqua_ui::element::Element;
-use artisan_api::desktop::{Chord, LayoutKeys, Limit, Preferences, Quality, SETTINGS_KEY};
+use artisan_api::desktop::{Chord, LayoutKeys, Limit, Preferences, Quality, SETTINGS_KEY, Touch};
 use editor_core::Core;
 use editor_ui::{
     kit::ButtonTone,
@@ -29,6 +29,7 @@ pub enum Action {
     Bandwidth(Limit),
     Actual(bool),
     Keyboard(LayoutKeys),
+    Touch(Touch),
     Record,
     Cancel,
     Remove(Chord),
@@ -77,6 +78,7 @@ impl SettingsController {
             Action::Bandwidth(limit) => prefs.limit = limit,
             Action::Actual(actual) => prefs.actual = actual,
             Action::Keyboard(keyboard) => prefs.keyboard = keyboard,
+            Action::Touch(touch) => prefs.touch = touch,
             Action::Remove(source) => prefs.bindings.retain(|(from, _)| *from != source),
         }
         self.save_desktops(core, &prefs);
@@ -175,6 +177,7 @@ pub struct Controls {
     limit: Dropdown<Limit>,
     size: Dropdown<bool>,
     keyboard: Dropdown<LayoutKeys>,
+    touch: Dropdown<Touch>,
 }
 
 impl Default for Controls {
@@ -219,6 +222,12 @@ impl Default for Controls {
                 ],
                 Action::Keyboard,
             ),
+            touch: Dropdown::new(
+                "settings-desktop-touch",
+                "Touch",
+                &[(Touch::Direct, "Direct"), (Touch::Trackpad, "Trackpad")],
+                Action::Touch,
+            ),
         }
     }
 }
@@ -229,12 +238,13 @@ impl Controls {
         prefs: &Preferences,
         theme: &ArtisanTheme,
         emit: &Rc<dyn Fn(ViewAction)>,
-    ) -> [Popup; 4] {
+    ) -> [Popup; 5] {
         [
             self.quality.popup(prefs.quality, theme, emit),
             self.limit.popup(prefs.limit, theme, emit),
             self.size.popup(prefs.actual, theme, emit),
             self.keyboard.popup(prefs.keyboard, theme, emit),
+            self.touch.popup(prefs.touch, theme, emit),
         ]
     }
 
@@ -264,6 +274,11 @@ impl Controls {
                 .state
                 .borrow()
                 .advance_edges(ui, theme, reduced, now)
+            || self
+                .touch
+                .state
+                .borrow()
+                .advance_edges(ui, theme, reduced, now)
     }
 }
 
@@ -279,6 +294,7 @@ pub(super) fn page(
     let limit = controls.limit.trigger(prefs.limit, theme, actions);
     let scale = controls.size.trigger(prefs.actual, theme, actions);
     let keys = controls.keyboard.trigger(prefs.keyboard, theme, actions);
+    let touch = controls.touch.trigger(prefs.touch, theme, actions);
     let picture = match prefs.quality {
         Quality::Clarity => "Lossless text and colour at up to 60 fps.",
         Quality::Balanced => "Up to 90 fps. Moving areas sharpen when they stop.",
@@ -287,14 +303,16 @@ pub(super) fn page(
     };
     let keyboard = match prefs.keyboard {
         LayoutKeys::Familiar => {
-            "Type with your layout. On a Mac, Ctrl sends Command outside terminals."
+            "Type with your layout. Shortcuts follow this device, so Ctrl + C sends Command + C to a Mac."
         }
-        LayoutKeys::Native => "Type with your layout. On a Mac, the Windows key sends Command.",
+        LayoutKeys::Native => {
+            "Type with your layout. Ctrl, Alt and the Windows or Command key are sent unchanged."
+        }
         LayoutKeys::Physical => "Send key presses using the remote computer’s keyboard layout.",
-        LayoutKeys::Custom => "Use the shortcuts you define below. Other keys use Native mode.",
+        LayoutKeys::Custom => "Use the shortcuts you define below. Other keys are sent unchanged.",
     };
     let size = if prefs.actual {
-        "Show pixels one to one. Drag with the middle mouse button to pan."
+        "Show pixels one to one. Drag with the middle mouse button, or pinch and drag with two fingers, to pan."
     } else {
         "Show the whole screen at its original aspect ratio."
     };
@@ -328,13 +346,29 @@ pub(super) fn page(
         ),
         Section::rows(
             "Input",
-            vec![Row::described(
-                "Keyboard",
-                "layout familiar native physical custom",
-                keyboard,
-                Detail::WhenMatched,
-                Some(keys),
-            )],
+            vec![
+                Row::described(
+                    "Keyboard",
+                    "layout familiar native physical custom",
+                    keyboard,
+                    Detail::WhenMatched,
+                    Some(keys),
+                ),
+                Row::described(
+                    "Touch",
+                    "finger tablet phone direct trackpad pointer",
+                    match prefs.touch {
+                        Touch::Direct => {
+                            "Tap what you want to click. Hold for a right click, and scroll or zoom with two fingers."
+                        }
+                        Touch::Trackpad => {
+                            "Slide anywhere to move the pointer. Tap to click, and hold to drag."
+                        }
+                    },
+                    Detail::WhenMatched,
+                    Some(touch),
+                ),
+            ],
         ),
     ];
     if prefs.keyboard == LayoutKeys::Custom {

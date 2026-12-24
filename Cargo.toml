@@ -28,6 +28,7 @@ members = [
     "crates/editor-assets",
     "crates/editor-audio",
     "crates/forge",
+    "crates/forge-computer",
     "crates/forge-content",
     "crates/forge-browser",
     "crates/forge-desktop",
@@ -41,6 +42,7 @@ members = [
     "crates/workspace-hack",
 ]
 exclude = [
+    "computer-helper",
     "vendor/mermaid-rs-renderer",
 ]
 resolver = "3"
@@ -78,6 +80,7 @@ editor-speech = { path = "crates/editor-speech" }
 editor-sources = { path = "crates/editor-sources" }
 editor-ui = { path = "crates/editor-ui" }
 forge-browser = { path = "crates/forge-browser" }
+forge-computer = { path = "crates/forge-computer" }
 forge-content = { path = "crates/forge-content" }
 forge-desktop = { path = "crates/forge-desktop" }
 forge-engines = { path = "crates/forge-engines" }

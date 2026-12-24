@@ -183,6 +183,22 @@ fn a_crashing_helper_is_restarted_a_few_times_and_then_reported() {
 }
 
 #[test]
+fn a_helper_that_ends_at_every_lock_screen_is_always_replaced() {
+    let mut core = core(active("1"));
+    let mut helper = launched(&attach(&mut core, HelperRole::Screen)).expect("a helper starts");
+    for _ in 0..5 {
+        ready(&mut core, helper);
+        core.accept(Input::SeatChanged(session(
+            "1",
+            SessionScene::Locked { account: owner() },
+        )));
+        helper = launched(&core.accept(Input::HelperGone { helper })).expect("it is replaced");
+        ready(&mut core, helper);
+        core.accept(Input::SeatChanged(active("1")));
+    }
+}
+
+#[test]
 fn forge_can_only_tighten_access_while_an_administrator_can_allow_unattended_use() {
     let mut core = core(active("1"));
     let loosen = BrokerRequest::SetAccess(Access::Unattended);

@@ -1,6 +1,5 @@
 mod view;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) use view::{body, frame};
 
 use crate::core::{Artwork, Core, ForgePath, HostId, HostInstance, Screen, SettingsPage};
@@ -55,7 +54,6 @@ enum Action {
 #[derive(Clone, Copy)]
 enum Destination {
     Thread,
-    #[cfg(not(target_arch = "wasm32"))]
     Desktop,
 }
 
@@ -80,7 +78,6 @@ impl Grid {
                             host,
                             project: None,
                         },
-                        #[cfg(not(target_arch = "wasm32"))]
                         Destination::Desktop => Screen::RemoteDesktop { host },
                     });
                 }
@@ -102,18 +99,12 @@ impl Grid {
             .iter()
             .map(|computer| view::card(theme, computer, picture.clone(), &self.action))
             .collect::<Vec<_>>();
-        let note = if cfg!(target_arch = "wasm32") {
-            Some("To control a remote desktop, open Computers in the native Artisan Editor app.")
-        } else if computers
+        let note = computers
             .iter()
             .any(|computer| computer.connection.unsupported())
-        {
-            Some(
+            .then_some(
                 "Remote desktop needs a signed-in Windows or Wayland desktop, or an Apple silicon Mac with Artisan Screen.",
-            )
-        } else {
-            None
-        };
+            );
         view::page(theme, width, cards, &self.action, note)
     }
 
@@ -122,7 +113,7 @@ impl Grid {
             match crate::frame::imprint::load(assets, Artwork::CherryBlossom) {
                 Ok(image) => self.picture = Some(image),
                 Err(error) => {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not show the computer artwork")
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not show the computer artwork");
                 }
             }
         }

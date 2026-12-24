@@ -1029,6 +1029,68 @@ async fn an_agent_drives_a_browser_paired_with_another_machine_of_its_account() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_uses_the_apps_of_the_computer_it_names() {
+    use forge_mcp::ToolSet as _;
+
+    let caller = artisan_api::ThreadId::new();
+    let (desktop, mut running) = parked_desktop();
+    let machines = linked_machines(
+        desktop,
+        test_app(),
+        artisan_api::EngineId::Claude,
+        caller.clone(),
+    )
+    .await;
+    machines
+        .desktop
+        .hub
+        .send_message(
+            &caller,
+            artisan_api::SendMessage {
+                draft: None,
+                id: artisan_api::ItemId::new(),
+                text: "Open the invoice".to_owned(),
+                images: Vec::new(),
+                config: None,
+                steer: artisan_api::Steer::Queue,
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, running.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let set = forge_computer::ComputerMcp::new(
+        machines.desktop.hub.clone(),
+        forge_computer::Computers::in_wsl(
+            Arc::new(crate::desktop::place::WindowsComputer::named("Office")),
+            machines.reach.clone(),
+        ),
+    );
+    for (host, expected) in [
+        (
+            serde_json::json!({"host": "mac mini"}),
+            "Mac mini: This Forge runs inside WSL",
+        ),
+        (
+            serde_json::json!({}),
+            "To use apps on Office, Artisan must be installed on Windows itself",
+        ),
+        (
+            serde_json::json!({"host": "Studio"}),
+            "No computer is called \"Studio\"",
+        ),
+    ] {
+        let refused = set.call(&caller, "windows", host).await.unwrap_err();
+        let forge_mcp::Failure::Refused(message) = forge_mcp::ToolError::failure(&refused) else {
+            panic!("expected a refusal the agent can read, got {refused:?}");
+        };
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
 fn replaying_mini(
     caller: &artisan_api::ThreadId,
 ) -> (crate::routes::App, test_support::replay::ReplayingEngine) {

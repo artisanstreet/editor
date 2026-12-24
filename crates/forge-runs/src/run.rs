@@ -1407,7 +1407,6 @@ pub(crate) async fn prepare(
         );
         let gateway = hub
             .gateway_pass(&thread.id)
-            .await
             .map_err(|source| PrepareError::Gateway(Box::new(source)))?;
         for (name, url) in gateway.servers() {
             forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
@@ -1868,6 +1867,7 @@ async fn apply(
                     ItemKind::Image {
                         blob,
                         caption: caption.map(Into::into),
+                        source: artisan_api::ImageSource::Reply,
                     },
                 ),
                 Err(ImageFailure::Unkeepable(unkeepable)) => {

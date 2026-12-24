@@ -10,7 +10,7 @@ use desktop_service::ipc::{Account, Withdrawal};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, time::Instant};
 
-pub use client::{Link, LinkError};
+pub use client::{Interest, Link, LinkError};
 pub use message::Ask;
 #[cfg(any(feature = "platform", test))]
 pub(super) use message::HelperSight;

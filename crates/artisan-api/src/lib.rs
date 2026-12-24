@@ -61,6 +61,7 @@ pub use failure::{
 };
 pub use ids::{BlobHash, DeviceId, ItemId, ProjectId, RunId, Seq, ThreadId};
 pub use image::{Edge, ImageSize, MAX_MESSAGE_IMAGES};
+pub use item::ImageSource;
 pub use item::{
     AgentAction, Approval, ApprovalRequest, Decision, ErrorKind, FileChange, FileOp, Item,
     ItemKind, McpServerIssue, McpServerOrigin, McpServerProblem, MessageDirection, ModelSwitch,

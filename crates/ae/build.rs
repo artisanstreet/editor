@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     artisan_payload::embed("ARTISAN_FORGE_PAYLOAD", "forge.gz")?;
+    artisan_payload::embed("ARTISAN_DESKTOP_PAYLOAD", "desktop.gz")?;
     let root = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR")
             .expect("invariant: cargo sets CARGO_MANIFEST_DIR for every build script"),
@@ -28,6 +29,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "notices/forge.txt",
             "notices/aws-lc-LICENSE.txt",
             "notices/fff-MIT.txt",
+            "notices/computer.txt",
+            "notices/cua-MIT.txt",
+            "notices/cua-driver-THIRD-PARTY.md",
         ]),
     )?;
     build_info::emit();

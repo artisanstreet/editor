@@ -1,0 +1,42 @@
+[package]
+name = "artisan-computer"
+version = "0.0.5"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+autotests = false
+description = "Reads and controls the apps on a signed-in desktop for agents, on top of cua-driver. Started by the desktop helper, spoken to over standard input and output."
+
+[workspace]
+
+[dependencies]
+async-trait = "0.1"
+cua-driver-sdk = { git = "https://github.com/trycua/cua", rev = "7146d0d8ae3869bc5ddff8738603231f3a50bcbc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+zune-core = "=0.5.1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Security", "Win32_System_StationsAndDesktops", "Win32_System_Threading"] }
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+let_underscore_must_use = "deny"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+
+[profile.dev]
+debug = 0

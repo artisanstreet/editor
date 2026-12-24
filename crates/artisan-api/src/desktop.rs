@@ -237,6 +237,26 @@ pub struct Preferences {
     pub bindings: Vec<(Chord, Chord)>,
     pub limit: Limit,
     pub actual: bool,
+    #[serde(skip_serializing_if = "Touch::is_direct")]
+    pub touch: Touch,
+}
+
+#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum Touch {
+    #[default]
+    Direct,
+    Trackpad,
+}
+
+impl Touch {
+    #[must_use]
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes the field by reference when it decides whether to skip it"
+    )]
+    pub const fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]

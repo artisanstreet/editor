@@ -5,7 +5,7 @@ use super::{
 use crate::shared::{clipboard::ClipboardItem, held::Action};
 use artisan_api::desktop::shared::{
     CaptureFailure, ClipboardCommand, ClipboardFailure, Cursor, DecodeError, EncodeError,
-    EntryFailure, Envelope, Host, InputFailure, Obstacle, ParticipantId, Setup, Stage,
+    EntryFailure, Envelope, Host, InputFailure, Obstacle, ParticipantId, Setup, Stage, Upkeep,
 };
 use desktop_service::{
     ipc::{
@@ -22,11 +22,13 @@ use std::{
 };
 use tokio::{
     io::{ReadHalf, WriteHalf, split},
-    sync::{mpsc, oneshot, watch},
+    sync::{Notify, mpsc, oneshot, watch},
     time::{Instant, timeout},
 };
 
 const RETRY: Duration = Duration::from_secs(2);
+const RETRY_AT_MOST: Duration = Duration::from_mins(2);
+const HEALTHY: Duration = Duration::from_mins(1);
 const ANSWER: Duration = Duration::from_secs(10);
 const QUEUE: usize = 64;
 
@@ -71,6 +73,49 @@ struct Shared {
 
 pub struct Link {
     shared: Arc<Shared>,
+    interest: Interest,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Interest(Arc<Notify>);
+
+impl Interest {
+    pub fn show(&self) {
+        self.0.notify_one();
+    }
+
+    async fn shown(&self) {
+        self.0.notified().await;
+    }
+}
+
+struct Redial {
+    pause: Duration,
+}
+
+impl Redial {
+    const fn new() -> Self {
+        Self { pause: RETRY }
+    }
+
+    fn lasted(&mut self, connection: Duration) {
+        if connection >= HEALTHY {
+            self.pause = RETRY;
+        }
+    }
+
+    async fn wait(&mut self, interest: &Interest) {
+        let ended = Instant::now();
+        tokio::select! {
+            () = tokio::time::sleep(self.pause) => {
+                self.pause = self.pause.saturating_mul(2).min(RETRY_AT_MOST);
+            }
+            () = interest.shown() => {
+                tokio::time::sleep_until(ended + RETRY).await;
+                self.pause = RETRY;
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for Link {
@@ -232,9 +277,17 @@ async fn attend<C: Connector>(
         Ok(stream) => stream,
         Err(error) => return LinkError::Connect(Box::new(error)),
     };
-    if let Err(error) = greet(&mut stream).await {
-        return error.into();
-    }
+    let met = match greet(&mut stream).await {
+        Ok(met) => met,
+        Err(error) => return error.into(),
+    };
+    shared.facts.send_modify(|facts| {
+        facts.host.upkeep = if met.same_release() {
+            Upkeep::Current
+        } else {
+            Upkeep::UpdateLater
+        };
+    });
     let role = HelperRole::Screen;
     if let Err(error) = send(&mut stream, &BrokerRequest::Attach { role }).await {
         return error.into();
@@ -289,7 +342,7 @@ async fn attend<C: Connector>(
                         answer_attention(shared, true);
                     }
                     ForgeMessage::Reply(BrokerReply::Refused(
-                        refusal @ BrokerRefusal::NotOwner,
+                        refusal @ (BrokerRefusal::NotOwner | BrokerRefusal::UnrecognizedForge),
                     )) => return refusal.into(),
                     ForgeMessage::Reply(BrokerReply::Refused(refusal)) => {
                         tracing::warn!(error = %diagnostics::chain(&refusal), "the desktop service refused a request");
@@ -326,14 +379,22 @@ impl Link {
             broker,
         });
         let weak = Arc::downgrade(&shared);
+        let interest = Interest::default();
+        let noticed = interest.clone();
         tokio::spawn(async move {
+            let mut redial = Redial::new();
             while let Some(shared) = weak.upgrade() {
+                let began = Instant::now();
                 let error = attend(&connector, &shared, &mut requests).await;
+                redial.lasted(began.elapsed());
                 tracing::info!(error = %diagnostics::chain(&error), "the desktop service connection ended");
                 shared.hang_up();
                 shared.wiring().attention.clear();
                 shared.setup(match error {
-                    LinkError::Greet(HandshakeError::Version { .. }) => Setup::ServiceOutdated,
+                    LinkError::Greet(HandshakeError::Version { .. })
+                    | LinkError::Refused(BrokerRefusal::UnrecognizedForge) => {
+                        Setup::ServiceOutdated
+                    }
                     LinkError::Connect(_)
                     | LinkError::Greet(_)
                     | LinkError::Send(_)
@@ -344,10 +405,15 @@ impl Link {
                 });
                 shared.moving(Withdrawal::SeatChanging);
                 drop(shared);
-                tokio::time::sleep(RETRY).await;
+                redial.wait(&noticed).await;
             }
         });
-        Self { shared }
+        Self { shared, interest }
+    }
+
+    #[must_use]
+    pub fn interest(&self) -> Interest {
+        self.interest.clone()
     }
 
     async fn question(

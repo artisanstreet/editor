@@ -118,6 +118,7 @@ fn start(access: Access, admission: Option<Admission>, stalled: bool) -> Setting
         host: Host {
             platform: HostPlatform::Windows,
             setup: Setup::Ready { access },
+            upkeep: artisan_api::desktop::shared::Upkeep::Current,
             capabilities: Vec::new(),
         },
         session: Session::Account(Account::new("sander")),

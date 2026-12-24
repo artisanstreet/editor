@@ -2,8 +2,6 @@
 
 #[cfg(not(unix))]
 mod restart;
-#[cfg(target_os = "macos")]
-mod screen;
 
 use artisan_paths::App;
 use clap::Parser;
@@ -33,12 +31,6 @@ const LOG_LIMIT: diagnostics::Limit = diagnostics::Limit {
 #[derive(Parser)]
 #[command(name = "forge", version = LONG_VERSION, about = "Artisan Forge")]
 struct Cli {
-    #[cfg(target_os = "macos")]
-    #[arg(
-        long,
-        help = "Install Artisan Screen for paired Editors and request macOS permissions"
-    )]
-    install_screen: bool,
     #[arg(
         long,
         value_name = "DIR",
@@ -78,16 +70,6 @@ struct Cli {
 
 fn main() -> std::process::ExitCode {
     let mut cli = Cli::parse();
-    #[cfg(target_os = "macos")]
-    if cli.install_screen {
-        return match screen::install() {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(error) => {
-                report(format_args!("{}", diagnostics::chain(&error)));
-                std::process::ExitCode::FAILURE
-            }
-        };
-    }
     if cli.schema_version {
         use std::io::Write as _;
         let version = serde_json::to_string(&forge_store::admin::StorageVersion::this_forge())
@@ -256,6 +238,14 @@ enum PlatformError {
 #[cfg(not(unix))]
 #[derive(Debug, thiserror::Error)]
 enum PlatformError {
+    #[error("create the data folder {}", path.display())]
+    DataFolder {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("wait for the previous Forge to stop")]
+    Previous(#[from] forge_store::WaitForDataError),
     #[error("read the address Forge listens on")]
     Address(#[source] std::io::Error),
     #[error(transparent)]
@@ -410,6 +400,26 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
 }
 
 #[cfg(not(unix))]
+const PREVIOUS_FORGE_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(not(unix))]
+fn wait_for_the_previous_forge(data: &std::path::Path) -> Result<(), PlatformError> {
+    std::fs::create_dir_all(data).map_err(|source| PlatformError::DataFolder {
+        path: data.to_owned(),
+        source,
+    })?;
+    let patience = forge_store::Patience::system(PREVIOUS_FORGE_GRACE);
+    let lock = forge_store::DataLock::acquire_waiting(data, &patience, || {
+        tracing::info!(
+            grace = ?PREVIOUS_FORGE_GRACE,
+            "the previous Forge is still stopping; waiting for it"
+        );
+    })?;
+    drop(lock);
+    Ok(())
+}
+
+#[cfg(not(unix))]
 async fn serve_recorded(
     config: forge_http::ServeConfig,
     stop: impl Future<Output = ()>,
@@ -418,6 +428,7 @@ async fn serve_recorded(
     let stop_file = config.data_dir.join("forge.stop");
     let pid_file = config.data_dir.join("forge.pid");
     let own = std::process::id();
+    wait_for_the_previous_forge(&config.data_dir)?;
     let forge = forge_http::start(config).await?;
     let stop_watch = StopWatch::start(&stop_file)?;
     let watcher = match restart::watch(own, restart) {

@@ -396,6 +396,7 @@ pub struct HostData {
     notifications: connection::NotificationSource,
     pub forge_version: Option<String>,
     pub desktop: artisan_api::desktop::Support,
+    pub desktop_place: artisan_api::desktop::shared::Place,
     checkpoint: snapshot::Checkpoint,
     activity: Option<artisan_api::Activity>,
     pub platform: artisan_api::platform::Platform,
@@ -518,6 +519,7 @@ impl HostData {
             notifications: connection::NotificationSource::Editor,
             forge_version: None,
             desktop: artisan_api::desktop::Support::Unreported,
+            desktop_place: artisan_api::desktop::shared::Place::Unreported,
             checkpoint: snapshot::Checkpoint::Empty,
             activity: None,
             platform: artisan_api::platform::Platform::Unreported,
@@ -1330,6 +1332,7 @@ impl HostData {
     fn install_metadata(&mut self, state: artisan_api::State) {
         self.forge_version = Some(state.forge_version);
         self.desktop = state.desktop;
+        self.desktop_place = state.desktop_place;
         self.platform = state.platform;
         self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
         self.settings.replace(state.settings, state.head);

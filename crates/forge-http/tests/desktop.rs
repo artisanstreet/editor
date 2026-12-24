@@ -1,48 +1,33 @@
-use super::{Access, handle};
+use super::{Access, Entry};
 use crate::core::{RelayPeer, RemoteDesktop};
 use crate::routes::TunnelAuth;
-use artisan_api::{
-    DeviceId,
-    desktop::{Failure, Reply, Request},
-};
-use axum::{Extension, Json};
+use axum::Extension;
 
-#[tokio::test]
-async fn hosted_or_unknown_routes_require_an_explicit_grant_even_for_existing_sessions() {
-    for (grant, restricted) in [
-        (None, true),
+#[test]
+fn hosted_or_unknown_routes_require_an_explicit_grant() {
+    let tunnel = Extension(TunnelAuth {
+        account: "viewer".into(),
+    });
+    for (tunnel, grant, expected) in [
+        (Some(&tunnel), None, Entry::PlanRequired),
         (
+            Some(&tunnel),
             Some(Access::for_tunnel(true, RemoteDesktop::Excluded)),
-            true,
+            Entry::PlanRequired,
         ),
         (
+            Some(&tunnel),
             Some(Access::for_tunnel(true, RemoteDesktop::Included)),
-            false,
+            Entry::Allowed,
         ),
         (
+            Some(&tunnel),
             Some(Access::for_tunnel(false, RemoteDesktop::Excluded)),
-            false,
+            Entry::Allowed,
         ),
+        (None, None, Entry::Allowed),
     ] {
-        let Json(reply) = handle(
-            Extension(DeviceId::new()),
-            Some(Extension(TunnelAuth {
-                account: "viewer".into(),
-            })),
-            grant.map(Extension),
-            Json(Request::Close {
-                session: "missing".into(),
-            }),
-        )
-        .await;
-        if restricted {
-            assert!(matches!(reply, Reply::Failed(Failure::PlusRequired)));
-        } else {
-            assert!(matches!(
-                reply,
-                Reply::Failed(Failure::Unsupported | Failure::Expired)
-            ));
-        }
+        assert_eq!(Access::entry(tunnel, grant.map(Extension)), expected);
     }
 }
 

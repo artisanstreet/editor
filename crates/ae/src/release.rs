@@ -1,8 +1,10 @@
 use crate::bundle;
+use crate::desktop::ARCHIVE;
 use crate::ui::Progress;
 use artisan_paths::App;
 use artisan_paths::launcher::BUNDLE as MAC_APP;
 use base64::Engine as _;
+use desktop_service::broker::admission::RELEASE_KEY;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -10,13 +12,10 @@ use std::time::Duration;
 
 pub(crate) const DEFAULT_FEED: &str =
     "https://github.com/artisanstreet/editor/releases/latest/download/release.json";
-const MANIFEST: &str = "release.json";
+pub(crate) const MANIFEST: &str = "release.json";
+pub(crate) const MANIFEST_SIGNATURE: &str = "release.json.sig";
+pub(crate) const SIGNED_RELEASE: &str = "ARTISAN_SIGNED_RELEASE";
 pub(crate) const RELEASES: &str = "https://github.com/artisanstreet/editor/releases/";
-
-const PUBLIC_KEY_HEX: &str = match option_env!("ARTISAN_RELEASE_PUBLIC_KEY_HEX") {
-    Some(key) => key,
-    None => "400a4b35cffdfa088227b9824176affb37b807fb26eb3c59b48ae56fbf5e4d8b",
-};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Manifest {
@@ -367,8 +366,78 @@ pub(crate) async fn fetch_artifact(
     Ok((file, hex::encode(hasher.finalize())))
 }
 
+#[derive(Debug)]
+struct Signed {
+    manifest: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SignedReleaseError {
+    #[error("read {}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("write {}", path.display())]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("read Artisan's release key")]
+    Key(#[from] ReleaseKeyError),
+    #[error("verify the release in {}", folder.display())]
+    Signature {
+        folder: PathBuf,
+        #[source]
+        source: SignatureError,
+    },
+}
+
+impl Signed {
+    fn read(folder: &Path, key: &ed25519_dalek::VerifyingKey) -> Result<Self, SignedReleaseError> {
+        let read = |name: &str| {
+            let path = folder.join(name);
+            std::fs::read(&path).map_err(|source| SignedReleaseError::Read { path, source })
+        };
+        let signed = Self {
+            manifest: read(MANIFEST)?,
+            signature: read(MANIFEST_SIGNATURE)?,
+        };
+        verify_signature(&signed.manifest, &signed.signature, key).map_err(|source| {
+            SignedReleaseError::Signature {
+                folder: folder.to_owned(),
+                source,
+            }
+        })?;
+        Ok(signed)
+    }
+
+    fn write(&self, folder: &Path) -> Result<(), SignedReleaseError> {
+        for (name, bytes) in [
+            (MANIFEST, &self.manifest),
+            (MANIFEST_SIGNATURE, &self.signature),
+        ] {
+            let path = folder.join(name);
+            std::fs::write(&path, bytes)
+                .map_err(|source| SignedReleaseError::Write { path, source })?;
+        }
+        Ok(())
+    }
+}
+
+fn keep_signed_release(dest: &Path) -> Result<(), SignedReleaseError> {
+    match std::env::var_os(SIGNED_RELEASE) {
+        Some(folder) => Signed::read(Path::new(&folder), &release_key()?)?.write(dest),
+        None => Ok(()),
+    }
+}
+
 pub(crate) struct Feed {
     manifest: Manifest,
+    signed: Signed,
     source: Source,
     assets: Source,
     http: reqwest::Client,
@@ -570,6 +639,8 @@ pub(crate) enum UnpackError {
     Runnable(#[from] MakeRunnableError),
     #[error("a release feed installs through its own installer")]
     Feed,
+    #[error(transparent)]
+    Signed(#[from] SignedReleaseError),
     #[error("find this ae")]
     CurrentExe(#[source] std::io::Error),
     #[error("write {}", path.display())]
@@ -625,7 +696,7 @@ async fn resolve_signed(
         });
     }
     let assets = source.immutable(&manifest.version)?;
-    let signature = fetch(&http, &assets, &format!("{MANIFEST}.sig"), &limits).await?;
+    let signature = fetch(&http, &assets, MANIFEST_SIGNATURE, &limits).await?;
     verify_signature(&raw, &signature, key).map_err(|error| ResolveError::Signature {
         from: source.argument(),
         source: error,
@@ -641,6 +712,10 @@ async fn resolve_signed(
     }
     Ok(Release::Feed(Box::new(Feed {
         manifest,
+        signed: Signed {
+            manifest: raw,
+            signature,
+        },
         source: source.clone(),
         assets,
         http,
@@ -669,10 +744,9 @@ async fn fetch(
 
 fn release_key() -> Result<ed25519_dalek::VerifyingKey, ReleaseKeyError> {
     let key_hex = if cfg!(debug_assertions) {
-        std::env::var("ARTISAN_RELEASE_PUBLIC_KEY_HEX")
-            .unwrap_or_else(|_| PUBLIC_KEY_HEX.to_owned())
+        std::env::var("ARTISAN_RELEASE_PUBLIC_KEY_HEX").unwrap_or_else(|_| RELEASE_KEY.to_owned())
     } else {
-        PUBLIC_KEY_HEX.to_owned()
+        RELEASE_KEY.to_owned()
     };
     let key: [u8; 32] = hex::decode(key_hex.trim())
         .map_err(ReleaseKeyError::Hex)?
@@ -696,6 +770,10 @@ fn verify_signature(
 }
 
 impl Feed {
+    pub(crate) fn write_signed(&self, folder: &Path) -> Result<(), SignedReleaseError> {
+        self.signed.write(folder)
+    }
+
     pub(crate) fn version(&self) -> &str {
         &self.manifest.version
     }
@@ -999,17 +1077,37 @@ impl Release {
         };
         match self {
             Self::Feed(_) => Err(UnpackError::Feed),
-            Self::Local { dir } => copy(&dir.join(os).join(&binary)),
+            Self::Local { dir } => {
+                let from = dir.join(os);
+                copy(&from.join(&binary))?;
+                let desktop = from.join(ARCHIVE);
+                if app == App::Forge && desktop.is_file() {
+                    let to = dest.join(ARCHIVE);
+                    std::fs::copy(&desktop, &to).map_err(|source| UnpackError::Copy {
+                        from: desktop,
+                        to,
+                        source,
+                    })?;
+                }
+                Ok(())
+            }
             Self::Bundled(carried) => match (app, here) {
                 (App::Ae, true) => copy(&std::env::current_exe().map_err(UnpackError::CurrentExe)?),
                 (App::Ae, false) => copy(carried.linux_ae.as_deref().ok_or_else(not_carried)?),
                 (App::Forge, true) => {
-                    bundle::FORGE
-                        .write_program(&target)
-                        .map_err(|source| UnpackError::WriteForge {
+                    bundle::FORGE.write_program(&target).map_err(|source| {
+                        UnpackError::WriteForge {
                             path: target.clone(),
                             source,
-                        })
+                        }
+                    })?;
+                    if bundle::DESKTOP.present() {
+                        let path = dest.join(ARCHIVE);
+                        bundle::DESKTOP
+                            .write(&path)
+                            .map_err(|source| UnpackError::WriteForge { path, source })?;
+                    }
+                    Ok(keep_signed_release(dest)?)
                 }
                 (App::Editor, true) => {
                     let editor = carried.editor.as_ref().ok_or_else(not_carried)?;

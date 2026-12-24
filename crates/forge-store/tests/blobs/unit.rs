@@ -67,6 +67,7 @@ async fn reusing_an_old_blob_refreshes_grace_until_the_new_reference_commits() {
             kind: ItemKind::Image {
                 blob: blob.hash.clone(),
                 caption: None,
+                source: artisan_api::ImageSource::Reply,
             },
         })
         .await

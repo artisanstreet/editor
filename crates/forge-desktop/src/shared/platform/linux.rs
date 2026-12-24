@@ -2,12 +2,16 @@
 pub mod any;
 #[cfg(any(feature = "helper", test))]
 mod choice;
+#[cfg(feature = "compositor")]
+mod compositor;
 #[cfg(feature = "drm")]
 pub mod drm;
 #[cfg(feature = "hyprland")]
 pub mod hyprland;
 #[cfg(feature = "portal")]
 pub mod portal;
+#[cfg(feature = "compositor")]
+mod typing;
 #[cfg(feature = "video")]
 pub mod video;
 #[cfg(feature = "wlroots")]

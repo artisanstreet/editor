@@ -1,5 +1,6 @@
 mod account;
 mod bundle;
+mod desktop;
 mod editor;
 mod engine;
 mod firewall;
@@ -68,6 +69,11 @@ enum Command {
     Forge {
         #[command(subcommand)]
         command: ForgeCommand,
+    },
+    #[command(about = "Remote desktop on this computer: set it up, see it, remove it")]
+    Desktop {
+        #[command(subcommand)]
+        command: Option<desktop::DesktopCommand>,
     },
     #[command(about = "Your Artisan account on this computer: see it, sign in, sign out")]
     Account(account::AccountArgs),
@@ -178,11 +184,7 @@ enum ForgeCommand {
     Restart,
     #[command(about = "Whether Forge runs, its account and engines, and any problems")]
     Status,
-    #[cfg(target_os = "macos")]
-    #[command(
-        about = "Install Artisan Screen and request screen and input permissions on this Mac",
-        hide = true
-    )]
+    #[command(hide = true)]
     InstallScreen,
 }
 
@@ -228,6 +230,9 @@ pub enum EngineCommand {
 }
 
 fn main() -> std::process::ExitCode {
+    if let Some(exit) = desktop::task::requested() {
+        return exit;
+    }
     let cli = match report::parse() {
         Ok(cli) => cli,
         Err(exit) => return exit,
@@ -300,6 +305,8 @@ enum AeError {
     Login(#[from] account::LoginError),
     #[error(transparent)]
     Engine(#[from] engine::EngineError),
+    #[error(transparent)]
+    Desktop(#[from] desktop::DesktopError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -318,19 +325,6 @@ enum ForgeServiceError {
     Stop(#[from] service::StopError),
     #[error(transparent)]
     Restart(#[from] service::RestartError),
-    #[cfg(target_os = "macos")]
-    #[error("the Artisan Screen installer at {binary:?} exited with {status}")]
-    ScreenExit {
-        binary: PathBuf,
-        status: std::process::ExitStatus,
-    },
-    #[cfg(target_os = "macos")]
-    #[error("start the Artisan Screen installer with Forge at {}", binary.display())]
-    InstallScreen {
-        binary: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
 }
 
 fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
@@ -421,6 +415,15 @@ fn execute(command: Command, json: bool) -> Result<report::Reply, AeError> {
             return Ok(Reply::Reported);
         }
         Command::Open { path } => editor::open(path.as_deref())?,
+        Command::Desktop { command } => {
+            return Ok(desktop::run(
+                &command.unwrap_or(desktop::DesktopCommand::Status),
+                json,
+            )?);
+        }
+        Command::Forge {
+            command: ForgeCommand::InstallScreen,
+        } => desktop::install(None)?,
         Command::Forge { command } => {
             forge_service(&command, json)?;
             if matches!(command, ForgeCommand::Status) {
@@ -466,26 +469,8 @@ fn forge_service(command: &ForgeCommand, json: bool) -> Result<(), ForgeServiceE
         None => format!("Forge is running on {address}"),
     };
     match command {
-        #[cfg(target_os = "macos")]
         ForgeCommand::InstallScreen => {
-            use std::os::unix::process::CommandExt as _;
-            let mut command = std::process::Command::new(&binary);
-            command.arg("--install-screen");
-            if json {
-                let status = command
-                    .stdout(std::process::Stdio::null())
-                    .status()
-                    .map_err(|source| ForgeServiceError::InstallScreen {
-                        binary: binary.clone(),
-                        source,
-                    })?;
-                if !status.success() {
-                    return Err(ForgeServiceError::ScreenExit { binary, status });
-                }
-                return Ok(());
-            }
-            let source = command.exec();
-            return Err(ForgeServiceError::InstallScreen { binary, source });
+            unreachable!("invariant: remote desktop setup was handled before Forge's service")
         }
         ForgeCommand::Status => status::forge_status(json),
         ForgeCommand::Start => {
