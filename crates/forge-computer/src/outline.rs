@@ -50,6 +50,8 @@ struct RawText {
     value: Option<String>,
     parent_index: Option<u64>,
     frame: Option<RawArea>,
+    screenshot_frame: Option<RawArea>,
+    enabled: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -206,6 +208,26 @@ fn structural(role: &str) -> bool {
     )
 }
 
+fn usable_by_hand(role: &str) -> bool {
+    matches!(
+        role,
+        "checkbox"
+            | "check box"
+            | "radio button"
+            | "combo box"
+            | "menu item"
+            | "toggle button"
+            | "switch"
+            | "slider"
+            | "link"
+            | "page tab"
+            | "button"
+            | "push button"
+            | "list item"
+            | "option"
+    )
+}
+
 fn filled(text: Option<String>) -> Option<String> {
     text.map(|text| {
         text.chars()
@@ -237,6 +259,13 @@ impl Node {
     const fn parent(&self) -> Option<usize> {
         match self {
             Self::Element { parent, .. } | Self::Text { parent, .. } => *parent,
+        }
+    }
+
+    const fn placed_by_sight(&self) -> bool {
+        match self {
+            Self::Element { element, .. } => element.token.is_empty(),
+            Self::Text { .. } => true,
         }
     }
 
@@ -438,6 +467,29 @@ fn nodes(raw: RawWindow) -> Vec<Node> {
         .chain(raw.observations.into_iter().filter_map(|raw| {
             let role = plain(&raw.role);
             let text = filled(raw.label).or_else(|| filled(raw.value))?;
+            if let Some(area) = raw
+                .screenshot_frame
+                .map(Area::from)
+                .filter(|area| area.seen() && usable_by_hand(&role))
+            {
+                return Some(Node::Element {
+                    parent: place(raw.parent_index, count),
+                    area: raw.frame.map(Area::from),
+                    key: text.clone(),
+                    selected: false,
+                    element: Element {
+                        token: String::new(),
+                        role,
+                        name: Some(text),
+                        content: None,
+                        enabled: raw.enabled != Some(false),
+                        web: false,
+                        pressable: false,
+                        scroller: None,
+                        area: Some(area),
+                    },
+                });
+            }
             Some(Node::Text {
                 parent: place(raw.parent_index, count),
                 area: raw.frame.map(Area::from),
@@ -461,7 +513,7 @@ fn children(nodes: &[Node]) -> (Vec<usize>, HashMap<usize, Vec<usize>>) {
             None => &mut roots,
         };
         let at = match (node, node.area()) {
-            (Node::Text { .. }, Some(area)) => siblings
+            (node, Some(area)) if node.placed_by_sight() => siblings
                 .iter()
                 .position(|sibling| {
                     nodes[*sibling]
@@ -469,7 +521,7 @@ fn children(nodes: &[Node]) -> (Vec<usize>, HashMap<usize, Vec<usize>>) {
                         .is_some_and(|other| read_before(area, other))
                 })
                 .unwrap_or(siblings.len()),
-            (Node::Text { .. } | Node::Element { .. }, _) => siblings.len(),
+            (_, _) => siblings.len(),
         };
         siblings.insert(at, position);
     }
@@ -676,6 +728,13 @@ impl Outline {
         }
     }
 
+    pub(crate) fn holder(&self, token: &str) -> Option<Ref> {
+        self.elements
+            .iter()
+            .find(|(_, element)| element.token == token)
+            .map(|(id, _)| *id)
+    }
+
     pub(crate) fn find(&self, id: Ref) -> Option<&Element> {
         self.elements.get(&id)
     }
@@ -687,7 +746,7 @@ impl Outline {
             .iter()
             .filter(|(_, element)| {
                 element.enabled
-                    && !element.token.is_empty()
+                    && (!element.token.is_empty() || element.area.is_some())
                     && element
                         .name
                         .as_deref()
@@ -699,6 +758,19 @@ impl Outline {
             .collect();
         entries.sort_unstable();
         entries.first().map(|(_, id)| *id)
+    }
+
+    pub(crate) fn open_list(&self, before: &Self) -> Option<Area> {
+        self.elements
+            .iter()
+            .filter(|(id, element)| {
+                before.find(**id).is_none()
+                    && matches!(
+                        element.role.as_str(),
+                        "list" | "list box" | "menu" | "popup menu"
+                    )
+            })
+            .find_map(|(_, element)| element.area)
     }
 
     pub(crate) fn entries_since(&self, before: &Self) -> Vec<&str> {

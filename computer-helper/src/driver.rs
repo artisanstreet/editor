@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use crate::wire::Tool;
 use crate::wire::{Answer, Call, Outcome};
 use cua_driver_sdk::{
     ConfiguredDriverOptions, CuaDriver, CuaDriverSession, DriverAuthorizationAction,
@@ -159,6 +161,13 @@ pub async fn perform(agent: Entered, call: Call) -> Answer {
         text,
         data: Value::Null,
     };
+    #[cfg(target_os = "linux")]
+    if call.tool == Tool::BringToFront {
+        return Answer {
+            id: call.id,
+            outcome: crate::linux::bring(call.arguments.get()).await,
+        };
+    }
     let outcome = match agent {
         Err(text) => failed("session_unavailable", text),
         Ok(session) => match session
@@ -168,6 +177,14 @@ pub async fn perform(agent: Entered, call: Call) -> Answer {
             Ok(result) => settle(result),
             Err(error) => failed("driver_error", crate::chain(&error)),
         },
+    };
+    #[cfg(target_os = "linux")]
+    let outcome = if call.tool == Tool::ListWindows {
+        crate::linux::programs(outcome)
+    } else if call.tool == Tool::GetWindowState {
+        crate::linux::placed(crate::linux::with_open_menus(outcome).await)
+    } else {
+        outcome
     };
     Answer {
         id: call.id,

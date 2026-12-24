@@ -28,6 +28,15 @@ impl Area {
         }
     }
 
+    pub(crate) const fn seen(self) -> bool {
+        self.width >= 1.0 && self.height >= 1.0
+    }
+
+    pub(crate) fn holds(self, spot: Point) -> bool {
+        (self.x..self.x + self.width).contains(&spot.x)
+            && (self.y..self.y + self.height).contains(&spot.y)
+    }
+
     fn within(self, width: f64, height: f64) -> Option<Self> {
         let (left, top) = (self.x.clamp(0.0, width), self.y.clamp(0.0, height));
         let (right, bottom) = (

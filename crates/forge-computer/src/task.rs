@@ -2,9 +2,10 @@ use crate::{
     command::{Button, Direction},
     driver::{Answer, Driver, Gone},
     keys::Chord,
-    screen::Point,
+    screen::{Area, Point},
 };
 use forge_desktop::shared::{Computer, Effect, Ground, TaskFailure};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -22,6 +23,23 @@ pub(crate) enum System {
     Windows,
     Macos,
     Linux,
+}
+
+impl Act {
+    pub(crate) const fn aim(&mut self) -> Option<&mut Aim> {
+        match self {
+            Self::Click { aim, .. }
+            | Self::Scroll { aim, .. }
+            | Self::Type {
+                into: Some(aim), ..
+            } => Some(aim),
+            Self::Type { into: None, .. }
+            | Self::Set { .. }
+            | Self::Keys(_)
+            | Self::Drag { .. }
+            | Self::Menu(_) => None,
+        }
+    }
 }
 
 impl System {
@@ -131,17 +149,21 @@ pub(crate) enum Outcome {
     Incomplete,
     Protected,
     NoSuchMenu(String),
+    NoDirectWay(String),
+    ByHand,
     Refused(String),
 }
 
 fn needs_foreground(system: System, drawn: Drawn, act: &Act) -> bool {
     match (system, act) {
-        (System::Windows, Act::Drag { .. } | Act::Menu(_) | Act::Keys(_)) => true,
+        (System::Windows, Act::Drag { .. } | Act::Menu(_) | Act::Keys(_))
+        | (System::Linux, Act::Menu(_)) => true,
         (System::Windows, Act::Click { button, aim, .. }) => {
             *button != Button::Left || (drawn == Drawn::Web && matches!(aim, Aim::Pixel(_)))
         }
         (System::Windows, Act::Type { into, .. }) => into.is_none(),
         (System::Windows, Act::Scroll { within, .. }) => within.is_none(),
+        (System::Linux, Act::Set { token, .. }) => token.is_empty(),
         (System::Windows, Act::Set { .. }) | (System::Macos | System::Linux, _) => false,
     }
 }
@@ -150,7 +172,7 @@ fn must_keep_the_focus(system: System, next: Next, act: &Act) -> bool {
     match next {
         Next::Anything => false,
         Next::GoesToFocus => {
-            system == System::Windows && matches!(act, Act::Click { .. } | Act::Type { .. })
+            system != System::Macos && matches!(act, Act::Click { .. } | Act::Type { .. })
         }
         Next::ChoosesFromIt => true,
     }
@@ -158,6 +180,35 @@ fn must_keep_the_focus(system: System, next: Next, act: &Act) -> bool {
 
 fn goes_where_the_focus_is(after: Ground, act: &Act) -> bool {
     after == Ground::Foreground && matches!(act, Act::Type { into: None, .. } | Act::Keys(_))
+}
+
+fn goes_by_hand(system: System, act: &Act) -> bool {
+    match (system, act) {
+        (
+            System::Linux,
+            Act::Click {
+                aim:
+                    Aim::Element {
+                        at: Whereabouts::Unknown | Whereabouts::Misreported,
+                        pressable: true,
+                        ..
+                    },
+                button: Button::Left,
+                count: 1,
+            },
+        )
+        | (System::Windows | System::Macos, _) => false,
+        (System::Linux, Act::Set { token, .. }) => token.is_empty(),
+        (
+            System::Linux,
+            Act::Click { .. }
+            | Act::Type { .. }
+            | Act::Keys(_)
+            | Act::Scroll { .. }
+            | Act::Drag { .. }
+            | Act::Menu(_),
+        ) => true,
+    }
 }
 
 const fn needs_a_place(act: &Act) -> bool {
@@ -414,6 +465,7 @@ fn settled(answer: Answer, ground: Ground) -> Result<(Effect, Outcome), TaskFail
                     "type_text_incomplete" => Outcome::Incomplete,
                     "security_prompt_protected" => Outcome::Protected,
                     "menu_path_unavailable" => Outcome::NoSuchMenu(text),
+                    "set_value_unavailable" => Outcome::NoDirectWay(text),
                     "foreground_unavailable" => Outcome::Refused(NO_FOCUS.to_owned()),
                     code if stale(code) => Outcome::Stale,
                     _ => Outcome::Refused(text),
@@ -458,6 +510,49 @@ impl Pilot {
         Ok(())
     }
 
+    fn lend(&self, back_to: u64) {
+        let mut front = self.front();
+        if *front == Front::AsFound {
+            *front = Front::Lent { back_to };
+        }
+    }
+
+    pub(crate) fn lent(&self) -> bool {
+        *self.front() != Front::AsFound
+    }
+
+    pub(crate) fn system(&self) -> System {
+        self.driver.system()
+    }
+
+    pub(crate) async fn face(&self, agent: &str, target: Target) -> Result<Vec<Area>, FaceFailure> {
+        let arguments = json!({ "pid": target.process, "window_id": target.window });
+        match self
+            .driver
+            .call(agent, "bring_to_front", &arguments)
+            .await?
+        {
+            Answer::Done { data, .. } => {
+                if let Some(back_to) = window_before(&data).filter(|back| *back != target.window) {
+                    self.lend(back_to);
+                    tokio::time::sleep(COME_FORWARD).await;
+                }
+                let raised: Raised = serde_json::from_value(data).map_err(|error| {
+                    tracing::warn!(%error, window = target.window, "read what is above a window");
+                    FaceFailure::Stayed
+                })?;
+                Ok(raised.above)
+            }
+            Answer::Failed { code, text, .. } => {
+                tracing::info!(window = target.window, text, "bring a window to the front");
+                Err(match code.as_deref() {
+                    Some("front_needs_sign_in") => FaceFailure::NeedsSignIn(text),
+                    Some(_) | None => FaceFailure::Stayed,
+                })
+            }
+        }
+    }
+
     async fn hand_back(&self, agent: &str, back_to: u64) -> Result<(), TaskFailure> {
         *self.front() = Front::AsFound;
         let arguments = json!({ "pid": 0, "window_id": back_to });
@@ -478,7 +573,7 @@ impl Pilot {
         act: &Act,
         ground: Ground,
     ) -> Result<(Effect, Outcome), TaskFailure> {
-        let (tool, arguments) = order(System::HERE, target, ground, act);
+        let (tool, arguments) = order(self.driver.system(), target, ground, act);
         settled(self.driver.call(agent, tool, &arguments).await?, ground)
     }
 
@@ -496,7 +591,7 @@ impl Pilot {
                     text,
                     into: Some(aim),
                 },
-            ) if System::HERE == System::Macos => {
+            ) if self.driver.system() == System::Macos => {
                 self.type_after_click(agent, target, text, aim).await
             }
             (settled, _) => settled,
@@ -538,6 +633,16 @@ impl Pilot {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum FaceFailure {
+    #[error("This window couldn't be brought to the front, so nothing was sent.")]
+    Stayed,
+    #[error("{0}")]
+    NeedsSignIn(String),
+    #[error(transparent)]
+    Gone(#[from] Gone),
+}
+
 impl From<Gone> for TaskFailure {
     fn from(Gone: Gone) -> Self {
         Self::HelperGone
@@ -554,6 +659,12 @@ enum Front {
 pub(crate) struct Pilot {
     driver: Arc<Driver>,
     front: Mutex<Front>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Raised {
+    #[serde(default)]
+    above: Vec<Area>,
 }
 
 fn window_before(data: &Value) -> Option<u64> {
@@ -603,15 +714,18 @@ impl Computer for Pilot {
                 }
                 let taken = match ground {
                     Ground::Background
-                        if needs_foreground(System::HERE, target.drawn, act)
+                        if needs_foreground(self.driver.system(), target.drawn, act)
                             || goes_where_the_focus_is(*after, act)
-                            || must_keep_the_focus(System::HERE, *next, act) =>
+                            || must_keep_the_focus(self.driver.system(), *next, act) =>
                     {
                         Err(TaskFailure::NeedsForeground)
                     }
                     Ground::Background => self.take(agent, *target, act, ground).await,
+                    Ground::Foreground if goes_by_hand(self.driver.system(), act) => {
+                        Ok((Effect::Unconfirmed, Outcome::ByHand))
+                    }
                     Ground::Foreground => {
-                        if System::HERE == System::Windows {
+                        if self.driver.system() == System::Windows {
                             self.raise(agent, *target).await?;
                         }
                         self.take(agent, *target, act, ground).await

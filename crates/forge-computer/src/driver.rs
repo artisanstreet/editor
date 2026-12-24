@@ -1,3 +1,4 @@
+use crate::task::System;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -75,6 +76,7 @@ pub struct Driver {
     pending: Arc<Mutex<Pending>>,
     orders: mpsc::UnboundedSender<Vec<u8>>,
     ended: CancellationToken,
+    system: System,
     _serving: AbortOnDropHandle<()>,
 }
 
@@ -151,6 +153,14 @@ impl Driver {
         stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
         guard: impl Send + 'static,
     ) -> Result<Self, OpenDriverError> {
+        Self::open_on(System::HERE, stream, guard).await
+    }
+
+    pub(crate) async fn open_on(
+        system: System,
+        stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+        guard: impl Send + 'static,
+    ) -> Result<Self, OpenDriverError> {
         let (input, output) = tokio::io::split(stream);
         let mut lines = BufReader::new(input).lines();
         let greeting = lines
@@ -184,8 +194,13 @@ impl Driver {
             pending,
             orders,
             ended,
+            system,
             _serving: AbortOnDropHandle::new(serving),
         })
+    }
+
+    pub(crate) const fn system(&self) -> System {
+        self.system
     }
 
     pub(crate) fn running(&self) -> bool {

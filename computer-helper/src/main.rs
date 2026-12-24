@@ -1,4 +1,6 @@
 mod driver;
+#[cfg(target_os = "linux")]
+mod linux;
 mod standing;
 mod wire;
 
@@ -69,6 +71,10 @@ fn begin(
 
 async fn obey(reports: mpsc::Sender<Report>) -> Result<(), ServeError> {
     standing::check()?;
+    #[cfg(target_os = "linux")]
+    tokio::task::spawn_blocking(linux::prepare)
+        .await
+        .expect("invariant: preparing the desktop does not panic");
     let agents = Arc::new(Agents::start()?);
     let (settle, mut settled) = mpsc::channel(QUEUE);
     let mut overdue: BTreeMap<u64, AbortHandle> = BTreeMap::new();

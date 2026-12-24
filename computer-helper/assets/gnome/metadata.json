@@ -1,0 +1,8 @@
+{
+  "uuid": "computer@artisan.street",
+  "name": "Artisan Computer Use",
+  "description": "Lets the agents you start in Artisan see, picture and focus the windows of this desktop.",
+  "url": "https://artisan.street",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51", "52"],
+  "version": 1
+}

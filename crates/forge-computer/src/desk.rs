@@ -4,19 +4,22 @@ use crate::{
     attach::{AttachError, Source},
     command::{Button, Clipboard, Command, Detail, Spot, Step, WindowId},
     driver::Driver,
+    hands::{self, OutOfReach},
     keys::Chord,
     outline::{Content, Coverage, Element, Outline, Places, RawWindow, Ref, Refs},
     protected::{Protection, protection},
     screen::{Area, Frame, Picture, PictureError, Point, decode, show},
-    task::{Act, Aim, Drawn, Job, Next, Outcome, Pilot, Target, Task, Whereabouts},
+    task::{
+        Act, Aim, Drawn, FaceFailure, Job, Next, Outcome, Pilot, System, Target, Task, Whereabouts,
+    },
 };
 use artisan_api::{
     ThreadId,
     desktop::{
         Quality,
         shared::{
-            Access, Codecs, ControlFailure, Displays, EntryFailure, Envelope, Obstacle, Permission,
-            Scene, Setup, Stage, TileCodec, Watch,
+            Access, Codecs, ControlFailure, Displays, EntryFailure, Envelope, Event, InputFailure,
+            Obstacle, Permission, Scene, Setup, Stage, TileCodec, Watch,
         },
     },
 };
@@ -38,6 +41,7 @@ use std::{
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 
+const MENU_REST: Duration = Duration::from_millis(250);
 const IDLE: Duration = Duration::from_mins(10);
 const SWEEP: Duration = Duration::from_mins(1);
 const READS: usize = 6;
@@ -182,6 +186,8 @@ struct Window {
 struct RawWindowRecord {
     window_id: u64,
     pid: Option<u64>,
+    bounds: Option<Area>,
+    program: Option<String>,
     #[serde(default)]
     app_name: String,
     #[serde(default)]
@@ -239,12 +245,16 @@ impl Windows {
                         },
                         |(id, _)| *id,
                     );
+                let app = match record.program {
+                    Some(program) if record.app_name == record.title => program,
+                    Some(_) | None => record.app_name,
+                };
                 self.known.insert(
                     id,
                     Window {
                         process,
                         handle: record.window_id,
-                        app: record.app_name,
+                        app,
                         title: record.title,
                         minimized: record.minimized,
                     },
@@ -293,6 +303,7 @@ struct View {
     refs: Refs,
     outline: Option<Outline>,
     frame: Option<Frame>,
+    size: Option<(u32, u32)>,
 }
 
 struct Presence<B: Backend> {
@@ -652,6 +663,7 @@ impl<B: Backend, S: Source> Inner<B, S> {
             turn: agent.turn().await,
             name: &thread.0,
             windows: &self.windows,
+            facts: &self.facts,
         };
         let replied = match command {
             Command::Windows { app } => session.list(app.as_deref()).await,
@@ -791,6 +803,20 @@ fn names(displays: &Displays) -> String {
         .join(", ")
 }
 
+#[derive(Debug, thiserror::Error)]
+enum ByHandFailure {
+    #[error("a system prompt is open")]
+    Protected,
+    #[error(transparent)]
+    Desk(#[from] DeskFailure),
+    #[error(transparent)]
+    Face(#[from] FaceFailure),
+    #[error(transparent)]
+    Reach(#[from] OutOfReach),
+    #[error(transparent)]
+    Task(#[from] TaskFailure),
+}
+
 struct Glance<'a> {
     detail: Detail,
     query: Option<&'a str>,
@@ -804,6 +830,7 @@ struct Sitting<'a, B: Backend> {
     turn: Turn<'a, B>,
     name: &'a str,
     windows: &'a Mutex<Windows>,
+    facts: &'a tokio::sync::watch::Receiver<Facts>,
 }
 
 enum Checked {
@@ -833,8 +860,159 @@ impl<B: Backend> Sitting<'_, B> {
             Outcome::Stale => Err(refused("The window changed while it was read. Try again.")),
             Outcome::Protected => Err(refused(Protection::Prompt.reason())),
             Outcome::Incomplete => Err(refused("The computer answered only in part. Try again.")),
-            Outcome::NoSuchMenu(text) | Outcome::Refused(text) => Err(refused(text)),
+            Outcome::NoSuchMenu(text) | Outcome::NoDirectWay(text) | Outcome::Refused(text) => {
+                Err(refused(text))
+            }
+            Outcome::ByHand => {
+                unreachable!("invariant: only actions in a window are done by hand, not {tool}")
+            }
         }
+    }
+
+    async fn deliver(
+        &self,
+        view: &mut View,
+        window: &Window,
+        (act, after, next): (Act, Ground, Next),
+    ) -> Result<Done<Outcome>, TaskFailure> {
+        let job = Job::Act {
+            target: target(view, window),
+            act: act.clone(),
+            after,
+            next,
+        };
+        let done = self.perform(job).await?;
+        if done.outcome != Outcome::ByHand {
+            return Ok(done);
+        }
+        let not_direct = match &act {
+            Act::Menu(path) => Some(Outcome::NoSuchMenu(format!(
+                "This window shows no menu called {}. Look at it for its menus.",
+                path.first().map_or("", String::as_str)
+            ))),
+            Act::Set { .. } => Some(Outcome::NoDirectWay(
+                "This element can't be set to a value.".to_owned(),
+            )),
+            Act::Click { .. }
+            | Act::Type { .. }
+            | Act::Keys(_)
+            | Act::Scroll { .. }
+            | Act::Drag { .. } => None,
+        };
+        if let Some(outcome) = not_direct {
+            return Ok(Done { outcome, ..done });
+        }
+        let outcome = match self.by_hand(view, window, act).await {
+            Ok(()) => Outcome::Done {
+                data: Value::Null,
+                picture: None,
+            },
+            Err(ByHandFailure::Task(failure)) => return Err(failure),
+            Err(ByHandFailure::Protected) => Outcome::Protected,
+            Err(ByHandFailure::Face(FaceFailure::Gone(gone))) => return Err(gone.into()),
+            Err(ByHandFailure::Face(failure)) => Outcome::Refused(failure.to_string()),
+            Err(ByHandFailure::Desk(failure)) => Outcome::Refused(failure.to_string()),
+            Err(ByHandFailure::Reach(reason)) => Outcome::Refused(reason.to_string()),
+        };
+        Ok(Done { outcome, ..done })
+    }
+
+    async fn announce(&self) -> Result<(), ByHandFailure> {
+        self.send(vec![Event::MoveBy { x: 0, y: 0 }]).await
+    }
+
+    async fn send(&self, events: Vec<Event>) -> Result<(), ByHandFailure> {
+        let Err(failure) = self.turn.input(events).await else {
+            return Ok(());
+        };
+        if let Err(error) = self.turn.input(vec![Event::ReleaseAll]).await {
+            tracing::info!(%error, "let go of the mouse and keyboard");
+        }
+        Err(match failure {
+            InputFailure::Untypable => OutOfReach::Untypable.into(),
+            InputFailure::NotHolding => TaskFailure::Interrupted.into(),
+            InputFailure::Blocked(obstacle) => {
+                tracing::info!(?obstacle, "send input for an agent");
+                TaskFailure::NoDesktop.into()
+            }
+            failure @ (InputFailure::Unsupported | InputFailure::Failed) => {
+                tracing::warn!(%failure, "send input for an agent");
+                TaskFailure::Failed.into()
+            }
+        })
+    }
+
+    async fn whereabouts(&self, window: &Window) -> Result<Area, ByHandFailure> {
+        let (data, _) = self.ask("list_windows", json!({})).await?;
+        let raw: RawWindows = read("its windows", data)?;
+        let prompting = raw.windows.iter().any(|record| {
+            record.bounds.is_none_or(Area::seen)
+                && [Some(&record.app_name), record.program.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| protection(name) == Some(Protection::Prompt))
+        });
+        if prompting {
+            return Err(ByHandFailure::Protected);
+        }
+        raw.windows
+            .into_iter()
+            .find(|record| record.window_id == window.handle && record.pid == Some(window.process))
+            .and_then(|record| record.bounds)
+            .filter(|bounds| bounds.seen())
+            .ok_or(ByHandFailure::Reach(OutOfReach::NoPlace))
+    }
+
+    async fn by_hand(
+        &self,
+        view: &mut View,
+        window: &Window,
+        mut act: Act,
+    ) -> Result<(), ByHandFailure> {
+        self.announce().await?;
+        let above = self.pilot.face(self.name, target(view, window)).await?;
+        let bounds = self.whereabouts(window).await?;
+        if let Some(aimed) = act.aim()
+            && let Aim::Element {
+                token,
+                at: Whereabouts::Unknown,
+                ..
+            } = &*aimed
+            && let Some(id) = view
+                .outline
+                .as_ref()
+                .and_then(|outline| outline.holder(token))
+        {
+            self.read_once(view, window, true).await?;
+            *aimed = aim(view, Spot::Ref(id))?;
+        } else if view.size.is_none() {
+            self.read_once(view, window, true).await?;
+        }
+        let displays = self
+            .facts
+            .borrow()
+            .displays
+            .clone()
+            .ok_or(TaskFailure::NoDesktop)?;
+        let picture = view
+            .size
+            .map_or((bounds.width, bounds.height), |(width, height)| {
+                (f64::from(width), f64::from(height))
+            });
+        let beats = hands::beats(
+            &act,
+            &hands::Ground {
+                window: bounds,
+                picture,
+                above: &above,
+                displays: &displays,
+            },
+        )?;
+        for beat in beats {
+            self.send(beat.events).await?;
+            sleep(beat.rest).await;
+        }
+        Ok(())
     }
 
     async fn refresh(&self) -> Result<Vec<WindowId>, DeskFailure> {
@@ -967,6 +1145,7 @@ impl<B: Backend> Sitting<'_, B> {
         window: &Window,
         picture: bool,
     ) -> Result<Option<image::DynamicImage>, DeskFailure> {
+        let picture = picture || self.pilot.system() == System::Linux;
         let (data, shot) = self
             .ask(
                 "get_window_state",
@@ -992,6 +1171,9 @@ impl<B: Backend> Sitting<'_, B> {
             ),
             None => None,
         };
+        if let Some(image) = &image {
+            view.size = Some((image.width(), image.height()));
+        }
         Ok(image)
     }
 
@@ -1097,6 +1279,11 @@ impl<B: Backend> Sitting<'_, B> {
         let reply = self
             .after(view, (id, window), &head, &before, with_picture)
             .await;
+        if self.pilot.lent()
+            && let Err(error) = self.announce().await
+        {
+            tracing::debug!(%error, "announce that the front goes back");
+        }
         if let Err(error) = self.perform(Job::HandBack).await {
             tracing::info!(error = %diagnostics::chain(&error), "leave the front to whoever has it now");
         }
@@ -1189,13 +1376,7 @@ impl<B: Backend> Sitting<'_, B> {
                 Ok(act) => act,
                 Err(failure) => return StepReport::Failed(failure.to_string()),
             };
-            let job = Job::Act {
-                target: target(view, window),
-                act,
-                after,
-                next,
-            };
-            let done = match self.perform(job).await {
+            let done = match self.deliver(view, window, (act, after, next)).await {
                 Ok(done) => done,
                 Err(failure) => return StepReport::Failed(DeskFailure::from(failure).to_string()),
             };
@@ -1220,6 +1401,16 @@ impl<B: Backend> Sitting<'_, B> {
                     } else {
                         StepReport::Failed(text)
                     };
+                }
+                Outcome::NoDirectWay(text) => {
+                    return if let Step::Set { on, value } = step {
+                        self.replace(view, window, *on, value, text).await
+                    } else {
+                        StepReport::Failed(text)
+                    };
+                }
+                Outcome::ByHand => {
+                    unreachable!("invariant: delivering an action settles the ones done by hand")
                 }
                 Outcome::Refused(text) => return StepReport::Failed(text),
                 Outcome::Stale if step.by_sight() => {
@@ -1283,9 +1474,70 @@ impl<B: Backend> Sitting<'_, B> {
         }
     }
 
+    async fn replace(
+        &self,
+        view: &mut View,
+        window: &Window,
+        field: Ref,
+        value: &str,
+        refusal: String,
+    ) -> StepReport {
+        let role = match element(view, field) {
+            Ok(element) => element.role.clone(),
+            Err(failure) => return StepReport::Failed(failure.to_string()),
+        };
+        if !takes_text(&role) {
+            return self
+                .choose(view, window, field, value, StepReport::Failed(refusal))
+                .await;
+        }
+        if let Err(reason) = self.press(view, window, field, Next::GoesToFocus).await {
+            return StepReport::Failed(reason);
+        }
+        let all = Chord::parse("mod+a").expect("invariant: mod+a is a chord");
+        let write = if value.is_empty() {
+            Act::Keys(Chord::parse("Backspace").expect("invariant: Backspace is a key"))
+        } else {
+            Act::Type {
+                text: value.to_owned(),
+                into: None,
+            }
+        };
+        for act in [Act::Keys(all), write] {
+            match self
+                .deliver(view, window, (act, Ground::Foreground, Next::GoesToFocus))
+                .await
+            {
+                Ok(done) => match done.outcome {
+                    Outcome::Done { .. } => {}
+                    Outcome::Protected => {
+                        return StepReport::Failed(Protection::Prompt.reason().to_owned());
+                    }
+                    Outcome::Stale | Outcome::Incomplete | Outcome::ByHand => {
+                        return StepReport::Failed(
+                            "The window changed. Look at it again.".to_owned(),
+                        );
+                    }
+                    Outcome::NoSuchMenu(text)
+                    | Outcome::NoDirectWay(text)
+                    | Outcome::Refused(text) => return StepReport::Failed(text),
+                },
+                Err(failure) => {
+                    return StepReport::Failed(DeskFailure::from(failure).to_string());
+                }
+            }
+        }
+        let step = Step::Set {
+            on: field,
+            value: value.to_owned(),
+        };
+        self.confirm(view, window, &step, Ground::Foreground, Effect::Unconfirmed)
+            .await
+    }
+
     async fn press(
         &self,
-        view: &View,
+        view: &mut View,
         window: &Window,
         id: Ref,
         next: Next,
@@ -1295,14 +1547,8 @@ impl<B: Backend> Sitting<'_, B> {
             button: Button::Left,
             count: 1,
         };
-        let job = Job::Act {
-            target: target(view, window),
-            act,
-            after: Ground::Background,
-            next,
-        };
         let done = self
-            .perform(job)
+            .deliver(view, window, (act, Ground::Background, next))
             .await
             .map_err(|failure| DeskFailure::from(failure).to_string())?;
         match done.outcome {
@@ -1311,7 +1557,12 @@ impl<B: Backend> Sitting<'_, B> {
             Outcome::Stale | Outcome::Incomplete => {
                 Err("The window changed. Look at it again.".to_owned())
             }
-            Outcome::NoSuchMenu(text) | Outcome::Refused(text) => Err(text),
+            Outcome::NoSuchMenu(text) | Outcome::NoDirectWay(text) | Outcome::Refused(text) => {
+                Err(text)
+            }
+            Outcome::ByHand => {
+                unreachable!("invariant: delivering an action settles the ones done by hand")
+            }
         }
     }
 
@@ -1337,17 +1588,61 @@ impl<B: Backend> Sitting<'_, B> {
         None
     }
 
-    async fn close_list(&self, view: &View, window: &Window) {
+    async fn close_list(&self, view: &mut View, window: &Window) {
         let escape = Chord::parse("Escape").expect("invariant: Escape is a key");
-        let job = Job::Act {
-            target: target(view, window),
-            act: Act::Keys(escape),
-            after: Ground::Foreground,
-            next: Next::Anything,
-        };
-        if let Err(error) = self.perform(job).await {
+        let press = (Act::Keys(escape), Ground::Foreground, Next::Anything);
+        if let Err(error) = self.deliver(view, window, press).await {
             tracing::info!(error = %diagnostics::chain(&error), "close a list that held no such entry");
         }
+    }
+
+    async fn settle_on(
+        &self,
+        view: &mut View,
+        window: &Window,
+        option: Ref,
+        before: &Outline,
+    ) -> Result<(), String> {
+        if self.pilot.system() != System::Linux {
+            return Ok(());
+        }
+        sleep(POLL).await;
+        self.read_once(view, window, false)
+            .await
+            .map_err(|failure| failure.to_string())?;
+        let Some(outline) = &view.outline else {
+            return Ok(());
+        };
+        let act = match (outline.open_list(before), outline.find(option)) {
+            (None, _) => return Ok(()),
+            (
+                Some(list),
+                Some(Element {
+                    area: Some(area), ..
+                }),
+            ) if list.holds(area.centre()) => Act::Click {
+                aim: Aim::Pixel(area.centre()),
+                button: Button::Left,
+                count: 1,
+            },
+            (Some(_), _) => Act::Keys(Chord::parse("Enter").expect("invariant: Enter is a key")),
+        };
+        self.deliver(view, window, (act, Ground::Foreground, Next::Anything))
+            .await
+            .map_err(|failure| DeskFailure::from(failure).to_string())
+            .and_then(|done| match done.outcome {
+                Outcome::Done { .. } => Ok(()),
+                Outcome::Protected => Err(Protection::Prompt.reason().to_owned()),
+                Outcome::Stale | Outcome::Incomplete => {
+                    Err("The window changed. Look at it again.".to_owned())
+                }
+                Outcome::NoSuchMenu(text) | Outcome::NoDirectWay(text) | Outcome::Refused(text) => {
+                    Err(text)
+                }
+                Outcome::ByHand => {
+                    unreachable!("invariant: delivering an action settles the ones done by hand")
+                }
+            })
     }
 
     async fn choose(
@@ -1372,6 +1667,9 @@ impl<B: Backend> Sitting<'_, B> {
             Ok(ground) => ground,
             Err(reason) => return StepReport::Failed(reason),
         };
+        if let Err(reason) = self.settle_on(view, window, option, &before).await {
+            return StepReport::Failed(reason);
+        }
         let step = Step::Set {
             on: field,
             value: value.to_owned(),
@@ -1405,11 +1703,22 @@ impl<B: Backend> Sitting<'_, B> {
             })
             .unwrap_or(0);
         let mut above: Option<&String> = open.checked_sub(1).map(|last| &path[last]);
+        let mut opener: Option<Ref> = None;
         let mut before = closed;
         for name in &path[open..] {
             let entry = match above {
                 None => before.entry(name, &before),
-                Some(_) => self.entry(view, window, name, &before).await,
+                Some(_) => match (self.entry(view, window, name, &before).await, opener) {
+                    (None, Some(opener)) if closed_again(view, &before) => {
+                        if let Err(reason) =
+                            self.press(view, window, opener, Next::ChoosesFromIt).await
+                        {
+                            return StepReport::Failed(reason);
+                        }
+                        self.entry(view, window, name, &before).await
+                    }
+                    (entry, _) => entry,
+                },
             };
             let Some(entry) = entry else {
                 let Some(above) = above else {
@@ -1427,11 +1736,15 @@ impl<B: Backend> Sitting<'_, B> {
             if let Some(outline) = view.outline.clone() {
                 before = outline;
             }
+            if above.is_some() && self.pilot.system() == System::Linux {
+                sleep(MENU_REST).await;
+            }
             ground = match self.press(view, window, entry, Next::ChoosesFromIt).await {
                 Ok(ground) => ground,
                 Err(reason) => return StepReport::Failed(reason),
             };
             above = Some(name);
+            opener = Some(entry);
         }
         StepReport::Done {
             ground,
@@ -1655,7 +1968,7 @@ fn element(view: &View, id: Ref) -> Result<&Element, DeskFailure> {
                 "{id} isn't in this window anymore. Look again for current refs."
             ))
         })?;
-    if element.token.is_empty() {
+    if element.token.is_empty() && element.area.is_none() {
         return Err(refused(format!("{id} can be read but not used.")));
     }
     if !element.enabled {
@@ -1669,13 +1982,16 @@ fn element(view: &View, id: Ref) -> Result<&Element, DeskFailure> {
 
 fn aim(view: &View, spot: Spot) -> Result<Aim, DeskFailure> {
     match spot {
-        Spot::Ref(id) => element(view, id).map(|element| Aim::Element {
-            token: element.token.clone(),
-            pressable: element.pressable,
-            at: match (element.area, view.outline.as_ref().map(Outline::places)) {
-                (Some(area), _) => Whereabouts::Centre(area.centre()),
-                (None, Some(Places::Withheld)) => Whereabouts::Misreported,
-                (None, Some(Places::Known) | None) => Whereabouts::Unknown,
+        Spot::Ref(id) => element(view, id).map(|element| match element.area {
+            Some(area) if element.token.is_empty() => Aim::Pixel(area.centre()),
+            Some(_) | None => Aim::Element {
+                token: element.token.clone(),
+                pressable: element.pressable,
+                at: match (element.area, view.outline.as_ref().map(Outline::places)) {
+                    (Some(area), _) => Whereabouts::Centre(area.centre()),
+                    (None, Some(Places::Withheld)) => Whereabouts::Misreported,
+                    (None, Some(Places::Known) | None) => Whereabouts::Unknown,
+                },
             },
         }),
         Spot::At(at) => native(view, at).map(Aim::Pixel),
@@ -1692,6 +2008,12 @@ fn native(view: &View, at: Point) -> Result<Point, DeskFailure> {
                 at.x, at.y
             ))
         })
+}
+
+fn closed_again(view: &View, before: &Outline) -> bool {
+    view.outline
+        .as_ref()
+        .is_some_and(|outline| outline.entries_since(before).is_empty())
 }
 
 fn place(view: &View, spot: Spot) -> Result<Point, DeskFailure> {

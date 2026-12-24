@@ -21,6 +21,10 @@ zune-core = "=0.5.1"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+platform-linux = { git = "https://github.com/trycua/cua", rev = "7146d0d8ae3869bc5ddff8738603231f3a50bcbc" }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Security", "Win32_System_StationsAndDesktops", "Win32_System_Threading"] }
 

@@ -54,6 +54,40 @@ fn named(key: &str) -> Option<&'static str> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Press {
+    Key(u16),
+    Letter(char),
+}
+
+fn usage(key: &str) -> Option<u16> {
+    Some(match key {
+        "return" => 0x28,
+        "escape" => 0x29,
+        "backspace" => 0x2a,
+        "tab" => 0x2b,
+        "space" => 0x2c,
+        "insert" => 0x49,
+        "home" => 0x4a,
+        "pageup" => 0x4b,
+        "delete" | "forward_delete" => 0x4c,
+        "end" => 0x4d,
+        "pagedown" => 0x4e,
+        "right" => 0x4f,
+        "left" => 0x50,
+        "down" => 0x51,
+        "up" => 0x52,
+        key => {
+            let number: u16 = key.strip_prefix('f')?.parse().ok()?;
+            match number {
+                1..=12 => 0x39 + number,
+                13..=20 => 0x5b + number,
+                _ => return None,
+            }
+        }
+    })
+}
+
 fn function_key(key: &str) -> bool {
     key.strip_prefix('f')
         .map(str::parse::<u8>)
@@ -91,6 +125,33 @@ impl Chord {
 
     pub(crate) fn key(&self) -> &str {
         &self.key
+    }
+
+    pub(crate) fn end_of_text() -> Self {
+        Self {
+            held: vec!["ctrl"],
+            key: "end".to_owned(),
+        }
+    }
+
+    pub(crate) fn held(&self) -> impl Iterator<Item = u16> {
+        self.held.iter().map(|modifier| match *modifier {
+            "ctrl" => 0xe0,
+            "shift" => 0xe1,
+            "alt" => 0xe2,
+            "cmd" | "win" | "super" => 0xe3,
+            unknown => unreachable!("invariant: {unknown} is not a modifier"),
+        })
+    }
+
+    pub(crate) fn press(&self) -> Press {
+        let mut letters = self.key.chars();
+        match (letters.next(), letters.next()) {
+            (Some(letter), None) => Press::Letter(letter),
+            _ => Press::Key(
+                usage(&self.key).expect("invariant: a chord only holds a letter or a named key"),
+            ),
+        }
     }
 
     pub(crate) fn plain(&self) -> bool {

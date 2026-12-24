@@ -2,6 +2,7 @@ mod attach;
 mod command;
 mod desk;
 mod driver;
+mod hands;
 mod keys;
 mod mcp;
 mod outline;

@@ -3,15 +3,17 @@ use crate::{
     attach::{AttachError, Source},
     command::{Call, Command, Request},
     driver::Driver,
+    task::System,
 };
 use artisan_api::{
     ThreadId,
     desktop::shared::{
-        Access, CaptureFailure, ClipboardFailure, Control, Cursor, Display, DisplayId, Displays,
-        EntryFailure, Envelope, Extent, Host, HostPlatform, InputFailure, ParticipantId, Position,
-        Rotation, Scale, Scene, Setup, Stage, Upkeep,
+        Access, ButtonChange, CaptureFailure, ClipboardFailure, Control, Cursor, Display,
+        DisplayId, Displays, EntryFailure, Envelope, Extent, Host, HostPlatform, InputFailure,
+        ParticipantId, Position, Rotation, Scale, Scene, Setup, Stage, Upkeep,
     },
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use desktop_service::ipc::Account;
 use forge_desktop::shared::{
     Action, Admission, Backend, Clip, ClipboardItem, Facts, Hub, Session, View, Viewed,
@@ -29,6 +31,10 @@ use tokio::{
 };
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one way a pretend app misbehaves"
+)]
 struct App {
     asked: Vec<(String, Value)>,
     withdrawn: usize,
@@ -42,6 +48,8 @@ struct App {
     list: Option<List>,
     stamped: usize,
     leaves_menus_open: bool,
+    prompting: bool,
+    unsettable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,8 +58,9 @@ enum List {
     Tools,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Helper {
+    system: System,
     app: Arc<Mutex<App>>,
     hung: Arc<Notify>,
     withdrew: Arc<Notify>,
@@ -63,6 +72,14 @@ fn failed(code: &str, text: &str) -> Value {
 
 fn done(data: &Value) -> Value {
     json!({"done":{"data":data,"picture":null}})
+}
+
+fn blank() -> String {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(400, 300)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a picture");
+    STANDARD.encode(bytes.into_inner())
 }
 
 impl App {
@@ -108,8 +125,14 @@ impl App {
             return failed("background_unavailable", "needs the foreground");
         }
         match tool {
-            "list_windows" => done(&json!({"windows":[
+            "list_windows" if self.prompting => done(&json!({"windows":[
                 {"window_id":1,"pid":7,"app_name":"Notes","title":"Draft","z_index":3},
+                {"window_id":9,"pid":5,"app_name":"Sign in","title":"Sign in","z_index":9,
+                 "program":"polkit-kde-authentication-agent-1"}
+            ]})),
+            "list_windows" => done(&json!({"windows":[
+                {"window_id":1,"pid":7,"app_name":"Notes","title":"Draft","z_index":3,
+                 "bounds":{"x":100,"y":50,"width":400,"height":300}},
                 {"window_id":2,"pid":8,"app_name":"KeePassXC","title":"Vault","z_index":2},
                 {"window_id":3,"pid":9,"app_name":"Artisan Editor","title":"Artisan","z_index":1}
             ]})),
@@ -119,6 +142,7 @@ impl App {
                     for element in window["elements"].as_array_mut().expect("elements") {
                         element["screenshot_frame"] = json!({"x":10,"y":20,"w":4,"h":6});
                     }
+                    return json!({"done":{"data":window,"picture":blank()}});
                 }
                 done(&window)
             }
@@ -149,6 +173,8 @@ impl App {
                 };
                 done(&json!({"effect":"unverifiable"}))
             }
+            "set_value" if self.unsettable => failed("set_value_unavailable", "no way to write"),
+            "bring_to_front" => done(&json!({"previous_fg_hwnd":"0x2"})),
             "set_value" if self.colour.is_some() => done(&json!({"effect":"unverifiable"})),
             "invoke_menu" if self.colour.is_some() => {
                 if self.leaves_menus_open {
@@ -216,7 +242,7 @@ impl Source for Helper {
     async fn open(&self) -> Result<Driver, AttachError> {
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         tokio::spawn(self.clone().serve(theirs));
-        Ok(Driver::open(ours, ()).await?)
+        Ok(Driver::open_on(self.system, ours, ()).await?)
     }
 }
 
@@ -228,6 +254,7 @@ struct Person {
 
 struct Machine {
     facts: watch::Sender<Facts>,
+    acted: Arc<Mutex<Vec<Action>>>,
     person: Person,
 }
 
@@ -236,7 +263,8 @@ impl Backend for Machine {
         self.facts.subscribe()
     }
 
-    fn act(&self, _actions: Vec<Action>) -> impl Future<Output = Result<(), InputFailure>> {
+    fn act(&self, actions: Vec<Action>) -> impl Future<Output = Result<(), InputFailure>> {
+        self.acted.lock().expect("test lock").extend(actions);
         ready(Ok(()))
     }
 
@@ -276,6 +304,7 @@ struct Setting {
     facts: watch::Sender<Facts>,
     helper: Helper,
     person: Person,
+    acted: Arc<Mutex<Vec<Action>>>,
 }
 
 fn showing(scene: Scene) -> Stage {
@@ -286,6 +315,10 @@ fn showing(scene: Scene) -> Stage {
 }
 
 fn start(access: Access, answer: Option<Admission>) -> Setting {
+    start_on(System::Windows, access, answer)
+}
+
+fn start_on(system: System, access: Access, answer: Option<Admission>) -> Setting {
     let id = DisplayId::stable("one");
     let displays = Displays::new(
         id,
@@ -294,8 +327,8 @@ fn start(access: Access, answer: Option<Admission>) -> Setting {
             name: "One".to_owned(),
             position: Position { x: 0, y: 0 },
             pixels: Extent {
-                width: 10,
-                height: 10,
+                width: 1280,
+                height: 800,
             },
             scale: Scale::try_from(100).expect("a valid scale"),
             rotation: Rotation::Upright,
@@ -320,9 +353,16 @@ fn start(access: Access, answer: Option<Admission>) -> Setting {
         answer,
         asked: Arc::default(),
     };
-    let helper = Helper::default();
+    let helper = Helper {
+        system,
+        app: Arc::default(),
+        hung: Arc::default(),
+        withdrew: Arc::default(),
+    };
+    let acted: Arc<Mutex<Vec<Action>>> = Arc::default();
     let hub = Hub::start(Machine {
         facts: facts.clone(),
+        acted: Arc::clone(&acted),
         person: person.clone(),
     });
     Setting {
@@ -330,6 +370,7 @@ fn start(access: Access, answer: Option<Admission>) -> Setting {
         facts,
         helper,
         person,
+        acted,
     }
 }
 
@@ -407,6 +448,28 @@ impl Setting {
         )
         .await
         .expect("acts")
+    }
+
+    fn by_hand(&self) -> Vec<String> {
+        self.acted
+            .lock()
+            .expect("test lock")
+            .iter()
+            .filter_map(|action| {
+                if let Action::Button {
+                    at,
+                    change: ButtonChange::Down { .. },
+                    ..
+                } = action
+                {
+                    Some(format!("press {},{}", at.x, at.y))
+                } else if let Action::Text(text) = action {
+                    Some(format!("type {}", text.as_str()))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     fn asked_people(&self) -> usize {
@@ -678,4 +741,45 @@ async fn scrolling_after_reading_without_a_picture_still_aims_at_the_element() {
         .await;
     let sent = desk.helper.sent("scroll");
     assert_eq!((&sent[0]["x"], &sent[0]["y"]), (&json!(12.0), &json!(23.0)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn linux_sends_what_an_app_only_takes_in_the_foreground_with_the_real_mouse() {
+    let desk = start_on(System::Linux, Access::Unattended, None);
+    desk.looked().await;
+    desk.helper.app().foreground_only.insert("click");
+    let text = desk
+        .act(json!([{"do":"click","on":{"x":60.0,"y":80.0}}]))
+        .await;
+    assert_eq!(desk.by_hand(), ["press 130,90"], "{text}");
+    let fronts: Vec<Value> = desk
+        .helper
+        .sent("bring_to_front")
+        .iter()
+        .map(|front| front["window_id"].clone())
+        .collect();
+    assert_eq!(fronts, [json!(1), json!(2)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_typed_or_clicked_while_a_password_prompt_is_open() {
+    let desk = start_on(System::Linux, Access::Unattended, None);
+    desk.looked().await;
+    desk.helper.app().foreground_only.insert("click");
+    desk.helper.app().prompting = true;
+    let text = desk
+        .act(json!([{"do":"click","on":{"x":60.0,"y":80.0}}]))
+        .await;
+    assert!(text.contains("always left to the user"), "{text}");
+    assert!(desk.by_hand().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_cannot_be_set_is_selected_and_typed_over() {
+    let desk = start_on(System::Linux, Access::Unattended, None);
+    let refs = desk.looked().await;
+    desk.helper.app().unsettable = true;
+    desk.act(json!([{"do":"set","on":refs.title,"value":"New"}]))
+        .await;
+    assert_eq!(desk.by_hand(), ["press 112,73", "type a", "type New"]);
 }
