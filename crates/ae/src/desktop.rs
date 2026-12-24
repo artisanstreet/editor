@@ -1,6 +1,8 @@
 pub(crate) mod elevation;
 mod startup;
 pub(crate) mod task;
+#[cfg(target_os = "linux")]
+mod traces;
 
 use crate::paths::{self, LocateError};
 use crate::ui;
@@ -377,6 +379,13 @@ pub(crate) fn remove() -> Result<bool, DesktopError> {
     ui::step(REMOVE_REASON);
     elevation::run(&Task::Remove, REMOVE_REASON)?;
     crate::sys::remove(&record()?).map_err(DesktopError::Forget)?;
+    #[cfg(target_os = "linux")]
+    if let Err(error) = traces::clear() {
+        ui::warning(format!(
+            "Some desktop settings for agents stay behind: {}",
+            diagnostics::chain(&error)
+        ));
+    }
     ui::success("Removed remote desktop from this computer.");
     Ok(true)
 }
