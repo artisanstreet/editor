@@ -410,6 +410,14 @@ fn released(dir: &Path) -> (PathBuf, usize) {
     (database, previous)
 }
 
+fn date_last_write(database: &Path, written: SystemTime) {
+    File::options()
+        .write(true)
+        .open(database)
+        .and_then(|file| file.set_modified(written))
+        .expect("date the last write");
+}
+
 fn beside(database: &Path) -> Vec<String> {
     let mut names: Vec<String> =
         std::fs::read_dir(database.parent().expect("the database is in a folder"))
@@ -552,11 +560,7 @@ fn a_fresh_backup_of_a_database_untouched_for_months_is_not_taken_for_an_old_one
         .pragma_update(None, "journal_mode", "DELETE")
         .expect("leave the database as a rollback restores it");
     let now = SystemTime::now();
-    File::options()
-        .write(true)
-        .open(&database)
-        .and_then(|file| file.set_modified(now - Duration::from_hours(90 * 24)))
-        .expect("date the last write");
+    date_last_write(&database, now - Duration::from_hours(90 * 24));
 
     let backup = back_up(&database, previous, clone::clone_file, &every()).expect("back it up");
     retained::prune(&database, now).expect("remove old backups");
@@ -985,6 +989,7 @@ fn only_bad_timing_lets_an_upgrade_go_on_without_the_copy_made_ahead() {
 fn a_copy_made_ahead_is_not_trusted_once_the_database_file_changed() {
     let dir = tempfile::tempdir().expect("data dir");
     let (database, previous) = released(dir.path());
+    date_last_write(&database, SystemTime::now() - Duration::from_mins(1));
     let CopiedAhead::Held(held) = copy_ahead_with(&database, previous, refusing, &every())
         .expect("copy the database while Forge runs")
     else {
