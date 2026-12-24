@@ -48,12 +48,12 @@ impl Display {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn browser_display() -> Result<Display, web_sys::wasm_bindgen::JsValue> {
+fn browser_display() -> Result<Display, wasm_bindgen::JsValue> {
     let window = web_sys::window()
-        .ok_or_else(|| web_sys::wasm_bindgen::JsValue::from_str("no browser window"))?;
+        .ok_or_else(|| wasm_bindgen::JsValue::from_str("no browser window"))?;
     let screen = window.screen()?;
     let pointer = window.match_media("(pointer: coarse)")?.ok_or_else(|| {
-        web_sys::wasm_bindgen::JsValue::from_str("the browser reports no pointer")
+        wasm_bindgen::JsValue::from_str("the browser reports no pointer")
     })?;
     Ok(Display::of(
         f64::from(screen.width()?),

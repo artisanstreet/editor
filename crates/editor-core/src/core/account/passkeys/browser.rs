@@ -5,7 +5,7 @@ use artisan_account::network::passkeys::{
 };
 use js_sys::{Array, ArrayBuffer, Promise, Reflect, Uint8Array};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
     AbortController, AuthenticatorAssertionResponse, AuthenticatorAttestationResponse,
     AuthenticatorSelectionCriteria, CredentialCreationOptions, CredentialRequestOptions,

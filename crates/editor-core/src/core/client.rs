@@ -1020,7 +1020,7 @@ impl ForgeClient {
                     start: range.start,
                 });
             }
-            parts.push(&web_sys::wasm_bindgen::JsValue::from_str(&range.text));
+            parts.push(&wasm_bindgen::JsValue::from_str(&range.text));
             offset = range.end;
         }
         super::browser_download::text(&name, &parts)
