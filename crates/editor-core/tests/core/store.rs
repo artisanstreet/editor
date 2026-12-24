@@ -433,7 +433,7 @@ fn a_relayed_forge_that_failed_to_open_is_dialled_again_without_a_click() {
         core.account().last_error().is_some_and(|problem| {
             problem
                 .headline()
-                .contains("Couldn't connect to this Forge")
+                .contains("Couldn't connect to Forge on Stub")
         })
     });
     stubbed.settle("the Forge to be dialled again", |core, host| {
