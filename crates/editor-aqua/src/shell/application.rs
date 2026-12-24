@@ -240,16 +240,13 @@ impl ShellApplication<crate::shell::root::RootViews> {
 }
 
 impl<V: SectionViews> ShellApplication<V> {
-    fn apply_motion_policy(&mut self, ctx: &AppCtx<'_>) {
-        let policy = match self.shell.preferences.motion() {
-            editor_ui::theme::Motion::Reduced => aqua_ui::motion::ReducedMotion::Reduce,
-            editor_ui::theme::Motion::Full => aqua_ui::motion::ReducedMotion::Full,
+    fn apply_motion_policy(&mut self, ctx: &mut AppCtx<'_>) {
+        let preference = match self.shell.preferences.reduced_motion {
+            None => aqua::MotionPreference::System,
+            Some(true) => aqua::MotionPreference::Reduced,
+            Some(false) => aqua::MotionPreference::Full,
         };
-        self.ui
-            .ui_mut()
-            .host_mut()
-            .motion_mut()
-            .set_reduced_motion(policy, ctx.now().as_secs_f64());
+        self.ui.ui_mut().set_motion_preference(ctx, preference);
     }
 
     fn refresh(
@@ -1787,7 +1784,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                     editor_ui::preferences::SystemAccess::from_os(ctx.system_preferences());
                 if self.shell.preferences.system != system {
                     self.shell.preferences.system = system;
-                    self.apply_motion_policy(ctx);
                     self.drain(ctx, id, Cause::WindowAppearance.into());
                 }
             }
