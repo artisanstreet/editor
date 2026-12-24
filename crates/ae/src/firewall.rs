@@ -255,6 +255,28 @@ pub(crate) fn open() -> Result<Opening, FirewallError> {
     }
 }
 
+pub(crate) fn open_as_administrator() -> Result<(), FirewallError> {
+    if !applies() {
+        return Ok(());
+    }
+    let missing = missing()?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let script = missing
+        .iter()
+        .map(|rule| create(*rule))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let elevation = sys::powershell(&script).err();
+    let missing = self::missing()?;
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(FirewallError::StillClosed { missing, elevation })
+    }
+}
+
 pub(crate) fn close() -> Result<Closing, FirewallError> {
     let present = present()?;
     if present.is_empty() {

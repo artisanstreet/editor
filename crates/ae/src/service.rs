@@ -22,7 +22,11 @@ mod linger;
 mod session;
 mod windows_sign_in;
 
-pub(crate) use linger::Linger;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use launchd::escaped;
+pub(crate) use linger::{Linger, LingerError};
+#[cfg(target_os = "linux")]
+pub(crate) use linger::{enable as enable_linger, lingers, user as linger_user};
 
 pub(crate) const UNIT: &str = "artisan-forge.service";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -91,7 +95,7 @@ pub(crate) enum AutostartError {
     #[error("remove Forge from the crontab")]
     Cron(#[source] Box<cron::CronError>),
     #[error(transparent)]
-    Linger(Box<linger::LingerError>),
+    Linger(Box<LingerError>),
     #[error(transparent)]
     WindowsSignIn(Box<windows_sign_in::SignInError>),
     #[cfg(target_os = "macos")]
@@ -740,6 +744,18 @@ impl std::fmt::Display for Autostart {
 
 fn linger_record() -> Result<PathBuf, LocateError> {
     Ok(paths::layout(App::Forge)?.state().join("linger"))
+}
+
+pub(crate) fn remember_linger(user: &str) -> Result<(), LingerError> {
+    linger::remember(
+        user,
+        &linger_record().map_err(|source| LingerError::Locate(Box::new(source)))?,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn kept_search_path() -> Option<String> {
+    std::env::var_os("PATH").and_then(|path| service_path(&path, &std::env::temp_dir()).kept)
 }
 
 fn cron_record() -> Result<PathBuf, LocateError> {
@@ -1549,7 +1565,7 @@ pub(crate) fn is_running() -> Result<bool, RunningError> {
     }
 }
 
-fn pid_file() -> Result<PathBuf, LocateError> {
+pub(crate) fn pid_file() -> Result<PathBuf, LocateError> {
     let paths = paths::layout(App::Forge)?;
     let directory = if paths.uses_xdg() {
         paths

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
 import shutil
 import subprocess
 import tarfile
@@ -49,7 +50,17 @@ BUNDLE = "Artisan Editor.app"
 EXECUTABLE = "artisan-editor"
 IDENTIFIER = "com.artisanstreet.editor"
 ICON = "artisan-editor"
+DESKTOP_BUNDLE = "Artisan Remote Desktop.app"
+DESKTOP_ARCHIVE = "desktop.tar"
+DESKTOP_IDENTIFIER = "st.artisan.desktop"
+DESKTOP_PROGRAMS = (
+    ("artisan-computer", "st.artisan.desktop.computer"),
+    ("artisan-desktop-service", "st.artisan.desktop.service"),
+    ("artisan-desktop-helper", DESKTOP_IDENTIFIER),
+)
 MAC_ASSETS = ("crates/editor-assets/app/macos/artisan-editor.icns", "crates/editor-assets/app/macos/Assets.car")
+PROGRAMS = ("forge", "artisan-computer")
+PROGRAM_RECORD = "programs"
 SEAL = "Contents/_CodeSignature/CodeResources"
 CARRIED = "Contents/Resources/carried-programs"
 CARRIED_MARK = b"artisan-carried1"
@@ -293,6 +304,125 @@ def info_plist(version):
     })
 
 
+def desktop_plist(version):
+    return plistlib.dumps({
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleDisplayName": "Artisan Remote Desktop",
+        "CFBundleExecutable": DESKTOP_PROGRAMS[-1][0],
+        "CFBundleIconFile": ICON,
+        "CFBundleIconName": ICON,
+        "CFBundleIdentifier": DESKTOP_IDENTIFIER,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "Artisan Remote Desktop",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+        "LSMinimumSystemVersion": "15.0",
+        "LSUIElement": True,
+        "NSHighResolutionCapable": True,
+        "NSPasteboardUsageDescription": "Artisan shares the clipboard with the people you let control this Mac.",
+    })
+
+
+def open_certificate(keychain, certificate, password):
+    guard = secrets.token_hex(32)
+    security = lambda *arguments: run("security", *arguments)
+    security("create-keychain", "-p", guard, str(keychain))
+    security("set-keychain-settings", "-lut", "21600", str(keychain))
+    security("unlock-keychain", "-p", guard, str(keychain))
+    with tempfile.TemporaryDirectory() as folder:
+        carried = Path(folder) / "certificate.p12"
+        carried.touch(mode=0o600)
+        carried.write_bytes(base64.b64decode(certificate))
+        security("import", str(carried), "-k", str(keychain), "-P", password, "-T", "/usr/bin/codesign")
+    security("set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", guard, str(keychain))
+    searched = [line.strip().strip('"') for line in security("list-keychains", "-d", "user").splitlines()]
+    security("list-keychains", "-d", "user", "-s", str(keychain), *searched)
+    identities = set(re.findall(r"\b[0-9A-F]{40}\b", security("find-identity", "-p", "codesigning", str(keychain))))
+    if len(identities) != 1:
+        raise ValueError(f"the signing certificate must hold exactly one code signing identity, not {len(identities)}")
+    return identities.pop()
+
+
+def seal(path, identifier, identity, signer, entitlements=None):
+    arguments = ["codesign", "--force", "--sign", identity, "--identifier", identifier, "--options", "runtime"]
+    requirement = f'identifier "{identifier}" and ({signer})' if signer else f'identifier "{identifier}"'
+    if signer:
+        arguments += ["--requirements", f"=designated => {requirement}"]
+    if signer and "anchor apple" in signer:
+        arguments += ["--timestamp"]
+    else:
+        arguments += ["--timestamp=none"]
+    if entitlements:
+        arguments += ["--entitlements", str(entitlements)]
+    run(*arguments, str(path))
+    run("codesign", "--verify", "--strict", "--deep", f"-R={requirement}", str(path))
+
+
+def desktop_bundle(root, binaries, output, version, identity, signer, entitlements):
+    app = output / DESKTOP_BUNDLE
+    if app.exists():
+        shutil.rmtree(app)
+    contents = app / "Contents"
+    for folder in ("MacOS", "Resources"):
+        (contents / folder).mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(desktop_plist(version))
+    for asset in MAC_ASSETS:
+        shutil.copyfile(root / asset, contents / "Resources" / Path(asset).name)
+    for program, _ in DESKTOP_PROGRAMS:
+        shutil.copyfile(binaries / program, contents / "MacOS" / program)
+        (contents / "MacOS" / program).chmod(0o755)
+    for program, identifier in DESKTOP_PROGRAMS[:-1]:
+        seal(contents / "MacOS" / program, identifier, identity, signer)
+    seal(app, DESKTOP_IDENTIFIER, identity, signer, entitlements)
+    with tarfile.open(output / DESKTOP_ARCHIVE, "w") as tar:
+        tar.add(app, arcname=DESKTOP_BUNDLE, filter=owned_by_nobody)
+    return app
+
+
+def executable(name, system):
+    return f"{name}.exe" if system == "windows" else name
+
+
+def desktop_archive(binaries, output, system):
+    output.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(output / DESKTOP_ARCHIVE, "w") as tar:
+        for program, _ in DESKTOP_PROGRAMS:
+            name = executable(program, system)
+            source = binaries / name
+            entry = owned_by_nobody(tarfile.TarInfo(name))
+            entry.size = source.stat().st_size
+            entry.mode = 0o755
+            with source.open("rb") as content:
+                tar.addfile(entry, content)
+
+
+def computer_path(system):
+    program = executable("artisan-computer", system)
+    return f"{DESKTOP_BUNDLE}/Contents/MacOS/{program}" if system == "macos" else program
+
+
+def record_programs(forge, desktop, output, system, arch):
+    if ("ae", system, arch) not in EXPECTED:
+        raise ValueError("unsupported release platform")
+    with tarfile.open(desktop) as tar:
+        computer = hashlib.sha256(tar.extractfile(computer_path(system)).read()).hexdigest()
+    hashes = {"forge": digest(forge), "artisan-computer": computer}
+    output.mkdir(parents=True, exist_ok=True)
+    entries = [{"app": app, "os": system, "arch": arch, "sha256": hashes[app]} for app in PROGRAMS]
+    (output / f"{system}-{arch}.{PROGRAM_RECORD}").write_text(json.dumps(entries), encoding="utf-8")
+
+
+def check_programs(entries):
+    expected = {(app, system, arch) for app in PROGRAMS for carrier, system, arch in EXPECTED if carrier == "ae"}
+    found = [(entry["app"], entry["os"], entry["arch"]) for entry in entries]
+    if len(found) != len(expected) or set(found) != expected:
+        raise ValueError("release does not list Forge and artisan-computer once for every platform")
+    if any(not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) for entry in entries):
+        raise ValueError("a listed program has no SHA-256")
+    return entries
+
+
 def carried(ae, linux_ae=None):
     programs = [gzip.compress(ae.read_bytes(), mtime=0), gzip.compress(linux_ae.read_bytes(), mtime=0) if linux_ae else b""]
     return b"".join(programs) + b"".join(len(program).to_bytes(8, "little") for program in programs) + CARRIED_MARK
@@ -421,9 +551,11 @@ def assemble(root, source, output, version, sha, anchor):
     installer_image = json.dumps({"file": DISK_IMAGE, "sha256": digest(output / DISK_IMAGE)}, separators=(",", ":"))
     linux = json.dumps(linux_installer(output), separators=(",", ":"))
     bills = [bill(root, output, crate, version) for crate in SBOMS]
+    records = [json.loads(record.read_text(encoding="utf-8")) for record in sorted(source.rglob(f"*.{PROGRAM_RECORD}"))]
+    programs = json.dumps(check_programs([entry for record in records for entry in record]), separators=(",", ":"))
     lines = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in entries)
     sboms = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in bills)
-    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","video_sources":{video_sources},"macos_installer":{installer_image},"linux_installer":{linux},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
+    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","video_sources":{video_sources},"macos_installer":{installer_image},"linux_installer":{linux},"programs":{programs},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
     installer = (root / "scripts/install.sh").read_text(encoding="utf-8")
     if LATEST not in installer:
         raise ValueError("install.sh does not name the release feed")
@@ -487,6 +619,7 @@ def validate(output, sha=None):
         raise ValueError("signed release does not carry one SBOM per shipped binary")
     if any(digest(output / entry["file"]) != entry["sha256"] for entry in bills):
         raise ValueError("SBOM changed before signing")
+    check_programs(manifest_data.get("programs", []))
     if sha is not None and manifest_data.get("commit") != sha:
         raise ValueError("manifest commit differs from the release SHA")
     return manifest_data
@@ -543,6 +676,21 @@ def main():
     bundling = commands.add_parser("bundle")
     for name in ("binaries", "ae", "output", "version"):
         bundling.add_argument(f"--{name}", required=True)
+    desktop = commands.add_parser("desktop")
+    for name in ("binaries", "output", "version"):
+        desktop.add_argument(f"--{name}", required=True)
+    desktop.add_argument("--os", choices=SYSTEMS, default="macos")
+    desktop.add_argument("--identity", default="-")
+    desktop.add_argument("--entitlements", type=Path)
+    recording = commands.add_parser("record")
+    for name in ("forge", "desktop", "output", "os", "arch"):
+        recording.add_argument(f"--{name}", required=True)
+    opening = commands.add_parser("open-certificate")
+    opening.add_argument("--keychain", type=Path, required=True)
+    sealing = commands.add_parser("seal")
+    for name in ("program", "identifier"):
+        sealing.add_argument(f"--{name}", required=True)
+    sealing.add_argument("--identity", default="-")
     attaching = commands.add_parser("attach")
     attaching.add_argument("--editor", required=True)
     attaching.add_argument("--ae", required=True)
@@ -583,6 +731,16 @@ def main():
         build_decoder(args.sources, args.output, args.os)
     elif args.command == "bundle":
         bundle(root, Path(args.binaries), Path(args.ae), Path(args.output), args.version)
+    elif args.command == "record":
+        record_programs(Path(args.forge), Path(args.desktop), Path(args.output), args.os, args.arch)
+    elif args.command == "desktop" and args.os != "macos":
+        desktop_archive(Path(args.binaries), Path(args.output), args.os)
+    elif args.command == "desktop":
+        desktop_bundle(root, Path(args.binaries), Path(args.output), args.version, args.identity, os.environ.get("ARTISAN_DESKTOP_REQUIREMENT"), args.entitlements)
+    elif args.command == "open-certificate":
+        print("ARTISAN_MAC_IDENTITY=" + open_certificate(args.keychain, os.environ["CERTIFICATE"], os.environ["CERTIFICATE_PASSWORD"]))
+    elif args.command == "seal":
+        seal(Path(args.program), args.identifier, args.identity, os.environ.get("ARTISAN_DESKTOP_REQUIREMENT"))
     elif args.command == "attach":
         attach(Path(args.editor), Path(args.ae), Path(args.linux_ae) if args.linux_ae else None)
     elif args.command == "package":

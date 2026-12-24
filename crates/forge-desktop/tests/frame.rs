@@ -83,13 +83,16 @@ fn capped_motion_reaches_the_last_column_and_still_tiles_converge_to_lossless() 
     let mut png = Vec::new();
     for offset in [0, 1, 2, 2, 2, 2, 2, 2, 2] {
         let next = encoder
-            .encode(surface(520, 19, offset), Quality::Competitive, 1, None)
+            .encode(surface(520, 19, offset), Quality::Competitive, 1)
             .expect("deferred frame");
         assert!(next.tiles.len() <= 1);
         for tile in next.tiles {
-            let format = image::guess_format(&tile.decode().expect("transport")).expect("encoding");
+            let format = image::guess_format(&tile.bytes).expect("encoding");
             if format == ImageFormat::Png {
-                assert_eq!(image(&tile).get_pixel(0, 0).0, [0, 2, 0]);
+                let pixels = image::load_from_memory(&tile.bytes)
+                    .expect("viewer can decode the tile")
+                    .into_rgb8();
+                assert_eq!(pixels.get_pixel(0, 0).0, [0, 2, 0]);
                 png.push(tile.x);
             } else {
                 assert_eq!(format, ImageFormat::Jpeg);
@@ -101,7 +104,7 @@ fn capped_motion_reaches_the_last_column_and_still_tiles_converge_to_lossless() 
     png.sort_unstable();
     assert_eq!(png, [0, 256, 512]);
     let still = encoder
-        .encode(surface(520, 19, 2), Quality::Competitive, 1, None)
+        .encode(surface(520, 19, 2), Quality::Competitive, 1)
         .expect("idle");
     assert!(still.tiles.is_empty() && still.copies.is_empty());
 }

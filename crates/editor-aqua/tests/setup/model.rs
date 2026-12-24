@@ -1,7 +1,7 @@
 use editor_aqua::setup::InstallError;
 use editor_aqua::setup::model::{
-    Choice, Choices, Discovery, Effect, Entry, Event, Existing, Job, Machine, Setup, State, entry,
-    existing,
+    Choice, Choices, Discovery, Effect, Entry, Event, Existing, Job, Machine, RemoteDesktop, Setup,
+    State, entry, existing,
 };
 use std::path::PathBuf;
 
@@ -181,7 +181,14 @@ fn local_setup_stays_on_this_computer_after_a_failed_install() {
     assert_eq!(
         setup.apply(Event::Chose(Choice::Started)),
         Some(Effect::Install(words(&[
-            "install", "--apply", "--editor", "here", "--forge", "here"
+            "install",
+            "--apply",
+            "--editor",
+            "here",
+            "--forge",
+            "here",
+            "--desktop",
+            "setup"
         ])))
     );
 }
@@ -195,7 +202,14 @@ fn the_default_install_keeps_the_default_folder_and_this_pc() {
     assert_eq!(
         setup.apply(Event::Chose(Choice::Started)),
         Some(Effect::Install(words(&[
-            "install", "--apply", "--editor", "here", "--forge", "here"
+            "install",
+            "--apply",
+            "--editor",
+            "here",
+            "--forge",
+            "here",
+            "--desktop",
+            "setup"
         ])))
     );
 }
@@ -268,7 +282,14 @@ fn a_failed_install_can_go_back_and_change_what_was_chosen() {
     assert_eq!(
         setup.apply(Event::Chose(Choice::Started)),
         Some(Effect::Install(words(&[
-            "install", "--apply", "--editor", "here", "--forge", "here"
+            "install",
+            "--apply",
+            "--editor",
+            "here",
+            "--forge",
+            "here",
+            "--desktop",
+            "setup"
         ])))
     );
 }
@@ -318,4 +339,21 @@ fn wsl_discovery_reports_its_progress_and_failure_and_can_look_again() {
     setup.apply(Event::DistrosFound(words(&["Ubuntu"])));
     assert_eq!(choices(&setup).discovery(), &Discovery::Found);
     assert_eq!(choices(&setup).machines().len(), 2);
+}
+
+#[test]
+fn remote_desktop_is_set_up_only_with_consent_and_only_on_this_pc() {
+    let started = |setup: &mut Setup| match setup.apply(Event::Chose(Choice::Started)) {
+        Some(Effect::Install(arguments)) => arguments,
+        other => panic!("setup installs: {other:?}"),
+    };
+    let mut skipped = fresh();
+    skipped.apply(Event::Chose(Choice::RemoteDesktop(RemoteDesktop::Skip)));
+    assert!(started(&mut skipped).ends_with(&words(&["--desktop", "skip"])));
+
+    let mut in_wsl = fresh();
+    in_wsl.apply(Event::DistrosFound(words(&["Debian"])));
+    in_wsl.apply(Event::Chose(Choice::Selected(1)));
+    assert_eq!(choices(&in_wsl).remote_desktop(), None);
+    assert!(!started(&mut in_wsl).contains(&"--desktop".to_owned()));
 }

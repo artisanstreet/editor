@@ -763,7 +763,7 @@ async fn an_image_the_engine_saved_is_shown_from_a_blob() {
         .unwrap();
     fixture.settled().await;
     let items = fixture.items().await;
-    let Some(ItemKind::Image { blob, caption }) = items
+    let Some(ItemKind::Image { blob, caption, .. }) = items
         .iter()
         .map(|item| &item.kind)
         .find(|kind| matches!(kind, ItemKind::Image { .. }))

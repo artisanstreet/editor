@@ -16,6 +16,8 @@ mod connection;
 mod database_rollback;
 #[path = "core/delivery.rs"]
 mod delivery;
+#[path = "core/desktop.rs"]
+mod desktop;
 #[path = "core/display.rs"]
 mod display;
 #[path = "core/settings.rs"]

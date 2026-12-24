@@ -274,7 +274,7 @@ fn page(key: &'static str, active: bool, opacity: f32, shift: f32, content: Elem
     if active {
         element
     } else {
-        element.exclude_from_hit_testing()
+        element.exclude_from_hit_testing().aria_hidden()
     }
 }
 

@@ -34,6 +34,7 @@ pub(crate) fn item(kind: &mut ItemKind) {
         | ItemKind::Image {
             blob: _,
             caption: _,
+            source: _,
         }
         | ItemKind::Error {
             kind: _,

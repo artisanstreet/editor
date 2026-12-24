@@ -721,3 +721,44 @@ async fn compactions_stay_between_their_work_when_paging_in_either_direction() {
         }
     }
 }
+
+#[tokio::test]
+async fn pictures_an_agent_took_stay_in_one_piece_with_the_closed_work_around_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let done = RunId::from("done");
+    run(&store, &thread, &done, RunStatus::Done).await;
+    let mut work = Vec::new();
+    for _ in 0..2 {
+        work.push(put(&store, &thread, &done, Status::Done, shell("look")).await);
+        let picture = ItemKind::Image {
+            blob: artisan_api::BlobHash("window".into()),
+            caption: None,
+            source: artisan_api::ImageSource::Screen,
+        };
+        work.push(put(&store, &thread, &done, Status::Done, picture).await);
+    }
+    let reply = put(
+        &store,
+        &thread,
+        &done,
+        Status::Done,
+        text("done", Phase::Final),
+    )
+    .await;
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(40),
+    };
+    let page = store.transcript_rows(&thread, query).await.unwrap();
+    assert_eq!(page.items, [reply]);
+    let [span] = page.work.as_slice() else {
+        panic!("the work is split: {:?}", page.work);
+    };
+    assert_eq!(
+        (span.first, span.last),
+        (work[0].position, work[3].position)
+    );
+}

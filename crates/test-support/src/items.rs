@@ -319,6 +319,7 @@ fn messages() -> Vec<ItemKind> {
         ItemKind::Image {
             blob: BlobHash("a".repeat(64)),
             caption: Some("The result".into()),
+            source: artisan_api::ImageSource::Reply,
         },
         ItemKind::Compaction {
             summary: Some("So far".into()),

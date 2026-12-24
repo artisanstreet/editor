@@ -322,11 +322,45 @@ impl std::fmt::Debug for RelayTicket {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RemoteDesktop {
+    Included,
+    Excluded,
+}
+
 #[derive(Debug, Deserialize)]
+#[serde(from = "RelayPeerReply")]
 pub(crate) struct RelayPeer {
-    #[serde(default)]
-    pub(crate) plus: bool,
     pub(crate) account_id: String,
+    pub(crate) remote_desktop: RemoteDesktop,
+}
+
+#[derive(Deserialize)]
+struct RelayPeerReply {
+    account_id: String,
+    #[serde(default)]
+    plus: bool,
+    #[serde(default)]
+    capabilities: CapabilitiesReply,
+}
+
+#[derive(Default, Deserialize)]
+struct CapabilitiesReply {
+    remote_desktop: Option<bool>,
+}
+
+impl From<RelayPeerReply> for RelayPeer {
+    fn from(reply: RelayPeerReply) -> Self {
+        let remote_desktop = if reply.capabilities.remote_desktop.unwrap_or(reply.plus) {
+            RemoteDesktop::Included
+        } else {
+            RemoteDesktop::Excluded
+        };
+        Self {
+            account_id: reply.account_id,
+            remote_desktop,
+        }
+    }
 }
 
 #[cfg(test)]

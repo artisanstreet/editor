@@ -2,8 +2,8 @@ use super::activity;
 use super::phase::{self, Phase};
 use super::thread::ThreadView;
 use artisan_api::{
-    Item, ItemId, ItemKind, LiveTarget, NoticeKind, Phase as TextPhase, Run, RunId, Seq, Status,
-    Timestamp,
+    ImageSource, Item, ItemId, ItemKind, LiveTarget, NoticeKind, Phase as TextPhase, Run, RunId,
+    Seq, Status, Timestamp,
 };
 use editor_ui::text::slice::slice;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1069,13 +1069,23 @@ fn daemon_message(item: &Item) -> bool {
         ItemKind::AssistantMessage { phase, .. } => {
             *phase == TextPhase::Final && item.status == Status::Done
         }
-        ItemKind::Question { .. } | ItemKind::Image { .. } | ItemKind::Error { .. } => true,
+        ItemKind::Question { .. }
+        | ItemKind::Image {
+            source: ImageSource::Reply,
+            ..
+        }
+        | ItemKind::Error { .. } => true,
         ItemKind::Notice { kind, .. } => matches!(
             kind,
             NoticeKind::ProviderWarning | NoticeKind::Safety | NoticeKind::YouShouldKnow { .. }
         ),
         ItemKind::Tool { .. } | ItemKind::Plan { .. } => item.status == Status::AwaitingUser,
-        ItemKind::Agent { .. } | ItemKind::Compaction { .. } => false,
+        ItemKind::Agent { .. }
+        | ItemKind::Compaction { .. }
+        | ItemKind::Image {
+            source: ImageSource::Screen,
+            ..
+        } => false,
     }
 }
 
@@ -1221,8 +1231,15 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
             ItemKind::Compaction { .. } if !mid_run || item.status == Status::Failed => {
                 Some(Row::Compaction(item.id.clone()))
             }
-            ItemKind::Image { .. } => Some(Row::Image(item.id.clone())),
-            ItemKind::AssistantMessage { .. }
+            ItemKind::Image {
+                source: ImageSource::Reply,
+                ..
+            } => Some(Row::Image(item.id.clone())),
+            ItemKind::Image {
+                source: ImageSource::Screen,
+                ..
+            }
+            | ItemKind::AssistantMessage { .. }
             | ItemKind::Tool { .. }
             | ItemKind::Agent { .. }
             | ItemKind::Plan { .. }
@@ -1839,6 +1856,7 @@ fn expand_entries(
                     }
                 }
                 Some(ItemKind::Compaction { .. }) => emit(Row::Compaction(id)),
+                Some(ItemKind::Image { .. }) => emit(Row::Image(id)),
                 Some(ItemKind::UserMessage { .. }) => {
                     emit(Row::text(id, Slot::Text(TextSection::User)));
                 }

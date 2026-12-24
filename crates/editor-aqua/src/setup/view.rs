@@ -1,10 +1,13 @@
-use super::model::{Choice, Choices, Discovery, Job, Location, Machine, Setup, State};
+use super::model::{
+    Choice, Choices, Discovery, Job, Location, Machine, RemoteDesktop, Setup, State,
+};
 use crate::frame::sign_in::card::{body, header, wordmark};
 use crate::ui::chrome::card::{hex, key_face};
 use crate::ui::kit::surface;
 use crate::ui::kit::{
     Button, ButtonTone, Density, IconSize, Radius, Row, RowItem, Space, Spaced, Surface, TextRole,
 };
+use crate::ui::switch::Switch;
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::DisplayItem;
 use aqua_ui::element::{Canvas, Container, Element, Scroll, Text};
@@ -15,8 +18,8 @@ use std::sync::Arc;
 
 pub const WINDOW: (f64, f64) = (480.0, 640.0);
 const WIDTH: f32 = 400.0;
-const ROOMY_ROWS: usize = 4;
-const VISIBLE_ROWS: u16 = 8;
+const ROOMY_ROWS: usize = 3;
+const VISIBLE_ROWS: f32 = 5.5;
 
 pub struct Props<'a> {
     pub setup: &'a Setup,
@@ -147,14 +150,14 @@ fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<E
         )
         .build();
     let row_height = Row::ListItem(Density::Regular).height(theme);
-    let visible = f32::from(VISIBLE_ROWS);
     let machines = Scroll::new()
         .layout("column")
         .preserve_offset(true)
         .style(
             Style::new()
                 .max_height(Length::Px(
-                    gap.px().mul_add(visible - 1.0, row_height * visible),
+                    gap.px()
+                        .mul_add(VISIBLE_ROWS.floor(), row_height * VISIBLE_ROWS),
                 ))
                 .flex_shrink(0.0),
         )
@@ -183,8 +186,57 @@ fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<E
     if choices.discovery() != &Discovery::LocalOnly {
         sections.push(section(theme, "Where should agents work?", machines));
     }
+    sections.push(section(
+        theme,
+        "Remote desktop",
+        remote_desktop(theme, props, choices.remote_desktop()),
+    ));
     sections.push(install);
     sections
+}
+
+fn remote_desktop(
+    theme: &ArtisanTheme,
+    props: &Props<'_>,
+    chosen: Option<RemoteDesktop>,
+) -> Element {
+    let change = Rc::clone(&props.emit);
+    let explanation = match chosen {
+        Some(RemoteDesktop::SetUp | RemoteDesktop::Skip) => {
+            "Asks an administrator once, for the lock screen."
+        }
+        None => "Choose This PC above to use it from other computers.",
+    };
+    let words = Container::column()
+        .spaced(Space::S4)
+        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
+        .child(wrapped(
+            TextRole::Label.text(theme, "Use this PC from your other computers"),
+        ))
+        .child(muted(theme, TextRole::Caption, explanation))
+        .build();
+    Container::row()
+        .spaced(Space::S12)
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(words)
+        .child(
+            Switch::new(
+                "artisan-setup-remote-desktop",
+                *theme,
+                chosen == Some(RemoteDesktop::SetUp),
+                "Set up remote desktop",
+            )
+            .disabled(chosen.is_none())
+            .on_change(move |on| {
+                change(Choice::RemoteDesktop(if on {
+                    RemoteDesktop::SetUp
+                } else {
+                    RemoteDesktop::Skip
+                }));
+            })
+            .build(),
+        )
+        .build()
 }
 
 fn discovery(theme: &ArtisanTheme, props: &Props<'_>, discovery: &Discovery) -> Option<Element> {

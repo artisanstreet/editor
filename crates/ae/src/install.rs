@@ -136,6 +136,8 @@ pub(crate) enum WindowsTempError {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HandOverError {
     #[error(transparent)]
+    Signed(#[from] release::SignedReleaseError),
+    #[error(transparent)]
     WindowsTemp(#[from] WindowsTempError),
     #[error(transparent)]
     Carrier(#[from] FetchCarrierError),
@@ -581,6 +583,8 @@ pub(crate) enum UpdateError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum UninstallError {
+    #[error("nothing was uninstalled, because remote desktop is still set up here")]
+    Desktop(#[source] Box<crate::desktop::DesktopError>),
     #[error(transparent)]
     Ask(#[from] AskError),
     #[error(transparent)]
@@ -725,6 +729,13 @@ pub(crate) struct InstallArgs {
         help = "Don't ask to confirm the install (conflicts are still asked about in a terminal)"
     )]
     yes: bool,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "CHOICE",
+        help = "Set up remote desktop with Forge (asks for administrator rights once), or skip it"
+    )]
+    desktop: Option<crate::desktop::DesktopChoice>,
     #[arg(long, hide = true)]
     feed: Option<String>,
     #[arg(long, hide = true)]
@@ -1370,9 +1381,23 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
             &placement.replaceable,
         )?;
     }
+    conclude(args, &plan);
+    Ok(())
+}
 
+fn conclude(args: &InstallArgs, plan: &Plan) {
     let editor_somewhere = plan.editor != EditorTarget::Nowhere;
     let forge_somewhere = plan.forge_here || !plan.distros.is_empty();
+    if plan.forge_here && (!args.apply || args.desktop.is_some()) {
+        crate::desktop::after_install(
+            args.desktop,
+            if args.apply || args.yes || !ui::interactive() {
+                crate::desktop::Person::Absent
+            } else {
+                crate::desktop::Person::Asked
+            },
+        );
+    }
     if forge_somewhere && !args.apply {
         crate::firewall::run_after_install();
     }
@@ -1387,7 +1412,6 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
     } else {
         "Done."
     });
-    Ok(())
 }
 
 fn confirmed(question: &str) -> Result<bool, AskError> {
@@ -1560,7 +1584,9 @@ fn hand_over(
     }
     let staging = staging_in(&paths::dir(App::Ae)?, ".installer-")?;
     let carrier = runtime.block_on(feed.fetch_carrier(os(), staging.path()))?;
+    feed.write_signed(staging.path())?;
     let mut command = std::process::Command::new(&carrier);
+    command.env(release::SIGNED_RELEASE, staging.path());
     if cfg!(windows) {
         command.arg("--install");
     } else {
@@ -2012,7 +2038,7 @@ fn put_in_place(
     if matches!(activation, Activation::Restart(_)) {
         stop_replaced_forge(mode, progress)?;
     }
-    let replaced = match replace(dir, incoming, before) {
+    let replaced = match replace(dir, incoming, retired(app), before) {
         Ok(replaced) => replaced,
         Err(Unreplaced::Undone { failed, undone }) => {
             drop(copied);
@@ -2291,6 +2317,17 @@ fn finish(
     })
 }
 
+const fn retired(app: App) -> &'static [&'static str] {
+    match app {
+        App::Forge => &[
+            crate::desktop::ARCHIVE,
+            release::MANIFEST,
+            release::MANIFEST_SIGNATURE,
+        ],
+        App::Ae | App::Editor => &[],
+    }
+}
+
 fn write_beside(dir: &Path, name: &str, contents: &str) -> Result<(), InstallAppError> {
     let path = dir.join(name);
     std::fs::write(&path, contents).map_err(|source| InstallAppError::Write { path, source })
@@ -2530,6 +2567,9 @@ pub(crate) fn update(yes: bool) -> Result<(), UpdateError> {
             replace_ae: placement.agreed,
         },
     )?;
+    if installed(App::Forge)?.is_present() {
+        crate::desktop::after_install(None, crate::desktop::Person::Absent);
+    }
     ui::outro("Up to date.");
     Ok(())
 }
@@ -2700,6 +2740,10 @@ pub(crate) fn uninstall(apps: &[App], purge: bool, yes: bool) -> Result<(), Unin
         }
     }
     let kept = kept_data(&chosen, &with_data, purge);
+    if chosen.contains(&App::Forge) {
+        crate::desktop::remove_with_forge()
+            .map_err(|error| UninstallError::Desktop(Box::new(error)))?;
+    }
     remove_chosen(chosen, purge)?;
     say_uninstalled(kept);
     Ok(())

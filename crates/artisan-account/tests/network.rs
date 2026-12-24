@@ -5,7 +5,8 @@ mod fleet;
 mod settings;
 
 use artisan_account::network::{
-    AccountProfile, CoreSessionClient, CountryCode, PlanTier, SessionToken,
+    AccountProfile, CoreSessionClient, CountryCode, SessionToken,
+    plan::{Allowance, Extension, RelayQuota, Subscription},
 };
 use axum::http::{HeaderMap, StatusCode, Uri, header::AUTHORIZATION};
 use axum::routing::get;
@@ -240,7 +241,72 @@ async fn the_relay_quota_reads_cores_monthly_usage_and_caps_the_share_used() {
         .relay_quota(&SessionToken::new("session".into()))
         .await
         .unwrap();
-    assert_eq!(quota.plan, PlanTier::Pro);
+    assert_eq!(quota.subscription, Subscription::Infinite);
     assert_eq!(quota.period, "2026-11");
-    assert_eq!(quota.used_percent(), 100);
+    assert_eq!(quota.allowance.used_percent(quota.bytes_used), Some(100));
+}
+
+fn quota(extra: &serde_json::Value) -> Result<RelayQuota, serde_json::Error> {
+    let mut reply = serde_json::json!({
+        "plan": "ultra",
+        "period": "2026-12",
+        "bytes_used": 2048,
+        "bytes_limit": 4096,
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        reply[key] = value.clone();
+    }
+    serde_json::from_value(reply)
+}
+
+#[test]
+fn a_subscription_and_allowance_take_the_place_of_the_retired_plan() {
+    let staff = quota(&serde_json::json!({
+        "bytes_limit": 9_007_199_254_740_991_u64,
+        "subscription": {"kind": "staff"},
+        "allowance": {"kind": "unlimited"},
+    }))
+    .unwrap();
+    assert_eq!(staff.subscription, Subscription::Staff);
+    assert_eq!(staff.allowance, Allowance::Unlimited);
+    assert_eq!(staff.allowance.used_percent(u64::MAX), None);
+
+    let plus = quota(&serde_json::json!({
+        "plan": "a plan from later",
+        "subscription": {"kind": "plus", "extensions": ["mail", "adr"]},
+        "allowance": {"kind": "limited", "bytes": 8192},
+    }))
+    .unwrap();
+    assert_eq!(
+        plus.subscription,
+        Subscription::Plus {
+            extensions: vec![Extension::Unrecognized("mail".into()), Extension::Adr],
+        }
+    );
+    assert_eq!(plus.allowance.used_percent(plus.bytes_used), Some(25));
+}
+
+#[test]
+fn remote_desktop_over_adr_needs_the_adr_extension_or_a_plan_with_everything() {
+    let includes = |subscription: serde_json::Value| {
+        quota(&serde_json::json!({"subscription": subscription}))
+            .unwrap()
+            .subscription
+            .includes_remote_desktop()
+    };
+    assert!(!includes(serde_json::json!({"kind": "free"})));
+    assert!(!includes(
+        serde_json::json!({"kind": "plus", "extensions": ["mail"]})
+    ));
+    assert!(includes(
+        serde_json::json!({"kind": "plus", "extensions": ["adr"]})
+    ));
+    assert!(includes(serde_json::json!({"kind": "infinite"})));
+    assert!(includes(serde_json::json!({"kind": "staff"})));
+}
+
+#[test]
+fn an_unknown_plan_without_a_subscription_is_refused_instead_of_read_as_free() {
+    let error = quota(&serde_json::json!({"plan": "platinum"})).unwrap_err();
+    assert!(error.to_string().contains("platinum"), "{error}");
 }

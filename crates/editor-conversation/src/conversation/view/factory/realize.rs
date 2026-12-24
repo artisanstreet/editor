@@ -13,10 +13,12 @@ use crate::conversation::view::row_cache::RowOwner;
 use crate::conversation::view::{row_frame, status, work};
 use aqua_ui::collection::{BatchedCollectionRow, SelectionSourceBatch};
 use aqua_ui::element::Element;
-use artisan_api::{ItemId, ItemKind, RunId, Status, TextContent};
+use artisan_api::{ImageSource, ItemId, ItemKind, RunId, Status, TextContent};
 use editor_ui::kit::{Space, Spaced};
 use std::rc::Rc;
 use std::sync::Arc;
+
+const SCREEN_PICTURE_WIDTH: f32 = 480.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct RowContext<'a> {
@@ -611,7 +613,7 @@ impl RowFactory {
                 .items
                 .get(id)
                 .ok_or(RealizeRowError::Unavailable(Part::Item))?;
-            let ItemKind::Image { blob, .. } = &item.kind else {
+            let ItemKind::Image { blob, source, .. } = &item.kind else {
                 return Err(RealizeRowError::Changed(Part::Item));
             };
             let width = super::super::reading_width(
@@ -621,6 +623,10 @@ impl RowFactory {
             if width.is_nan() || width <= 0.0 {
                 return Err(RealizeRowError::Unmeasured);
             }
+            let width = match source {
+                ImageSource::Reply => width,
+                ImageSource::Screen => width.min(SCREEN_PICTURE_WIDTH),
+            };
             let image = self.blob_frame(
                 row_owner,
                 item,

@@ -1,9 +1,16 @@
 #[cfg(any(windows, target_os = "linux"))]
 mod controls;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    all(target_os = "macos", any(feature = "platform", test))
+))]
 mod frame;
 #[cfg(any(windows, target_os = "linux"))]
 mod interactive;
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod shared;
 
 use artisan_api::{
     DeviceId,

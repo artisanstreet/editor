@@ -1,5 +1,7 @@
 pub mod account;
 pub mod core;
+#[cfg(feature = "desktop")]
+pub mod desktop;
 pub mod forge;
 pub mod media;
 pub mod wake;

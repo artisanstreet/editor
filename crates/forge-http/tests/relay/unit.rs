@@ -24,7 +24,7 @@ async fn a_channel_runs_a_bounded_number_of_requests_and_closing_it_cancels_them
             instance: 1,
             noise: NoiseChannel::responder(&[0x12_u8; 32], None, ctx(1)).unwrap(),
             client: Client::Verified {
-                plus: false,
+                remote_desktop: crate::core::RemoteDesktop::Excluded,
                 account: ACCOUNT.into(),
             },
             stream: None,
@@ -165,7 +165,7 @@ async fn a_tunneled_call_with_a_broken_bytes_body_is_refused_with_the_reason() {
     );
 }
 
-pub(super) fn test_app() -> crate::routes::App {
+pub(crate) fn test_app() -> crate::routes::App {
     let dir = tempfile::tempdir().unwrap();
     app_in(Box::leak(Box::new(dir)).path().to_owned())
 }
@@ -191,5 +191,9 @@ pub(super) fn app_with(hub: forge_runs::Hub) -> crate::routes::App {
         browsers,
         updates: Arc::new(crate::update::Updates::new(crate::update::Detached)),
         settled: Arc::default(),
+        desktop: Arc::new(crate::desktop::place::Desktop::InWsl(Arc::new(
+            crate::desktop::place::WindowsComputer::named("Office"),
+        ))),
+        computers: crate::desktop::computer::tests::office(),
     }
 }

@@ -45,6 +45,10 @@ fn start(
 fn click(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, key: &str) {
     app.ui.ui_mut().layout().unwrap();
     let bounds = keyed(app.ui.ui(), key).unwrap_or_else(|| panic!("cannot reach {key}"));
+    press(aqua, app, bounds);
+}
+
+fn press(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, bounds: aqua_core::Rect) {
     let pointer = PointerEvent {
         detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
@@ -69,6 +73,13 @@ fn click(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, key: &str
             PointerButton::Primary,
         ),
     );
+}
+
+fn older_forge() -> axum::Router {
+    axum::Router::new().route(
+        artisan_api::desktop::shared::SESSION_PATH,
+        axum::routing::post(|| std::future::ready(axum::http::StatusCode::NOT_FOUND)),
+    )
 }
 
 fn next(forge: &StubForge, response: Reply) -> Request {
@@ -96,11 +107,11 @@ fn frame() -> Reply {
 fn only_connect_opens_the_selected_desktop_and_its_toolbar_stays_local() {
     let mut mac = empty_state();
     mac.desktop = Support::MacSetupRequired;
-    let remote = runtime().block_on(StubForge::serve(mac, axum::Router::new()));
+    let remote = runtime().block_on(StubForge::serve(mac, older_forge()));
     let mini = stub_host("mini", "Mac mini", &remote);
     let mut pc = empty_state();
     pc.desktop = Support::Unsupported;
-    let studio = runtime().block_on(StubForge::serve(pc, axum::Router::new()));
+    let studio = runtime().block_on(StubForge::serve(pc, older_forge()));
     let mut opened = ThreadShell::open_stubbed(&studio, "studio", "thread", Motion::Reduced);
     let original = opened.host.id.clone();
     connect(&mut opened.shell.core, &mini);
@@ -140,28 +151,24 @@ fn only_connect_opens_the_selected_desktop_and_its_toolbar_stays_local() {
     wait_until("the first frame to wake the editor", LIVENESS, || {
         aqua.pump_inbox(&mut app);
         app.ui.ui_mut().layout().unwrap();
-        keyed(app.ui.ui(), "desktop-options").is_some()
+        keyed(app.ui.ui(), "desktop-menu-more").is_some()
     });
     let pending = remote.take("POST", "/desktop");
-    click(&mut aqua, &mut app, "desktop-options");
+    click(&mut aqua, &mut app, "desktop-menu-more");
+    aqua.dispatch_input(
+        &mut app,
+        window_id(),
+        &InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(aqua_core::NamedKey::Escape),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        }),
+    );
     pending.respond(frame());
-    let paused = remote.take("POST", "/desktop");
-    assert!(matches!(
-        paused.json::<Request>(),
-        Request::Update { poll, .. } if !poll.capture && matches!(poll.events.as_slice(), [Input::Reset])
-    ));
-    click(&mut aqua, &mut app, "desktop-connect");
-    paused.respond(Reply::Frame(Frame {
-        width: 1,
-        height: 1,
-        tiles: vec![],
-        copies: vec![],
-        clipboard: None,
-    }));
     let update = remote.take("POST", "/desktop");
     assert!(matches!(
         update.json::<Request>(),
-        Request::Update { poll, .. } if poll.capture && matches!(poll.events.as_slice(), [Input::Reset])
+        Request::Update { poll, .. } if matches!(poll.events.as_slice(), [Input::Reset])
     ));
     click(&mut aqua, &mut app, "desktop-disconnect");
     assert_eq!(app.shell.core.screen(), &Screen::Computers);
@@ -186,7 +193,7 @@ fn only_connect_opens_the_selected_desktop_and_its_toolbar_stays_local() {
 
 #[test]
 fn a_forge_without_setup_information_can_recover_from_missing_screen_and_permissions() {
-    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let forge = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
     let host = opened.host.id.clone();
     let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
@@ -217,7 +224,7 @@ fn a_forge_without_setup_information_can_recover_from_missing_screen_and_permiss
 
 #[test]
 fn scrolling_the_rail_grid_opens_a_computer_below_the_fold() {
-    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let forge = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let mut opened = ThreadShell::open_stubbed(&forge, "first", "thread", Motion::Reduced);
     let mini = stub_host("second", "Mac mini", &forge);
     connect(&mut opened.shell.core, &mini);
@@ -260,7 +267,7 @@ fn scrolling_the_rail_grid_opens_a_computer_below_the_fold() {
 
 #[test]
 fn cancelling_an_open_request_closes_the_late_session_without_requesting_pixels() {
-    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let forge = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
     let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
     click(&mut aqua, &mut app, "artisan-sidebar-computers");
@@ -279,7 +286,7 @@ fn cancelling_an_open_request_closes_the_late_session_without_requesting_pixels(
 
 #[test]
 fn a_forge_outage_keeps_computer_management_reachable() {
-    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let forge = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let mut opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
     opened.shell.core.navigate(Screen::Computers);
     forge.stop_streaming();
@@ -298,7 +305,7 @@ fn a_forge_outage_keeps_computer_management_reachable() {
 
 #[test]
 fn a_computer_that_needs_the_disabled_relay_still_offers_a_way_to_connect() {
-    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let forge = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let mut opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
     opened.shell.core.navigate(Screen::Computers);
     opened.shell.core.account_mut().set_relay_enabled(false);
@@ -321,7 +328,7 @@ fn a_computer_that_needs_the_disabled_relay_still_offers_a_way_to_connect() {
 
 #[test]
 fn leaving_setup_via_the_sidebar_returns_to_the_thread_in_one_step() {
-    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let forge = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
     let start_screen = opened.shell.core.screen().clone();
     let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
@@ -428,9 +435,9 @@ fn connect_with_preferences(
 
 #[test]
 fn all_computers_use_the_same_display_and_keyboard_preferences() {
-    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let forge = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let mut opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
-    let other = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let other = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let mini = stub_host("mini", "Mac mini", &other);
     connect(&mut opened.shell.core, &mini);
     wait_until("second desktop to connect", LIVENESS, || {
@@ -462,17 +469,6 @@ fn all_computers_use_the_same_display_and_keyboard_preferences() {
     assert!(matches!(next(&other, Reply::Closed), Request::Close { .. }));
     connect_with_preferences(&mut aqua, &mut app, &forge, "computer-desktop-studio");
     let pending = forge.take("POST", "/desktop");
-    let fetch = chord('c', Modifiers::CONTROL.union(Modifiers::SHIFT));
-    aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(fetch));
-    aqua.dispatch_input(
-        &mut app,
-        window_id(),
-        &InputEvent::KeyDown(KeyEvent {
-            repeat: true,
-            ..fetch
-        }),
-    );
-    aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(fetch));
     aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(source));
     aqua.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(source));
     pending.respond(frame());
@@ -481,7 +477,6 @@ fn all_computers_use_the_same_display_and_keyboard_preferences() {
         update.json::<Request>(),
         Request::Update { poll, .. } if matches!(
             poll.events.as_slice(), [
-                Input::ReadClipboard,
                 Input::Key { code: 40, flags: 8, down: true },
                 Input::Key { code: 40, flags: 8, down: false },
             ]
@@ -497,7 +492,7 @@ fn approval_precedes_input_and_the_first_frame_keeps_the_remote_keyboard_layout(
     for support in [Support::Windows, Support::Wayland] {
         let mut state = empty_state();
         state.desktop = support;
-        let forge = runtime().block_on(StubForge::serve(state, axum::Router::new()));
+        let forge = runtime().block_on(StubForge::serve(state, older_forge()));
         let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
         let id = opened.host.id.clone();
         let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
@@ -553,20 +548,31 @@ fn approval_precedes_input_and_the_first_frame_keeps_the_remote_keyboard_layout(
     }
 }
 
+fn menu(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, open: &str, pick: &str) {
+    click(aqua, app, open);
+    app.ui.ui_mut().layout().unwrap();
+    let ui = app.ui.ui();
+    let bounds = ui
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| {
+            ui.tree().get(*node).is_some_and(|record| {
+                record.semantics.role == aqua_core::Role::MenuItem && record.semantics.label == pick
+            })
+        })
+        .and_then(|node| ui.tree().visual_rect(node))
+        .unwrap_or_else(|| panic!("the menu has no {pick}"));
+    press(aqua, app, bounds);
+}
+
 #[test]
-fn a_clipboard_failure_can_be_dismissed_and_resumed_without_another_share_request() {
+fn a_clipboard_failure_is_explained_without_another_share_request() {
     for reason in [ClipboardError::Denied, ClipboardError::Unsupported] {
         let mut state = empty_state();
         state.desktop = Support::Wayland;
-        let forge = runtime().block_on(StubForge::serve(state, axum::Router::new()));
-        let clock = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
-        let opened = ThreadShell::open_stubbed_at(
-            &forge,
-            "studio",
-            "thread",
-            Motion::Reduced,
-            clock.clock(),
-        );
+        let forge = runtime().block_on(StubForge::serve(state, older_forge()));
+        let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
         let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
         click(&mut aqua, &mut app, "artisan-sidebar-computers");
         click(&mut aqua, &mut app, "computer-desktop-studio");
@@ -582,36 +588,31 @@ fn a_clipboard_failure_can_be_dismissed_and_resumed_without_another_share_reques
         wait_until("the approved display", LIVENESS, || {
             aqua.pump_inbox(&mut app);
             app.ui.ui_mut().layout().unwrap();
-            keyed(app.ui.ui(), "desktop-fetch").is_some()
+            keyed(app.ui.ui(), "desktop-menu-more").is_some()
         });
-        click(&mut aqua, &mut app, "desktop-fetch");
-        assert!(matches!(
-            next(&forge, Reply::ClipboardFailed(reason)),
-            Request::Update { poll, .. } if matches!(poll.events.as_slice(), [Input::ReadClipboard])
-        ));
-        wait_until("the viewer to offer to resume sharing", LIVENESS, || {
+        menu(&mut aqua, &mut app, "desktop-menu-more", "Get clipboard");
+        let mut asked = false;
+        while !asked {
+            let held = forge.take("POST", "/desktop");
+            let Request::Update { session, poll, .. } = held.json() else {
+                panic!("a clipboard request keeps the approved session")
+            };
+            assert_eq!(session, "approved");
+            asked = poll
+                .events
+                .iter()
+                .any(|event| matches!(event, Input::ReadClipboard));
+            held.respond(if asked {
+                Reply::ClipboardFailed(reason)
+            } else {
+                frame()
+            });
+        }
+        wait_until("the viewer to explain the failure", LIVENESS, || {
             aqua.pump_inbox(&mut app);
             app.ui.ui_mut().layout().unwrap();
-            keyed(app.ui.ui(), "desktop-connect").is_some()
+            keyed(app.ui.ui(), "desktop-banner").is_some()
         });
-        let paused = forge.take("POST", "/desktop");
-        assert!(matches!(
-            paused.json::<Request>(),
-            Request::Update { session, poll, .. }
-                if session == "approved" && !poll.capture && matches!(poll.events.as_slice(), [Input::Reset])
-        ));
-        click(&mut aqua, &mut app, "desktop-connect");
-        paused.respond(frame());
-        let resumed = forge.take("POST", "/desktop");
-        assert!(matches!(
-            resumed.json::<Request>(),
-            Request::Update { session, poll, .. }
-                if session == "approved" && poll.capture && matches!(poll.events.as_slice(), [Input::Reset])
-        ));
-        click(&mut aqua, &mut app, "desktop-disconnect");
-        resumed.respond(frame());
-        assert!(
-            matches!(next(&forge, Reply::Closed), Request::Close { session } if session == "approved")
-        );
+        assert!(keyed(app.ui.ui(), "desktop-disconnect").is_some());
     }
 }

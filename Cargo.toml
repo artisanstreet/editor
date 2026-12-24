@@ -11,6 +11,7 @@ members = [
     "crates/artisan-updates",
     "crates/build-info",
     "crates/artisan-mentions",
+    "crates/desktop-service",
     "crates/diagnostics",
     "crates/editor-aqua",
     "crates/editor-core",
@@ -27,6 +28,7 @@ members = [
     "crates/editor-assets",
     "crates/editor-audio",
     "crates/forge",
+    "crates/forge-computer",
     "crates/forge-content",
     "crates/forge-browser",
     "crates/forge-desktop",
@@ -40,6 +42,7 @@ members = [
     "crates/workspace-hack",
 ]
 exclude = [
+    "computer-helper",
     "vendor/mermaid-rs-renderer",
 ]
 resolver = "3"
@@ -61,6 +64,7 @@ artisan-payload = { path = "crates/artisan-payload" }
 artisan-runtime = { path = "crates/artisan-runtime" }
 artisan-updates = { path = "crates/artisan-updates" }
 build-info = { path = "crates/build-info" }
+desktop-service = { path = "crates/desktop-service" }
 diagnostics = { path = "crates/diagnostics" }
 editor-aqua = { path = "crates/editor-aqua" }
 editor-assets = { path = "crates/editor-assets" }
@@ -76,6 +80,7 @@ editor-speech = { path = "crates/editor-speech" }
 editor-sources = { path = "crates/editor-sources" }
 editor-ui = { path = "crates/editor-ui" }
 forge-browser = { path = "crates/forge-browser" }
+forge-computer = { path = "crates/forge-computer" }
 forge-content = { path = "crates/forge-content" }
 forge-desktop = { path = "crates/forge-desktop" }
 forge-engines = { path = "crates/forge-engines" }

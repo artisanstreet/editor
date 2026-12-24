@@ -85,6 +85,25 @@ impl Status {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSource {
+    #[default]
+    Reply,
+    Screen,
+}
+
+impl ImageSource {
+    #[must_use]
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde skips a field through a function that takes a reference"
+    )]
+    pub const fn is_reply(&self) -> bool {
+        matches!(self, Self::Reply)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ItemKind {
@@ -158,6 +177,8 @@ pub enum ItemKind {
         blob: BlobHash,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caption: Option<TextContent>,
+        #[serde(default, skip_serializing_if = "ImageSource::is_reply")]
+        source: ImageSource,
     },
     Compaction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -641,11 +662,18 @@ impl Item {
                     | NoticeKind::ProviderWarning
                     | NoticeKind::McpServers { .. }
             ),
-            ItemKind::Agent { .. } => true,
+            ItemKind::Agent { .. }
+            | ItemKind::Image {
+                source: ImageSource::Screen,
+                ..
+            } => true,
             ItemKind::Question { .. }
             | ItemKind::Compaction { .. }
             | ItemKind::Error { .. }
-            | ItemKind::Image { .. } => false,
+            | ItemKind::Image {
+                source: ImageSource::Reply,
+                ..
+            } => false,
         }
     }
 

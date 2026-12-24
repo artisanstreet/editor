@@ -1,5 +1,7 @@
 #[path = "root/computers.rs"]
 mod computers;
+#[path = "root/desktop_session.rs"]
+mod desktop_session;
 #[path = "root/project_icons.rs"]
 mod project_icons;
 #[path = "root/refreshes.rs"]
@@ -791,6 +793,7 @@ fn a_delayed_image_holds_the_landing_until_its_size_or_retry_control_is_ready() 
                     ItemKind::Image {
                         blob: BlobHash("picture".into()),
                         caption: None,
+                        source: artisan_api::ImageSource::Reply,
                     },
                 )],
                 runs: Vec::new(),

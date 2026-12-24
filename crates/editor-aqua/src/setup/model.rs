@@ -116,12 +116,28 @@ pub enum Discovery {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteDesktop {
+    SetUp,
+    Skip,
+}
+
+impl RemoteDesktop {
+    const fn argument(self) -> &'static str {
+        match self {
+            Self::SetUp => "setup",
+            Self::Skip => "skip",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choices {
     location: Location,
     machines: Vec<Machine>,
     selected: Machine,
     discovery: Discovery,
+    remote_desktop: RemoteDesktop,
 }
 
 impl Choices {
@@ -143,6 +159,14 @@ impl Choices {
     #[must_use]
     pub const fn discovery(&self) -> &Discovery {
         &self.discovery
+    }
+
+    #[must_use]
+    pub const fn remote_desktop(&self) -> Option<RemoteDesktop> {
+        match self.selected {
+            Machine::ThisPc => Some(self.remote_desktop),
+            Machine::Wsl(_) => None,
+        }
     }
 
     fn select(&mut self, index: usize) {
@@ -180,6 +204,7 @@ impl Choices {
         InstallPlan::Fresh {
             machine: self.selected.clone(),
             location: self.location.custom(),
+            remote_desktop: self.remote_desktop(),
         }
     }
 }
@@ -189,6 +214,7 @@ pub enum InstallPlan {
     Fresh {
         machine: Machine,
         location: Option<PathBuf>,
+        remote_desktop: Option<RemoteDesktop>,
     },
     Update {
         from: String,
@@ -207,11 +233,19 @@ impl InstallPlan {
         ];
         match self {
             Self::Update { .. } => arguments.push("keep".to_owned()),
-            Self::Fresh { machine, location } => {
+            Self::Fresh {
+                machine,
+                location,
+                remote_desktop,
+            } => {
                 arguments.push(machine.place());
                 if let Some(location) = location {
                     arguments.push("--location".to_owned());
                     arguments.push(location.display().to_string());
+                }
+                if let Some(remote_desktop) = remote_desktop {
+                    arguments.push("--desktop".to_owned());
+                    arguments.push(remote_desktop.argument().to_owned());
                 }
             }
         }
@@ -250,6 +284,7 @@ pub enum Choice {
     ChangeLocation,
     Located(PathBuf),
     FindDistros,
+    RemoteDesktop(RemoteDesktop),
     Started,
     Back,
 }
@@ -311,6 +346,7 @@ impl Setup {
                 machines: vec![Machine::ThisPc],
                 selected: Machine::ThisPc,
                 discovery,
+                remote_desktop: RemoteDesktop::SetUp,
             }),
         }
     }
@@ -380,6 +416,10 @@ impl Setup {
             }
             (State::Choosing(choices), Event::Chose(Choice::Located(folder))) => {
                 choices.relocate(folder);
+                None
+            }
+            (State::Choosing(choices), Event::Chose(Choice::RemoteDesktop(chosen))) => {
+                choices.remote_desktop = chosen;
                 None
             }
             (State::Choosing(choices), Event::Chose(Choice::FindDistros)) => {

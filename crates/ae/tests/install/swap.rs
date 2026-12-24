@@ -30,7 +30,7 @@ fn read(path: &Path) -> String {
 
 fn cut_short_before_the_helper(dir: &Path, incoming: &Path, before: &str) {
     let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        replace_with(dir, incoming, before.to_owned(), |from, to| {
+        replace_with(dir, incoming, &[], before.to_owned(), |from, to| {
             assert!(
                 !(from.starts_with(incoming) && to.ends_with("helper")),
                 "the installer dies before the helper is placed"
@@ -50,7 +50,7 @@ fn cut_short_before_the_helper(dir: &Path, incoming: &Path, before: &str) {
 fn a_replacement_that_fails_halfway_puts_every_old_file_back() {
     let (_root, dir, incoming) = installed_dir();
 
-    let replaced = replace_with(&dir, &incoming, (), |from, to| {
+    let replaced = replace_with(&dir, &incoming, &[], (), |from, to| {
         if from.starts_with(&incoming) && to.ends_with("helper") {
             Err(io::Error::other("antivirus holds the file"))
         } else {
@@ -72,7 +72,7 @@ fn a_replacement_that_fails_halfway_puts_every_old_file_back() {
 fn a_replacement_puts_every_new_file_in_place_and_drops_the_old_ones() {
     let (_root, dir, incoming) = installed_dir();
 
-    replace(&dir, &incoming, ()).unwrap().keep().unwrap();
+    replace(&dir, &incoming, &[], ()).unwrap().keep().unwrap();
 
     assert_eq!(read(&dir.join("forge")), "new forge");
     assert_eq!(read(&dir.join("helper")), "new helper");
@@ -124,7 +124,7 @@ fn files_put_back_without_settling_are_put_back_again_by_the_next_install() {
 fn a_kept_install_leaves_nothing_for_the_next_one_to_put_back() {
     let (_root, dir, incoming) = installed_dir();
 
-    replace(&dir, &incoming, ()).unwrap().keep().unwrap();
+    replace(&dir, &incoming, &[], ()).unwrap().keep().unwrap();
 
     assert!(pending::<()>(&dir).unwrap().is_none());
     assert_eq!(read(&dir.join("forge")), "new forge");
@@ -181,7 +181,7 @@ fn a_record_naming_files_outside_the_install_folder_is_refused_and_touches_nothi
 #[test]
 fn files_that_cannot_be_put_back_are_named_with_their_cause_and_tried_again_later() {
     let (_root, dir, incoming) = installed_dir();
-    let replaced = replace(&dir, &incoming, ()).unwrap();
+    let replaced = replace(&dir, &incoming, &[], ()).unwrap();
     std::fs::remove_file(dir.join("forge")).unwrap();
     std::fs::create_dir(dir.join("forge")).unwrap();
     std::fs::write(dir.join("forge").join("held"), "in the way").unwrap();
@@ -231,7 +231,7 @@ fn a_running_program_is_moved_out_of_the_way_when_the_previous_one_is_put_back()
     std::fs::write(dir.join("ae.exe"), "old ae").unwrap();
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
     std::fs::copy(system.join("findstr.exe"), incoming.join("ae.exe")).unwrap();
-    let replaced = replace(&dir, &incoming, ()).unwrap();
+    let replaced = replace(&dir, &incoming, &[], ()).unwrap();
     let mut running = std::process::Command::new(dir.join("ae.exe"))
         .arg("never typed")
         .stdin(std::process::Stdio::piped())
@@ -246,4 +246,93 @@ fn a_running_program_is_moved_out_of_the_way_when_the_previous_one_is_put_back()
     undone.unwrap().forget().unwrap();
     assert_eq!(read(&dir.join("ae.exe")), "old ae");
     assert_eq!(names(&dir), [".incoming-test", ".old-1-ae.exe", "ae.exe"]);
+}
+
+#[test]
+fn files_the_new_version_no_longer_ships_go_away_and_come_back_when_it_is_undone() {
+    let folder = tempfile::tempdir().unwrap();
+    let (dir, incoming) = (folder.path().join("forge"), folder.path().join("incoming"));
+    let retired = ["release.json", "release.json.sig", "desktop.tar"];
+    let arrange = || {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&incoming).unwrap();
+        std::fs::write(dir.join("release.json"), "old").unwrap();
+        std::fs::write(dir.join("desktop.tar"), "old").unwrap();
+        std::fs::write(incoming.join("release.json"), "new").unwrap();
+    };
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+
+    arrange();
+    let undone = replace(&dir, &incoming, &retired, ())
+        .unwrap()
+        .undo()
+        .unwrap();
+    undone.forget().unwrap();
+    assert_eq!(names(), ["desktop.tar", "release.json"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("desktop.tar")).unwrap(),
+        "old"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("release.json")).unwrap(),
+        "old"
+    );
+
+    arrange();
+    replace(&dir, &incoming, &retired, ())
+        .unwrap()
+        .keep()
+        .unwrap();
+    assert_eq!(names(), ["release.json"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("release.json")).unwrap(),
+        "new"
+    );
+}
+
+#[test]
+fn a_program_and_its_signed_release_match_after_an_update_stops_anywhere() {
+    const FILES: [&str; 4] = ["desktop.tar", "forge", "release.json", "release.json.sig"];
+    for stops_at in 0.. {
+        let folder = tempfile::tempdir().unwrap();
+        let (dir, incoming) = (folder.path().join("forge"), folder.path().join("incoming"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&incoming).unwrap();
+        for name in FILES {
+            std::fs::write(dir.join(name), "old").unwrap();
+        }
+        for name in &FILES[1..] {
+            std::fs::write(incoming.join(name), "new").unwrap();
+        }
+        let renames = std::cell::Cell::new(0);
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            replace_with(&dir, &incoming, &["desktop.tar"], (), |from, to| {
+                assert!(renames.get() != stops_at, "the computer loses power");
+                renames.set(renames.get() + 1);
+                std::fs::rename(from, to)
+            })
+        }));
+        if let Ok(replaced) = died {
+            replaced.unwrap().keep().unwrap();
+            assert!(stops_at > 0, "the update renames files");
+            assert_eq!(names(&dir), &FILES[1..]);
+            assert!(FILES[1..].iter().all(|name| read(&dir.join(name)) == "new"));
+            return;
+        }
+        if let Some(pending) = pending::<()>(&dir).unwrap() {
+            pending.put_back().unwrap().forget().unwrap();
+        }
+        assert_eq!(names(&dir), FILES, "stopped at rename {stops_at}");
+        assert!(
+            FILES.iter().all(|name| read(&dir.join(name)) == "old"),
+            "stopped at rename {stops_at}"
+        );
+    }
 }

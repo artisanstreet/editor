@@ -59,8 +59,18 @@ pub enum BuildError {
 }
 
 pub trait SectionViews {
-    #[cfg(target_os = "ios")]
-    fn desktop_network(&mut self, _shell: &Shell, _network: editor_core::store::Network) {}
+    fn takes_touches(&self, _ui: &UiApp, _at: aqua_core::Point) -> bool {
+        false
+    }
+
+    fn hardware_key(
+        &mut self,
+        _shell: &Shell,
+        _ctx: &mut AppCtx<'_>,
+        _key: aqua_core::HardwareKey,
+    ) -> bool {
+        false
+    }
 
     fn control_bar(
         &self,
@@ -189,7 +199,7 @@ pub struct ShellApplication<V> {
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub microphone_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub speech_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    desktop_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 4],
+    desktop_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 5],
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub motion_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -1424,10 +1434,6 @@ impl<V: SectionViews> ShellApplication<V> {
         {
             notifications.suspend();
         }
-        #[cfg(target_os = "ios")]
-        if changed {
-            self.views.desktop_network(&self.shell, network);
-        }
         changed
     }
 
@@ -1869,6 +1875,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                     self.network.cover(*hidden);
                     self.apply_network();
                 }
+                self.drain(ctx, id, Invalidation::default());
                 if !hidden {
                     ctx.request_frame(id, FrameReason::ANIMATION);
                 }
@@ -1888,7 +1895,11 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.ui.on_editing_conventions(conventions);
     }
     fn touch_target(&self, id: AquaWindowId, at: aqua_core::Point) -> aqua_core::TouchTarget {
-        self.ui.touch_target(id, at)
+        if self.views.takes_touches(self.ui.ui(), at) {
+            aqua_core::TouchTarget::Contacts
+        } else {
+            self.ui.touch_target(id, at)
+        }
     }
     fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {
         let menu = self.ui.edit_menu(id);
@@ -1899,6 +1910,16 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn leave_text(&mut self, id: AquaWindowId, exit: aqua_core::TextExit) -> bool {
         self.ui.leave_text(id, exit)
+    }
+    fn on_hardware_key(
+        &mut self,
+        ctx: &mut AppCtx<'_>,
+        id: AquaWindowId,
+        key: aqua_core::HardwareKey,
+    ) {
+        if self.views.hardware_key(&self.shell, ctx, key) {
+            self.drain(ctx, id, Cause::Desktop.into());
+        }
     }
     fn on_input(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, event: &InputEvent) {
         let _tm = Tm::new("input");

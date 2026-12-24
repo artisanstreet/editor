@@ -153,3 +153,52 @@ fn turning_the_phone_keeps_the_email_field_focused() {
     app.build_frame().expect("lay out sideways");
     assert_eq!(app.tree().focused(), focused);
 }
+
+#[test]
+fn the_step_that_is_not_shown_is_absent_from_the_accessibility_tree() {
+    let (sign_in, now) = waiting(true);
+    let field = |label: &'static str| {
+        Container::new()
+            .build()
+            .role(aqua_core::Role::TextField)
+            .aria_label(label)
+            .focusable(true)
+    };
+    let element = card::card(
+        &ArtisanTheme::resolved(),
+        Props {
+            view: &View::Form {
+                problem: None,
+                ended: None,
+            },
+            sign_in: &sign_in,
+            email: field("Email"),
+            code: field("Code"),
+            busy: false,
+            passkeys: false,
+            width: 480.0,
+            now,
+            emit: Rc::new(|_| {}),
+        },
+    );
+    let mut app: UiApp = ShellResources::new(1.0).expect("sign-in resources").ui;
+    app.mount(|_| element).expect("mount sign-in");
+    app.set_viewport(800.0, 800.0, 1.0);
+    app.build_frame().expect("lay out sign-in");
+    let fields: Vec<&str> = app
+        .tree()
+        .traverse()
+        .into_iter()
+        .filter(|node| !app.tree().is_access_hidden(*node))
+        .filter_map(|node| app.tree().get(node))
+        .filter(|record| record.semantics.role == aqua_core::Role::TextField)
+        .map(|record| record.semantics.label.as_str())
+        .collect();
+    assert_eq!(fields, ["Email"]);
+    let reachable = aqua_ui::events::focusable_nodes(app.tree());
+    assert!(reachable.iter().all(|node| {
+        app.tree()
+            .get(*node)
+            .is_some_and(|record| record.semantics.label != "Code")
+    }));
+}

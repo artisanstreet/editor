@@ -1891,6 +1891,7 @@ async fn apply(
                     ItemKind::Image {
                         blob,
                         caption: caption.map(Into::into),
+                        source: artisan_api::ImageSource::Reply,
                     },
                 ),
                 Err(ImageFailure::Unkeepable(unkeepable)) => {

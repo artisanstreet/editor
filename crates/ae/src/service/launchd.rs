@@ -18,7 +18,7 @@ pub(crate) fn target(user: &str) -> String {
     format!("{}/{LABEL}", domain(user))
 }
 
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
