@@ -1,11 +1,9 @@
 use crate::frame::sidebar::{Command, Event};
-use crate::sidebar::list::RowState;
 use crate::ui::form::Form;
 use crate::ui::kit::{
     HitArea, IconSize, Link, LinkTone, Radius, Row, RowItem, Space, Spaced, Surface, TextRole,
 };
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::scene::QuadPulse;
 use aqua_core::{Role, Transform2D};
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::element::{Container, Element, Text};
@@ -26,7 +24,6 @@ pub(crate) fn bar_height(theme: &ArtisanTheme) -> f32 {
 pub const RADIUS: Radius = Radius::Panel;
 const MIN_WIDTH: f32 = 96.0;
 const MAX_WIDTH: f32 = 720.0;
-const PULSE_MS: u32 = 1_600;
 pub(crate) const TITLE: &str = "artisan-thread-title";
 pub(crate) const OUTLINE_HEADER: &str = "artisan-thread-outline-header";
 pub const OUTLINE_CHEVRON: &str = "artisan-thread-outline-chevron";
@@ -42,7 +39,6 @@ pub struct Tab {
     pub location: Option<String>,
     pub url: Option<String>,
     pub mark: Mark,
-    pub state: RowState,
     pub active: bool,
     pub outline: Option<f32>,
 }
@@ -54,15 +50,10 @@ impl std::fmt::Debug for Tab {
 }
 
 #[must_use]
-pub fn strip(
-    theme: &ArtisanTheme,
-    tabs: &[Tab],
-    reduced: bool,
-    emit: &Rc<dyn Fn(Event)>,
-) -> Vec<Element> {
+pub fn strip(theme: &ArtisanTheme, tabs: &[Tab], emit: &Rc<dyn Fn(Event)>) -> Vec<Element> {
     tabs.iter()
         .filter(|tab| tab.active)
-        .map(|tab| tab_view(theme, tab, reduced, Rc::clone(emit)))
+        .map(|tab| tab_view(theme, tab, Rc::clone(emit)))
         .collect()
 }
 
@@ -89,7 +80,7 @@ fn tab_label(tab: &Tab) -> String {
     clippy::disallowed_types,
     reason = "the tab label is inset sideways only, and the kit spacing pads all four sides"
 )]
-fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)>) -> Element {
+fn tab_view(theme: &ArtisanTheme, tab: &Tab, emit: Rc<dyn Fn(Event)>) -> Element {
     let color = tab_color(theme, tab);
     let id = tab.id.clone();
     let label = tab_label(tab);
@@ -117,7 +108,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                     .filter(|_| theme.form != Form::Narrow)
                     .map(|_| separator(theme)),
             )
-            .child(thread(theme, tab, reduced, Rc::clone(&emit)))
+            .child(thread(theme, tab, Rc::clone(&emit)))
             .children(agents(theme, tab, &emit))
             .children(
                 tab.outline
@@ -254,26 +245,19 @@ fn separator(theme: &ArtisanTheme) -> Element {
     )
 }
 
-fn thread(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)>) -> Element {
-    let pulsing = tab.state == RowState::Working && !reduced;
+fn thread(theme: &ArtisanTheme, tab: &Tab, emit: Rc<dyn Fn(Event)>) -> Element {
     if tab.trail.is_empty() {
-        title(
-            frame(title_text(tab.title.clone()), tab.outline.is_none()),
-            pulsing,
-        )
+        frame(title_text(tab.title.clone()), tab.outline.is_none())
     } else {
-        title(
-            Link::new(
-                "artisan-thread-crumb",
-                *theme,
-                LinkTone::Crumb,
-                tab.title.clone(),
-            )
-            .on_activate(move || emit(Event::Navigate(Command::Agent(None))))
-            .build()
-            .aria_label(format!("Open {}", tab.title)),
-            pulsing,
+        Link::new(
+            "artisan-thread-crumb",
+            *theme,
+            LinkTone::Crumb,
+            tab.title.clone(),
         )
+        .on_activate(move || emit(Event::Navigate(Command::Agent(None))))
+        .build()
+        .aria_label(format!("Open {}", tab.title))
     }
 }
 
@@ -298,27 +282,6 @@ fn agents(theme: &ArtisanTheme, tab: &Tab, emit: &Rc<dyn Fn(Event)>) -> Vec<Elem
             [separator(theme), crumb]
         })
         .collect()
-}
-
-fn title(label: Element, pulsing: bool) -> Element {
-    if pulsing {
-        Container::row()
-            .style(
-                Style::new()
-                    .flex_grow(1.0)
-                    .flex_shrink(1.0)
-                    .min_width(Length::Pct(0.0))
-                    .quad_pulse(QuadPulse {
-                        start_ms: 0,
-                        period_ms: PULSE_MS,
-                        min_opacity: 0.4,
-                    }),
-            )
-            .child(label)
-            .build()
-    } else {
-        label
-    }
 }
 
 #[must_use]

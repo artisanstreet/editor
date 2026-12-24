@@ -435,7 +435,6 @@ impl RootViews {
                                 &project.id,
                                 theme.colors.mode,
                             ),
-                            state: crate::sidebar::list::row_state(host, thread),
                             active: true,
                             outline,
                         })
@@ -451,7 +450,6 @@ impl RootViews {
             .chain(crate::frame::strip::strip(
                 theme,
                 &tabs,
-                reduced,
                 &self.sidebar_views.sidebar.emit(),
             ))
             .collect();
