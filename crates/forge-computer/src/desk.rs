@@ -54,6 +54,7 @@ const CHECKS: usize = 4;
 const POLL: Duration = Duration::from_millis(300);
 const LAUNCH: Duration = Duration::from_secs(12);
 const TREE_MS: u32 = 4000;
+const SLOW_TREE_MS: u32 = 15_000;
 const TREE_ELEMENTS: u32 = 2500;
 const TREE_DEPTH: u32 = 60;
 
@@ -312,6 +313,15 @@ struct View {
     outline: Option<Outline>,
     frame: Option<Frame>,
     size: Option<(u32, u32)>,
+    pace: Pace,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Pace {
+    #[default]
+    Untried,
+    Slow,
+    Hopeless,
 }
 
 struct Presence<B: Backend> {
@@ -1188,6 +1198,42 @@ impl<B: Backend> Sitting<'_, B> {
         window: &Window,
         picture: bool,
     ) -> Result<Option<image::DynamicImage>, DeskFailure> {
+        let patience = match view.pace {
+            Pace::Untried | Pace::Hopeless => TREE_MS,
+            Pace::Slow => SLOW_TREE_MS,
+        };
+        let image = self.read_within(view, window, picture, patience).await?;
+        let cut = cut_short(view);
+        match (view.pace, cut) {
+            (Pace::Untried, true) => {
+                view.pace = Pace::Slow;
+                let image = self
+                    .read_within(view, window, picture, SLOW_TREE_MS)
+                    .await?;
+                if cut_short(view) {
+                    view.pace = Pace::Hopeless;
+                }
+                Ok(image)
+            }
+            (Pace::Slow, true) => {
+                view.pace = Pace::Hopeless;
+                Ok(image)
+            }
+            (Pace::Hopeless, false) => {
+                view.pace = Pace::Untried;
+                Ok(image)
+            }
+            (Pace::Untried | Pace::Slow, false) | (Pace::Hopeless, true) => Ok(image),
+        }
+    }
+
+    async fn read_within(
+        &self,
+        view: &mut View,
+        window: &Window,
+        picture: bool,
+        patience: u32,
+    ) -> Result<Option<image::DynamicImage>, DeskFailure> {
         let picture = picture || self.pilot.system() == System::Linux;
         let (data, shot) = self
             .ask(
@@ -1198,7 +1244,7 @@ impl<B: Backend> Sitting<'_, B> {
                     "tree_format": "elements",
                     "max_elements": TREE_ELEMENTS,
                     "max_depth": TREE_DEPTH,
-                    "timeout_ms": TREE_MS,
+                    "timeout_ms": patience,
                     "max_image_dimension": 0,
                     "include_screenshot": picture,
                 }),
@@ -1239,8 +1285,9 @@ impl<B: Backend> Sitting<'_, B> {
                 .expect("invariant: a window that was just read has an outline");
             let now = outline.render(None, usize::MAX);
             let settled = lines.as_ref() == Some(&now);
-            let suspicious =
-                outline.sparse() || ((outline.web() || first) && !settled && attempt < SETTLES);
+            let suspicious = view.pace != Pace::Hopeless
+                && (outline.sparse()
+                    || ((outline.web() || first) && !settled && attempt < SETTLES));
             if !suspicious || settled || attempt >= READS {
                 return Ok(image);
             }
@@ -1267,7 +1314,10 @@ impl<B: Backend> Sitting<'_, B> {
             (Detail::Changes | Detail::All, _) => outline.render(glance.query, glance.items),
         };
         let mut text = format!("{id} {}: {:?}\n{body}", window.app, window.title);
-        if cfg!(target_os = "linux") && outline.sparse() {
+        if cfg!(target_os = "linux")
+            && outline.sparse()
+            && outline.coverage() != Coverage::OutOfTime
+        {
             text.push_str("\nThis app may only share its content if it is started after you began using this computer. Ask the user before you close and reopen it, or use the picture.");
         } else {
             text.push_str(match outline.coverage() {
@@ -1995,6 +2045,12 @@ fn target(view: &View, window: &Window) -> Target {
             Drawn::Native
         },
     }
+}
+
+fn cut_short(view: &View) -> bool {
+    view.outline
+        .as_ref()
+        .is_some_and(|outline| outline.coverage() == Coverage::OutOfTime)
 }
 
 fn takes_text(role: &str) -> bool {

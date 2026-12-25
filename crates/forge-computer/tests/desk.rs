@@ -51,6 +51,7 @@ struct App {
     prompting: bool,
     unsettable: bool,
     copied: Option<String>,
+    reads_in: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,6 +140,13 @@ impl App {
             ]})),
             "get_window_state" => {
                 let mut window = self.window();
+                if arguments["timeout_ms"].as_u64() < Some(self.reads_in) {
+                    window["elements"]
+                        .as_array_mut()
+                        .expect("elements")
+                        .truncate(1);
+                    window["truncation_reason"] = json!("timeout");
+                }
                 if arguments["include_screenshot"] == true {
                     for element in window["elements"].as_array_mut().expect("elements") {
                         element["screenshot_frame"] = json!({"x":10,"y":20,"w":4,"h":6});
@@ -827,4 +835,38 @@ async fn a_picture_on_the_clipboard_is_never_replaced_to_type_a_letter() {
         .await;
     assert!(text.contains("can't be typed"), "{text}");
     assert!(desk.helper.sent("clipboard_write").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_answers_slowly_is_given_more_time_before_it_is_called_incomplete() {
+    let desk = start(Access::Unattended, None);
+    desk.here("windows", json!({})).await.expect("lists");
+    desk.helper.app().reads_in = 6000;
+    let text = desk
+        .here("look", json!({"window":"w1","screenshot":false}))
+        .await
+        .expect("a window");
+    assert!(text.contains("Save"), "{text}");
+    assert!(!text.contains("answered too slowly"), "{text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_never_answers_in_full_is_not_waited_for_again_and_again() {
+    let desk = start(Access::Unattended, None);
+    desk.here("windows", json!({})).await.expect("lists");
+    desk.helper.app().reads_in = u64::MAX;
+    for _ in 0..2 {
+        let text = desk
+            .here("look", json!({"window":"w1","screenshot":false}))
+            .await
+            .expect("a window");
+        assert!(text.contains("answered too slowly"), "{text}");
+    }
+    let patient = desk
+        .helper
+        .sent("get_window_state")
+        .iter()
+        .filter(|read| read["timeout_ms"].as_u64() > Some(4000))
+        .count();
+    assert_eq!(patient, 1);
 }
