@@ -24,8 +24,6 @@ runs:
       id: toolchain
       shell: bash
       run: |
-        python=python3
-        if [[ "$RUNNER_OS" == Windows ]]; then python=python.exe; fi
         {
           rustc -vV
           cargo -V
@@ -33,7 +31,7 @@ runs:
             xcodebuild -version
             xcrun --sdk macosx --show-sdk-build-version
           fi
-        } | "$python" -c 'import hashlib, sys; print("id=" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' >> "$GITHUB_OUTPUT"
+        } | python3 -c 'import hashlib, sys; print("id=" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' >> "$GITHUB_OUTPUT"
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: |
@@ -43,12 +41,10 @@ runs:
         key: release-${{ github.job }}-${{ env.RELEASE_TARGET }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: release-${{ github.job }}-${{ env.RELEASE_TARGET }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('.cargo/config.toml') }}-
     - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-      if: runner.os != 'Windows'
       continue-on-error: true
       with:
         version: v0.19.0
     - name: Start the shared release compiler cache
-      if: runner.os != 'Windows'
       shell: bash
       env:
         SCCACHE_BUCKET: artisan-sccache
