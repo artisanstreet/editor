@@ -66,9 +66,10 @@ jobs:
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
         with:
           tool: cargo-nextest@0.9.152
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: cache
         with:
-          path: |
+          path: &verify-outputs |
             ~/.cargo/registry
             ~/.cargo/git
             target
@@ -76,6 +77,12 @@ jobs:
           restore-keys: verify-linux-
       - name: Check formatting, repository rules, Clippy and tests
         run: PYTHONPATH=src python3 -c 'import preflight; preflight.verify()'
+      - name: Keep the compiled dependencies, including from a failed check
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: *verify-outputs
+          key: ${{ steps.cache.outputs.cache-primary-key }}${{ job.status == 'failure' && format('-{0}', github.run_id) || '' }}
   programs:
     needs: select
     if: github.run_attempt == '1'
