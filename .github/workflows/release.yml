@@ -230,8 +230,12 @@ jobs:
           path: built
       - name: Attach ae to the Linux and Windows Editors and package them
         run: |
-          python3 src/release.py attach --editor built/built-editor-linux/editor-aqua --ae built/built-ae-linux/ae
-          python3 src/release.py attach --editor built/built-editor-windows/editor-aqua.exe --ae built/built-ae-windows/ae.exe --linux-ae built/built-ae-linux/ae
+          python3 src/release.py attach --editor built/built-editor-linux/editor-aqua --ae built/built-ae-linux/ae &
+          linux=$!
+          python3 src/release.py attach --editor built/built-editor-windows/editor-aqua.exe --ae built/built-ae-windows/ae.exe --linux-ae built/built-ae-linux/ae &
+          windows=$!
+          wait "$linux"
+          wait "$windows"
           python3 src/release.py package --binaries built/built-ae-linux --output dist --app ae --os linux --arch x86_64
           python3 src/release.py package --binaries built/built-ae-macos --output dist --app ae --os macos --arch aarch64
           python3 src/release.py package --binaries built/built-editor-linux --output dist --app editor --os linux --arch x86_64
@@ -240,6 +244,7 @@ jobs:
         with:
           name: release-programs
           path: dist/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
   package-macos:
@@ -272,6 +277,7 @@ jobs:
         with:
           name: release-macos-app
           path: dist/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
   assemble:
@@ -305,6 +311,7 @@ jobs:
         with:
           name: release-complete-unsigned
           path: dist/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
   web:
