@@ -170,3 +170,60 @@ fn entries_get_their_names_only_when_every_one_is_accounted_for() {
     assert_eq!(names(&["Cut", "Paste"]), [json!("Cut"), json!("Paste")]);
     assert_eq!(names(&["Cut"]), [Value::Null, Value::Null]);
 }
+
+fn page_places(window: &Value, elements: &Value) -> (f64, f64) {
+    let mut data = json!({
+        "window_bounds": window,
+        "screenshot_width": window["width"],
+        "elements": elements,
+    });
+    place(&mut data);
+    let button = &data["elements"]
+        .as_array()
+        .expect("elements")
+        .iter()
+        .find(|element| element["label"] == "Increment")
+        .expect("the button")["screenshot_frame"];
+    (
+        button["x"].as_f64().expect("a number"),
+        button["y"].as_f64().expect("a number"),
+    )
+}
+
+#[test]
+fn a_page_in_a_window_that_draws_its_own_shadow_is_not_moved_by_that_shadow_twice() {
+    let frame = |x, y, w, h| json!({"x":x,"y":y,"w":w,"h":h});
+    let on_x11 = json!([
+        {"element_index":0,"role":"frame","frame":frame(200,160,640,620)},
+        {"element_index":1,"parent_index":0,"role":"panel","frame":frame(222,179,596,576)},
+        {"element_index":2,"parent_index":1,"role":"document web","frame":frame(222,379,596,376)},
+        {"element_index":3,"parent_index":2,"role":"button","label":"Increment","in_web_content":true,"frame":frame(254,409,76,21)},
+    ]);
+    assert_eq!(
+        page_places(&json!({"x":200,"y":160,"width":640,"height":620}), &on_x11),
+        (32.0, 230.0)
+    );
+    let on_kde = json!([
+        {"element_index":0,"role":"frame","frame":frame(336,88,640,620)},
+        {"element_index":1,"parent_index":0,"role":"panel","frame":frame(16,10,608,578)},
+        {"element_index":2,"parent_index":1,"role":"document web","frame":frame(16,210,608,378)},
+        {"element_index":3,"parent_index":2,"role":"button","label":"Increment","in_web_content":true,"frame":frame(362,309,76,21)},
+    ]);
+    assert_eq!(
+        page_places(&json!({"x":336,"y":88,"width":608,"height":578}), &on_kde),
+        (10.0, 211.0)
+    );
+    let without_a_shadow = json!([
+        {"element_index":0,"role":"frame","frame":frame(200,160,620,460)},
+        {"element_index":1,"parent_index":0,"role":"panel","frame":frame(200,187,620,433)},
+        {"element_index":2,"parent_index":1,"role":"document web","frame":frame(200,187,620,433)},
+        {"element_index":3,"parent_index":2,"role":"button","label":"Increment","in_web_content":true,"frame":frame(210,198,76,21)},
+    ]);
+    assert_eq!(
+        page_places(
+            &json!({"x":200,"y":160,"width":620,"height":460}),
+            &without_a_shadow
+        ),
+        (10.0, 38.0)
+    );
+}
