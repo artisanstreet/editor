@@ -11,7 +11,7 @@ description = "Reads and controls the apps on a signed-in desktop for agents, on
 
 [dependencies]
 async-trait = "0.1"
-cua-driver-sdk = { git = "https://github.com/artisanstreet/cua", rev = "adb91348c8b09c32a9ce2ddedcc9a82021541f8e" }
+cua-driver-sdk = { git = "https://github.com/artisanstreet/cua", rev = "16788d0af5025eac995d551c0b580cc9dc3506fb" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
@@ -22,11 +22,11 @@ zune-core = "=0.5.1"
 rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-platform-linux = { git = "https://github.com/artisanstreet/cua", rev = "adb91348c8b09c32a9ce2ddedcc9a82021541f8e" }
+platform-linux = { git = "https://github.com/artisanstreet/cua", rev = "16788d0af5025eac995d551c0b580cc9dc3506fb" }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-platform-macos = { git = "https://github.com/artisanstreet/cua", rev = "adb91348c8b09c32a9ce2ddedcc9a82021541f8e" }
+platform-macos = { git = "https://github.com/artisanstreet/cua", rev = "16788d0af5025eac995d551c0b580cc9dc3506fb" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Security", "Win32_System_StationsAndDesktops", "Win32_System_Threading"] }

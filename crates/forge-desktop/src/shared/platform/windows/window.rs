@@ -1,4 +1,4 @@
-use super::presence::OURS;
+use super::presence::SENT;
 use std::sync::OnceLock;
 use windows::{
     Win32::{
@@ -368,7 +368,8 @@ fn sent_by_us(message: u32) -> bool {
     let drawn = unsafe { GetCurrentInputMessageSource(&raw mut source) }.is_ok()
         && source.originId == IMO_INJECTED
         && [IMDT_TOUCH, IMDT_PEN].contains(&source.deviceType);
-    drawn || unsafe { GetMessageExtraInfo() }.0.cast_unsigned() == OURS as usize
+    let carried = unsafe { GetMessageExtraInfo() }.0.cast_unsigned();
+    drawn || SENT.iter().any(|mark| carried == *mark as usize)
 }
 
 pub(super) fn pump(windows: &[&Window]) -> Result<(), WindowError> {

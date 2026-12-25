@@ -27,6 +27,8 @@ use windows::{
 };
 
 pub(super) const OURS: u32 = 0x4152_5449;
+const AGENT: u32 = 0x4355_4141;
+pub(super) const SENT: [u32; 2] = [OURS, AGENT];
 const FROM_TOUCH: u32 = 0xff51_5700;
 const FROM_TOUCH_MASK: u32 = 0xffff_ff00;
 const GENERIC: u16 = 0x01;
@@ -44,8 +46,8 @@ enum ListenError {
     Register(#[source] OsError),
 }
 
-const fn by_a_person(kind: u32, extra: u32) -> bool {
-    kind == RIM_TYPEHID.0 || (extra != OURS && extra & FROM_TOUCH_MASK != FROM_TOUCH)
+fn by_a_person(kind: u32, extra: u32) -> bool {
+    kind == RIM_TYPEHID.0 || (!SENT.contains(&extra) && extra & FROM_TOUCH_MASK != FROM_TOUCH)
 }
 
 struct Window(HWND);
