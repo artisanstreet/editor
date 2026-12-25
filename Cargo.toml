@@ -292,6 +292,9 @@ debug = false
 split-debuginfo = "off"
 strip = "debuginfo"
 
+[profile.release.package.forge-http]
+codegen-units = 16
+
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
