@@ -23,6 +23,8 @@ type Spot = (f64, f64);
 
 const SLACK: f64 = 4.0;
 const WIDEST_SHADOW: f64 = 64.0;
+const WIDEST_BORDER: f64 = 8.0;
+const TALLEST_TITLE_BAR: f64 = 80.0;
 const FRAME: [&str; 2] = ["w", "h"];
 const NOWHERE: Spot = (0.0, 0.0);
 
@@ -58,17 +60,22 @@ struct Row {
     frame: Area,
     in_page: bool,
     is_page: bool,
+    is_window: bool,
+    is_picker: bool,
 }
 
 fn row(value: &Value) -> Option<Row> {
     let number = |name| value.get(name).and_then(Value::as_u64);
     let in_page = value.get("in_web_content") == Some(&Value::Bool(true));
+    let role = value.get("role").and_then(Value::as_str);
     Some(Row {
         index: number("element_index"),
         parent: number("parent_index"),
         frame: area(value.get("frame")?, FRAME)?,
         in_page,
-        is_page: !in_page && value.get("role").and_then(Value::as_str) == Some("document web"),
+        is_page: !in_page && role == Some("document web"),
+        is_picker: !in_page && role == Some("combo box"),
+        is_window: !in_page && matches!(role, Some("frame" | "window" | "dialog")),
     })
 }
 
@@ -85,30 +92,90 @@ fn best(frames: &[Area], room: Area, origins: &[Spot]) -> Spot {
         .unwrap_or(NOWHERE)
 }
 
+const fn plus((x, y): Spot, (left, top): Spot) -> Spot {
+    (x + left, y + top)
+}
+
+fn a_shadow((left, top): Spot) -> bool {
+    left > 0.0 && left <= WIDEST_SHADOW && top > 0.0 && top <= WIDEST_SHADOW
+}
+
+fn in_a_shadow(outer: Area, inner: Area, window: Area) -> Option<Spot> {
+    let left = inner.x;
+    let top = inner.y + inner.height - window.height;
+    let right = outer.width - left - inner.width;
+    let bottom = outer.height - top - window.height;
+    ((inner.width - window.width).abs() <= 1.0
+        && a_shadow((left, top))
+        && a_shadow((right, bottom)))
+    .then_some((left, top))
+}
+
+fn shadow(rows: &[Row], window: Area) -> Option<Spot> {
+    let outer = rows
+        .iter()
+        .find(|row| row.parent.is_none() && !row.in_page)?
+        .frame;
+    rows.iter()
+        .filter(|row| !row.in_page && row.parent.is_some())
+        .find_map(|row| {
+            [row.frame.from(outer.corner()), row.frame]
+                .into_iter()
+                .find_map(|inner| in_a_shadow(outer, inner, window))
+        })
+}
+
+fn beside_a_title_bar(rows: &[Row], window: Area) -> Option<Spot> {
+    rows.iter()
+        .filter(|row| row.is_window)
+        .map(|row| {
+            (
+                (window.width - row.frame.width) / 2.0,
+                window.height - row.frame.height,
+            )
+        })
+        .find(|(side, spare)| {
+            (0.0..=WIDEST_BORDER).contains(side) && *spare > *side && *spare <= TALLEST_TITLE_BAR
+        })
+        .map(|(side, spare)| (-side, side - spare))
+}
+
+fn in_a_picker(rows: &[Row], row: Row) -> bool {
+    let above = |row: &Row| {
+        let parent = row.parent?;
+        rows.iter().copied().find(|row| row.index == Some(parent))
+    };
+    std::iter::successors(above(&row), above)
+        .take(rows.len())
+        .any(|row| row.is_picker)
+}
+
 fn native_origin(rows: &[Row], window: Area) -> Spot {
     let frames: Vec<Area> = rows
         .iter()
-        .filter(|row| !row.in_page)
+        .filter(|row| !row.in_page && !in_a_picker(rows, **row))
         .map(|row| row.frame)
         .collect();
     let beside_a_shadow = frames
         .iter()
         .filter(|frame| frame.measures(window))
         .map(|frame| frame.corner())
-        .find(|(x, y)| {
-            *x > 0.0
-                && *x <= WIDEST_SHADOW
-                && *y > 0.0
-                && *y <= WIDEST_SHADOW
-                && (*x, *y) != window.corner()
-        });
+        .find(|corner| a_shadow(*corner) && *corner != window.corner());
     beside_a_shadow.unwrap_or_else(|| {
         let room = window.from(window.corner());
-        best(&frames, room, &[window.corner(), NOWHERE])
+        let within_shadow = shadow(rows, window)
+            .into_iter()
+            .flat_map(|spot| [plus(window.corner(), spot), spot]);
+        let origins: Vec<Spot> = within_shadow
+            .chain([window.corner()])
+            .chain(beside_a_title_bar(rows, window))
+            .chain([NOWHERE])
+            .collect();
+        best(&frames, room, &origins)
     })
 }
 
-fn shadow(rows: &[Row], page: Row) -> Option<Spot> {
+fn inset(rows: &[Row], page: Row) -> Option<Spot> {
     let above = |row: Row| {
         let parent = row.parent?;
         rows.iter().copied().find(|row| row.index == Some(parent))
@@ -117,22 +184,17 @@ fn shadow(rows: &[Row], page: Row) -> Option<Spot> {
         .take(rows.len())
         .collect();
     let outer = line.last()?.frame;
-    let inside = |frame: Area, (x, y): Spot| {
-        let sides = [
-            x,
-            outer.width - x - frame.width,
-            outer.height - y - frame.height,
-        ];
-        y > 0.0
-            && y <= WIDEST_SHADOW
-            && sides
-                .iter()
-                .all(|side| *side > 0.0 && *side <= WIDEST_SHADOW)
-    };
     line.iter().rev().find_map(|row| {
-        [row.frame.from(outer.corner()).corner(), row.frame.corner()]
+        [row.frame.from(outer.corner()), row.frame]
             .into_iter()
-            .find(|spot| inside(row.frame, *spot))
+            .find(|inner| {
+                a_shadow(inner.corner())
+                    && a_shadow((
+                        outer.width - inner.x - inner.width,
+                        outer.height - inner.y - inner.height,
+                    ))
+            })
+            .map(Area::corner)
     })
 }
 
@@ -155,9 +217,10 @@ fn origins(rows: &[Row], window: Area, native: Spot) -> Origins {
         .map(|row| row.frame)
         .collect();
     let plain = [native, window.corner(), NOWHERE];
-    let shifted: Vec<Spot> = shadow(rows, page)
+    let shifted: Vec<Spot> = shadow(rows, window)
         .into_iter()
-        .flat_map(|(left, top)| [window.corner(), NOWHERE].map(|(x, y)| (x + left, y + top)))
+        .chain(inset(rows, page))
+        .flat_map(|spot| [plus(window.corner(), spot), spot])
         .chain(plain)
         .collect();
     Origins {

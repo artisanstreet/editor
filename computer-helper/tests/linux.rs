@@ -171,7 +171,7 @@ fn entries_get_their_names_only_when_every_one_is_accounted_for() {
     assert_eq!(names(&["Cut"]), [Value::Null, Value::Null]);
 }
 
-fn page_places(window: &Value, elements: &Value) -> (f64, f64) {
+fn place_of(label: &str, window: &Value, elements: &Value) -> (f64, f64) {
     let mut data = json!({
         "window_bounds": window,
         "screenshot_width": window["width"],
@@ -182,8 +182,8 @@ fn page_places(window: &Value, elements: &Value) -> (f64, f64) {
         .as_array()
         .expect("elements")
         .iter()
-        .find(|element| element["label"] == "Increment")
-        .expect("the button")["screenshot_frame"];
+        .find(|element| element["label"] == label)
+        .expect("the element")["screenshot_frame"];
     (
         button["x"].as_f64().expect("a number"),
         button["y"].as_f64().expect("a number"),
@@ -200,7 +200,11 @@ fn a_page_in_a_window_that_draws_its_own_shadow_is_not_moved_by_that_shadow_twic
         {"element_index":3,"parent_index":2,"role":"button","label":"Increment","in_web_content":true,"frame":frame(254,409,76,21)},
     ]);
     assert_eq!(
-        page_places(&json!({"x":200,"y":160,"width":640,"height":620}), &on_x11),
+        place_of(
+            "Increment",
+            &json!({"x":200,"y":160,"width":640,"height":620}),
+            &on_x11
+        ),
         (32.0, 230.0)
     );
     let on_kde = json!([
@@ -210,7 +214,11 @@ fn a_page_in_a_window_that_draws_its_own_shadow_is_not_moved_by_that_shadow_twic
         {"element_index":3,"parent_index":2,"role":"button","label":"Increment","in_web_content":true,"frame":frame(362,309,76,21)},
     ]);
     assert_eq!(
-        page_places(&json!({"x":336,"y":88,"width":608,"height":578}), &on_kde),
+        place_of(
+            "Increment",
+            &json!({"x":336,"y":88,"width":608,"height":578}),
+            &on_kde
+        ),
         (10.0, 211.0)
     );
     let without_a_shadow = json!([
@@ -220,10 +228,47 @@ fn a_page_in_a_window_that_draws_its_own_shadow_is_not_moved_by_that_shadow_twic
         {"element_index":3,"parent_index":2,"role":"button","label":"Increment","in_web_content":true,"frame":frame(210,198,76,21)},
     ]);
     assert_eq!(
-        page_places(
+        place_of(
+            "Increment",
             &json!({"x":200,"y":160,"width":620,"height":460}),
             &without_a_shadow
         ),
         (10.0, 38.0)
     );
+}
+
+#[test]
+fn an_uneven_shadow_is_measured_from_the_window_itself() {
+    let frame = |x, y, w, h| json!({"x":x,"y":y,"w":w,"h":h});
+    let window = json!({"x":330,"y":186,"width":620,"height":460});
+    let electron_on_gnome = json!([
+        {"element_index":0,"role":"frame","frame":frame(330,186,664,504)},
+        {"element_index":1,"parent_index":0,"role":"panel","frame":frame(330,186,664,504)},
+        {"element_index":2,"parent_index":1,"role":"button","label":"Close","frame":frame(610,23,28,28)},
+        {"element_index":3,"parent_index":1,"role":"panel","frame":frame(22,56,620,423)},
+        {"element_index":4,"parent_index":3,"role":"button","label":"Tools","frame":frame(61,56,51,29)},
+        {"element_index":5,"parent_index":3,"role":"document web","frame":frame(22,85,620,394)},
+        {"element_index":6,"parent_index":5,"role":"button","label":"Increment","in_web_content":true,"frame":frame(362,281,81,24)},
+    ]);
+    assert_eq!(place_of("Tools", &window, &electron_on_gnome), (39.0, 37.0));
+    assert_eq!(
+        place_of("Increment", &window, &electron_on_gnome),
+        (10.0, 76.0)
+    );
+}
+
+#[test]
+fn elements_counted_from_below_the_title_bar_are_moved_past_it() {
+    let frame = |x, y, w, h| json!({"x":x,"y":y,"w":w,"h":h});
+    let qt_on_gnome = json!([
+        {"role":"frame","label":"Trial","frame":frame(329,186,620,420)},
+        {"element_index":0,"role":"push button","label":"Increment","frame":frame(9,33,86,27)},
+        {"element_index":12,"role":"combo box","label":"Red","frame":frame(9,351,602,27)},
+        {"element_index":13,"parent_index":12,"role":"list","frame":frame(10,379,600,81)},
+        {"element_index":14,"parent_index":13,"role":"list item","label":"Green","frame":frame(10,406,667,27)},
+        {"element_index":17,"role":"menu item","label":"Tools","frame":frame(6,0,47,24)},
+    ]);
+    let window = json!({"x":329,"y":186,"width":622,"height":460});
+    assert_eq!(place_of("Increment", &window, &qt_on_gnome), (10.0, 72.0));
+    assert_eq!(place_of("Green", &window, &qt_on_gnome), (11.0, 445.0));
 }
