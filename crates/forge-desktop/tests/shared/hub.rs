@@ -514,6 +514,30 @@ async fn a_person_interrupts_a_foreground_action() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_touch_from_before_an_agent_took_over_does_not_make_it_let_go() {
+    let setting = start(Access::Unattended, None, false);
+    let agent = setting
+        .hub
+        .admit_agent("Agent".to_owned(), ThreadId::new())
+        .await;
+    let touch = || {
+        setting
+            .facts
+            .send_modify(|facts| facts.touched = Some(tokio::time::Instant::now()));
+    };
+    touch();
+    sleep(Duration::from_secs(10)).await;
+    let turn = agent.turn().await;
+    turn.take_control().await.expect("the person is idle");
+    turn.input(press()).await.expect("the agent is in control");
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(released(&setting), 0);
+    touch();
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(released(&setting), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn agents_on_one_desktop_take_turns() {
     let setting = start(Access::Unattended, None, false);
     let browser = Browser::default();

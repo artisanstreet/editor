@@ -310,7 +310,10 @@ impl Floor {
     }
 
     pub fn touch(&mut self, at: Instant) -> Vec<Action> {
-        self.touched = Some(self.touched.map_or(at, |last| last.max(at)));
+        if self.touched.is_some_and(|last| at <= last) {
+            return Vec::new();
+        }
+        self.touched = Some(at);
         let agent = self
             .grip
             .as_ref()
