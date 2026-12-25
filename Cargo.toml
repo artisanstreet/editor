@@ -286,6 +286,9 @@ opt-level = 3
 [profile.release.package.miniz_oxide]
 opt-level = 3
 
+[profile.release.package.openh264-sys2]
+debug = false
+
 [profile.release.package.simd-adler32]
 opt-level = 3
 
