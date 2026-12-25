@@ -18,16 +18,17 @@ use artisan_api::{
     desktop::{
         Quality,
         shared::{
-            Access, Codecs, ControlFailure, Displays, EntryFailure, Envelope, Event, InputFailure,
-            Obstacle, Permission, Scene, Setup, Stage, TileCodec, Watch,
+            Access, ClipboardFailure, ClipboardText, Codecs, ControlFailure, Displays,
+            EntryFailure, Envelope, Event, InputFailure, Obstacle, Permission, Scene, Setup, Stage,
+            TileCodec, Watch,
         },
     },
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use desktop_service::ipc::Account;
 use forge_desktop::shared::{
-    Admission, Agent, Backend, Done, Effect, Facts, Ground, Hub, Manner, Session, TaskFailure,
-    Turn, Viewed,
+    Admission, Agent, Backend, Clip, ClipboardItem, Done, Effect, Facts, Ground, Hub, Manner,
+    Session, TaskFailure, Turn, Viewed,
 };
 use futures::{FutureExt as _, future::BoxFuture};
 use report::StepReport;
@@ -198,13 +199,6 @@ struct RawWindowRecord {
     minimized: bool,
     #[serde(default)]
     z_index: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct Copied {
-    #[serde(default)]
-    types: Vec<String>,
-    text: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -832,6 +826,8 @@ enum ByHandFailure {
     #[error(transparent)]
     Reach(#[from] OutOfReach),
     #[error(transparent)]
+    Clipboard(#[from] ClipboardFailure),
+    #[error(transparent)]
     Task(#[from] TaskFailure),
 }
 
@@ -931,6 +927,7 @@ impl<B: Backend> Sitting<'_, B> {
             Err(ByHandFailure::Face(failure)) => Outcome::Refused(failure.to_string()),
             Err(ByHandFailure::Desk(failure)) => Outcome::Refused(failure.to_string()),
             Err(ByHandFailure::Reach(reason)) => Outcome::Refused(reason.to_string()),
+            Err(ByHandFailure::Clipboard(reason)) => Outcome::Refused(reason.to_string()),
         };
         Ok(Done { outcome, ..done })
     }
@@ -960,15 +957,27 @@ impl<B: Backend> Sitting<'_, B> {
         })
     }
 
-    async fn paste(&self, text: &str, terminal: bool) -> Result<(), ByHandFailure> {
-        let (data, _) = self
-            .ask("clipboard_read", json!({ "include_text": true }))
-            .await?;
-        let before: Copied = read("the clipboard", data)?;
-        if before.text.is_none() && !before.types.is_empty() {
-            return Err(OutOfReach::Untypable.into());
+    async fn copied(&self) -> Result<Option<ClipboardItem>, ClipboardFailure> {
+        match self.turn.clip(Clip::Read).await {
+            Err(ClipboardFailure::Empty) => Ok(None),
+            read => read,
         }
-        self.ask("clipboard_write", json!({ "text": text })).await?;
+    }
+
+    async fn copy(&self, text: &str) -> Result<(), ClipboardFailure> {
+        let text = ClipboardText::try_from(text.to_owned()).map_err(|error| {
+            tracing::debug!(%error, "copy text for an agent");
+            ClipboardFailure::TooLarge
+        })?;
+        self.turn
+            .clip(Clip::Write(ClipboardItem::Text(text)))
+            .await
+            .map(drop)
+    }
+
+    async fn paste(&self, text: &str, terminal: bool) -> Result<(), ByHandFailure> {
+        let before = self.copied().await?;
+        self.copy(text).await?;
         let pasted = async {
             for beat in hands::paste(terminal)? {
                 self.send(beat.events).await?;
@@ -978,9 +987,12 @@ impl<B: Backend> Sitting<'_, B> {
             Ok(())
         }
         .await;
-        let after = before.text.unwrap_or_default();
-        self.ask("clipboard_write", json!({ "text": after }))
-            .await?;
+        match before {
+            Some(before) => {
+                self.turn.clip(Clip::Write(before)).await?;
+            }
+            None => self.copy("").await?,
+        }
         pasted
     }
 
@@ -1171,7 +1183,19 @@ impl<B: Backend> Sitting<'_, B> {
     }
 
     async fn clipboard(&self, clipboard: &Clipboard) -> Result<Reply, DeskFailure> {
+        let linux = self.pilot.system() == System::Linux;
+        let on_linux = |failure: ClipboardFailure| refused(failure.to_string());
         let text = match clipboard {
+            Clipboard::Read {} if linux => match self.copied().await.map_err(on_linux)? {
+                Some(ClipboardItem::Text(text)) => {
+                    format!("The clipboard holds this text:\n{}", text.as_str())
+                }
+                Some(ClipboardItem::Png(_)) | None => "The clipboard holds no text.".to_owned(),
+            },
+            Clipboard::Write { text } if linux => {
+                self.copy(text).await.map_err(on_linux)?;
+                "Copied to the clipboard.".to_owned()
+            }
             Clipboard::Read {} => {
                 let (data, _) = self
                     .ask("clipboard_read", json!({ "include_text": true }))

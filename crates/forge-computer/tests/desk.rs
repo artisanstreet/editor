@@ -50,7 +50,6 @@ struct App {
     leaves_menus_open: bool,
     prompting: bool,
     unsettable: bool,
-    copied: Option<String>,
     reads_in: u64,
 }
 
@@ -182,14 +181,6 @@ impl App {
                 };
                 done(&json!({"effect":"unverifiable"}))
             }
-            "clipboard_read" => done(&match &self.copied {
-                Some(text) => json!({"types":["text/plain"],"text":text}),
-                None => json!({"types":["image/png"]}),
-            }),
-            "clipboard_write" => {
-                self.copied = arguments["text"].as_str().map(str::to_owned);
-                done(&json!({"types":["text/plain"]}))
-            }
             "set_value" if self.unsettable => failed("set_value_unavailable", "no way to write"),
             "bring_to_front" => done(&json!({"previous_fg_hwnd":"0x2"})),
             "set_value" if self.colour.is_some() => done(&json!({"effect":"unverifiable"})),
@@ -273,6 +264,7 @@ struct Machine {
     facts: watch::Sender<Facts>,
     acted: Arc<Mutex<Vec<Action>>>,
     person: Person,
+    board: Arc<Mutex<Vec<ClipboardItem>>>,
 }
 
 impl Backend for Machine {
@@ -297,9 +289,20 @@ impl Backend for Machine {
 
     fn clip(
         &self,
-        _clip: Clip,
+        clip: Clip,
     ) -> impl Future<Output = Result<Option<ClipboardItem>, ClipboardFailure>> {
-        ready(Err(ClipboardFailure::Unavailable))
+        let mut board = self.board.lock().expect("test lock");
+        ready(match clip {
+            Clip::Read => board
+                .last()
+                .cloned()
+                .map(Some)
+                .ok_or(ClipboardFailure::Empty),
+            Clip::Write(item) => {
+                board.push(item);
+                Ok(None)
+            }
+        })
     }
 
     fn view(
@@ -328,6 +331,7 @@ struct Setting {
     helper: Helper,
     person: Person,
     acted: Arc<Mutex<Vec<Action>>>,
+    board: Arc<Mutex<Vec<ClipboardItem>>>,
 }
 
 fn showing(scene: Scene) -> Stage {
@@ -383,10 +387,12 @@ fn start_on(system: System, access: Access, answer: Option<Admission>) -> Settin
         withdrew: Arc::default(),
     };
     let acted: Arc<Mutex<Vec<Action>>> = Arc::default();
+    let board: Arc<Mutex<Vec<ClipboardItem>>> = Arc::default();
     let hub = Hub::start(Machine {
         facts: facts.clone(),
         acted: Arc::clone(&acted),
         person: person.clone(),
+        board: Arc::clone(&board),
     });
     Setting {
         desk: Desk::new(hub, seen, helper.clone()),
@@ -394,6 +400,7 @@ fn start_on(system: System, access: Access, answer: Option<Admission>) -> Settin
         helper,
         person,
         acted,
+        board,
     }
 }
 
@@ -808,33 +815,24 @@ async fn a_field_that_cannot_be_set_is_selected_and_typed_over() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn letters_the_layout_lacks_are_pasted_and_the_clipboard_is_put_back() {
-    let desk = start_on(System::Linux, Access::Unattended, None);
-    let refs = desk.looked().await;
-    desk.helper.app().foreground_only.insert("type_text");
-    desk.helper.app().copied = Some("mine".to_owned());
-    desk.act(json!([{"do":"type","on":refs.title,"text":"日本"}]))
-        .await;
-    let copied: Vec<Value> = desk
-        .helper
-        .sent("clipboard_write")
-        .iter()
-        .map(|write| write["text"].clone())
-        .collect();
-    assert_eq!(copied, [json!("日本"), json!("mine")]);
-    assert_eq!(desk.by_hand(), ["press 112,73", "type v"]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_picture_on_the_clipboard_is_never_replaced_to_type_a_letter() {
-    let desk = start_on(System::Linux, Access::Unattended, None);
-    let refs = desk.looked().await;
-    desk.helper.app().foreground_only.insert("type_text");
-    let text = desk
-        .act(json!([{"do":"type","on":refs.title,"text":"日本"}]))
-        .await;
-    assert!(text.contains("can't be typed"), "{text}");
-    assert!(desk.helper.sent("clipboard_write").is_empty());
+async fn letters_the_layout_lacks_are_pasted_and_what_was_copied_is_put_back() {
+    let text = |text: &str| ClipboardItem::Text(text.to_owned().try_into().expect("short text"));
+    let picture = ClipboardItem::Png(vec![1, 2, 3]);
+    for (copied, back) in [
+        (Some(text("mine")), text("mine")),
+        (Some(picture.clone()), picture),
+        (None, text("")),
+    ] {
+        let desk = start_on(System::Linux, Access::Unattended, None);
+        let refs = desk.looked().await;
+        desk.helper.app().foreground_only.insert("type_text");
+        desk.board.lock().expect("test lock").extend(copied);
+        desk.act(json!([{"do":"type","on":refs.title,"text":"日本"}]))
+            .await;
+        let board = desk.board.lock().expect("test lock").clone();
+        assert!(board.ends_with(&[text("日本"), back]), "{board:?}");
+        assert_eq!(desk.by_hand(), ["press 112,73", "type v"]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

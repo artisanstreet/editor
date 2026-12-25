@@ -809,6 +809,10 @@ impl<B: Backend> Turn<'_, B> {
         .await
     }
 
+    pub async fn clip(&self, clip: Clip) -> Result<Option<ClipboardItem>, ClipboardFailure> {
+        self.agent.hub.backend.clip(clip).await
+    }
+
     pub async fn perform<C: Computer>(
         &self,
         computer: &C,
