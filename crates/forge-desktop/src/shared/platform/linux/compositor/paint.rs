@@ -1,4 +1,9 @@
-use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _, point};
+use skrifa::{
+    FontRef, GlyphId, MetadataProvider as _,
+    instance::{LocationRef, Size},
+    outline::{DrawSettings, OutlinePen},
+};
+use zeno::{Command, Mask, Vector};
 
 const REGULAR: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -69,19 +74,96 @@ enum Weight {
     Strong,
 }
 
-fn font(weight: Weight) -> FontRef<'static> {
-    let bytes = match weight {
-        Weight::Regular => REGULAR,
-        Weight::Strong => STRONG,
-    };
-    FontRef::try_from_slice(bytes).expect("invariant: the bundled font is valid")
+struct Face {
+    font: FontRef<'static>,
+    size: Size,
+}
+
+impl Face {
+    fn new(weight: Weight, line: f32) -> Self {
+        let bytes = match weight {
+            Weight::Regular => REGULAR,
+            Weight::Strong => STRONG,
+        };
+        let font = FontRef::new(bytes).expect("invariant: the bundled font is valid");
+        let whole = font.metrics(Size::unscaled(), LocationRef::default());
+        let em = f32::from(whole.units_per_em) / (whole.ascent - whole.descent);
+        Self {
+            font,
+            size: Size::new(line * em),
+        }
+    }
+
+    fn glyph(&self, letter: char) -> GlyphId {
+        self.font.charmap().map(letter).unwrap_or_default()
+    }
+
+    fn advance(&self, glyph: GlyphId) -> f32 {
+        self.font
+            .glyph_metrics(self.size, LocationRef::default())
+            .advance_width(glyph)
+            .unwrap_or_default()
+    }
+
+    fn outline(&self, glyph: GlyphId, origin: Vector) -> Vec<Command> {
+        let mut trace = Trace {
+            origin,
+            path: Vec::new(),
+        };
+        if let Some(outline) = self.font.outline_glyphs().get(glyph) {
+            outline
+                .draw(
+                    DrawSettings::unhinted(self.size, LocationRef::default()),
+                    &mut trace,
+                )
+                .expect("invariant: the bundled font holds whole outlines");
+        }
+        trace.path
+    }
+}
+
+struct Trace {
+    origin: Vector,
+    path: Vec<Command>,
+}
+
+impl Trace {
+    fn place(&self, x: f32, y: f32) -> Vector {
+        Vector::new(self.origin.x + x, self.origin.y - y)
+    }
+}
+
+impl OutlinePen for Trace {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.path.push(Command::MoveTo(self.place(x, y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.path.push(Command::LineTo(self.place(x, y)));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.path
+            .push(Command::QuadTo(self.place(cx0, cy0), self.place(x, y)));
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.path.push(Command::CurveTo(
+            self.place(cx0, cy0),
+            self.place(cx1, cy1),
+            self.place(x, y),
+        ));
+    }
+
+    fn close(&mut self) {
+        self.path.push(Command::Close);
+    }
 }
 
 fn width(text: &str, weight: Weight, size: f32) -> f32 {
-    let font = font(weight);
-    let font = font.as_scaled(PxScale::from(size));
+    let face = Face::new(weight, size);
     text.chars()
-        .map(|letter| font.h_advance(font.glyph_id(letter)))
+        .map(|letter| face.advance(face.glyph(letter)))
         .sum()
 }
 
@@ -362,22 +444,22 @@ impl Canvas {
     }
 
     fn write(&mut self, text: &str, x: f32, base: f32, weight: Weight, size: f32, color: Color) {
-        let font = font(weight);
-        let scaled = font.as_scaled(PxScale::from(size * self.scale));
+        let face = Face::new(weight, size * self.scale);
         let mut pen = x * self.scale;
         for letter in text.chars() {
-            let id = scaled.glyph_id(letter);
-            let glyph = id.with_scale_and_position(scaled.scale(), point(pen, base * self.scale));
-            pen += scaled.h_advance(id);
-            if let Some(outline) = font.outline_glyph(glyph) {
-                let corner = outline.px_bounds().min;
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "text is drawn inside a small window"
-                )]
-                let (left, top) = (corner.x.max(0.0) as u32, corner.y.max(0.0) as u32);
-                outline.draw(|x, y, coverage| self.blend(left + x, top + y, color, coverage));
+            let glyph = face.glyph(letter);
+            let path = face.outline(glyph, Vector::new(pen, base * self.scale));
+            pen += face.advance(glyph);
+            if path.is_empty() {
+                continue;
+            }
+            let (coverage, place) = Mask::new(&path).render();
+            for (row, y) in coverage.chunks_exact(place.width as usize).zip(place.top..) {
+                for (covered, x) in row.iter().zip(place.left..) {
+                    if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) {
+                        self.blend(x, y, color, f32::from(*covered) / 255.0);
+                    }
+                }
             }
         }
     }
