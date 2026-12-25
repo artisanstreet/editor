@@ -35,6 +35,7 @@ use tokio::{sync::watch, time::Instant};
 const POINTER: Duration = Duration::from_millis(8);
 const SURVEY: Duration = Duration::from_millis(250);
 const RECHECK: Duration = Duration::from_secs(3);
+const AGENT_MARK: i64 = i64::from_be_bytes(*b"CUA_AGNT");
 const REASON: &str = "Artisan Remote Desktop is showing this screen";
 
 #[derive(Debug, thiserror::Error)]
@@ -98,7 +99,7 @@ unsafe extern "C-unwind" fn someone_acted(
         Some(unsafe { event.as_ref() }),
         CGEventField::EventSourceUserData,
     );
-    if mark != MARK {
+    if ![MARK, AGENT_MARK].contains(&mark) {
         let touched: &AtomicBool = unsafe { &*touched.cast() };
         touched.store(true, Ordering::Relaxed);
     }
