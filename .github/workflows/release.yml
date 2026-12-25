@@ -152,6 +152,13 @@ jobs:
           path: target/${{ matrix.target }}/release/ae${{ matrix.suffix }}
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'windows'
+        with:
+          name: check-forge-windows
+          path: target/${{ matrix.target }}/release/forge.exe
+          if-no-files-found: error
+          retention-days: 1
       - &symbols
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -326,16 +333,16 @@ jobs:
     runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 10
     env:
-      VERSION: ae ${{ needs.select.outputs.version }} (${{ needs.select.outputs.sha }}, x86_64-pc-windows-msvc)
+      VERSION: ${{ needs.select.outputs.version }} (${{ needs.select.outputs.sha }}, x86_64-pc-windows-msvc)
     steps:
       - *checkout
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: built-*-windows
+          pattern: '{built-*,check-forge}-windows'
           path: built
       - name: Run the finished programs on Windows
         shell: pwsh
-        run: ./src/check_windows.ps1 -Ae built/built-ae-windows/ae.exe -Editor built/built-editor-windows/editor-aqua.exe -Version $env:VERSION
+        run: ./src/check_windows.ps1 -Ae built/built-ae-windows/ae.exe -Forge built/check-forge-windows/forge.exe -Editor built/built-editor-windows/editor-aqua.exe -Version $env:VERSION
   package-macos:
     needs: [select, programs-macos, editor-macos]
     if: github.run_attempt == '1'

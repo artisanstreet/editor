@@ -1,11 +1,45 @@
 param(
     [Parameter(Mandatory)][string]$Ae,
+    [Parameter(Mandatory)][string]$Forge,
     [Parameter(Mandatory)][string]$Editor,
     [Parameter(Mandatory)][string]$Version
 )
 $ErrorActionPreference = 'Stop'
-$reported = & $Ae --version
-if ($reported -ne $Version) { throw "ae reports '$reported', expected '$Version'" }
+foreach ($program in @{ ae = $Ae; forge = $Forge }.GetEnumerator()) {
+    $reported = & $program.Value --version | Out-String
+    if ($reported.Trim() -ne "$($program.Key) $Version") { throw "$($program.Key) reports '$reported', expected '$($program.Key) $Version'" }
+}
+
+$key = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+$request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=unpaired', $key, 'SHA256')
+$created = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1))
+$unpaired = [Security.Cryptography.X509Certificates.X509Certificate2]::new($created.Export('Pfx'))
+
+$data = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
+$log = "$data-forge.txt"
+$listening = Join-Path $data 'listening.json'
+New-Item -ItemType Directory $data | Out-Null
+$process = Start-Process $Forge -ArgumentList '--data', "`"$data`"", '--listen', '127.0.0.1:0', '--log', "`"$log`"" -PassThru
+$null = $process.Handle
+try {
+    $address = $null
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    while (-not $process.HasExited -and -not $address -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 200
+        if (Test-Path $listening) { $address = (Get-Content $listening -Raw | ConvertFrom-Json).address }
+    }
+    if ($process.HasExited) { throw "Forge exited with $($process.ExitCode) before it listened: $(Get-Content $log -Raw)" }
+    if (-not $address) { throw "Forge did not start listening: $(Get-Content $log -Raw)" }
+    $answer = Invoke-WebRequest "https://$address/state" -Certificate $unpaired -SkipCertificateCheck -SkipHttpErrorCheck -TimeoutSec 30
+    if ($answer.StatusCode -ne 401) { throw "Forge answered $($answer.StatusCode) to an unpaired device, expected 401: $(Get-Content $log -Raw)" }
+} finally {
+    Set-Content (Join-Path $data 'forge.stop') $process.Id -NoNewline
+    $stopped = $process.WaitForExit(30000)
+    if (-not $stopped) { $process.Kill() }
+}
+if (-not $stopped) { throw "Forge did not stop: $(Get-Content $log -Raw)" }
+if ($process.ExitCode -ne 0) { throw "Forge stopped with $($process.ExitCode): $(Get-Content $log -Raw)" }
+
 $data = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
 $errors = "$data-errors.txt"
 New-Item -ItemType Directory $data | Out-Null
@@ -28,4 +62,4 @@ $null = $process.CloseMainWindow()
 if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'the Editor did not close' }
 $failures = Get-Content $errors -Raw
 if ($process.ExitCode -ne 0 -or $failures) { throw "the Editor closed with $($process.ExitCode): $failures" }
-"$reported and the Editor run on Windows"
+"ae, Forge and the Editor $Version run on Windows"
