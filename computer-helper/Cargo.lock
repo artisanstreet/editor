@@ -89,6 +89,7 @@ dependencies = [
  "async-trait",
  "cua-driver-sdk",
  "platform-linux",
+ "platform-macos",
  "rustix",
  "serde",
  "serde_json",

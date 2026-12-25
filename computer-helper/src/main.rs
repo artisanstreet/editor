@@ -1,4 +1,6 @@
 mod driver;
+#[cfg(target_os = "macos")]
+mod keyboard;
 #[cfg(target_os = "linux")]
 mod linux;
 mod standing;
