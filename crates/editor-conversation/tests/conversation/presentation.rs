@@ -731,8 +731,9 @@ fn a_diagram_that_fails_after_it_scrolled_away_is_copied_as_its_source() {
     transcript.select("Paragraph 0", 0..9);
     transcript.select_all();
     test_support::wait::wait_until("the diagram fails", Duration::from_secs(10), || {
-        transcript.markdown.borrow().drain_media()
+        if transcript.markdown.borrow().drain_media() {
+            transcript.frame();
+        }
+        transcript.copied().as_ref() == Some(&copied)
     });
-    transcript.frame();
-    assert_eq!(transcript.copied(), Some(copied));
 }
