@@ -1019,6 +1019,13 @@ impl MarkdownOwners {
             .set_projected_reveal(request.id, row, reveal.cloned());
         body.projected.remove(&row);
         request.order.clone_into(&mut body.rows.order);
+        let stamp_before_drawing =
+            body.presenter
+                .copy_stamp(row)
+                .map_err(|source| BodyError::Present {
+                    key: request.key.clone(),
+                    source,
+                })?;
         let ids = &mut body.rows.ids;
         let rendered = body
             .presenter
@@ -1042,14 +1049,8 @@ impl MarkdownOwners {
                 key: request.key.clone(),
                 source,
             })?;
-        let stamp = body
-            .presenter
-            .copy_stamp(row)
-            .map_err(|source| BodyError::Present {
-                key: request.key.clone(),
-                source,
-            })?;
-        body.rows.register(row, stamp, &rendered.selection_batch);
+        body.rows
+            .register(row, stamp_before_drawing, &rendered.selection_batch);
         let batches = vec![Arc::clone(&rendered.selection_batch)];
         let text = reveal.map_or_else(Vec::new, |reveal| rendered.reveal_text(reveal));
         let proof = ProjectedProof {
