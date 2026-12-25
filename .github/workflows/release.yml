@@ -166,16 +166,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: decoder
+        with:
+          path: |
+            video
+            video-source
+          key: decoder-${{ matrix.os }}-${{ matrix.runner }}-${{ hashFiles('src/release.py', '.github/workflows/release.yml') }}
       - name: Install decoder build dependencies
-        if: matrix.os != 'macos'
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os != 'macos'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config nasm
       - name: Install the Windows cross compiler
-        if: matrix.os == 'windows'
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os == 'windows'
         run: sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
       - name: Set up the macOS decoder build
-        if: matrix.os == 'macos'
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os == 'macos'
         run: |
           python3 -m venv "$RUNNER_TEMP/decoder"
           "$RUNNER_TEMP/decoder/bin/python" -m pip install meson==1.7.2 ninja==1.11.1.4
@@ -183,6 +190,7 @@ jobs:
           echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
           command -v pkg-config || brew install pkgconf
       - name: Build FFmpeg and FFprobe from the pinned sources
+        if: steps.decoder.outputs.cache-hit != 'true'
         run: python3 src/release.py decoder --os ${{ matrix.os }} --sources video-source --output video
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
