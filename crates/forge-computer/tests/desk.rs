@@ -52,6 +52,8 @@ struct App {
     unsettable: bool,
     reads_in: u64,
     fleeting: bool,
+    ignores_presses: bool,
+    clips_values: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,6 +171,9 @@ impl App {
                     Some(token) if self.fleeting && token.ends_with(":7") => {
                         return failed("stale_element_token", "stale");
                     }
+                    Some(token) if self.ignores_presses && token.ends_with(":7") => {
+                        return done(&json!({"effect":"unverifiable"}));
+                    }
                     Some(token) => token.split_once(':').expect("an index").1,
                     None => "7",
                 };
@@ -188,6 +193,12 @@ impl App {
                 done(&json!({"effect":"unverifiable"}))
             }
             "set_value" if self.unsettable => failed("set_value_unavailable", "no way to write"),
+            "set_value" if self.clips_values => {
+                let mut value = arguments["value"].as_str().expect("a value").to_owned();
+                value.pop();
+                self.field = value;
+                done(&json!({"effect":"unverifiable"}))
+            }
             "bring_to_front" => done(&json!({"previous_fg_hwnd":"0x2"})),
             "set_value" if self.colour.is_some() => done(&json!({"effect":"unverifiable"})),
             "invoke_menu" if self.colour.is_some() => {
@@ -740,6 +751,16 @@ async fn an_option_that_is_new_on_every_read_is_clicked_where_it_stands() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_option_on_a_mac_that_takes_no_press_is_clicked_where_it_stands() {
+    let desk = start_on(System::Macos, Access::Unattended, None);
+    desk.helper.app().ignores_presses = true;
+    let colour = desk.looked_at_colours().await;
+    desk.act(json!([{"do":"set","on":colour,"value":"Green"}]))
+        .await;
+    assert_eq!(desk.helper.app().colour, Some("Green"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_option_the_list_does_not_hold_leaves_the_field_alone_and_the_list_closed() {
     let desk = start(Access::Unattended, None);
     let colour = desk.looked_at_colours().await;
@@ -825,6 +846,16 @@ async fn a_field_that_cannot_be_set_is_selected_and_typed_over() {
     let desk = start_on(System::Linux, Access::Unattended, None);
     let refs = desk.looked().await;
     desk.helper.app().unsettable = true;
+    desk.act(json!([{"do":"set","on":refs.title,"value":"New"}]))
+        .await;
+    assert_eq!(desk.by_hand(), ["press 112,73", "type a", "type New"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_field_that_lost_the_end_of_its_value_is_selected_and_typed_over() {
+    let desk = start_on(System::Linux, Access::Unattended, None);
+    let refs = desk.looked().await;
+    desk.helper.app().clips_values = true;
     desk.act(json!([{"do":"set","on":refs.title,"value":"New"}]))
         .await;
     assert_eq!(desk.by_hand(), ["press 112,73", "type a", "type New"]);

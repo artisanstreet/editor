@@ -1582,6 +1582,11 @@ impl<B: Backend> Sitting<'_, B> {
             {
                 self.choose(view, window, *on, value, report).await
             }
+            StepReport::Differs { ref now, .. }
+                if takes_text(&role) && value.starts_with(now.as_str()) =>
+            {
+                self.replace(view, window, *on, value, String::new()).await
+            }
             StepReport::Done { .. } if next == Next::GoesToFocus && takes_text(&role) => {
                 match self.press(view, window, *on, Next::GoesToFocus).await {
                     Ok(ground) => StepReport::Done {
@@ -1683,9 +1688,18 @@ impl<B: Backend> Sitting<'_, B> {
         before: &Outline,
     ) -> Result<Ground, String> {
         let known = aim(view, Spot::Ref(option)).map_err(|failure| failure.to_string())?;
-        if let Some(ground) = self
-            .press_at(view, window, known, Next::ChoosesFromIt)
-            .await?
+        let swallows_a_press = self.pilot.system() == System::Macos
+            && matches!(
+                known,
+                Aim::Element {
+                    pressable: false,
+                    ..
+                }
+            );
+        if !swallows_a_press
+            && let Some(ground) = self
+                .press_at(view, window, known, Next::ChoosesFromIt)
+                .await?
         {
             return Ok(ground);
         }
@@ -1844,8 +1858,17 @@ impl<B: Backend> Sitting<'_, B> {
             on: field,
             value: value.to_owned(),
         };
-        self.confirm(view, window, &step, ground, Effect::Unconfirmed)
-            .await
+        let report = self
+            .confirm(view, window, &step, ground, Effect::Unconfirmed)
+            .await;
+        if view
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.open_list(&before).is_some())
+        {
+            self.close_list(view, window).await;
+        }
+        report
     }
 
     async fn walk(
